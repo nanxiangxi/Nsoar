@@ -21,10 +21,13 @@ nsoar version | help
 
 最小 LSP 3.17 服务器（stdio JSON-RPC，无第三方依赖）：
 
-- `initialize` → 能力：`textDocumentSync: Full`（1）、UTF-16 位置
+- `initialize` → 能力：`textDocumentSync: Full`（1）、UTF-16 位置、
+  `definitionProvider`、`completionProvider`
 - `textDocument/didOpen` / `didSave` → 词法/语法诊断 + **项目语义诊断**
   （调用 `build.DiagnoseProject`，不进入代码生成）
 - `textDocument/didChange` → 只跑词法/语法诊断（保持编辑低延迟）
+- `textDocument/completion` → 当前文档标识符 + 项目声明 + 关键字，按光标前缀过滤
+- `textDocument/definition` → 跳转到同文件/项目内声明（fn/struct/enum/interface/type/val）
 - `textDocument/didClose` → 清空诊断
 - `shutdown` / `exit`
 
@@ -38,8 +41,9 @@ nsoar version | help
 }
 ```
 
-当前已覆盖词法/语法与项目语义（类型、所有权）诊断；补全、跳转、重命名
-尚未提供。语义诊断在打开/保存时运行，大项目会有秒级延迟。
+当前补全/跳转基于**轻量 token 索引**：不区分作用域重名，不解析导入包的成员
+（如 `fmt.Println` 的跳转），不提供类型感知的成员补全、重命名或引用查找。
+语义诊断在打开/保存时运行，大项目会有秒级延迟。
 
 ## 1.2 nsoar fmt
 

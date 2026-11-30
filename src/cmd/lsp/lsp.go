@@ -37,13 +37,19 @@ func (c *Command) Run(args []string) error {
 }
 
 type server struct {
-	in   *bufio.Reader
-	out  io.Writer
-	docs map[string]string
+	in      *bufio.Reader
+	out     io.Writer
+	docs    map[string]string
+	indexes map[string]*projectIndex
 }
 
 func newServer(in io.Reader, out io.Writer) *server {
-	return &server{in: bufio.NewReader(in), out: out, docs: map[string]string{}}
+	return &server{
+		in:      bufio.NewReader(in),
+		out:     out,
+		docs:    map[string]string{},
+		indexes: map[string]*projectIndex{},
+	}
 }
 
 type rpcRequest struct {
@@ -51,6 +57,16 @@ type rpcRequest struct {
 	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type positionParams struct {
+	TextDocument struct {
+		URI string `json:"uri"`
+	} `json:"textDocument"`
+	Position struct {
+		Line      int `json:"line"`
+		Character int `json:"character"`
+	} `json:"position"`
 }
 
 func (s *server) serve() error {
@@ -140,8 +156,13 @@ func (s *server) handle(req *rpcRequest) bool {
 	case "initialize":
 		s.reply(req.ID, map[string]any{
 			"capabilities": map[string]any{
-				"textDocumentSync": 1, // 1 = Full
-				"positionEncoding": "utf-16",
+				"textDocumentSync":   1, // 1 = Full
+				"positionEncoding":   "utf-16",
+				"definitionProvider": true,
+				"completionProvider": map[string]any{
+					"resolveProvider":   false,
+					"triggerCharacters": []string{".", ":"},
+				},
 			},
 			"serverInfo": map[string]any{"name": "nsoar-lsp", "version": "0.0.1"},
 		})
@@ -160,6 +181,7 @@ func (s *server) handle(req *rpcRequest) bool {
 		}
 		if json.Unmarshal(req.Params, &p) == nil {
 			s.docs[p.TextDocument.URI] = p.TextDocument.Text
+			s.invalidateIndex(uriPath(p.TextDocument.URI))
 			s.publish(p.TextDocument.URI, p.TextDocument.Text, true)
 		}
 	case "textDocument/didChange":
@@ -186,8 +208,43 @@ func (s *server) handle(req *rpcRequest) bool {
 		}
 		if json.Unmarshal(req.Params, &p) == nil {
 			if text, ok := s.docs[p.TextDocument.URI]; ok {
+				s.invalidateIndex(uriPath(p.TextDocument.URI))
 				s.publish(p.TextDocument.URI, text, true)
 			}
+		}
+	case "textDocument/completion":
+		var p positionParams
+		if json.Unmarshal(req.Params, &p) == nil {
+			path := uriPath(p.TextDocument.URI)
+			text := s.documentText(p.TextDocument.URI, path)
+			prefix := completionPrefix(text, p.Position.Line, p.Position.Character)
+			idx := s.indexFor(path)
+			items := idx.completions(text, prefix)
+			s.reply(req.ID, map[string]any{"isIncomplete": false, "items": items})
+		}
+	case "textDocument/definition":
+		var p positionParams
+		if json.Unmarshal(req.Params, &p) == nil {
+			path := uriPath(p.TextDocument.URI)
+			text := s.documentText(p.TextDocument.URI, path)
+			word, start := wordAt(text, p.Position.Line, p.Position.Character)
+			if word == "" {
+				s.reply(req.ID, nil)
+				break
+			}
+			sym := s.indexFor(path).findDefinition(word, path, p.Position.Line+1)
+			if sym == nil {
+				s.reply(req.ID, nil)
+				break
+			}
+			s.reply(req.ID, map[string]any{
+				"uri": pathToURI(sym.File),
+				"range": map[string]any{
+					"start": map[string]any{"line": sym.Line - 1, "character": sym.Col - 1},
+					"end":   map[string]any{"line": sym.Line - 1, "character": sym.Col - 1 + len(word)},
+				},
+			})
+			_ = start
 		}
 	case "textDocument/didClose":
 		var p struct {
@@ -204,6 +261,34 @@ func (s *server) handle(req *rpcRequest) bool {
 		}
 	}
 	return false
+}
+
+func (s *server) indexFor(path string) *projectIndex {
+	root := findProjectRoot(path)
+	if idx, ok := s.indexes[root]; ok {
+		return idx
+	}
+	idx := buildProjectIndex(root)
+	s.indexes[root] = idx
+	return idx
+}
+
+func (s *server) documentText(uri, path string) string {
+	if t, ok := s.docs[uri]; ok {
+		return t
+	}
+	if path != "" {
+		if b, err := os.ReadFile(path); err == nil {
+			return string(b)
+		}
+	}
+	return ""
+}
+
+func (s *server) invalidateIndex(path string) {
+	if path != "" {
+		delete(s.indexes, findProjectRoot(path))
+	}
 }
 
 func (s *server) publish(uri, text string, project bool) {

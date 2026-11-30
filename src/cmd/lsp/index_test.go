@@ -1,0 +1,46 @@
+package lsp
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestWordAtAndPrefix(t *testing.T) {
+	text := "fn main() {\n    val abc = abc + 1\n}\n"
+	w, start := wordAt(text, 1, 9)
+	if w != "abc" || start != 8 {
+		t.Fatalf("wordAt=%q,%d", w, start)
+	}
+	if p := completionPrefix(text, 1, 10); p != "ab" {
+		t.Fatalf("prefix=%q", p)
+	}
+}
+
+func TestProjectIndexDefinitionAndCompletion(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.nsr")
+	b := filepath.Join(dir, "b.nsr")
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(a, []byte("package main\n\nstruct Point {\n    x i64\n}\n\nfn helper() {\n    val local = 1\n}\n"), 0644)
+	os.WriteFile(b, []byte("package main\n\nfn main() {\n    helper()\n}\n"), 0644)
+
+	idx := buildProjectIndex(dir)
+	sym := idx.findDefinition("helper", b, 3)
+	if sym == nil || filepath.Base(sym.File) != "a.nsr" || sym.Line != 7 {
+		t.Fatalf("definition=%+v", sym)
+	}
+	if idx.findDefinition("Point", b, 3) == nil {
+		t.Fatal("Point not indexed")
+	}
+	items := idx.completions("package main\n\nfn main() {\n    hel", "hel")
+	found := false
+	for _, it := range items {
+		if it["label"] == "helper" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("helper missing from completions: %v", items)
+	}
+}
