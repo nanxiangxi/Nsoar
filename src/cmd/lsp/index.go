@@ -3,6 +3,7 @@ package lsp
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"unicode"
@@ -465,7 +466,7 @@ func tokenDepths(tokens []lexer.Token) []int {
 }
 
 // collectLocalDecls 收集 `val`/`mut` 声明及其块作用域。
-func collectLocalDecls(tokens []lexer.Token, depths []int) []localDecl {
+func collectLocalDecls(tokens []lexer.Token, depths []int, prog *parser.Program) []localDecl {
 	var out []localDecl
 	for i, t := range tokens {
 		if t.Type != lexer.VAL {
@@ -493,6 +494,147 @@ func collectLocalDecls(tokens []lexer.Token, depths []int) []localDecl {
 				continue
 			}
 			break
+		}
+	}
+	return appendAstDecls(out, tokens, depths, prog)
+}
+
+type astScope struct {
+	names []*parser.Identifier
+	body  *parser.BlockStmt
+}
+
+// collectAstScopes 用反射遍历 AST，收集参数、for 变量、match 绑定的作用域。
+func collectAstScopes(prog *parser.Program) []astScope {
+	var out []astScope
+	if prog == nil {
+		return out
+	}
+	walkAST(reflect.ValueOf(prog), &out)
+	return out
+}
+
+func walkAST(v reflect.Value, out *[]astScope) {
+	if !v.IsValid() {
+		return
+	}
+	switch v.Kind() {
+	case reflect.Interface, reflect.Pointer:
+		if v.IsNil() {
+			return
+		}
+		walkAST(v.Elem(), out)
+		return
+	case reflect.Struct:
+		if v.CanInterface() {
+			switch n := v.Interface().(type) {
+			case parser.MatchCase:
+				addMatchScope(n.Bindings, n.Body, out)
+			case *parser.MatchCase:
+				if n != nil {
+					addMatchScope(n.Bindings, n.Body, out)
+				}
+			case *parser.FnStmt:
+				if n != nil && n.Body != nil {
+					var names []*parser.Identifier
+					for _, p := range n.Params {
+						names = append(names, p.Name)
+					}
+					*out = append(*out, astScope{names: names, body: n.Body})
+				}
+			case *parser.ClosureExpr:
+				if n != nil && n.Body != nil {
+					var names []*parser.Identifier
+					for _, p := range n.Params {
+						names = append(names, p.Name)
+					}
+					*out = append(*out, astScope{names: names, body: n.Body})
+				}
+			case *parser.ForStmt:
+				if n != nil && n.Body != nil {
+					var names []*parser.Identifier
+					if n.IndexVar != nil {
+						names = append(names, n.IndexVar)
+					}
+					if n.IterVar != nil {
+						names = append(names, n.IterVar)
+					}
+					*out = append(*out, astScope{names: names, body: n.Body})
+				}
+			}
+		}
+		for i := 0; i < v.NumField(); i++ {
+			f := v.Field(i)
+			if f.CanInterface() {
+				walkAST(f, out)
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			f := v.Index(i)
+			if f.CanInterface() {
+				walkAST(f, out)
+			}
+		}
+	}
+}
+
+func addMatchScope(names []*parser.Identifier, body *parser.BlockStmt, out *[]astScope) {
+	if body == nil || len(names) == 0 {
+		return
+	}
+	*out = append(*out, astScope{names: names, body: body})
+}
+
+// tokenAtPos 找指定行列的 IDENT token。
+func tokenAtPos(tokens []lexer.Token, line, col int) int {
+	for i, t := range tokens {
+		if t.Type == lexer.IDENT && t.Pos.Line == line && t.Pos.Column == col {
+			return i
+		}
+	}
+	return -1
+}
+
+// blockRange 从 from 之后找第一个 `{`，返回匹配的 `}` 下标。
+func blockRange(tokens []lexer.Token, depths []int, from int) (int, int) {
+	open := -1
+	for i := from; i < len(tokens); i++ {
+		if tokens[i].Type == lexer.LBRACE {
+			open = i
+			break
+		}
+	}
+	if open < 0 {
+		return -1, -1
+	}
+	od := depths[open]
+	for j := open + 1; j < len(tokens); j++ {
+		if tokens[j].Type == lexer.RBRACE && depths[j] == od {
+			return open, j
+		}
+	}
+	return open, len(tokens) - 1
+}
+
+// appendAstDecls 把 AST 作用域转换为 token 区间声明。
+func appendAstDecls(out []localDecl, tokens []lexer.Token, depths []int, prog *parser.Program) []localDecl {
+	for _, sc := range collectAstScopes(prog) {
+		for _, id := range sc.names {
+			if id == nil || id.Value == "_" || id.Value == "" {
+				continue
+			}
+			di := tokenAtPos(tokens, id.Pos.Line, id.Pos.Column)
+			if di < 0 {
+				continue
+			}
+			_, end := blockRange(tokens, depths, di)
+			if end < 0 {
+				continue
+			}
+			out = append(out, localDecl{
+				name: id.Value, declIdx: di, endIdx: end, depth: depths[di],
+			})
 		}
 	}
 	return out
@@ -545,7 +687,8 @@ func renameEdits(root, file, text string, line, char int, newName string) map[st
 	}
 	name := tokens[idx].Literal
 	depths := tokenDepths(tokens)
-	decls := collectLocalDecls(tokens, depths)
+	prog, _ := parser.Parse(tokens, file)
+	decls := collectLocalDecls(tokens, depths, prog)
 	local := resolveLocal(tokens, depths, decls, idx)
 	// 光标正好在 val 声明名上：resolveLocal 已返回它；否则检查前一个 token。
 	if local < 0 && idx > 0 && (tokens[idx-1].Type == lexer.VAL || tokens[idx-1].Type == lexer.MUT) {
@@ -603,7 +746,8 @@ func renameEdits(root, file, text string, line, char int, newName string) map[st
 		}
 		ts := lexer.Tokenize(string(data), path)
 		ds := tokenDepths(ts)
-		ls := collectLocalDecls(ts, ds)
+		prog, _ := parser.Parse(ts, path)
+		ls := collectLocalDecls(ts, ds, prog)
 		for i, t := range ts {
 			if t.Type != lexer.IDENT || t.Literal != name {
 				continue
@@ -648,7 +792,8 @@ func referencesScoped(root, file, text string, line, char int) []map[string]any 
 	}
 	name := tokens[idx].Literal
 	depths := tokenDepths(tokens)
-	decls := collectLocalDecls(tokens, depths)
+	prog, _ := parser.Parse(tokens, file)
+	decls := collectLocalDecls(tokens, depths, prog)
 	local := resolveLocal(tokens, depths, decls, idx)
 	if local < 0 && idx > 0 && (tokens[idx-1].Type == lexer.VAL || tokens[idx-1].Type == lexer.MUT) {
 		for di := range decls {
@@ -698,7 +843,8 @@ func referencesScoped(root, file, text string, line, char int) []map[string]any 
 		}
 		ts := lexer.Tokenize(string(data), path)
 		ds := tokenDepths(ts)
-		ls := collectLocalDecls(ts, ds)
+		prog, _ := parser.Parse(ts, path)
+		ls := collectLocalDecls(ts, ds, prog)
 		for i, t := range ts {
 			if t.Type == lexer.IDENT && t.Literal == name && resolveLocal(ts, ds, ls, i) < 0 {
 				out = append(out, loc(path, t))

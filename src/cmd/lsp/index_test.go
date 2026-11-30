@@ -121,3 +121,46 @@ func TestReferencesScopedLocal(t *testing.T) {
 		t.Fatalf("expected 3 local refs, got %d: %v", len(locs), locs)
 	}
 }
+
+func TestRenameParamAndForAndMatch(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	paramText := "package main\n\nfn f(x i64) i64\n{\n    r> x\n}\n"
+	pf := filepath.Join(dir, "p.nsr")
+	os.WriteFile(pf, []byte(paramText), 0644)
+	edits := renameEdits(dir, pf, paramText, 2, 5, "n")
+	ch, _ := edits["changes"].(map[string][]map[string]any)
+	total := 0
+	for _, es := range ch {
+		total += len(es)
+	}
+	if total != 2 {
+		t.Fatalf("param rename expected 2, got %d: %v", total, edits)
+	}
+
+	forText := "package main\n\nfn main()\n{\n    for i, v in []i64{1}\n    {\n        val a = i\n        val b = v\n    }\n}\n"
+	ff := filepath.Join(dir, "f.nsr")
+	os.WriteFile(ff, []byte(forText), 0644)
+	edits = renameEdits(dir, ff, forText, 4, 8, "idx")
+	ch, _ = edits["changes"].(map[string][]map[string]any)
+	total = 0
+	for _, es := range ch {
+		total += len(es)
+	}
+	if total != 2 {
+		t.Fatalf("for rename expected 2, got %d: %v", total, edits)
+	}
+
+	matchText := "package main\n\nenum E\n{\n    A(x i64)\n}\n\nfn main()\n{\n    val e := E.A(1)\n    match e\n    {\n        E.A(x) =>\n        {\n            val y = x\n        }\n        _ => {}\n    }\n}\n"
+	mf := filepath.Join(dir, "m.nsr")
+	os.WriteFile(mf, []byte(matchText), 0644)
+	edits = renameEdits(dir, mf, matchText, 12, 12, "val")
+	ch, _ = edits["changes"].(map[string][]map[string]any)
+	total = 0
+	for _, es := range ch {
+		total += len(es)
+	}
+	if total != 2 {
+		t.Fatalf("match rename expected 2, got %d: %v", total, edits)
+	}
+}
