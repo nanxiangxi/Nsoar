@@ -74,3 +74,50 @@ func TestPackageDirInternalAndReferences(t *testing.T) {
 		t.Fatalf("references=%d %v", len(locs), locs)
 	}
 }
+
+func TestRenameRespectsLocalShadowing(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	text := "package main\n\nfn main()\n{\n    val x = 1\n    val y = x\n    {\n        val x = 2\n        val z = x\n    }\n    val w = x\n}\n"
+	file := filepath.Join(dir, "main.nsr")
+	os.WriteFile(file, []byte(text), 0644)
+	// 光标在第 5 行（1-based）的 x 声明上：line=4, char=8。
+	edits := renameEdits(dir, file, text, 4, 8, "renamed")
+	ch, _ := edits["changes"].(map[string][]map[string]any)
+	total := 0
+	for _, es := range ch {
+		total += len(es)
+	}
+	if total != 3 {
+		t.Fatalf("expected 3 edits (decl + y + w), got %d: %v", total, edits)
+	}
+}
+
+func TestRenameGlobalFunction(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	a := "package main\n\nfn helper() {\n}\n"
+	b := "package main\n\nfn main() {\n    helper()\n}\n"
+	os.WriteFile(filepath.Join(dir, "a.nsr"), []byte(a), 0644)
+	os.WriteFile(filepath.Join(dir, "b.nsr"), []byte(b), 0644)
+	edits := renameEdits(dir, filepath.Join(dir, "a.nsr"), a, 2, 4, "util")
+	ch, _ := edits["changes"].(map[string][]map[string]any)
+	total := 0
+	for _, es := range ch {
+		total += len(es)
+	}
+	if total != 2 {
+		t.Fatalf("expected 2 edits across files, got %d: %v", total, edits)
+	}
+}
+
+func TestReferencesScopedLocal(t *testing.T) {
+	dir := t.TempDir()
+	text := "package main\n\nfn main()\n{\n    val x = 1\n    val y = x\n    {\n        val x = 2\n        val z = x\n    }\n    val w = x\n}\n"
+	file := filepath.Join(dir, "main.nsr")
+	os.WriteFile(file, []byte(text), 0644)
+	locs := referencesScoped(dir, file, text, 4, 8)
+	if len(locs) != 3 {
+		t.Fatalf("expected 3 local refs, got %d: %v", len(locs), locs)
+	}
+}

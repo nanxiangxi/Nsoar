@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"Nsoar/cmd/build"
 	"Nsoar/core"
@@ -41,6 +43,9 @@ type server struct {
 	out     io.Writer
 	docs    map[string]string
 	indexes map[string]*projectIndex
+	mu      sync.Mutex
+	execMu  sync.Mutex
+	diagSeq map[string]int
 }
 
 func newServer(in io.Reader, out io.Writer) *server {
@@ -49,6 +54,7 @@ func newServer(in io.Reader, out io.Writer) *server {
 		out:     out,
 		docs:    map[string]string{},
 		indexes: map[string]*projectIndex{},
+		diagSeq: map[string]int{},
 	}
 }
 
@@ -128,6 +134,8 @@ func (s *server) write(v any) {
 	if err != nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	fmt.Fprintf(s.out, "Content-Length: %d\r\n\r\n", len(body))
 	_, _ = s.out.Write(body)
 }
@@ -160,6 +168,7 @@ func (s *server) handle(req *rpcRequest) bool {
 				"positionEncoding":   "utf-16",
 				"definitionProvider": true,
 				"referencesProvider": true,
+				"renameProvider":     true,
 				"completionProvider": map[string]any{
 					"resolveProvider":   false,
 					"triggerCharacters": []string{".", ":"},
@@ -183,7 +192,7 @@ func (s *server) handle(req *rpcRequest) bool {
 		if json.Unmarshal(req.Params, &p) == nil {
 			s.docs[p.TextDocument.URI] = p.TextDocument.Text
 			s.invalidateIndex(uriPath(p.TextDocument.URI))
-			s.publish(p.TextDocument.URI, p.TextDocument.Text, true)
+			s.scheduleDiagnostics(p.TextDocument.URI, p.TextDocument.Text, true)
 		}
 	case "textDocument/didChange":
 		var p struct {
@@ -198,7 +207,7 @@ func (s *server) handle(req *rpcRequest) bool {
 			if len(p.ContentChanges) > 0 {
 				text := p.ContentChanges[len(p.ContentChanges)-1].Text
 				s.docs[p.TextDocument.URI] = text
-				s.publish(p.TextDocument.URI, text, false)
+				s.scheduleDiagnostics(p.TextDocument.URI, text, false)
 			}
 		}
 	case "textDocument/didSave":
@@ -210,7 +219,7 @@ func (s *server) handle(req *rpcRequest) bool {
 		if json.Unmarshal(req.Params, &p) == nil {
 			if text, ok := s.docs[p.TextDocument.URI]; ok {
 				s.invalidateIndex(uriPath(p.TextDocument.URI))
-				s.publish(p.TextDocument.URI, text, true)
+				s.scheduleDiagnostics(p.TextDocument.URI, text, true)
 			}
 		}
 	case "textDocument/completion":
@@ -271,17 +280,24 @@ func (s *server) handle(req *rpcRequest) bool {
 		if json.Unmarshal(req.Params, &p) == nil {
 			path := uriPath(p.TextDocument.URI)
 			text := s.documentText(p.TextDocument.URI, path)
-			word, _ := wordAt(text, p.Position.Line, p.Position.Character)
-			if word == "" {
-				s.reply(req.ID, []map[string]any{})
-				break
-			}
 			root := findProjectRoot(path)
-			locs := findReferences(root, word)
+			locs := referencesScoped(root, path, text, p.Position.Line, p.Position.Character)
 			if locs == nil {
 				locs = []map[string]any{}
 			}
 			s.reply(req.ID, locs)
+		}
+	case "textDocument/rename":
+		var p renameParams
+		if json.Unmarshal(req.Params, &p) == nil {
+			if !validIdentifier(p.NewName) {
+				s.reply(req.ID, nil)
+				break
+			}
+			path := uriPath(p.TextDocument.URI)
+			text := s.documentText(p.TextDocument.URI, path)
+			edit := renameEdits(findProjectRoot(path), path, text, p.Position.Line, p.Position.Character, p.NewName)
+			s.reply(req.ID, edit)
 		}
 	case "textDocument/didClose":
 		var p struct {
@@ -290,6 +306,9 @@ func (s *server) handle(req *rpcRequest) bool {
 			} `json:"textDocument"`
 		}
 		if json.Unmarshal(req.Params, &p) == nil {
+			s.mu.Lock()
+			s.diagSeq[p.TextDocument.URI]++
+			s.mu.Unlock()
 			delete(s.docs, p.TextDocument.URI)
 			s.notify("textDocument/publishDiagnostics", map[string]any{
 				"uri":         p.TextDocument.URI,
@@ -336,6 +355,34 @@ func (s *server) invalidateIndex(path string) {
 	if path != "" {
 		delete(s.indexes, findProjectRoot(path))
 	}
+}
+
+// scheduleDiagnostics 异步 + 防抖地计算诊断。每次调用递增序号；
+// 计算完成后若已有更新的编辑（序号变化）则丢弃结果，避免旧诊断覆盖新状态。
+func (s *server) scheduleDiagnostics(uri, text string, project bool) {
+	s.mu.Lock()
+	s.diagSeq[uri]++
+	seq := s.diagSeq[uri]
+	s.mu.Unlock()
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		diags := diagnose(uri, text)
+		if project {
+			s.execMu.Lock()
+			diags = append(diags, projectDiagnostics(uri)...)
+			s.execMu.Unlock()
+		}
+		s.mu.Lock()
+		current := s.diagSeq[uri]
+		s.mu.Unlock()
+		if current != seq {
+			return
+		}
+		s.notify("textDocument/publishDiagnostics", map[string]any{
+			"uri":         uri,
+			"diagnostics": diags,
+		})
+	}()
 }
 
 func (s *server) publish(uri, text string, project bool) {
@@ -434,4 +481,15 @@ func samePath(a, b string) bool {
 		return a == b
 	}
 	return strings.EqualFold(filepath.Clean(aa), filepath.Clean(bb))
+}
+
+type renameParams struct {
+	TextDocument struct {
+		URI string `json:"uri"`
+	} `json:"textDocument"`
+	Position struct {
+		Line      int `json:"line"`
+		Character int `json:"character"`
+	} `json:"position"`
+	NewName string `json:"newName"`
 }

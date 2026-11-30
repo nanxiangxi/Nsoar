@@ -22,14 +22,18 @@ nsoar version | help
 最小 LSP 3.17 服务器（stdio JSON-RPC，无第三方依赖）：
 
 - `initialize` → 能力：`textDocumentSync: Full`（1）、UTF-16 位置、
-  `definitionProvider`、`completionProvider`、`referencesProvider`
+  `definitionProvider`、`completionProvider`、`referencesProvider`、`renameProvider`
 - `textDocument/didOpen` / `didSave` → 词法/语法诊断 + **项目语义诊断**
   （调用 `build.DiagnoseProject`，不进入代码生成）
+- 诊断**异步 + 150ms 防抖**：序号过期结果丢弃，不阻塞编辑器
 - `textDocument/didChange` → 只跑词法/语法诊断（保持编辑低延迟）
 - `textDocument/completion` → 当前文档标识符 + 项目声明 + 关键字；
   `qual.` 后补全导入包成员（标准库/平级包/`pkg/deps`）
 - `textDocument/definition` → 同文件/项目内声明，以及 `fmt.Println` 等导入包成员
-- `textDocument/references` → 项目内同名标识符的全部出现位置
+- `textDocument/references` → **作用域感知**：局部 `val` 只返回同一绑定，
+  全局名排除被局部遮蔽的出现
+- `textDocument/rename` → 返回 WorkspaceEdit；局部 `val` 按块作用域遮蔽，
+  顶层/函数/类型名跨项目重命名
 - `textDocument/didClose` → 清空诊断
 - `shutdown` / `exit`
 
@@ -43,10 +47,15 @@ nsoar version | help
 }
 ```
 
-当前补全/跳转基于**轻量 token 索引**：不区分作用域重名（同名局部变量可能
-跳到第一个），不提供类型感知的成员补全、方法接收者推断、重命名或
-“查找所有引用时排除同名局部变量”。语义诊断在打开/保存时运行，大项目
-会有秒级延迟。
+当前仍基于**轻量 token 索引**：函数参数、`for`/`match` 模式绑定尚未纳入
+局部作用域（重命名参数可能过度匹配）；无类型感知的成员补全、方法接收者
+推断、签名帮助。语义诊断虽异步，但大项目首次计算仍有延迟。
+
+## 1.2 nsoar fmt
+
+安全格式化，只改**行首缩进（4 空格）、行尾空白、CRLF→LF、文件末尾换行**：
+
+```text
 
 ## 1.2 nsoar fmt
 

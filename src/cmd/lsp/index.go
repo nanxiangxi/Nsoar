@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"Nsoar/lexer"
 	"Nsoar/module"
@@ -428,6 +429,279 @@ func findReferences(root, name string) []map[string]any {
 						"end":   map[string]any{"line": tok.Pos.Line - 1, "character": tok.Pos.Column - 1 + len(name)},
 					},
 				})
+			}
+		}
+		return nil
+	})
+	return out
+}
+
+// ---- 作用域感知的重命名 ----
+
+type localDecl struct {
+	name    string
+	declIdx int
+	endIdx  int
+	depth   int
+}
+
+// tokenDepths 返回每个 token 之前的块深度；`}` 取外层深度。
+func tokenDepths(tokens []lexer.Token) []int {
+	out := make([]int, len(tokens))
+	d := 0
+	for i, t := range tokens {
+		if t.Type == lexer.RBRACE {
+			d--
+			if d < 0 {
+				d = 0
+			}
+		}
+		out[i] = d
+		if t.Type == lexer.LBRACE {
+			d++
+		}
+	}
+	return out
+}
+
+// collectLocalDecls 收集 `val`/`mut` 声明及其块作用域。
+func collectLocalDecls(tokens []lexer.Token, depths []int) []localDecl {
+	var out []localDecl
+	for i, t := range tokens {
+		if t.Type != lexer.VAL {
+			continue
+		}
+		j := i + 1
+		if j < len(tokens) && tokens[j].Type == lexer.MUT {
+			j++
+		}
+		for j < len(tokens) {
+			if tokens[j].Type != lexer.IDENT {
+				break
+			}
+			decl := localDecl{name: tokens[j].Literal, declIdx: j, depth: depths[j], endIdx: len(tokens)}
+			for k := j + 1; k < len(tokens); k++ {
+				if depths[k] < decl.depth {
+					decl.endIdx = k
+					break
+				}
+			}
+			out = append(out, decl)
+			j++
+			if j < len(tokens) && tokens[j].Type == lexer.COMMA {
+				j++
+				continue
+			}
+			break
+		}
+	}
+	return out
+}
+
+// resolveLocal 返回 token idx 解析到的局部声明下标（在 decls 中），没有返回 -1。
+func resolveLocal(tokens []lexer.Token, depths []int, decls []localDecl, idx int) int {
+	name := tokens[idx].Literal
+	best := -1
+	bestPos := -1
+	for di := range decls {
+		d := &decls[di]
+		if d.name != name || d.depth == 0 {
+			continue
+		}
+		if idx == d.declIdx {
+			return di
+		}
+		if d.declIdx < idx && idx < d.endIdx && d.depth <= depths[idx] && d.declIdx > bestPos {
+			best = di
+			bestPos = d.declIdx
+		}
+	}
+	return best
+}
+
+// tokenIndexAt 找光标处的标识符 token。
+func tokenIndexAt(tokens []lexer.Token, line, char int) int {
+	col := char + 1
+	for i, t := range tokens {
+		if t.Type != lexer.IDENT || t.Pos.Line != line+1 {
+			continue
+		}
+		if col >= t.Pos.Column && col < t.Pos.Column+len(t.Literal) {
+			return i
+		}
+	}
+	return -1
+}
+
+// renameEdits 计算重命名编辑；返回 nil 表示没有可重命名符号。
+//
+// 局部 `val` 声明按块作用域解析（同名遮蔽不会误改）；顶层/函数/类型名
+// 按项目全局名处理，并排除被局部声明遮蔽的出现。
+func renameEdits(root, file, text string, line, char int, newName string) map[string]any {
+	tokens := lexer.Tokenize(text, file)
+	idx := tokenIndexAt(tokens, line, char)
+	if idx < 0 {
+		return nil
+	}
+	name := tokens[idx].Literal
+	depths := tokenDepths(tokens)
+	decls := collectLocalDecls(tokens, depths)
+	local := resolveLocal(tokens, depths, decls, idx)
+	// 光标正好在 val 声明名上：resolveLocal 已返回它；否则检查前一个 token。
+	if local < 0 && idx > 0 && (tokens[idx-1].Type == lexer.VAL || tokens[idx-1].Type == lexer.MUT) {
+		for di := range decls {
+			if decls[di].declIdx == idx {
+				local = di
+				break
+			}
+		}
+	}
+
+	changes := map[string][]map[string]any{}
+	addEdit := func(path string, t lexer.Token) {
+		uri := pathToURI(path)
+		changes[uri] = append(changes[uri], map[string]any{
+			"range": map[string]any{
+				"start": map[string]any{"line": t.Pos.Line - 1, "character": t.Pos.Column - 1},
+				"end":   map[string]any{"line": t.Pos.Line - 1, "character": t.Pos.Column - 1 + len(t.Literal)},
+			},
+			"newText": newName,
+		})
+	}
+
+	if local >= 0 {
+		target := decls[local]
+		for i, t := range tokens {
+			if t.Type != lexer.IDENT || t.Literal != name {
+				continue
+			}
+			if i == target.declIdx || resolveLocal(tokens, depths, decls, i) == local {
+				addEdit(file, t)
+			}
+		}
+		return map[string]any{"changes": changes}
+	}
+
+	// 全局：项目内所有未被局部遮蔽的同名出现。
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "pkg", "llvm", "node_modules", "build-log-main":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".nsr") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		ts := lexer.Tokenize(string(data), path)
+		ds := tokenDepths(ts)
+		ls := collectLocalDecls(ts, ds)
+		for i, t := range ts {
+			if t.Type != lexer.IDENT || t.Literal != name {
+				continue
+			}
+			if resolveLocal(ts, ds, ls, i) < 0 {
+				// 顶层 val 自身应包含；resolveLocal 对 depth==0 直接返回 -1。
+				addEdit(path, t)
+			}
+		}
+		return nil
+	})
+	if len(changes) == 0 {
+		return nil
+	}
+	return map[string]any{"changes": changes}
+}
+
+// validIdentifier 新名称必须是合法标识符（字母/下划线开头，字母数字下划线）。
+func validIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if i == 0 {
+			if r != '_' && !unicode.IsLetter(r) {
+				return false
+			}
+		} else if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// referencesScoped 作用域感知的引用查找：局部 val 只返回同一绑定，
+// 全局名返回项目内未被局部遮蔽的出现。
+func referencesScoped(root, file, text string, line, char int) []map[string]any {
+	tokens := lexer.Tokenize(text, file)
+	idx := tokenIndexAt(tokens, line, char)
+	if idx < 0 {
+		return []map[string]any{}
+	}
+	name := tokens[idx].Literal
+	depths := tokenDepths(tokens)
+	decls := collectLocalDecls(tokens, depths)
+	local := resolveLocal(tokens, depths, decls, idx)
+	if local < 0 && idx > 0 && (tokens[idx-1].Type == lexer.VAL || tokens[idx-1].Type == lexer.MUT) {
+		for di := range decls {
+			if decls[di].declIdx == idx {
+				local = di
+				break
+			}
+		}
+	}
+	loc := func(path string, t lexer.Token) map[string]any {
+		return map[string]any{
+			"uri": pathToURI(path),
+			"range": map[string]any{
+				"start": map[string]any{"line": t.Pos.Line - 1, "character": t.Pos.Column - 1},
+				"end":   map[string]any{"line": t.Pos.Line - 1, "character": t.Pos.Column - 1 + len(t.Literal)},
+			},
+		}
+	}
+	var out []map[string]any
+	if local >= 0 {
+		for i, t := range tokens {
+			if t.Type == lexer.IDENT && t.Literal == name {
+				if i == decls[local].declIdx || resolveLocal(tokens, depths, decls, i) == local {
+					out = append(out, loc(file, t))
+				}
+			}
+		}
+		return out
+	}
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "pkg", "llvm", "node_modules", "build-log-main":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".nsr") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		ts := lexer.Tokenize(string(data), path)
+		ds := tokenDepths(ts)
+		ls := collectLocalDecls(ts, ds)
+		for i, t := range ts {
+			if t.Type == lexer.IDENT && t.Literal == name && resolveLocal(ts, ds, ls, i) < 0 {
+				out = append(out, loc(path, t))
 			}
 		}
 		return nil
