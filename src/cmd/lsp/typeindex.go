@@ -199,19 +199,26 @@ func localQualifierType(text, file string, line, char int, pt *projectTypes, loo
 	}
 	typ := decls[li].typ
 	if typ == "" {
-		typ = inferCallReturn(tokens, decls[li].declIdx, pt)
+		typ = inferCallReturn(tokens, decls[li].declIdx, pt, file, lookup)
 	}
 	return qual, typ, typ != ""
 }
 
 // inferCallReturn 从 `val x := f(...)` 的 f 返回类型推断 x 的类型；
-// 也支持 `val x := Type.New(...)` 这类静态构造。
-func inferCallReturn(tokens []lexer.Token, nameIdx int, pt *projectTypes) string {
-	if pt == nil || nameIdx+2 >= len(tokens) || tokens[nameIdx+1].Type != lexer.COLON_EQ {
+// 也支持 `val x := Type.New(...)` 这类静态构造。优先使用语义分析导出的
+// 初始化表达式类型（覆盖跨包返回、泛型实例），再回退到本地函数签名表。
+func inferCallReturn(tokens []lexer.Token, nameIdx int, pt *projectTypes, file string, lookup func(string, int, int) string) string {
+	if nameIdx+2 >= len(tokens) || tokens[nameIdx+1].Type != lexer.COLON_EQ {
 		return ""
 	}
 	k := nameIdx + 2
-	if tokens[k].Type != lexer.IDENT {
+	init := tokens[k]
+	if lookup != nil {
+		if t := factNear(lookup, file, init.Pos.Line, init.Pos.Column, 96); t != "" {
+			return normalizeTypeName(t)
+		}
+	}
+	if pt == nil || tokens[k].Type != lexer.IDENT {
 		return ""
 	}
 	if k+1 < len(tokens) && tokens[k+1].Type == lexer.DOT {
@@ -381,4 +388,25 @@ func normalizeTypeName(s string) string {
 		s = s[i+1:]
 	}
 	return s
+}
+
+// factNear 在同一行的起始列附近查找语义类型事实；不同 AST 节点对
+// 表达式起始位置的定义略有差异（CallExpr 在函数名，StructLit 在 '{'），
+// 因此取最近的一个非空事实。
+func factNear(lookup func(string, int, int) string, file string, line, col, span int) string {
+	if lookup == nil {
+		return ""
+	}
+	if t := lookup(file, line, col); t != "" {
+		return t
+	}
+	for d := 1; d <= span; d++ {
+		if t := lookup(file, line, col+d); t != "" {
+			return t
+		}
+		if t := lookup(file, line, col-d); t != "" && col-d > 0 {
+			return t
+		}
+	}
+	return ""
 }

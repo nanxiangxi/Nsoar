@@ -594,8 +594,49 @@ type renameParams struct {
 }
 
 // typeFact 读取语义分析导出的表达式类型（文件, 1-based 行列）。
+// 首次查询时若尚无事实（诊断异步未回来），同步补算一次，避免补全抢跑。
 func (s *server) typeFact(file string, line, col int) string {
+	if t := s.lookupFact(file, line, col); t != "" {
+		return t
+	}
+	s.ensureFacts(file)
+	return s.lookupFact(file, line, col)
+}
+
+func (s *server) lookupFact(file string, line, col int) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.facts[factKey(file, line, col)]
+}
+
+func (s *server) ensureFacts(path string) {
+	if path == "" {
+		return
+	}
+	s.mu.Lock()
+	// 同项目已有任意事实时认为已计算；新文件保存后会经 invalidateIndex 清空。
+	prefix := filepath.Clean(findProjectRoot(path)) + "|"
+	has := false
+	for k := range s.facts {
+		if strings.HasPrefix(k, prefix) {
+			has = true
+			break
+		}
+	}
+	s.mu.Unlock()
+	if has {
+		return
+	}
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+	var facts map[core.SourcePos]string
+	func() {
+		defer func() { _ = recover() }()
+		_, facts, _ = build.DiagnoseProjectFacts(findProjectRoot(path), build.Options{})
+	}()
+	s.mu.Lock()
+	for pos, typ := range facts {
+		s.facts[factKey(pos.File, pos.Line, pos.Column)] = typ
+	}
+	s.mu.Unlock()
 }
