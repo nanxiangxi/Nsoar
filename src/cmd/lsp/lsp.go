@@ -43,6 +43,7 @@ type server struct {
 	out     io.Writer
 	docs    map[string]string
 	indexes map[string]*projectIndex
+	facts   map[string]string
 	types   map[string]*projectTypes
 	mu      sync.Mutex
 	execMu  sync.Mutex
@@ -55,6 +56,7 @@ func newServer(in io.Reader, out io.Writer) *server {
 		out:     out,
 		docs:    map[string]string{},
 		indexes: map[string]*projectIndex{},
+		facts:   map[string]string{},
 		types:   map[string]*projectTypes{},
 		diagSeq: map[string]int{},
 	}
@@ -231,7 +233,7 @@ func (s *server) handle(req *rpcRequest) bool {
 			text := s.documentText(p.TextDocument.URI, path)
 			root := findProjectRoot(path)
 			if qual, prefix, ok := memberContext(text, p.Position.Line, p.Position.Character); ok {
-				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root)); isVar {
+				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root), s.typeFact); isVar {
 					ms := s.typeIndexFor(root).members(typ)
 					if len(ms) > 0 {
 						s.reply(req.ID, map[string]any{"isIncomplete": false, "items": memberItems(ms, prefix)})
@@ -263,7 +265,7 @@ func (s *server) handle(req *rpcRequest) bool {
 			root := findProjectRoot(path)
 			var sym *Symbol
 			if qual, ok := qualifiedNameAt(text, p.Position.Line, p.Position.Character); ok {
-				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root)); isVar {
+				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root), s.typeFact); isVar {
 					if m := findMember(s.typeIndexFor(root), typ, word); m != nil {
 						s.reply(req.ID, map[string]any{
 							"uri": pathToURI(m.Sym.File),
@@ -309,7 +311,7 @@ func (s *server) handle(req *rpcRequest) bool {
 			root := findProjectRoot(path)
 			var params []paramInfo
 			if qual != "" {
-				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root)); isVar {
+				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root), s.typeFact); isVar {
 					if m := findMember(s.typeIndexFor(root), typ, name); m != nil {
 						params = m.Params
 					}
@@ -458,7 +460,7 @@ func (s *server) scheduleDiagnostics(uri, text string, project bool) {
 		diags := diagnose(uri, text)
 		if project {
 			s.execMu.Lock()
-			diags = append(diags, projectDiagnostics(uri)...)
+			diags = append(diags, s.projectDiagnostics(uri)...)
 			s.execMu.Unlock()
 		}
 		s.mu.Lock()
@@ -477,7 +479,7 @@ func (s *server) scheduleDiagnostics(uri, text string, project bool) {
 func (s *server) publish(uri, text string, project bool) {
 	diags := diagnose(uri, text)
 	if project {
-		diags = append(diags, projectDiagnostics(uri)...)
+		diags = append(diags, s.projectDiagnostics(uri)...)
 	}
 	s.notify("textDocument/publishDiagnostics", map[string]any{
 		"uri":         uri,
@@ -505,17 +507,25 @@ func diagnose(uri, text string) []map[string]any {
 
 // projectDiagnostics 对 URI 所属项目跑语义分析，只保留该文件的诊断。
 // 失败（无项目/加载失败）时静默返回空——语法诊断已由 diagnose 给出。
-func projectDiagnostics(uri string) []map[string]any {
+func (s *server) projectDiagnostics(uri string) []map[string]any {
 	path := uriPath(uri)
 	if path == "" {
 		return nil
 	}
 	start := filepath.Dir(path)
 	var diags []core.Diagnostic
+	var facts map[core.SourcePos]string
 	func() {
 		defer func() { _ = recover() }()
-		diags, _ = build.DiagnoseProject(start, build.Options{})
+		diags, facts, _ = build.DiagnoseProjectFacts(start, build.Options{})
 	}()
+	if len(facts) > 0 {
+		s.mu.Lock()
+		for pos, typ := range facts {
+			s.facts[factKey(pos.File, pos.Line, pos.Column)] = typ
+		}
+		s.mu.Unlock()
+	}
 	out := []map[string]any{}
 	for _, d := range diags {
 		if d.Pos.File == "" || !samePath(d.Pos.File, path) {
@@ -581,4 +591,11 @@ type renameParams struct {
 		Character int `json:"character"`
 	} `json:"position"`
 	NewName string `json:"newName"`
+}
+
+// typeFact 读取语义分析导出的表达式类型（文件, 1-based 行列）。
+func (s *server) typeFact(file string, line, col int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.facts[factKey(file, line, col)]
 }

@@ -3,6 +3,7 @@ package lsp
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"Nsoar/lexer"
@@ -174,10 +175,15 @@ func qualifierPos(text string, line, char int) (string, int, bool) {
 }
 
 // localQualifierType 解析 `qual.` 中 qual 的局部声明类型。
-func localQualifierType(text, file string, line, char int, pt *projectTypes) (string, string, bool) {
+func localQualifierType(text, file string, line, char int, pt *projectTypes, lookup func(string, int, int) string) (string, string, bool) {
 	qual, qcol, ok := qualifierPos(text, line, char)
 	if !ok {
 		return "", "", false
+	}
+	if lookup != nil {
+		if t := lookup(file, line+1, qcol+1); t != "" {
+			return qual, normalizeTypeName(t), true
+		}
 	}
 	tokens := lexer.Tokenize(text, file)
 	idx := tokenIndexAt(tokens, line, qcol)
@@ -362,4 +368,17 @@ func returnTypeOf(fn *parser.FnStmt) string {
 		return ""
 	}
 	return fn.ReturnTypes[0].Value
+}
+
+func factKey(file string, line, col int) string {
+	return filepath.Clean(file) + "|" + strconv.Itoa(line) + "|" + strconv.Itoa(col)
+}
+
+func normalizeTypeName(s string) string {
+	s = strings.TrimPrefix(s, "struct ")
+	s = strings.TrimPrefix(s, "enum ")
+	if i := strings.LastIndexByte(s, '.'); i >= 0 && !strings.ContainsAny(s, "[]{}<>") {
+		s = s[i+1:]
+	}
+	return s
 }

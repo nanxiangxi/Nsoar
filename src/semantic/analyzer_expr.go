@@ -38,6 +38,14 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {
 	if expr == nil {
 		return
 	}
+	if a.RecordTypes {
+		if a.exprTypes == nil {
+			a.exprTypes = make(map[core.SourcePos]string)
+		}
+		if t := InferExprType(expr, a.st); t != nil {
+			a.exprTypes[expr.GetPos()] = t.String()
+		}
+	}
 
 	switch e := expr.(type) {
 	case *parser.Identifier:

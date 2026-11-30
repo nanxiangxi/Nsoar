@@ -225,15 +225,22 @@ func withCrossHint(platform *codegen.TargetPlatform, err error) error {
 // DiagnoseProject 只做项目加载、解析与语义分析，返回结构化诊断。
 // 供 LSP 等项目级工具使用；不进入 NIR/代码生成。
 func DiagnoseProject(startDir string, opts Options) ([]core.Diagnostic, error) {
+	diags, _, err := DiagnoseProjectFacts(startDir, opts)
+	return diags, err
+}
+
+// DiagnoseProjectFacts 同 DiagnoseProject，额外返回表达式类型表。
+func DiagnoseProjectFacts(startDir string, opts Options) ([]core.Diagnostic, map[core.SourcePos]string, error) {
 	opts.DiagnoseOnly = true
+	opts.RecordTypes = true
 	prevQuiet := diagnoseQuiet
 	diagnoseQuiet = true
 	defer func() { diagnoseQuiet = prevQuiet }()
 	res, err := CompileProject(startDir, opts)
 	if res == nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return res.Diagnostics, err
+	return res.Diagnostics, res.ExprTypes, err
 }
 
 func CompileProject(startDir string, opts Options) (*CompileResult, error) {
@@ -589,6 +596,8 @@ type CompileResult struct {
 	ObjectPath string
 	// Diagnostics 仅 DiagnoseOnly 模式填充：语义分析诊断（含错误/警告）。
 	Diagnostics []core.Diagnostic
+	// ExprTypes 仅 RecordTypes 模式填充：表达式位置 → 类型串。
+	ExprTypes map[core.SourcePos]string
 }
 
 // logConfig 日志配置
@@ -724,6 +733,8 @@ type Options struct {
 	// DiagnoseOnly 语义分析结束后立即返回（不进入 NIR/LLVM/链接）。
 	// 供 LSP 项目诊断使用；语义错误通过 CompileResult.Diagnostics 返回。
 	DiagnoseOnly bool
+	// RecordTypes 记录表达式类型（LSP 用）；正常编译关闭。
+	RecordTypes bool
 }
 
 func (o Options) config() compileConfig {
@@ -746,6 +757,7 @@ func (o Options) config() compileConfig {
 		runtimeKernel:   o.RuntimeKernel,
 		outputPath:      o.OutputPath,
 		diagnoseOnly:    o.DiagnoseOnly,
+		recordTypes:     o.RecordTypes,
 	}
 }
 
@@ -770,6 +782,7 @@ type compileConfig struct {
 	runtimeKernel  bool
 	outputPath     string // -o：产物路径（空 = 沿用入口名同目录）
 	diagnoseOnly   bool   // 仅语义诊断，不进入后端
+	recordTypes    bool   // 记录表达式类型
 }
 
 // CompileWith 编译单个源文件（完整 Options，含 Sanitize 等）。
@@ -1046,6 +1059,7 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	semErrCount := 0
 	if program != nil && parseErrCount == 0 {
 		analyzer = semantic.NewAnalyzer(filePath)
+		analyzer.RecordTypes = cfg.recordTypes
 		analyzer.SetPackageLoader(loader)
 		analyzer.DenyUnsafe = cfg.denyUnsafe
 		// 标准库/运行时自身构建：允许 __ 内部函数与 intrinsic/linkname 声明。
@@ -1071,6 +1085,9 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 		res := &CompileResult{}
 		if semDiags != nil {
 			res.Diagnostics = semDiags.All()
+		}
+		if analyzer != nil {
+			res.ExprTypes = analyzer.ExprTypes()
 		}
 		return res, nil
 	}
@@ -2153,11 +2170,15 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 		}
 	}
 
-	return &CompileResult{
+	res := &CompileResult{
 		ExePath:   exeFile,
 		LLFile:    llFile,
 		NIRModule: coreNIR,
-	}, nil
+	}
+	if analyzer != nil && cfg.recordTypes {
+		res.ExprTypes = analyzer.ExprTypes()
+	}
+	return res, nil
 }
 
 // writeNIRLog 输出 NIR 日志（只输出用户代码，不输出标准库）

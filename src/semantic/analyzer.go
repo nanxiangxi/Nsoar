@@ -37,6 +37,10 @@ type Analyzer struct {
 	// 用于「发布给下游的库不许开逃生舱」这类强约束——下游据此可以确信
 	// 05_内存管理 的全部承诺无条件成立（文档 01_语法/19_unsafe.md §9）。
 	DenyUnsafe bool
+	// RecordTypes 打开时在 analyzeExpr 入口记录表达式源码位置 → 类型串。
+	// 仅 LSP 等项目级工具打开；正常编译保持关闭。
+	RecordTypes bool
+	exprTypes   map[core.SourcePos]string
 	// pkgParseErrFiles 包内文件路径 → 该文件解析时已有语法错误。
 	// 语法错误恢复会留下 nil 子节点；语义分析按完整 AST 直线访问子节点，
 	// 对这类文件跳过函数体/初始化式分析（诊断已由 parser 报告，构建必失败）。
@@ -147,8 +151,8 @@ type Analyzer struct {
 	retSummaryVisiting map[string]bool
 	// retStringFresh 函数返回的字符串是否是**新构造引用**（拼接/深拷贝/
 	// 构造器），供翻译器决定存储时是否需要 retain（Fresh 不需要）。
-	retStringFresh map[string]bool
-	fnRegionVarCache   map[string]bool
+	retStringFresh   map[string]bool
+	fnRegionVarCache map[string]bool
 	// 用户自定义析构：结构体名 → 析构函数名（约定 impl 里的 fn drop）。
 	// 句柄包装结构体（sync.*）靠它在作用域结束自动释放句柄。
 	structDroppers map[string]string // 用户自定义克隆：结构体名 → 克隆函数名（约定 impl 里的 fn clone）。
@@ -225,6 +229,7 @@ func NewAnalyzer(filePath string) *Analyzer {
 		pkgLoading:           make(map[string]bool),
 		pkgFileASTs:          make(map[string]*parser.Program),
 		maySuspendCache:      make(map[string]bool),
+		exprTypes:            make(map[core.SourcePos]string),
 		multiReturns:         make(map[string][]*core.Type),
 		suspendVisiting:      make(map[string]bool),
 		namingChecked:        make(map[string]bool),
@@ -995,4 +1000,12 @@ func (a *Analyzer) collectErrorDecl(stmt *parser.ErrorStmt) {
 		Type:        errType,
 		ExportLevel: exportLevel,
 	}, "错误类型", stmt.Name.GetPos())
+}
+
+// ExprTypes 返回 RecordTypes 模式下记录的表达式位置 → 类型串。
+func (a *Analyzer) ExprTypes() map[core.SourcePos]string {
+	if a.exprTypes == nil {
+		return map[core.SourcePos]string{}
+	}
+	return a.exprTypes
 }

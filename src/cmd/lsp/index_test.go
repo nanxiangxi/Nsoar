@@ -182,7 +182,7 @@ func TestTypeIndexAndLocalMemberType(t *testing.T) {
 	use := "package main\n\nfn main()\n{\n    val p Point\n    p.\n}\n"
 	uf := filepath.Join(dir, "u.nsr")
 	os.WriteFile(uf, []byte(use), 0644)
-	_, typ, ok := localQualifierType(use, uf, 5, 6, pt)
+	_, typ, ok := localQualifierType(use, uf, 5, 6, pt, nil)
 	if !ok || typ != "Point" {
 		t.Fatalf("localQualifierType=%q,%v", typ, ok)
 	}
@@ -230,7 +230,7 @@ func TestReturnTypeInferenceAndMethodSignature(t *testing.T) {
 	use := "package main\n\nfn main()\n{\n    val p := NewPoint()\n    p.\n}\n"
 	uf := filepath.Join(dir, "u.nsr")
 	os.WriteFile(uf, []byte(use), 0644)
-	_, typ, ok := localQualifierType(use, uf, 5, 6, pt)
+	_, typ, ok := localQualifierType(use, uf, 5, 6, pt, nil)
 	if !ok || typ != "Point" {
 		t.Fatalf("inferred type=%q,%v", typ, ok)
 	}
