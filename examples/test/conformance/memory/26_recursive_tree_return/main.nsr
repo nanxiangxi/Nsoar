@@ -1,0 +1,47 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §5
+// 设计要求: 递归构建并返回自引用结构体容器，区域继承正确
+// 判定点: 根值 4、两个子树、叶子值之和 11
+package main
+import "fmt"
+
+struct Node
+{
+    value i64
+    kids []Node
+}
+
+fn leaf(v i64) : Node
+{
+    r> Node{ value: v, kids: []Node{} }
+}
+
+fn build(depth i64) : Node
+{
+    if depth == 0 {
+        r> leaf(1)
+    }
+    val mut kids := []Node{}
+    kids.push(build(depth - 1).clone())
+    kids.push(leaf(depth).clone())
+    r> Node{ value: depth, kids: kids }
+}
+
+fn total(n Node) : i64
+{
+    val mut sum := n.value
+    val mut i := 0
+    for i < n.kids.len()
+    {
+        sum = sum + n.kids[i].value
+        i = i + 1
+    }
+    r> sum
+}
+
+fn main()
+{
+    val t := build(4)
+    fmt.Println(fmt.ToString(t.value))
+    fmt.Println(fmt.ToString(t.kids.len()))
+    fmt.Println(fmt.ToString(total(t)))
+}

@@ -1,0 +1,101 @@
+// Package nirgen —— 定长数组与 Map 类型串解析
+//
+// 对应 src/nir/gen/fixed_array.go。
+//
+// 定长数组在 NIR 中的类型串写法为 "[N]elem"（elem 为 NIR 类型名，可递归
+// 嵌套，如 "[2][3]i64"）。运行时表示与切片相同（数组描述符 + 元素槽），
+// 区别只体现在语义与翻译器的复制点。
+package gen
+
+import (
+    "fmt"
+    "strlib"
+    "nsoar/core"
+)
+
+fn splitMapNIRType(typ string) : (string, string) {
+    if !strlib.StartsWith(typ, "map[")
+    {
+        r> "", ""
+    }
+    val mut rest := strlib.SubStr(typ, 4, typ.len() - 4)
+    val mut depth := 1
+    val mut i := 0
+    for i < rest.len()
+    {
+        val b := strlib.ByteAt(rest, i)
+        if b == 91
+        {
+            depth = depth + 1
+        }
+        else
+        {
+            if b == 93
+            {
+                depth = depth - 1
+                if depth == 0
+                {
+                    r> strlib.SubStr(rest, 0, i), strlib.SubStr(rest, i + 1, rest.len() - i - 1)
+                }
+            }
+        }
+        i = i + 1
+    }
+    r> "", ""
+}
+
+// parseArrayNIRType 解析数组/切片类型串（对照 fixed_array.go:11）：
+//   - "[]elem"  → (elem, 0, true, true)
+//   - "[N]elem" → (elem, N, false, true)
+fn parseArrayNIRType(typ string) : (string, i64, bool, bool)
+{
+    if strlib.StartsWith(typ, "[]")
+    {
+        if typ.len() <= 2
+        {
+            r> "", 0, true, false
+        }
+        r> strlib.SubStr(typ, 2, typ.len() - 2), 0, true, true
+    }
+    val mut pn, prest, pok := core.ParseFixedArrayType(typ)
+    if pok
+    {
+        r> prest, pn, false, true
+    }
+    r> "", 0, false, false
+}
+
+// isArrayNIRType 判断类型串是否为数组/切片（含定长）。fixed_array.go:32。
+fn isArrayNIRType(typ string) : bool
+{
+    val mut ae, an, as, aok := parseArrayNIRType(typ)
+    r> aok
+}
+
+// arrayElemNIRType 返回数组/切片元素类型串（非数组返回空）。fixed_array.go:38。
+fn arrayElemNIRType(typ string) : string
+{
+    val mut be, bn, bs, bok := parseArrayNIRType(typ)
+    if !bok
+    {
+        r> ""
+    }
+    r> be
+}
+
+// fixedArrayNIRLen 返回定长数组长度；切片/非数组返回 (0,false)。fixed_array.go:48。
+fn fixedArrayNIRLen(typ string) : (i64, bool)
+{
+    val mut ce, cn, cs, cok := parseArrayNIRType(typ)
+    if !cok || cs
+    {
+        r> 0, false
+    }
+    r> cn, true
+}
+
+// FixedArrayNIRType 构造定长数组 NIR 类型串（Go: fixedArrayNIRType）。
+fn FixedArrayNIRType(n i64, elem string) : string
+{
+    r> "[" + fmt.ToString(n) + "]" + elem
+}

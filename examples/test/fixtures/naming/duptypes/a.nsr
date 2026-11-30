@@ -1,0 +1,6 @@
+package duptypes
+
+struct SharedType
+{
+    value i64
+}

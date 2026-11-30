@@ -1,0 +1,46 @@
+// 设计来源: docs/语言文档/04_并发/README.md §4（挂起标记 `!`）+ §11（歧义表，D302 关闭）
+// 设计要求: `scope` / `try_scope` 的**块体内**的 `!` 调用同样计入函数的挂起效果。
+//           函数 `take` 的唯一挂起点在 `scope { ch.recv()! }` 里，因此 `take`
+//           可能挂起；调用处（`relay`）必须写 `!`，`relay` 自身也随之可能挂起。
+// 判定点: 编译通过；两次调用都真的撞到挂起（对端先 Sleep 50ms），输出 42
+// 说明: D302 之前 `ScopeExpr` 不在 exprHasSuspend 的分支里，整条链上一个 `!`
+//       都不写也能编译——效果分析与 nir/state 的状态机判定不一致
+
+package main
+import "fmt"
+import "time"
+
+// take 的唯一挂起点在 scope 块体内
+fn take(ch Chan<i64>) : i64
+{
+    val mut r := 0
+    scope
+    {
+        val v := ch.recv()!
+        r = v.value
+    }
+    r> r
+}
+
+// relay 自己没有任何直接的挂起调用，挂起效果只能从 take 传播过来
+fn relay(ch Chan<i64>) : i64
+{
+    r> take(ch)!
+}
+
+fn feeder(ch Chan<i64>)
+{
+    time.Sleep(50)!
+    ch.send(41)!
+    ch.send(1)!
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(1)
+    val f := spawn feeder(ch.clone())
+    val a := relay(ch)!
+    val b := relay(ch)!
+    fmt.Println(fmt.ToString(a + b))
+    f.wait()!
+}

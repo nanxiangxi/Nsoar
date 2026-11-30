@@ -1,0 +1,224 @@
+// check_own 赋值/读取检查的 arena 版行为测试。
+//
+// 断言：不可变赋值拒绝、复合赋值类型、赋值类型兼容、已转移变量再读拒绝。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+struct Ctx
+{
+    mut nodes []parser.AstNode
+    roots []i64
+    checker semantic.Checker
+    ok bool
+}
+
+fn nodesCopy(ns []parser.AstNode) : []parser.AstNode
+{
+    val mut c := ns.clone()
+    r> c
+}
+
+fn rootsCopy(rs []i64) : []i64
+{
+    val mut c := rs.clone()
+    r> c
+}
+
+fn paramsOf(mut ns []parser.AstNode, mut rs []i64) : ([]string, []string, []bool)
+{
+    val mut names []string = []
+    val mut types []string = []
+    val mut muts []bool = []
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt && names.len() == 0
+        {
+            val mut ps := parser.ParamsAt(ns, r)
+            val mut j := 0
+            for j < ps.len()
+            {
+                names.push(ps[j].name)
+                types.push(ps[j].typ)
+                muts.push(ps[j].isMut)
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    r> names, types, muts
+}
+
+// mkArena 建 arena 视图并把形参登记进符号表。
+fn mkArena(src string) : Ctx
+{
+    val mut s1 := src.clone()
+    val t1 := lexer.Tokenize(s1, "t.nsr")
+    val mut ast, pd, decls := parser.ParseArena(t1, "t.nsr")
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    semantic.CollectProgramArenaInto(c, ast)
+    val mut st := c.st.clone()
+    val mut ch := semantic.NewChecker(st, "t.nsr", "main")
+    val mut nc := nodesCopy(ast.nodes)
+    val mut rc := rootsCopy(ast.roots)
+    val mut pnames, ptypes, pmuts := paramsOf(nc, rc)
+    val mut i := 0
+    for i < pnames.len()
+    {
+        ch.defineParamForTestMut(pnames[i], ptypes[i], pmuts[i])
+        i = i + 1
+    }
+    if pd.count > 0
+    {
+        val mut en []parser.AstNode = []
+        val mut er []i64 = []
+        r> Ctx { nodes: en, roots: er, checker: ch, ok: false }
+    }
+    r> Ctx { nodes: ast.nodes, roots: ast.roots, checker: ch, ok: true }
+}
+
+// lastAssignExpr 取最后一条赋值表达式节点索引。
+fn lastAssignExpr(mut ns []parser.AstNode, mut rs []i64) : i64
+{
+    val mut found := -1
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut idx := assignInBlk(ns, body)
+            if idx >= 0
+            {
+                found = idx
+            }
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+fn assignInBlk(mut ns []parser.AstNode, b i64) : i64
+{
+    val mut found := -1
+    if b < 0 || parser.KindAt(ns, b) != parser.Kind.BlockStmt
+    {
+        r> -1
+    }
+    val mut ss := parser.KidsAt(ns, b)
+    val mut i := 0
+    for i < ss.len()
+    {
+        val mut s := ss[i]
+        if parser.KindAt(ns, s) == parser.Kind.ExprStmt
+        {
+            val mut ex := parser.SlotAt(ns, s, 0)
+            if parser.KindAt(ns, ex) == parser.Kind.AssignExpr
+            {
+                found = ex
+            }
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+fn expect(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name + " (" + fmt.ToString(got) + " diags)")
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + ", want " + fmt.ToString(want))
+    r> 1
+}
+
+// expectAssign 对最后一条赋值跑 checkAssignArena。
+fn expectAssign(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := lastAssignExpr(ns, rs)
+    if e < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到赋值")
+        r> 0
+    }
+    val mut l := parser.SlotAt(ns, e, 0)
+    val mut o := parser.OpAt(ns, e)
+    val mut r := parser.SlotAt(ns, e, 1)
+    val mut ch := cx.checker
+    ch.checkAssignArena(ns, l, o, r)
+    r> expect(name, ch.diagCount(), want)
+}
+
+// expectAssignTarget 只测目标可写性。
+fn expectAssignTarget(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := lastAssignExpr(ns, rs)
+    if e < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到赋值")
+        r> 0
+    }
+    val mut l := parser.SlotAt(ns, e, 0)
+    val mut ch := cx.checker
+    val mut okw := ch.checkAssignTargetArena(ns, l)
+    val mut got := 0
+    if !okw
+    {
+        got = 1
+    }
+    r> expect(name, got, want)
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut P := "package main\n"
+
+    // 目标可写性
+    fails = fails + expectAssignTarget("assign_mut_ok", P + "fn f(mut x i64)\n{\n    x = 2\n}\n", 0)
+    fails = fails + expectAssignTarget("assign_const_reject", P + "fn f()\n{\n    val x := 1\n    x = 2\n}\n", 1)
+    fails = fails + expectAssignTarget("assign_undefined_reject", P + "fn f()\n{\n    y = 2\n}\n", 1)
+    fails = fails + expectAssignTarget("assign_immut_param_reject", P + "fn f(a i64)\n{\n    a = 2\n}\n", 1)
+
+    // 赋值类型兼容
+    fails = fails + expectAssign("assign_same_kind", P + "fn f(mut x i64)\n{\n    x = 2\n}\n", 0)
+    fails = fails + expectAssign("assign_lit_narrow_ok", P + "fn f(mut b u8)\n{\n    b = 200\n}\n", 0)
+    fails = fails + expectAssign("assign_lit_overflow", P + "fn f(mut b u8)\n{\n    b = 300\n}\n", 1)
+    fails = fails + expectAssign("assign_type_mismatch", P + "fn f(mut x i64, s string)\n{\n    x = s\n}\n", 1)
+
+    // 复合赋值：Nsoar 的 token 表里没有 `+=`（只有 `=` 与 `:=`），
+    // checkAssign 的复合分支是留给未来语法的，此处不构造用例。
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}

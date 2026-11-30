@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §5
+// 设计要求: 参数位置的 map[string]T 可从实参 Map 的值类型推断 T
+// 判定点: get(m, "b") 推断 T=i64 并返回 2
+
+package main
+import "fmt"
+
+fn get<T>(m map[string]T, k string) : T
+{
+    r> m[k]
+}
+
+fn main()
+{
+    val m map[string]i64 = {"a": 1, "b": 2}
+    fmt.Println(fmt.ToString(get(m, "b")))
+}

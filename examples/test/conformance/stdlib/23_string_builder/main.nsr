@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/06_标准库/README.md（strlib 段，D310）
+// 设计要求: `strlib.Builder` 提供 O(n) 的增量拼接——循环里 `s = s + x` 是
+//           O(n²)（10 万次 81 秒），Builder 是 O(n)（同量 15ms）。
+// 判定点: 基本拼接/Len/Size/Reset/BuildSep 全部正确
+
+package main
+import "fmt"
+import "strlib"
+
+fn main()
+{
+    val mut sb := strlib.NewBuilder()
+    sb.Push("a")
+    sb.Push("b")
+    sb.Push("c")
+    fmt.Println(sb.Build())
+    fmt.Println(fmt.ToString(sb.Len()))
+    fmt.Println(fmt.ToString(sb.Size()))
+
+    sb.Reset()
+    fmt.Println("[" + sb.Build() + "]")
+
+    val mut sb2 := strlib.NewBuilder()
+    sb2.Push("x")
+    sb2.Push("y")
+    sb2.Push("z")
+    fmt.Println(sb2.BuildSep("-"))
+}

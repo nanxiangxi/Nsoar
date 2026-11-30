@@ -1,0 +1,456 @@
+// Package cli —— 命令行命令注册表（自举）
+//
+// 对应 src/cmd/registry + src/cli。用带载荷枚举建模 Go 的 Command 接口
+// （Nsoar 无运行期多态）：命令 = 枚举变体，dispatch 用 match。
+package cli
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+    "nsoar/driver"
+)
+
+// 版本号（与 Go 版 module.CompilerVersion 对齐）。
+val Version string = "0.0.1"
+
+// Cmd 命令种类。
+enum Cmd
+{
+    Version
+    Help
+    Build
+    New
+    Mod
+    Toolchain
+    Env
+    Std
+    Test
+    Unknown(name string)
+}
+
+// parseCmd 把子命令名解析成 Cmd。
+fn parseCmd(name string) : Cmd
+{
+    if name == "version"
+    {
+        r> Cmd.Version
+    }
+    if name == "help"
+    {
+        r> Cmd.Help
+    }
+    if name == "build"
+    {
+        r> Cmd.Build
+    }
+    if name == "new"
+    {
+        r> Cmd.New
+    }
+    if name == "mod"
+    {
+        r> Cmd.Mod
+    }
+    if name == "toolchain"
+    {
+        r> Cmd.Toolchain
+    }
+    if name == "env"
+    {
+        r> Cmd.Env
+    }
+    if name == "std"
+    {
+        r> Cmd.Std
+    }
+    if name == "test"
+    {
+        r> Cmd.Test
+    }
+    r> Cmd.Unknown(name)
+}
+
+// CmdString 命令的可读名（测试/诊断用）。
+fn CmdString(c Cmd) : string
+{
+    r> match c
+    {
+        Cmd.Version => "version"
+        Cmd.Help => "help"
+        Cmd.Build => "build"
+        Cmd.New => "new"
+        Cmd.Mod => "mod"
+        Cmd.Toolchain => "toolchain"
+        Cmd.Env => "env"
+        Cmd.Std => "std"
+        Cmd.Test => "test"
+        Cmd.Unknown(name) => "unknown:" + name
+    }
+}
+
+// ParseCmdName 公开入口：子命令名 → 可读命令名（供测试）。
+fn ParseCmdName(name string) : string
+{
+    r> CmdString(parseCmd(name))
+}
+
+// Run 主入口：处理 argv[1:]。对应 Go 的 registry.Run。
+// 各命令的 dispatch 已移到 nsoar/registry 包（避免 cli 依赖 cmd 的循环）。
+// 这里保留 Version/Help/Build 的历史入口，供测试与过渡期使用。
+fn Run(args []string)
+{
+    if args.len() < 2
+    {
+        showHelp()
+        r>
+    }
+    val cmd := parseCmd(args[1])
+    match cmd
+    {
+        Cmd.Version => { fmt.Println("Nsoar version " + Version) }
+        Cmd.Help => { showHelp() }
+        Cmd.Build => { runBuild(tailFrom(args, 2)) }
+        Cmd.New => { showHelp() }
+        Cmd.Mod => { showHelp() }
+        Cmd.Toolchain => { showHelp() }
+        Cmd.Env => { showHelp() }
+        Cmd.Std => { showHelp() }
+        Cmd.Test => { showHelp() }
+        Cmd.Unknown(name) =>
+        {
+            fmt.Println("错误: 未知命令: " + name)
+            showHelp()
+            os.Exit(1)
+        }
+    }
+}
+
+// tailFrom 取 args[from:]。
+fn tailFrom(args []string, from i64) : []string
+{
+    val mut out []string = []
+    val mut i := from
+    for i < args.len()
+    {
+        out.push(args[i])
+        i = i + 1
+    }
+    r> out
+}
+
+// showHelp 打印帮助（对齐 Go 版 registry.showHelp 的文案）。
+fn showHelp()
+{
+    fmt.Println("Nsoar 编程语言编译器 v" + Version)
+    fmt.Println("")
+    fmt.Println("用法:")
+    fmt.Println("  nsoar <command> [options] [args]")
+    fmt.Println("")
+    fmt.Println("命令:")
+    fmt.Println("  build        编译源文件或项目")
+    fmt.Println("  new          创建新项目（nsoar.mod + main.nsr + .gitignore）")
+    fmt.Println("  std          编译标准库")
+    fmt.Println("  mod          模块管理（初始化、依赖、锁、校验）")
+    fmt.Println("  test         运行测试")
+    fmt.Println("  toolchain    显示/校验/打包 LLVM 工具链")
+    fmt.Println("  env          显示编译器路径、目标平台、随附工具链与缓存/标准库目录")
+    fmt.Println("")
+    fmt.Println("内置命令:")
+    fmt.Println("  version      显示版本信息")
+    fmt.Println("  help         显示帮助信息")
+    fmt.Println("")
+    fmt.Println("示例:")
+    fmt.Println("  nsoar build test.nsr                     # 编译单个文件")
+}
+
+// BuildOpts build 命令的选项。
+struct BuildOpts
+{
+    input string
+    output string
+    verbose bool
+    debug bool
+    asan bool
+    emitIR bool
+    denyUnsafe bool
+    logNir bool
+}
+
+// runBuild 解析 build 选项并编译。对应 Go 版 cmd/build.Command.Run 的参数解析。
+fn runBuild(args []string)
+{
+    val mut o := BuildOpts { input: "", output: "", verbose: false, debug: false, asan: false, emitIR: false, denyUnsafe: false, logNir: false }
+    val mut i := 0
+    val mut err := false
+    for i < args.len()
+    {
+        val a := args[i]
+        if a == "--verbose" || a == "-v"
+        {
+            o.verbose = true
+        }
+        else if a == "--debug"
+        {
+            o.debug = true
+        }
+        else if a == "--asan"
+        {
+            o.asan = true
+        }
+        else if a == "--emit-ir"
+        {
+            o.emitIR = true
+        }
+        else if a == "--deny-unsafe"
+        {
+            o.denyUnsafe = true
+        }
+        else if a == "--log" && i + 1 < args.len()
+        {
+            i = i + 1
+            if args[i] == "nir1"
+            {
+                o.logNir = true
+            }
+        }
+        else if (a == "-o" || a == "--output") && i + 1 < args.len()
+        {
+            i = i + 1
+            o.output = args[i]
+        }
+        else if strlib.StartsWith(a, "-")
+        {
+            fmt.Println("错误: 未知选项: " + a)
+            err = true
+        }
+        else
+        {
+            o.input = a
+        }
+        i = i + 1
+    }
+    if err
+    {
+        os.Exit(1)
+    }
+    if o.input == ""
+    {
+        fmt.Println("错误: 未指定源文件")
+        os.Exit(1)
+    }
+    doBuild(o)
+}
+
+// doBuild 执行编译：读源 → Compile → 写 .ll（真正调用 clang 待补充进程执行能力）。
+fn doBuild(o BuildOpts)
+{
+    val src := os.ReadFile(o.input)
+    if src == ""
+    {
+        fmt.Println("错误: 无法读取源文件: " + o.input)
+        os.Exit(1)
+    }
+    if o.verbose
+    {
+        fmt.Println("编译 " + o.input)
+    }
+    val r := driver.Compile(src, o.input, o.denyUnsafe)
+    if !r.ok
+    {
+        // 逐条打印诊断（语义/语法错误），与 Go 版格式一致：
+        //   错误: <文件> <行>:<列> <说明>
+        val mut di := 0
+        for di < r.diags.len()
+        {
+            fmt.Println("错误: " + o.input + " " + fmt.ToString(r.diags[di].line) + ":" + fmt.ToString(r.diags[di].column) + " " + r.diags[di].msg)
+            di = di + 1
+        }
+        fmt.Println("错误: 编译失败（" + fmt.ToString(r.diags.len()) + " 个错误）")
+        os.Exit(1)
+    }
+    val outPath := defaultIRPath(o)
+    val okw := os.WriteFile(outPath, r.ir)
+    if !okw
+    {
+        fmt.Println("错误: 无法写入: " + outPath)
+        os.Exit(1)
+    }
+    // NIR1 日志：与 Go 版 writeNIRLog 同目录同文件名（build-log-<源名>/nir1.nir）。
+    if o.logNir
+    {
+        val dir := nirLogDir(o.input)
+        os.MkdirAll(dir)
+        val okn := os.WriteFile(dir + "/nir1.nir", r.nir1)
+        if !okn
+        {
+            fmt.Println("错误: 无法写入 NIR 日志: " + dir + "/nir1.nir")
+            os.Exit(1)
+        }
+    }
+    if o.verbose
+    {
+        fmt.Println("已输出 IR: " + outPath)
+    }
+}
+
+// nirLogDir 日志目录：源文件所在目录/build-log-<文件名>（同 Go 版 parseLogConfig）。
+//
+// 必须取**最后一个**路径分隔符（Go 用 filepath.Dir/Base）——
+// `strlib.Index` 只给首个，会让 `examples/test/x/main.nsr` 落到
+// `examples/build-log-test/x/main`，与源文件不同目录（实测全部 NIR 丢失）。
+fn nirLogDir(input string) : string {
+    val mut cut := -1
+    val mut i := input.len() - 1
+    for i >= 0
+    {
+        if cut < 0
+        {
+            val b := strlib.ByteAt(input, i)
+            if b == 47 || b == 92
+            {
+                cut = i
+            }
+        }
+        i = i - 1
+    }
+    val mut dir := ""
+    val mut base := input.clone()
+    if cut >= 0
+    {
+        dir = strlib.SubStr(input, 0, cut)
+        base = strlib.SubStr(input, cut + 1, input.len() - cut - 1)
+    }
+    // 去掉最后一个扩展名（如 .nsr；`a.b.nsr` → `a.b`，同 filepath.Ext）
+    val mut dot := -1
+    val mut j := base.len() - 1
+    for j >= 0
+    {
+        if dot < 0
+        {
+            if strlib.ByteAt(base, j) == 46
+            {
+                dot = j
+            }
+        }
+        j = j - 1
+    }
+    if dot > 0
+    {
+        base = strlib.SubStr(base, 0, dot)
+    }
+    if dir == ""
+    {
+        r> "build-log-" + base
+    }
+    r> dir + "/build-log-" + base
+}
+
+// defaultIRPath 推导输出 .ll 路径（-o 给定时用其名 + .ll）。
+fn defaultIRPath(o BuildOpts) : string
+{
+    if o.output != ""
+    {
+        r> o.output + ".ll"
+    }
+    r> o.input + ".ll"
+}
+
+// ParseBuildArgs 公开入口：解析 build 参数为 BuildOpts（供测试与复用）。
+fn ParseBuildArgs(args []string) : BuildOpts
+{
+    val mut o := BuildOpts { input: "", output: "", verbose: false, debug: false, asan: false, emitIR: false, denyUnsafe: false, logNir: false }
+    val mut i := 0
+    for i < args.len()
+    {
+        val a := args[i]
+        if a == "--verbose" || a == "-v"
+        {
+            o.verbose = true
+        }
+        else if a == "--debug"
+        {
+            o.debug = true
+        }
+        else if a == "--asan"
+        {
+            o.asan = true
+        }
+        else if a == "--emit-ir"
+        {
+            o.emitIR = true
+        }
+        else if a == "--deny-unsafe"
+        {
+            o.denyUnsafe = true
+        }
+        else if a == "--log" && i + 1 < args.len()
+        {
+            i = i + 1
+            if args[i] == "nir1"
+            {
+                o.logNir = true
+            }
+        }
+        else if (a == "-o" || a == "--output") && i + 1 < args.len()
+        {
+            i = i + 1
+            o.output = args[i]
+        }
+        else if strlib.StartsWith(a, "-")
+        {
+            // 未知选项：忽略（错误由 runBuild 报）
+        }
+        else
+        {
+            o.input = a
+        }
+        i = i + 1
+    }
+    r> o
+}
+
+// ============================================================================
+// 彩色输出与退出码（对应 Go 版 src/cli/output.go 与 src/cli/errors.go）
+// ============================================================================
+
+// 退出码约定（docs/语言文档/08_工具链/README.md）。
+val ExitGeneral i64 = 1
+val ExitUsage i64 = 2
+val ExitDependency i64 = 3
+val ExitLock i64 = 4
+val ExitVerify i64 = 5
+
+// printColored 打印带颜色的文本。
+fn printColored(color string, msg string) {
+    fmt.Println(color + msg + "\033[0m")
+}
+
+// PrintSuccess 成功信息（绿色）。
+fn PrintSuccess(msg string) {
+    printColored("\033[32m", msg)
+}
+
+// PrintError 错误信息（红色）。
+fn PrintError(msg string) {
+    printColored("\033[31m", msg)
+}
+
+// PrintWarning 警告信息（黄色）。
+fn PrintWarning(msg string) {
+    printColored("\033[33m", msg)
+}
+
+// PrintInfo 信息（蓝色）。
+fn PrintInfo(msg string) {
+    printColored("\033[34m", msg)
+}
+
+// ExitCode 自举用 string 表示错误：非空即通用错误码（对应 Go ExitCode）。
+fn ExitCode(err string) : i64 {
+    if err == ""
+    {
+        r> 0
+    }
+    r> ExitGeneral
+}

@@ -1,0 +1,20 @@
+// 设计来源: 组合交叉验证（D378）—— for-in 遍历 i128 数组 × 切片 × 累加回绕
+// 设计要求: for-in 逐元素读 i128、切片视图、i128 求和在回绕下正确
+// 判定点: 三数之和=3×max-3（回绕）；切片 s[0]=max，s.len()=2
+package main
+import "fmt"
+
+fn main()
+{
+    val big i128 = 170141183460469231731687303715884105727
+    val xs []i128 = [big, big - 1, big - 2]
+    val mut sum i128 = 0
+    for v in xs
+    {
+        sum = sum + v
+    }
+    fmt.Println(fmt.ToString(sum))
+    val s := xs[0:2]
+    fmt.Println(fmt.ToString(s[0]))
+    fmt.Println(fmt.ToString(s.len()))
+}

@@ -1,0 +1,25 @@
+package main
+import "fmt"
+import "nsoar/lexer"
+fn scan(s string)
+{
+    val toks := lexer.Tokenize(s, "t")
+    val mut i := 0
+    val mut out := ""
+    for i < toks.len()
+    {
+        out = out + "[" + fmt.ToString(toks[i].Type) + ":" + toks[i].literal + "]"
+        i = i + 1
+    }
+    fmt.Println(s + " => " + out)
+}
+fn main()
+{
+    scan("1.0e6")
+    scan("1.5e-10")
+    scan("2E+3")
+    scan("1e6")
+    scan("a.e")
+    scan("0.5 4.0")
+    scan("1.0e")
+}

@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §2、§3
+// 设计要求: extern 声明在**包内**也要保持「声明名即符号名」——不能像普通
+//           函数那样被包限定/文件私有改名，否则 (a) 链接不到真实 C 符号、
+//           (b) 调用点查不到声明、漏掉 unsafe 门禁与参数校验。
+// 判定点: 包内封装 extern 后可跨包正常调用
+package main
+import "fmt"
+import "extpkg/lib"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(lib.Abs(-5)))
+}

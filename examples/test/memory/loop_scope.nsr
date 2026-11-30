@@ -1,0 +1,27 @@
+package main
+
+import "fmt"
+import "os"
+import "strlib"
+
+// 循环体作用域回收（D264 回归用例，配合 tools/memcheck.py 测峰值）。
+//
+// 每轮在循环体内分配数组并 push 扩容。若 arena push 落在体入口块之后、
+// 或扩容不原地复用，峰值会随 n 线性增长。
+
+fn main() {
+    val n := strlib.ToInt(os.Arg(1))
+    val mut acc := 0
+    val mut i := 0
+    for i < n {
+        val mut a := []i64{}
+        val mut j := 0
+        for j < 128 {
+            a.push(j)
+            j = j + 1
+        }
+        acc = acc + a[0] + a[127]
+        i = i + 1
+    }
+    fmt.Println(fmt.Sprintf2("n={} acc={}", n, acc))
+}

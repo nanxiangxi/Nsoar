@@ -1,0 +1,11 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: 无法从使用处推断元素类型时必须显式注解
+// 判定点: 先 recv 且无注解，编译报错「无法推断通道元素类型」
+
+package main
+
+fn main()
+{
+    val ch := chan.new(4)
+    val m := ch.recv()!
+}

@@ -1,0 +1,21 @@
+// 设计来源: docs/开发流程/类型系统/设计-线性核心与隐式借用.md
+// 设计要求: 遍历期间宿主体被破坏性改写 → 编译器对迭代集合快照，视图仍有效。
+// 判定点: pop 后本轮迭代变量仍读到快照元素（长度 1），无借用错误。
+
+package main
+import "fmt"
+
+struct Inner
+{
+    xs []i64
+}
+
+fn main()
+{
+    val mut a []Inner = [Inner { xs: [1] }]
+    for x in a
+    {
+        a.pop()
+        fmt.Println(fmt.ToString(x.xs.len()))
+    }
+}

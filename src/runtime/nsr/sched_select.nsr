@@ -1,0 +1,266 @@
+package runtime
+
+// ============================================================================
+// select 切片 S16：注册 / 摘除 / 扫描 / 等待（D247）
+//
+// 本文件职责：select 的注册、摘除、扫描、等待。
+// 覆盖切片：S16
+//
+// 调度器/通道/任务代码原在单个 sched.nsr（9000+ 行）里，现按 D239–D257 的
+// 切片边界拆分。同一 package runtime，跨文件符号直接可见。
+//
+// select 的挂起语义与 chan recv 相同（三分支：无栈 / 有栈 / 非任务），
+// 差别只在于「一次等多个通道」：每个通道上挂一个 Reg 节点，任一通道就绪
+// 即唤醒。
+//
+// **先注册后扫描**是这里唯一的关键不变量：如果先扫描后注册，扫描与注册
+// 之间到达的数据会永久丢失唤醒。
+//
+// 公平轮询：从上次取用分支的下一个开始扫描——已关闭的通道恒为就绪，
+// 纯源码顺序会让它永久霸占 select，令其余通道饿死。
+// ============================================================================
+
+
+extern fn nsoar_sleep_ms(ms i64) : i64
+
+// selRRNext 非任务上下文的 select 公平轮询计数（原子自增）。
+val mut gSelectRR i64 = 0
+
+fn selRRNext() : i64
+{
+    r> mem.atomicAdd(mem.addressOf(gSelectRR), 1)
+}
+
+// selRegister 在每个通道上挂一个 Reg 节点，并记下等待任务。
+linkname("nsoar_select_register")
+fn selRegister(s ptr)
+{
+    val self := gCurTask
+    mem.storePtr(s.offset(__sel_off_task()), self)
+    val n := loadI32(s, __sel_off_n())
+    val chans := mem.loadPtr(s.offset(__sel_off_chans()))
+    val mut i := 0
+    for i < n
+    {
+        val c := mem.loadPtr(chans.offset(i * 8))
+        if !c.isNull()
+        {
+            val reg := mem.zeroed(__selreg_sizeof())
+            if reg.isNull()
+            {
+                chanPanic("select 注册节点分配失败")
+            }
+            mem.storePtr(reg.offset(__selreg_off_sel()), s)
+            __lock_lock(c.offset(__chan_off_lock()))
+            mem.storePtr(reg.offset(__selreg_off_next()), chanPtr(c, __chan_off_select_waiters()))
+            setChanPtr(c, __chan_off_select_waiters(), reg)
+            __lock_unlock(c.offset(__chan_off_lock()))
+        }
+        i = i + 1
+    }
+}
+
+// selUnregister 从各通道的注册链上摘掉本 select 的节点。
+linkname("nsoar_select_unregister")
+fn selUnregister(s ptr)
+{
+    val n := loadI32(s, __sel_off_n())
+    val chans := mem.loadPtr(s.offset(__sel_off_chans()))
+    val mut i := 0
+    for i < n
+    {
+        val c := mem.loadPtr(chans.offset(i * 8))
+        if !c.isNull()
+        {
+            __lock_lock(c.offset(__chan_off_lock()))
+            // 链上按 sel 反查；找不到说明已被唤醒方摘走
+            val mut prev := nilPtrValue()
+            val mut cur := chanPtr(c, __chan_off_select_waiters())
+            for !cur.isNull()
+            {
+                if mem.loadPtr(cur.offset(__selreg_off_sel())) == s
+                {
+                    break
+                }
+                prev = cur
+                cur = mem.loadPtr(cur.offset(__selreg_off_next()))
+            }
+            if !cur.isNull()
+            {
+                val nx := mem.loadPtr(cur.offset(__selreg_off_next()))
+                if prev.isNull()
+                {
+                    setChanPtr(c, __chan_off_select_waiters(), nx)
+                }
+                else
+                {
+                    mem.storePtr(prev.offset(__selreg_off_next()), nx)
+                }
+                mem.free(cur)
+            }
+            __lock_unlock(c.offset(__chan_off_lock()))
+        }
+        i = i + 1
+    }
+}
+
+// selScan 扫描各通道（公平轮询起点）：命中则取走 Option 并返回下标，否则 -1。
+fn selScan(s ptr) : i64
+{
+    val n := loadI32(s, __sel_off_n())
+    val chans := mem.loadPtr(s.offset(__sel_off_chans()))
+    val kinds := mem.loadPtr(s.offset(__sel_off_kinds()))
+    val mut start := 0
+    if !gCurTask.isNull()
+    {
+        start = loadI32(gCurTask, __task_off_select_cursor()) % n
+        if start < 0
+        {
+            start = 0
+        }
+    }
+    else
+    {
+        start = selRRNext() % n
+    }
+    val mut k := 0
+    for k < n
+    {
+        val i := (start + k) % n
+        val c := mem.loadPtr(chans.offset(i * 8))
+        if loadI32(kinds, i * 4) == 1
+        {
+            if chanSendReady(c) != 0
+            {
+                mem.storePtr(s.offset(__sel_off_result()), nilPtrValue())
+                if !gCurTask.isNull()
+                {
+                    setTField(gCurTask, __task_off_select_cursor(), i + 1)
+                }
+                r> i
+            }
+        }
+        else
+        {
+            val opt := chanTryRecv(c)
+            if !opt.isNull()
+            {
+                mem.storePtr(s.offset(__sel_off_result()), opt)
+                if !gCurTask.isNull()
+                {
+                    setTField(gCurTask, __task_off_select_cursor(), i + 1)
+                }
+                r> i
+            }
+        }
+        k = k + 1
+    }
+    r> 0 - 1
+}
+
+// selWait 等待任一分支就绪，返回就绪下标（-1 = 有 default 且无就绪）。
+linkname("nsoar_select_wait")
+fn selWait(h ptr, nonBlocking i64) : i64
+{
+    if h.isNull() || loadI32(h, __sel_off_n()) == 0
+    {
+        r> 0 - 1
+    }
+    if !gCurTask.isNull() && loadI32(gCurTask, __task_off_stateless()) != 0
+    {
+        val self := gCurTask
+        if nonBlocking != 0
+        {
+            r> selScan(h) // 有 default：永不挂起、不注册
+        }
+        if loadI32(self, __task_off_select_pending()) != 0
+        {
+            // 恢复时先摘掉上一次注册（可能是误唤醒），再重新「注册 → 扫描」
+            selUnregister(h)
+            setTField(self, __task_off_select_pending(), 0)
+            setTField(self, __task_off_block_kind(), 0)
+            mem.storePtr(self.offset(__task_off_block_obj()), nilPtrValue())
+        }
+        selRegister(h)
+        val ready := selScan(h)
+        if ready >= 0
+        {
+            selUnregister(h)
+            r> ready
+        }
+        if loadI32(self, __task_off_cancel_requested()) != 0
+        {
+            selUnregister(h)
+            setTField(self, __task_off_suspend_flag(), 1)
+            setTField(self, __task_off_state(), 2)
+            setTField(self, __task_off_wake_pending(), 1)
+            r> 0 - 1
+        }
+        mem.storePtr(self.offset(__task_off_block_obj()), h)
+        setTField(self, __task_off_block_kind(), 6)
+        setTField(self, __task_off_select_pending(), 1)
+        setTField(self, __task_off_state(), 2)
+        setTField(self, __task_off_suspend_flag(), 1)
+        r> 0 - 1
+    }
+    if !gCurTask.isNull() && !gCurWorker.isNull()
+    {
+        val self := gCurTask
+        if nonBlocking != 0
+        {
+            // 有 default：本上下文**永不挂起**，因此绝不能注册为 select
+            // 等待者——一旦注册，发送方会把「正在运行」的本任务当成
+            // 等待者唤醒 → 它被置 wake_pending 并再次入队（与它自己的
+            // safepoint/park 入队撞车 → 队列链表被截断，排在后面的任务
+            // 永久丢失）。实测：select+default 轮询循环里生产者被唤醒
+            // 两次后消失，程序挂死。
+            r> selScan(h)
+        }
+        for true
+        {
+            // 先注册后扫描：注册与通道数据写入同锁序，扫描在注册之后才
+            // 可能观察到「发送方已写入但未看到我的注册」；反序会让二者
+            // 之间到达的数据永久丢失唤醒。
+            selRegister(h)
+            val ready := selScan(h)
+            if ready >= 0
+            {
+                selUnregister(h)
+                r> ready
+            }
+            if loadI32(self, __task_off_cancel_requested()) != 0
+            {
+                selUnregister(h)
+                nsoar_task_abort(self) // 不返回
+            }
+            mem.storePtr(self.offset(__task_off_block_obj()), h)
+            setTField(self, __task_off_block_kind(), 6)
+            setTField(self, __task_off_state(), 2)
+            nsoar_rt_fiber_switch_out()
+            setTField(self, __task_off_state(), 1)
+            mem.storePtr(self.offset(__task_off_block_obj()), nilPtrValue())
+            setTField(self, __task_off_block_kind(), 0)
+            selUnregister(h) // 唤醒后摘掉所有注册（含误唤醒）
+            if loadI32(self, __task_off_cancel_requested()) != 0
+            {
+                nsoar_task_abort(self) // 不返回
+            }
+        }
+    }
+    // 非任务上下文（如主线程）：非阻塞扫描 + 轮询兜底
+    for true
+    {
+        val ready := selScan(h)
+        if ready >= 0
+        {
+            r> ready
+        }
+        if nonBlocking != 0
+        {
+            r> 0 - 1
+        }
+        nsoar_sleep_ms(1)
+    }
+    r> 0 - 1
+}
+

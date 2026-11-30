@@ -1,0 +1,49 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md（编译期内存推导）
+// 设计要求: 循环内反复创建/销毁容器不得泄漏 —— 编译器必须证明每个
+//           容器在迭代结束时被回收（arena 回滚或 drop），峰值内存与
+//           迭代次数无关。
+// 判定点: 3000 轮 × 1000 个含字符串+数组的结构体，结果正确；峰值内存
+//         不随轮数增长（本用例只验证正确性，内存由基准脚本监控）。
+package main
+import "fmt"
+
+struct Item
+{
+    name string
+    tags []i64
+}
+
+fn round(n i64) : i64
+{
+    val mut items := []Item{}
+    val mut i := 0
+    for i < n
+    {
+        items.push(Item { name: "x", tags: [i, i + 1, i + 2] })
+        i = i + 1
+    }
+    val mut s := 0
+    val mut k := 0
+    for k < items.len()
+    {
+        assume(k >= 0)
+        assume(k < items.len())
+        assume(items[k].tags.len() > 0)
+        s = s + items[k].tags[0]
+        k = k + 1
+    }
+    r> s
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut r := 0
+    for r < 200
+    {
+        total = total + round(100)
+        r = r + 1
+    }
+    // 200 轮 × (0+1+...+99) = 200 × 4950 = 990000
+    fmt.Println(fmt.ToString(total))
+}

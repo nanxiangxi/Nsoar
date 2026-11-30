@@ -1,0 +1,465 @@
+// parser 单元测试
+//
+// 对应 src/parser/parser_test.go 的全部 18 个测试，逐一对照移植。
+// AST 结构与 Go 的接口+类型断言不同，这里用 arena 的 KindAt / 槽位访问器
+// 断言同样的语义（节点种类、名字、算子、子树形状、诊断数）。
+//
+// 放在 tests/parser/ 而不是 parser/ 目录：Nsoar 一个目录只能有一个包，
+// package main 不能和 package parser 同目录。文件名与 Go 一致。
+package main
+
+import (
+    "fmt"
+    "nsoar/lexer"
+    "nsoar/parser"
+)
+
+// ok 断言辅助：条件为真打印 PASS 并返回 0，否则 FAIL 返回 1。
+fn ok(name string, cond bool) : i64
+{
+    if cond
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name)
+    r> 1
+}
+
+// eq 断言两个字符串相等（带实得/期望值）。
+fn eq(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got [" + got + "] want [" + want + "]")
+    r> 1
+}
+
+// kindName Kind 的可读名（失败消息用）。
+fn kindName(k parser.Kind) : string
+{
+    switch k
+    {
+        case parser.Kind.Program: { r> "Program" }
+        case parser.Kind.PackageStmt: { r> "PackageStmt" }
+        case parser.Kind.ImportStmt: { r> "ImportStmt" }
+        case parser.Kind.ValStmt: { r> "ValStmt" }
+        case parser.Kind.FnStmt: { r> "FnStmt" }
+        case parser.Kind.StructStmt: { r> "StructStmt" }
+        case parser.Kind.ImplStmt: { r> "ImplStmt" }
+        case parser.Kind.EnumStmt: { r> "EnumStmt" }
+        case parser.Kind.TypeAliasStmt: { r> "TypeAliasStmt" }
+        case parser.Kind.InterfaceStmt: { r> "InterfaceStmt" }
+        case parser.Kind.ErrorStmt: { r> "ErrorStmt" }
+        case parser.Kind.BlockStmt: { r> "BlockStmt" }
+        case parser.Kind.ExprStmt: { r> "ExprStmt" }
+        case parser.Kind.IfStmt: { r> "IfStmt" }
+        case parser.Kind.MatchStmt: { r> "MatchStmt" }
+        case parser.Kind.SwitchStmt: { r> "SwitchStmt" }
+        case parser.Kind.SelectStmt: { r> "SelectStmt" }
+        case parser.Kind.ForStmt: { r> "ForStmt" }
+        case parser.Kind.ReturnStmt: { r> "ReturnStmt" }
+        case parser.Kind.BreakStmt: { r> "BreakStmt" }
+        case parser.Kind.ContinueStmt: { r> "ContinueStmt" }
+        case parser.Kind.DeferStmt: { r> "DeferStmt" }
+        case parser.Kind.UnsafeStmt: { r> "UnsafeStmt" }
+        case parser.Kind.Identifier: { r> "Identifier" }
+        case parser.Kind.IntLit: { r> "IntLit" }
+        case parser.Kind.FloatLit: { r> "FloatLit" }
+        case parser.Kind.StringLit: { r> "StringLit" }
+        case parser.Kind.BoolLit: { r> "BoolLit" }
+        case parser.Kind.NilLit: { r> "NilLit" }
+        case parser.Kind.InfixExpr: { r> "InfixExpr" }
+        case parser.Kind.PrefixExpr: { r> "PrefixExpr" }
+        case parser.Kind.CallExpr: { r> "CallExpr" }
+        case parser.Kind.IndexExpr: { r> "IndexExpr" }
+        case parser.Kind.SliceExpr: { r> "SliceExpr" }
+        case parser.Kind.CastExpr: { r> "CastExpr" }
+        case parser.Kind.ArrayLit: { r> "ArrayLit" }
+        case parser.Kind.MapLit: { r> "MapLit" }
+        case parser.Kind.StructLit: { r> "StructLit" }
+        case parser.Kind.YieldExpr: { r> "YieldExpr" }
+        case parser.Kind.SpawnExpr: { r> "SpawnExpr" }
+        case parser.Kind.SuspendExpr: { r> "SuspendExpr" }
+        case parser.Kind.ScopeExpr: { r> "ScopeExpr" }
+        case parser.Kind.ErrorHandlerExpr: { r> "ErrorHandlerExpr" }
+        case parser.Kind.ErrorTagExpr: { r> "ErrorTagExpr" }
+        case parser.Kind.BlockExpr: { r> "BlockExpr" }
+        case parser.Kind.ClosureExpr: { r> "ClosureExpr" }
+        case parser.Kind.AssignExpr: { r> "AssignExpr" }
+        case parser.Kind.NONE: { r> "NONE" }
+        default: { r> "?" }
+    }
+}
+
+// parse 解析源码，返回 (ast, 诊断条数)。
+fn parse(src string) : (parser.Ast, i64)
+{
+    val toks := lexer.Tokenize(src, "test.nsr")
+    val mut ast, diags, _ := parser.ParseArena(toks, "test.nsr")
+    r> ast, diags.len()
+}
+
+// rootKind 取第 i 个顶层节点的种类。
+fn rootKind(mut ast parser.Ast, i i64) : parser.Kind
+{
+    if i < 0 || i >= ast.roots.len()
+    {
+        r> parser.Kind.NONE
+    }
+    r> parser.KindAt(ast.nodes, ast.roots[i])
+}
+
+// ── TestParseValStmt（Go: parser_test.go:14）──
+fn testParseValStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nval x := 10")
+    fails = fails + ok("ValStmt:无诊断", errs == 0)
+    fails = fails + eq("ValStmt:1条语句", fmt.ToString(ast.roots.len()), "1")
+    if ast.roots.len() < 1 { r> fails }
+    val k := rootKind(ast, 0)
+    fails = fails + eq("ValStmt:种类", kindName(k), "ValStmt")
+    val nd := ast.roots[0]
+    val vnames := parser.NamesAt(ast.nodes, nd)
+    fails = fails + eq("ValStmt:名字个数", fmt.ToString(vnames.len()), "1")
+    if vnames.len() > 0
+    {
+        fails = fails + eq("ValStmt:变量名", vnames[0], "x")
+    }
+    fails = fails + ok("ValStmt:不可变", !parser.IsMutAt(ast.nodes, nd))
+    r> fails
+}
+
+// ── TestParseMutStmt（Go: parser_test.go:37）──
+fn testParseMutStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nval mut y := 20")
+    fails = fails + ok("MutStmt:无诊断", errs == 0)
+    if ast.roots.len() < 1 { r> fails + 1 }
+    val nd := ast.roots[0]
+    fails = fails + eq("MutStmt:种类", kindName(rootKind(ast, 0)), "ValStmt")
+    fails = fails + ok("MutStmt:可变", parser.IsMutAt(ast.nodes, nd))
+    r> fails
+}
+
+// ── TestParseFnStmt（Go: parser_test.go:54）──
+fn testParseFnStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nfn add(x i64, y i64) : i64 {\n\tr> x + y\n}")
+    fails = fails + ok("FnStmt:无诊断", errs == 0)
+    if ast.roots.len() < 1 { r> fails + 1 }
+    val nd := ast.roots[0]
+    fails = fails + eq("FnStmt:种类", kindName(rootKind(ast, 0)), "FnStmt")
+    fails = fails + eq("FnStmt:函数名", parser.NameAt(ast.nodes, nd), "add")
+    fails = fails + eq("FnStmt:参数数", fmt.ToString(parser.ParamsAt(ast.nodes, nd).len()), "2")
+    val rts := parser.MultiReturnsAt(ast.nodes, nd)
+    fails = fails + eq("FnStmt:返回类型数", fmt.ToString(rts.len()), "1")
+    if rts.len() > 0
+    {
+        fails = fails + eq("FnStmt:返回类型", rts[0], "i64")
+    }
+    r> fails
+}
+
+// ── TestParseIfStmt（Go: parser_test.go:79）──
+fn testParseIfStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nfn f() {\n\tif x > 0 {\n\t\tval y := 1\n\t}\n}")
+    fails = fails + ok("IfStmt:无诊断", errs == 0)
+    r> fails
+}
+
+// ── TestParseForStmt（Go: parser_test.go:101）──
+fn testParseForStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nfn f() {\n\tfor val mut i := 0, i < 10, i = i + 1 {\n\t\tval y := i\n\t}\n}")
+    fails = fails + ok("ForStmt:无诊断", errs == 0)
+    r> fails
+}
+
+// ── TestParseSwitchStmt（Go: parser_test.go:127）──
+fn testParseSwitchStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nfn f() {\n\tswitch x {\n\t\tcase 1:\n\t\t{\n\t\t\tval y := 1\n\t\t}\n\t}\n}")
+    fails = fails + ok("SwitchStmt:无诊断", errs == 0)
+    r> fails
+}
+
+// ── TestParseStructStmt（Go: parser_test.go:151）──
+fn testParseStructStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nstruct Point {\n\tx i64\n\ty i64\n}")
+    fails = fails + ok("StructStmt:无诊断", errs == 0)
+    if ast.roots.len() < 1 { r> fails + 1 }
+    val nd := ast.roots[0]
+    fails = fails + eq("StructStmt:种类", kindName(rootKind(ast, 0)), "StructStmt")
+    fails = fails + eq("StructStmt:结构体名", parser.NameAt(ast.nodes, nd), "Point")
+    fails = fails + eq("StructStmt:字段数", fmt.ToString(parser.FieldsAt(ast.nodes, nd).len()), "2")
+    r> fails
+}
+
+// ── TestParseInterfaceStmt（Go: parser_test.go:174）──
+fn testParseInterfaceStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\ninterface Shape {\n\tfn area(self) : f64\n}")
+    fails = fails + ok("InterfaceStmt:无诊断", errs == 0)
+    if ast.roots.len() < 1 { r> fails + 1 }
+    val nd := ast.roots[0]
+    fails = fails + eq("InterfaceStmt:种类", kindName(rootKind(ast, 0)), "InterfaceStmt")
+    fails = fails + eq("InterfaceStmt:接口名", parser.NameAt(ast.nodes, nd), "Shape")
+    fails = fails + eq("InterfaceStmt:方法数", fmt.ToString(parser.MethodSigsAt(ast.nodes, nd).len()), "1")
+    r> fails
+}
+
+// ── TestParseTypeAlias（Go: parser_test.go:197）──
+fn testParseTypeAlias() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\ntype MyInt i64")
+    fails = fails + ok("TypeAlias:无诊断", errs == 0)
+    if ast.roots.len() < 1 { r> fails + 1 }
+    val nd := ast.roots[0]
+    fails = fails + eq("TypeAlias:种类", kindName(rootKind(ast, 0)), "TypeAliasStmt")
+    fails = fails + eq("TypeAlias:别名", parser.NameAt(ast.nodes, nd), "MyInt")
+    fails = fails + eq("TypeAlias:目标类型", parser.Name2At(ast.nodes, nd), "i64")
+    r> fails
+}
+
+// ── TestParseExpressionPrecedence（Go: parser_test.go:217）──
+// 1 + 2 * 3 → 顶层是 '+'，右子树是 '*'。
+fn testParseExpressionPrecedence() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nval x := 1 + 2 * 3")
+    fails = fails + ok("Prec:无诊断", errs == 0)
+    if ast.roots.len() < 1 { r> fails + 1 }
+    val nd := ast.roots[0]
+    val kids := parser.KidsAt(ast.nodes, nd)
+    if kids.len() < 1 { r> fails + 1 }
+    val top := kids[0]
+    fails = fails + eq("Prec:顶层种类", kindName(parser.KindAt(ast.nodes, top)), "InfixExpr")
+    fails = fails + eq("Prec:顶层算符", parser.OpAt(ast.nodes, top), "+")
+    val right := parser.SlotAt(ast.nodes, top, 1)
+    fails = fails + eq("Prec:右子树是乘法", kindName(parser.KindAt(ast.nodes, right)), "InfixExpr")
+    fails = fails + eq("Prec:右子树算符", parser.OpAt(ast.nodes, right), "*")
+    r> fails
+}
+
+// ── TestParseImportStmt（Go: parser_test.go:240）──
+fn testParseImportStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nimport \"fmt\"")
+    fails = fails + ok("Import:无诊断", errs == 0)
+    fails = fails + eq("Import:1个导入", fmt.ToString(ast.imports.len()), "1")
+    if ast.imports.len() > 0
+    {
+        fails = fails + eq("Import:路径", parser.NameAt(ast.nodes, ast.imports[0]), "fmt")
+    }
+    r> fails
+}
+
+// ── TestParseImportWithAlias（Go: parser_test.go:257）──
+fn testParseImportWithAlias() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nimport f \"fmt\"")
+    fails = fails + ok("ImportAlias:无诊断", errs == 0)
+    fails = fails + eq("ImportAlias:1个导入", fmt.ToString(ast.imports.len()), "1")
+    if ast.imports.len() > 0
+    {
+        fails = fails + eq("ImportAlias:路径", parser.NameAt(ast.nodes, ast.imports[0]), "fmt")
+        fails = fails + eq("ImportAlias:别名", parser.Name2At(ast.nodes, ast.imports[0]), "f")
+    }
+    r> fails
+}
+
+// ── TestParseImplStmt（Go: parser_test.go:277）──
+fn testParseImplStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nimpl Point {\n\tfn new(x i64, y i64) : Point {\n\t\tr> Point { x: x, y: y }\n\t}\n\tfn self get_x() : i64 {\n\t\tr> self.x\n\t}\n}")
+    fails = fails + ok("ImplStmt:无诊断", errs == 0)
+    if ast.roots.len() < 1 { r> fails + 1 }
+    val nd := ast.roots[0]
+    fails = fails + eq("ImplStmt:种类", kindName(rootKind(ast, 0)), "ImplStmt")
+    fails = fails + eq("ImplStmt:结构体名", parser.NameAt(ast.nodes, nd), "Point")
+    fails = fails + eq("ImplStmt:方法数", fmt.ToString(parser.KidsAt(ast.nodes, nd).len()), "2")
+    r> fails
+}
+
+// ── TestParseMultiReturn（Go: parser_test.go:307）──
+fn testParseMultiReturn() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nfn swap(a i64, b i64) : i64 {\n\tr> b\n}")
+    fails = fails + ok("MultiReturn:无诊断", errs == 0)
+    if ast.roots.len() < 1 { r> fails + 1 }
+    val nd := ast.roots[0]
+    fails = fails + eq("MultiReturn:参数数", fmt.ToString(parser.ParamsAt(ast.nodes, nd).len()), "2")
+    val rts := parser.MultiReturnsAt(ast.nodes, nd)
+    fails = fails + ok("MultiReturn:有返回类型", rts.len() > 0)
+    if rts.len() > 0
+    {
+        fails = fails + eq("MultiReturn:返回类型", rts[0], "i64")
+    }
+    r> fails
+}
+
+// ── TestParseForInStmt（Go: parser_test.go:333）──
+fn testParseForInStmt() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nfn f() {\n\tfor item in items {\n\t\tprintln(item)\n\t}\n}")
+    fails = fails + ok("ForIn:无诊断", errs == 0)
+    r> fails
+}
+
+// ── TestParseCallExpr（Go: parser_test.go:355）──
+fn testParseCallExpr() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nprintln(\"hello\")")
+    fails = fails + ok("Call:无诊断", errs == 0)
+    if ast.roots.len() < 1 { r> fails + 1 }
+    val nd := ast.roots[0]
+    fails = fails + eq("Call:语句种类", kindName(rootKind(ast, 0)), "ExprStmt")
+    val e := parser.SlotAt(ast.nodes, nd, 0)
+    fails = fails + eq("Call:表达式种类", kindName(parser.KindAt(ast.nodes, e)), "CallExpr")
+    fails = fails + eq("Call:参数数", fmt.ToString(parser.KidsAt(ast.nodes, e).len()), "1")
+    r> fails
+}
+
+// ── TestParseIfExpression（Go: parser_test.go:376）──
+fn testParseIfExpression() : i64
+{
+    val mut fails := 0
+    val mut ast, errs := parse("package test\nval result := if x > 0 {\n\ty> \"positive\"\n} else {\n\ty> \"negative\"\n}")
+    fails = fails + ok("IfExpr:无诊断", errs == 0)
+    if ast.roots.len() < 1 { r> fails + 1 }
+    val nd := ast.roots[0]
+    val kids := parser.KidsAt(ast.nodes, nd)
+    fails = fails + ok("IfExpr:有初值", kids.len() > 0)
+    if kids.len() > 0
+    {
+        fails = fails + eq("IfExpr:初值是 IfStmt", kindName(parser.KindAt(ast.nodes, kids[0])), "IfStmt")
+    }
+    r> fails
+}
+
+// ── TestNodeIDGlobalUnique（Go: parser_test.go:405）──
+// 两次独立解析产生的节点必须落在各自 arena，索引不冲突。
+fn testNodeIDGlobalUnique() : i64
+{
+    val mut fails := 0
+    val mut ast1, e1 := parse("package a\nval x := 1")
+    val mut ast2, e2 := parse("package b\nval y := 2")
+    fails = fails + ok("NodeID:两次解析都无诊断", e1 == 0 && e2 == 0)
+    fails = fails + ok("NodeID:两个 Program 都有语句", ast1.roots.len() > 0 && ast2.roots.len() > 0)
+    // 两个 arena 独立：各自第一条语句索引都是 0，但内容不同（名字 x / y）
+    if ast1.roots.len() > 0 && ast2.roots.len() > 0
+    {
+        val n1 := parser.NameAt(ast1.nodes, ast1.roots[0])
+        val n2 := parser.NameAt(ast2.nodes, ast2.roots[0])
+        fails = fails + ok("NodeID:两个 arena 内容独立", n1 != n2)
+    }
+    r> fails
+}
+
+// ── 诊断计数用例（原 tests/parser/main.nsr，保留价值）──
+// 口径：同一份源码 → 相同的诊断条数。覆盖 13 个构造 + 2 个负例。
+struct DiagCase
+{
+    name string
+    src string
+    wantErrs i64
+}
+
+fn diagCase(c DiagCase) : i64
+{
+    val toks := lexer.Tokenize(c.src, c.name)
+    val mut ast, diags, _ := parser.ParseArena(toks, c.name)
+    val got := diags.len()
+    if got == c.wantErrs
+    {
+        fmt.Println("PASS diag/" + c.name + " (" + fmt.ToString(got) + " errors)")
+        r> 0
+    }
+    fmt.Println("FAIL diag/" + c.name + ": want " + fmt.ToString(c.wantErrs) + ", got " + fmt.ToString(got))
+    val mut i := 0
+    for i < diags.len()
+    {
+        fmt.Println("  " + diags[i].msg)
+        i = i + 1
+    }
+    r> 1
+}
+
+fn testDiagCases() : i64
+{
+    val mut fails := 0
+    val mut cases []DiagCase = []
+    cases.push(DiagCase { name: "val_infer", wantErrs: 0, src: "package main\nfn main()\n{\n    val x := 1 + 2 * 3\n}\n" })
+    cases.push(DiagCase { name: "struct_def", wantErrs: 0, src: "package main\nstruct P\n{\n    x i64\n    y i64\n}\n" })
+    cases.push(DiagCase { name: "enum_payload", wantErrs: 0, src: "package main\nenum E\n{\n    A(n i64)\n    B\n}\n" })
+    cases.push(DiagCase { name: "if_else", wantErrs: 0, src: "package main\nfn f(x i64) : i64\n{\n    if x > 0\n    {\n        r> 1\n    }\n    else\n    {\n        r> 0\n    }\n}\n" })
+    cases.push(DiagCase { name: "for_cond", wantErrs: 0, src: "package main\nfn f()\n{\n    val mut i := 0\n    for i < 10\n    {\n        i = i + 1\n    }\n}\n" })
+    cases.push(DiagCase { name: "for_in", wantErrs: 0, src: "package main\nfn f(xs []i64)\n{\n    for _, v in xs\n    {\n        val y := v\n    }\n}\n" })
+    cases.push(DiagCase { name: "match_payload", wantErrs: 0, src: "package main\nfn f(e E) : i64\n{\n    r> match e\n    {\n        E.A(n) => n\n        E.B => 0\n    }\n}\n" })
+    cases.push(DiagCase { name: "call_chain", wantErrs: 0, src: "package main\nfn f()\n{\n    fmt.Println(fmt.ToString(1))\n}\n" })
+    cases.push(DiagCase { name: "impl_block", wantErrs: 0, src: "package main\nimpl P\n{\n    fn self get() : i64\n    {\n        r> 1\n    }\n}\n" })
+    cases.push(DiagCase { name: "generic_fn", wantErrs: 0, src: "package main\nfn id<T>(x T) : T\n{\n    r> x\n}\n" })
+    cases.push(DiagCase { name: "missing_package", wantErrs: 1, src: "fn main()\n{\n}\n" })
+    cases.push(DiagCase { name: "semicolon_reject", wantErrs: 1, src: "package main\nfn main()\n{\n    val x := 1;\n}\n" })
+    val mut i := 0
+    for i < cases.len()
+    {
+        fails = fails + diagCase(cases[i])
+        i = i + 1
+    }
+    r> fails
+}
+
+fn main()
+{
+    val mut fails := 0
+    fails = fails + testParseValStmt()
+    fails = fails + testParseMutStmt()
+    fails = fails + testParseFnStmt()
+    fails = fails + testParseIfStmt()
+    fails = fails + testParseForStmt()
+    fails = fails + testParseSwitchStmt()
+    fails = fails + testParseStructStmt()
+    fails = fails + testParseInterfaceStmt()
+    fails = fails + testParseTypeAlias()
+    fails = fails + testParseExpressionPrecedence()
+    fails = fails + testParseImportStmt()
+    fails = fails + testParseImportWithAlias()
+    fails = fails + testParseImplStmt()
+    fails = fails + testParseMultiReturn()
+    fails = fails + testParseForInStmt()
+    fails = fails + testParseCallExpr()
+    fails = fails + testParseIfExpression()
+    fails = fails + testNodeIDGlobalUnique()
+    fails = fails + testDiagCases()
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

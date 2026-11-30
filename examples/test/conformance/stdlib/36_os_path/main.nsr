@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §os
+// 判定点: Clean 折叠分隔符/./..（绝对路径不越根）、IsAbs、Abs 结果绝对且已规范化。
+package main
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+)
+
+fn main()
+{
+    fmt.Println("c1=" + os.Clean("a//b/./c/.."))
+    fmt.Println("c2=" + os.Clean("/a/../.."))
+    fmt.Println("c3=" + os.Clean("../x"))
+    fmt.Println("c4=" + os.Clean(""))
+    fmt.Println("c5=" + os.Clean("C:/a/../b"))
+    fmt.Println("abs1=" + fmt.ToString(os.IsAbs("/x")))
+    fmt.Println("abs2=" + fmt.ToString(os.IsAbs("x")))
+    fmt.Println("abs3=" + fmt.ToString(os.IsAbs("C:/x")))
+    val a := os.Abs("x")
+    fmt.Println("abspath=" + fmt.ToString(os.IsAbs(a)) + "," + fmt.ToString(strlib.EndsWith(a, "x")))
+}

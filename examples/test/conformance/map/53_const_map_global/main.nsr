@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §9
+// 设计要求: 顶层常量 Map 字面量走编译期常量求值，写入按字符串键单态化入口
+// 判定点: 常量 Map 的每个键都能取到正确值，len 正确（此前 KeyType 缺失
+//         会落到不存在的无后缀入口 → 链接失败）
+package main
+import "fmt"
+
+val CODE := {"a": 1, "b": 2, "c": 3}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(CODE["a"]))
+    fmt.Println(fmt.ToString(CODE["b"]))
+    fmt.Println(fmt.ToString(CODE["c"]))
+    fmt.Println(fmt.ToString(CODE.len()))
+    fmt.Println(fmt.ToString(CODE.has("b")))
+}

@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 一元数值运算与逻辑非
+// 判定点: -/+ 作用于数值，! 作用于 bool
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(-3 + 5))
+    fmt.Println(fmt.ToString(+4))
+    fmt.Println(fmt.ToString(-1.5))
+    fmt.Println(fmt.ToString(!true))
+    fmt.Println(fmt.ToString(!(1 == 2)))
+}

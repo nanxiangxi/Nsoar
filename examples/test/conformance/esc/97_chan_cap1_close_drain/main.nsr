@@ -1,0 +1,42 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md（close 语义）
+// 设计要求: close 之后缓冲区里已有的消息必须仍能取尽，取尽后 recv 返回 ok=false；
+//           容量 1 时每条 send 都在等接收方，close 不能把正在等的人丢掉
+// 判定点: 3 条消息全部取到，第 4 次 recv 得到 ok=false
+
+package main
+import "fmt"
+
+fn sender(ch Chan<i64>)
+{
+    ch.send(11)!
+    ch.send(22)!
+    ch.send(33)!
+    ch.close()
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(1)
+    val mut sum := 0
+    val mut count := 0
+    scope
+    {
+        val p := spawn sender(ch.clone())
+        val mut done := false
+        for !done
+        {
+            val m := ch.recv()!
+            if m.ok
+            {
+                sum = sum + m.value
+                count = count + 1
+            }
+            else
+            {
+                done = true
+            }
+        }
+        p.wait()!
+    }
+    fmt.Println(fmt.ToString(count) + " " + fmt.ToString(sum))
+}

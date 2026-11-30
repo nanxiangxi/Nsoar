@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §9
+// 设计要求: 字符串存入数组/结构体后容器释放时正确 retain/release
+// 判定点: 容器元素可读，其他字符串别名互不影响
+
+package main
+import "fmt"
+
+struct Box
+{
+    text string
+}
+
+fn main()
+{
+    val a := "alpha"
+    val box := Box{ text: a }
+    val arr := [a, "beta"]
+    fmt.Println(box.text)
+    fmt.Println(arr[0] + "/" + arr[1])
+    fmt.Println(a)
+}

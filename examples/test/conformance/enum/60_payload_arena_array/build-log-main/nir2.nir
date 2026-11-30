@@ -1,0 +1,67 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 9
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1573 = arr.new Node_tagged
+    %args = val_decl mut []Node_tagged, %v1573
+    %v1574 = val_ref %args
+    %v1575 = struct.new Node_tagged
+    struct.set %v1575, tag : i64, 1
+    %v1576 = arr.push %v1574, %v1575
+    write %args, %v1576
+    %v1577 = val_ref %args
+    %v1578 = struct.new Node_tagged
+    struct.set %v1578, tag : i64, 1
+    %v1579 = arr.push %v1577, %v1578
+    write %args, %v1579
+    %v1580 = val_ref %args
+    %v1581 = struct.new Node_tagged
+    struct.set %v1581, tag : i64, 0
+    struct.set %v1581, v0f0 : string, @.str.6
+    struct.set %v1581, v0f1 : []Node_tagged, %v1580
+    %x = val_decl Node_tagged, %v1581
+    %v1588 = val_ref %x
+    %v1589 = call i64 @Node.count(%v1588)
+    %v1590 = call string @fmt.ToString_i64(%v1589)
+    %v1591 = call void @fmt.Println_string(%v1590)
+    <nil> = call void @nsoar_string_release(%v1590)
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v1592 = val_ref %i
+    %v1593 = icmp slt %v1592, 10
+    br %v1593, label %bb2, label %bb4
+  bb2: [for.body]
+    %v1594 = arr.new Node_tagged
+    %a = val_decl mut []Node_tagged, %v1594
+    %v1595 = val_ref %a
+    %v1596 = struct.new Node_tagged
+    struct.set %v1596, tag : i64, 1
+    %v1597 = arr.push %v1595, %v1596
+    write %a, %v1597
+    %v1598 = val_ref %a
+    %v1599 = struct.new Node_tagged
+    struct.set %v1599, tag : i64, 0
+    struct.set %v1599, v0f0 : string, @.str.8
+    %v1600 = call i64 @nsoar_clone_desc_h(%v1598, desc, c"")
+    struct.set %v1599, v0f1 : []Node_tagged, %v1600
+    %t = val_decl Node_tagged, %v1599
+    %v1601 = val_ref %t
+    %v1602 = call i64 @Node.count(%v1601)
+    %v1603 = call string @fmt.ToString_i64(%v1602)
+    %v1604 = call void @fmt.Println_string(%v1603)
+    <nil> = call void @nsoar_string_release(%v1603)
+    %v1605 = val_ref %i
+    %v1606 = add %v1605, 1
+    write %i, %v1606
+    drop %t : struct
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    drop %x : struct
+    ret void
+}
+

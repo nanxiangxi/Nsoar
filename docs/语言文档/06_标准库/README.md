@@ -1,0 +1,581 @@
+# 标准库
+
+标准库位于安装目录 `pkg/std/<包>/<版本>/`，导入时不写版本：
+
+```nsr
+import "fmt"
+import "os"
+import "strlib"
+```
+
+| 包 | 内容 |
+|---|---|
+| [`fmt`](#fmt) | 格式化输出、`Display` 接口、进制转换 |
+| [`io`](#io) | 标准输入输出 + 引用计数文件流 `io.File` |
+| [`os`](#os) | 文件、目录、环境变量、路径、命令行参数 |
+| [`strlib`](#strlib) | 字符串查找/切分/转换、`Builder` |
+| [`math`](#math) | 整数/浮点数学函数 |
+| [`sort`](#sort) | 排序（含泛型比较器） |
+| [`slices`](#slices) | 切片工具（含泛型版本） |
+| [`collections`](#collections) | 高阶函数：Map/Filter/Reduce（含泛型版本） |
+| [`time`](#time) | 计时、休眠、UTC 日期/时间格式化 |
+| [`sync`](#sync) | Mutex / Semaphore / Atomic / WaitGroup / Once |
+| [`net`](#net) | TCP 监听与连接 |
+| [`http`](#http) | HTTP/1.1 客户端（纯 Nsoar，基于 `net`） |
+| [`json`](#json) | JSON 解析与序列化（递归 `Value` 枚举） |
+| [`regexp`](#regexp) | 正则表达式（编译为 NFA 指令数组） |
+| [`hash`](#hash) / [`hex`](#hex) | 哈希 / 十六进制编解码 |
+| [`base64`](#base64) | RFC 4648 base64（标准 / URL 安全，带/不带填充） |
+| [`big`](#big) | 任意精度十进制整数 |
+| [`builtins`](#builtins) | 字符串/整数底层内置函数 |
+
+> 约定：**变更型函数（排序、原地修改）按所有权转移调用**——把变量传入后
+> 该变量不可再使用，使用返回值即可。只读函数（`len`、查找、Map 等）借用参数，
+> 调用后变量仍可用。
+
+---
+
+## fmt
+
+```nsr
+interface Display {
+    fn toString(self) : string
+}
+```
+
+| 函数 | 说明 |
+|---|---|
+| `fmt.Println(x)` | 输出并换行（要求 `x` 实现 `Display`） |
+| `fmt.Print(x)` | 输出不换行 |
+| `fmt.ToString(x)` | 转为字符串 |
+| `fmt.ToStringPrec(x, prec) : string` | 浮点按 `prec` 位有效数字格式化（1–17，`%g` 语义） |
+| `fmt.Sprintf(format, a)` | 把 `format` 中首个 `{}` 替换为 `a` |
+| `fmt.Sprintf2(format, a, b)` | 替换前两个 `{}` |
+| `fmt.Sprintf3(format, a, b, c)` | 替换前三个 `{}` |
+| `fmt.ToHex(n)` / `ToHexUpper(n)` | 十六进制（小写/大写，无前缀） |
+| `fmt.ToHexPad(n, width)` | 十六进制左补零到 `width` 位 |
+| `fmt.ToBin(n)` / `ToBinPad(n, width)` | 二进制（可选补零） |
+| `fmt.ToOct(n)` | 八进制 |
+| `fmt.ToDecPad(n, width)` | 十进制左补零（`0004`） |
+
+- 内置类型（整数、浮点、`bool`、`string`）自动实现 `Display`。
+- 用户结构体需要 `impl 类型 : fmt.Display` 才能打印（见
+  [../01_语法/17_interface.md](../01_语法/17_interface.md)）。
+- 没有变参：占位符个数由 `Sprintf`/`Sprintf2`/`Sprintf3` 决定。
+
+```nsr
+struct Item {
+    name string
+    count i64
+}
+
+impl Item : fmt.Display {
+    fn self toString() : string {
+        r> fmt.Sprintf2("{}x{}", self.name, self.count)
+    }
+}
+
+fn main() {
+    val it := Item { name: "box", count: 3 }
+    fmt.Println(it)                 // boxx3
+    fmt.Println(fmt.ToString(it))
+}
+```
+
+---
+
+## io
+
+| 函数 | 说明 |
+|---|---|
+| `io.Print(msg)` / `io.Println(msg)` | 输出字符串到 **stdout**（不换行 / 换行） |
+| `io.Eprint(msg)` / `io.Eprintln(msg)` | 输出到 **stderr**（D314）：诊断、进度、错误必须走这里 |
+| `io.ReadLine() : string` | 读取一行（不含换行符，EOF 返回空串） |
+| `io.ReadInt() : i64` | 读取一个整数 |
+| `io.ReadFloat() : f64` | 读取一个浮点数 |
+| `io.ReadAll() : string` | 读到 EOF 的全部输入 |
+| `io.BufReader.NewReader(f)` | 缓冲读取器：`Read(n)` / `ReadLine()` / `ReadAll()` |
+| `io.BufWriter.NewWriter(f)` | 缓冲写入器：`Write(s)` / `Push(s)` / `Flush()`（drop 自动 flush） |
+
+```nsr
+val line := io.ReadLine()
+val all := io.ReadAll()
+```
+
+### 文件流 `io.File`
+
+`io.File` 是**引用计数**的运行时文件句柄（`[refs][FILE*]`），底层使用 libc
+stdio；作用域结束自动 `drop`（引用 -1），显式 `Close()` 也安全可重复。
+跨任务传递写 `.clone()`。
+
+| API | 说明 |
+|---|---|
+| `io.File.Open(path) : File` | 只读二进制（`rb`）；失败 `Valid()==false` |
+| `io.File.Create(path) : File` | 创建/截断（`wb`） |
+| `io.File.Append(path) : File` | 追加（`ab`） |
+| `io.File.OpenMode(path, mode) : File` | 显式 C 模式（`r+b` 等） |
+| `File.Valid() : bool` | 句柄有效 |
+| `File.Read(max) : string` | 最多 `max` 字节；EOF/错误返回空串 |
+| `File.ReadLine() : string` | 读一行（去掉行尾 CR/LF） |
+| `File.Write(data) : i64` | 返回实际写入字节数 |
+| `File.Seek(offset, whence) : bool` | `whence`：0=起点 1=当前 2=末尾 |
+| `File.Tell() : i64` / `Flush() : bool` | 偏移 / 刷新 |
+| `File.Eof() : bool` / `Error() : bool` | 状态 |
+| `File.Close()` / `drop` | 释放一个引用（幂等） |
+
+```nsr
+val mut f := io.File.Create("out.txt")
+f.Write("hello\n")
+f.Flush()
+val mut r := io.File.Open("out.txt")
+fmt.Println(r.ReadLine())
+```
+
+---
+
+## os
+
+### 文件
+
+| 函数 | 说明 |
+|---|---|
+| `os.ReadFile(path) : string` | 读整个文件（失败返回空串） |
+| `os.WriteFile(path, content) : bool` | 覆盖写入 |
+| `os.AppendFile(path, content) : bool` | 追加 |
+| `os.FileExists(path) : bool` | 路径是否存在（文件或目录） |
+| `os.IsFile(path) : bool` | 是否普通文件（存在且不是目录） |
+| `os.FileSize(path) : i64` | 字节数（失败 -1） |
+| `os.FileModTimeMs(path) : i64` | 最后修改时间毫秒（秒级精度；失败 -1） |
+| `os.Stat(path) : FileInfo` | 统一元信息：`exists/isDir/isFile/size/modTimeMs`（目录 size=-1） |
+| `os.RemoveFile(path) : bool` | 删除文件 |
+| `os.CopyFile(from, to) : bool` | 复制（覆盖目标） |
+| `os.RenameFile(from, to) : bool` | 重命名/移动 |
+
+### 目录
+
+| 函数 | 说明 |
+|---|---|
+| `os.IsDir(path) : bool` | 是否目录 |
+| `os.Mkdir(path) : bool` | 创建目录（已存在视为成功） |
+| `os.MkdirAll(path) : bool` | 逐级创建 |
+| `os.RemoveDir(path) : bool` | 删除**空**目录 |
+| `os.RemoveAll(path) : bool` | 递归删除文件或目录（路径不存在也视为成功） |
+| `os.ListDir(path) : []string` | 目录条目（不含 `.`/`..`，不可读返回空数组） |
+
+### 路径与环境
+
+| 函数 | 说明 |
+|---|---|
+| `os.PathJoin(a, b) : string` | 拼接路径（必要时补 `/`） |
+| `os.PathBase(path) : string` | 最后一段（`a/b/c.txt` → `c.txt`） |
+| `os.PathDir(path) : string` | 所在目录（`a/b/c.txt` → `a/b`） |
+| `os.PathExt(path) : string` | 扩展名（含点） |
+| `os.IsAbs(path) : bool` | 是否绝对路径（/、 或盘符） |
+| `os.Clean(path) : string` | 词法规范化（折叠分隔符/`.`/`..`，绝对路径不越根） |
+| `os.Abs(path) : string` | 绝对路径（相对路径拼当前目录后 Clean） |
+| `os.CurrentDir() : string` | 当前工作目录 |
+| `os.Getenv(name) : string` | 环境变量（不存在返回空串） |
+| `os.Setenv(name, value) : bool` | 设置环境变量 |
+
+### 进程
+
+| 函数 | 说明 |
+|---|---|
+| `os.ArgCount() : i64` | 参数个数（含程序名） |
+| `os.Arg(i) : string` | 第 i 个参数（越界返回空串） |
+| `os.Exit(code)` | 结束进程 |
+
+```nsr
+fn main() {
+    val dir := "__data"
+    os.MkdirAll(dir)
+    os.WriteFile(os.PathJoin(dir, "log.txt"), "hello\n")
+    fmt.Println(os.ReadFile(os.PathJoin(dir, "log.txt")))
+    os.RemoveFile(os.PathJoin(dir, "log.txt"))
+    os.RemoveDir(dir)
+}
+```
+
+---
+
+## strlib
+
+| 函数 | 说明 |
+|---|---|
+| `strlib.Len(s) : i64` | 字节长度 |
+| `strlib.At(s, i) : string` | 第 i 个字节（单字符字符串） |
+| `strlib.ByteAt(s, i) : i64` | 第 i 个字节的值（0–255；越界 panic） |
+| `strlib.SubStr(s, start, len) : string` | 子串 |
+| `strlib.Index(s, sub) : i64` | 首次出现位置（未找到 -1） |
+| `strlib.LastIndex` / `IndexByte` / `LastIndexByte` | 反向查找 / 字节查找 |
+| `strlib.Compare(a, b) : i64` | -1 / 0 / 1 |
+| `strlib.Equal(a, b) : bool` | 相等 |
+| `strlib.Contains(s, sub) : bool` | 包含 |
+| `strlib.StartsWith(s, prefix)` / `EndsWith(s, suffix) : bool` | 前后缀 |
+| `strlib.ToLower(s)` / `ToUpper(s) : string` | 大小写（**仅 ASCII**：非 ASCII 字节原样保留，`"café"` → `"CAFé"`；全量 Unicode 大小写映射不做） |
+| `strlib.Trim(s) : string` | 去除首尾 Unicode 空白（含全角空格/NBSP/U+2000–200A 等） |
+| `strlib.TrimSpace(s) : string` | 去首尾空白（等价 `Trim`） |
+| `strlib.TrimLeft(s, cutset)` / `TrimRight(s, cutset) : string` | 去开头/末尾属于 `cutset` 的字节 |
+| `strlib.ContainsAny(s, chars) : bool` | 是否含 `chars` 中任意字节 |
+| `strlib.TrimPrefix` / `TrimSuffix` | 去前缀/后缀 |
+| `strlib.NewBuilder() : Builder` | **增量拼接**（D310）。`Push(s)` 追加、`Build()` / `BuildSep(sep)` 拼成串、`Len()` / `Size()` / `Reset()` |
+| `strlib.Split(s, sep) : []string` | 切分（`sep` 为空按字节；保留空片段） |
+| `strlib.SplitN(s, sep, n) : []string` | 最多切 `n` 段 |
+| `strlib.SplitAfter(s, sep)` / `SplitAfterN(s, sep, n)` | 分隔符保留在子串末尾（可限段数） |
+| `strlib.Join(arr, sep) : string` | 连接 |
+| `strlib.Replace(s, old, new) : string` | 全部替换 |
+| `strlib.ReplaceFirst(s, old, new) : string` | 只替换首个 |
+| `strlib.ReplaceAll(s, old, new) : string` | 全部替换（等价 `Replace`） |
+| `strlib.ToInt(s) : i64` | 严格整串解析（非法 0） |
+| `strlib.ToFloat(s) : f64` | 严格整串解析（非法 0） |
+| `strlib.RuneCount` / `RuneAt` / `FromRune` | UTF-8 码点级操作 |
+| `strlib.SplitRunes(s) : []string` | 按码点切分（非法字节按单字节保留） |
+| `strlib.CountRune` / `IndexRune` / `ContainsRune` | 码点计数/首次字节下标/包含 |
+| `strlib.ReverseRunes(s) : string` | 按码点反转 |
+| `strlib.TrimLeftSpace` / `TrimRightSpace` | 去开头/末尾 Unicode 空白 |
+
+> **字符串拼接的复杂度陷阱（D310）**：`s = s + x` 每次都分配并拷贝整个前缀，
+> 循环里是 **O(n²)**——10 万次拼接实测 **81 秒**。同一工作量用
+> `strlib.Builder`（内部 `[]string` + 一次 `Join`）是 **15ms**，差 5400 倍。
+> 任何「循环里不断追加」的场景（代码生成、序列化、日志）都应该用 Builder：
+
+```nsr
+val mut sb := strlib.NewBuilder()
+for i < n
+{
+    sb.Push("define i64 @f")
+    sb.Push(fmt.ToString(i))
+    sb.Push("(i64 %a) {\n")
+}
+val text := sb.Build()
+```
+
+用例 `stdlib/23_string_builder`。
+
+---
+
+## math
+
+| 函数 | 说明 |
+|---|---|
+| `math.Abs(x) : i64` | 绝对值 |
+| `math.Min(a, b)` / `math.Max(a, b) : i64` | 最小/最大 |
+| `math.Pow(base, exp) : f64` | 幂 |
+| `math.Sqrt(x) : f64` | 平方根 |
+| `math.Floor(x)` / `math.Ceil(x)` / `math.Round(x) : f64` | 取整 |
+| `math.Trunc(x) : f64` | 向零取整 |
+| `math.Clamp(x, lo, hi) : f64` | 限制到 `[lo, hi]` |
+| `math.NaN()` / `math.Inf(sign) : f64` | 构造 NaN / 无穷 |
+| `math.IsNaN(x)` / `math.IsInf(x) : bool` | NaN / 无穷判定 |
+
+---
+
+## sort
+
+| 函数 | 说明 |
+|---|---|
+| `sort.Ints(arr) : []i64` | 整数升序（原地） |
+| `sort.Floats(arr) : []f64` | 浮点升序 |
+| `sort.Strings(arr) : []string` | 字符串升序 |
+| `sort.By(arr, less) : []T` | 泛型：`less(a, b)` 为真表示 `a` 在前 |
+| `sort.SearchInts(arr, target) : i64` | 有序 `[]i64` 的 lower bound（首个 `>= target`；无则 `len`） |
+| `sort.SearchT<T>(arr, x, cmp) : i64` | 泛型 lower bound：`cmp(a, b) < 0` 表示 `a` 在前 |
+
+```nsr
+val mut scores := []i64{3, 1, 2}
+val sorted := sort.Ints(scores)          // scores 已转移，继续用 sorted
+
+val words := []string{"bbb", "a", "cc"}
+val byLen := sort.By(words, fn(a string, b string) : bool { r> a.len() < b.len() })
+```
+
+> 排序是变更型调用：实参变量所有权转移（见本章开头的约定）。
+
+---
+
+## slices
+
+| 函数 | 说明 |
+|---|---|
+| `slices.Contains(arr, x) : bool` | 包含（`[]i64`） |
+| `slices.Index(arr, x) : i64` | 位置（未找到 -1） |
+| `slices.Min(arr)` / `slices.Max(arr)` / `slices.Sum(arr) : i64` | 极值/求和。**`Min`/`Max` 要求非空**——空数组运行时 panic（与 `arr.pop()` 空数组一致）；`Sum([])` 返回 `0`（空和是良定义的） |
+| `slices.Reverse(arr) : []i64` | 反转（`[]i64`） |
+| `slices.Equal(a, b) : bool` | 逐元素相等 |
+| `slices.Fill(arr, x)` | 全部填充 |
+| `slices.Range(start, end) : []i64` | `[start, end)` 序列 |
+| `slices.ReverseT<T>(arr) : []T` | 泛型反转 |
+| `slices.ContainsT<T>(arr, x)` / `IndexT<T>` / `EqualT<T>` | 泛型版本 |
+| `slices.CloneT<T>(arr) : []T` | 独立副本（借用 `arr`，不转移） |
+| `slices.DeleteT<T>(arr, i) : []T` | 删除下标 i 的新数组（借用 `arr`；越界返回副本） |
+| `slices.InsertT<T>(arr, i, x) : []T` | 在 i 插入 x 的新数组（借用 `arr`；i ∈ [0,len]） |
+
+---
+
+## collections
+
+`[]i64` 专用版本：`ForEach`、`MapInt`、`FilterInt`、`ReduceInt`、`SomeInt`、
+`EveryInt`、`ContainsInt`、`IndexOfInt`、`SumInt`。
+
+泛型版本（任意元素类型）：
+
+| 函数 | 说明 |
+|---|---|
+| `collections.Map<T, U>(arr, f) : []U` | 逐元素映射 |
+| `collections.Filter<T>(arr, f) : []T` | 过滤 |
+| `collections.Reduce<T, U>(arr, f, init) : U` | 归并（`f(acc, x)`） |
+| `collections.ForEachT<T>(arr, f)` | 逐元素执行 |
+| `collections.Some<T>(arr, f) : bool` | 存在满足 |
+| `collections.Every<T>(arr, f) : bool` | 全部满足 |
+| `collections.Contains<T>(arr, x) : bool` | 包含（元素需支持 `==`） |
+| `collections.IndexOf<T>(arr, x) : i64` | 位置 |
+
+```nsr
+val nums := []i64{1, 2, 3}
+val doubled := collections.Map(nums, fn(x i64) : i64 { r> x * 2 })
+fmt.Println(collections.Reduce(doubled, fn(a i64, b i64) : i64 { r> a + b }, 0)) // 12
+```
+
+---
+
+## time
+
+| 函数 | 说明 |
+|---|---|
+| `time.NowMs() : i64` | 毫秒时间戳 |
+| `time.NowUs() : i64` | 微秒单调时钟 |
+| `time.Sleep(ms)` | 休眠 |
+| `time.Since(t0)` / `SinceMs(t0)` | 耗时（微秒 / 毫秒） |
+| `time.Civil(ms)` | UTC 拆分 `(年, 月, 日, 时, 分, 秒)` |
+| `time.FormatDate(ms)` | `YYYY-MM-DD`（UTC） |
+| `time.FormatClock(ms)` | `HH:MM:SS`（UTC） |
+| `time.Format(ms)` | `YYYY-MM-DD HH:MM:SS`（UTC） |
+| `time.FormatRFC3339(ms)` | `YYYY-MM-DDTHH:MM:SSZ`（UTC） |
+| `time.ParseDate("YYYY-MM-DD") : (i64, bool)` | 解析为 UTC 零点毫秒；非法/不存在的日期 `ok=false` |
+| `time.ParseDateTime("YYYY-MM-DD HH:MM:SS") : (i64, bool)` | 解析 UTC 日期时间 |
+| `time.ParseRFC3339("...Z") : (i64, bool)` | 解析 RFC3339（仅 UTC） |
+
+`ParseDate` 与 `Civil`/`Format` 互为逆运算；公历换算使用 Howard Hinnant 的 400 年周期算法，负时间戳（1969 及更早）
+按 UTC 正确回退；格式化不做本地时区转换。
+
+---
+
+## sync
+
+| 类型 | 构造 | 方法 |
+|---|---|---|
+| `Mutex` | `sync.Mutex.New()` | `Lock()` / `Unlock()` / `Free()` |
+| `Semaphore` | `sync.Semaphore.New(n)` | `Acquire()` / `Release()` / `ReleaseAll()` |
+| `Atomic` | `sync.Atomic.New(n)` | `Load()` / `Store(v)` / `Swap(v)` / `Cas(old, new)` / `FetchAdd(v)` / `Add(v)` |
+| `WaitGroup` | `sync.WaitGroup.New()` | `Add(n)` / `Done()` / `Wait()` / `Count()` |
+| `Once` | `sync.Once.New()` | `Do(fn())` |
+
+句柄类型需要显式释放（`Free()`），或在作用域结束由 `drop` 自动释放；跨任务
+传递需要 `.clone()`（详见 [../04_并发/README.md](../04_并发/README.md)）。
+
+---
+
+## net
+
+| API | 说明 |
+|---|---|
+| `net.Listen(port) : Listener` | 监听端口 |
+| `net.Connect(host, port) : Conn` | 建立连接 |
+| `Listener.Accept() : Conn` | 接受连接 |
+| `Listener.Port() : i64` / `Close()` | 端口 / 关闭 |
+| `Conn.Read(max) : string` | 最多读 `max` 字节 |
+| `Conn.Write(data) : i64` / `WriteLine(data) : i64` | 写 |
+| `Conn.SetReadTimeout(ms)` / `SetWriteTimeout(ms)` / `TimedOut()` | 超时 |
+| `Conn.Valid() : bool` / `Close()` | 状态 / 关闭 |
+
+`Conn` / `Listener` 是带析构的句柄：作用域结束自动关闭；跨任务传递需 `.clone()`。
+
+协议边界：`net` **只有 TCP**（无 TLS、无 UDP）。TLS 需要独立 TLS 库；
+UDP 需要运行时平台层新增数据报路径，属后续能力扩展。
+
+---
+
+## http
+
+纯 Nsoar 的 HTTP/1.1 **客户端 + 服务端原语**，只依赖 `net` + `strlib`。
+
+| API | 说明 |
+|---|---|
+| `http.Get(url) : (Response, string)` | GET；第二个返回值为错误串（空 = 成功） |
+| `http.Post(url, body, contentType)` | POST |
+| `http.Do(method, url, headers map[string]string, body)` | 任意方法/自定义首部 |
+| `http.DoTimeout(..., timeoutMs)` | 同 Do，响应读超时（0 = 不超时） |
+| `http.GetTimeout(url, timeoutMs)` | 带读超时的 GET |
+| `http.PostTimeout(url, body, contentType, timeoutMs)` | 带读超时的 POST |
+| `http.ReadRequest(conn, maxBody) : (Request, bool)` | 服务端读取请求（头 + Content-Length 正文） |
+| `http.WriteResponse(conn, resp)` | 服务端写响应（自动 Content-Length/Connection: close） |
+| `http.NewResponse(status, body)` / `SetHeader(resp, k, v)` | 构造响应 / 设置首部 |
+| `http.ServeFile(conn, path)` | 读文件并写出（扩展名 Content-Type；缺失 404） |
+| `http.ServerConn.New(c)` | 可复用连接：`ReadRequest` / `WriteResponse` / `KeepAlive` / `Close` |
+| `Response.Status() : i64` | 状态码（0 = 建立响应前失败） |
+| `Response.OK() : bool` | 2xx |
+| `Response.Reason()` / `Version()` | 原因短语 / 协议版本 |
+| `Response.Header(name) : string` | 首部（大小写不敏感） |
+| `Response.Body() : string` | 正文（已按 Content-Length/chunked 解码） |
+
+调用含挂起 I/O，**必须写 `!`**：
+
+```nsr
+val resp, err := http.Get("http://127.0.0.1:8080/api/ping")!
+if err == "" {
+    fmt.Println(fmt.ToString(resp.Status()) + " " + resp.Body())
+}
+```
+
+支持：`http://` URL（含 `host:port`、`[IPv6]:port`、路径与查询）、任意方法、
+Content-Length 与 `Transfer-Encoding: chunked`、64MB 响应上限、`Connection: close`。
+畸形状态行/状态码、非法或短于声明的 Content-Length、畸形 chunked 均返回错误，
+不会静默产出错误 Response；`GetTimeout/PostTimeout/DoTimeout` 提供响应读超时，超时返回 `"读超时"`。
+服务端提供 `ReadRequest/WriteResponse` 与 `ServerConn` 原语（纯 Nsoar）；处理函数由调用方自己写，
+因此不提供 handler 回调式 Serve。`ServerConn` 支持 keep-alive 与 chunked 请求体；
+单次 `ReadRequest` 支持 Content-Length 请求体。
+不支持（能力边界）：https/TLS、自动重定向、代理、连接复用、HTTP/2。
+
+---
+
+## json
+
+纯 Nsoar 的 JSON 解析与序列化。`Value` 是递归枚举：
+
+```nsr
+enum Value {
+    Null
+    Bool(b bool)
+    Num(n f64)
+    Str(s string)
+    Arr(items []Value)
+    Obj(fields map[string]Value)
+}
+```
+
+| API | 说明 |
+|---|---|
+| `json.Parse(text) : (Value, bool)` | 解析；失败返回 `(Value.Null, false)` |
+| `json.Stringify(v) : string` | 紧凑 JSON（对象键顺序不保证） |
+
+支持对象/数组/字符串转义/`\uXXXX`（含 UTF-16 代理对→UTF-8）/数字/布尔/null；
+拒绝尾随垃圾与畸形输入；对象重复键以后出现者为准。嵌套深度上限：解析 512 层、序列化 1024 层（超过解析返回 `false`，序列化输出 `null`）。数字统一为 `f64`；安全整数范围（±2^53）内按整数精确输出；其余按**最短往返**（1–17 位有效数字逐步尝试，`fmt.ToStringPrec`）；NaN/Inf 输出 `null`。超出 `f64` 精度的整数应存为字符串。
+
+```nsr
+val v, ok := json.Parse("{\"n\": 42, \"xs\": [1, 2]}")
+if ok {
+    fmt.Println(json.Stringify(v))
+}
+```
+
+---
+
+## regexp
+
+编译为 NFA 指令数组，纯 Nsoar 解释执行。
+
+| API | 说明 |
+|---|---|
+| `regexp.Compile(pat) : ([]Inst, []CharClass, string)` | 编译；`err` 非空表示模式非法 |
+| `regexp.MatchString(prog, classes, text) : bool` | 是否匹配任意子串 |
+| `regexp.FindString(prog, classes, text) : (string, bool)` | 首个匹配（贪心最长） |
+| `regexp.FindStringSubmatch(prog, classes, text) : []string` | 整体匹配 + 捕获组；未参与匹配的组为空串 |
+
+支持：字面量、`.`、字符类、`* + ? {n,m}`、分组与捕获 `(...)`、非捕获 `(?:...)`、
+选择 `|`、锚点 `^ $`、`(?m)`、`(?i)` 与行内标志组。
+不支持：命名捕获 `(?P<name>...)`、`\p{...}`、lookahead（与 RE2 一致）。
+
+---
+
+## hex
+
+| 函数 | 说明 |
+|---|---|
+| `hex.Encode(data) : string` | 小写十六进制 |
+| `hex.EncodeUpper(data) : string` | 大写十六进制 |
+| `hex.Decode(s) : (string, bool)` | 解码为原始字节串；非法字符/奇数长度返回 `ok=false` |
+
+`Decode` 按原始字节写入（`"fafb"` → 0xFA 0xFB），不是 UTF-8 码点编码。
+
+---
+
+## base64
+
+RFC 4648 编解码（纯 Nsoar）。
+
+| 函数 | 说明 |
+|---|---|
+| `base64.Encode(s) : string` | 标准字母表（`+/`），带 `=` 填充 |
+| `base64.EncodeRaw(s) : string` | 标准字母表，不带填充 |
+| `base64.EncodeURL(s) : string` | URL 安全字母表（`-_`），带填充 |
+| `base64.EncodeURLRaw(s) : string` | URL 安全字母表，不带填充 |
+| `base64.Decode(s) : (string, bool)` | 标准 + 填充；严格校验 |
+| `base64.DecodeRaw(s) : (string, bool)` | 标准、无填充 |
+| `base64.DecodeURL(s) : (string, bool)` | URL 安全 + 填充 |
+| `base64.DecodeURLRaw(s) : (string, bool)` | URL 安全、无填充 |
+
+解码严格：长度非法、字符非法、`=` 位置/数量错误、尾部非零比特
+（非规范编码）都返回 `ok=false`。
+
+```nsr
+fmt.Println(base64.Encode("foobar"))       // Zm9vYmFy
+val d, ok := base64.Decode("Zm9vYmFy")     // "foobar", true
+```
+
+---
+
+## builtins
+
+底层字符串/整数函数（一般直接用 `strlib` / `fmt`）：
+
+`StringEq`、`StringCmp`、`StringAt`、`Substr`、`StringIndex`、`StringToInt`、
+`IntToString`。
+
+---
+
+## 当前限制
+
+- 没有变参：格式化与连接类函数用固定数量参数的变体（`Sprintf`/`Sprintf2`/`Sprintf3`）。
+- `net` 仅提供 **TCP**：无 TLS、无 UDP（属于后续能力扩展，不是当前缺陷）。
+- **字节与码点两套 API**：`Len` / `At` / `SubStr` 按**字节**操作（下标是字节偏移）；
+  UTF-8 码点级操作用 `RuneCount` / `RuneAt`（返回 `(码点, 下一字节位置)`）/
+  `FromRune`（码点 → 字符串）。字符串本身不按码点切分，需要码点视图时显式用后者。
+- `io` 同时提供标准流与引用计数文件流 `io.File`；缓冲读写（BufReader/BufWriter）
+  尚未封装（libc stdio 自带缓冲）。
+- JSON 数字统一 `f64`；HTTP 客户端不支持 TLS/重定向/连接复用/HTTP/2。
+- 正则、哈希（`hash`/`hex`）、128 位大整数（`big`）、时间格式化、JSON、HTTP 均已提供。
+
+## 符合性用例
+
+`examples/test/conformance/stdlib/`：
+
+| 用例 | 判定点 |
+|---|---|
+| `01_os_file_ops` | 目录创建/列举、文件读写、路径拼接、复制重命名、自清理 |
+| `02_strlib_float` | `ToFloat` 整串解析与非法输入 |
+| `03_collections_generic` | 泛型 Map/Filter/Reduce/IndexOf + `sort.By`（字符串与结构体） |
+| `04_os_remove_all` | 递归删除多层目录、不存在路径的幂等成功 |
+| `27_time_format` | UTC 公历换算、闰日、负时间戳、补零格式 |
+| `28_json_parse_stringify` | 递归枚举往返、转义/Unicode/代理对、畸形输入拒绝 |
+| `29_io_file_stream` | 文件流创建/写入/行读/定位/追加/重复关闭/自清理 |
+| `30_http_client` | 进程内 TCP HTTP 服务端 + GET(Content-Length)/POST(chunked) |
+| `31_base64` | RFC 4648 标准/URL 字母表、带/不带填充、严格错误拒绝 |
+| `32_std_extra` | hex 大写字/二进制字节、sort 二分边界、slices Clone/Delete/Insert |
+| `33_strlib_extra` | TrimSpace/Left/Right、ContainsAny、SplitAfter(N)、ReplaceAll |
+| `34_time_parse` | ParseDate/DateTime/RFC3339 往返与非法日期拒绝 |
+| `35_json_limits` | 嵌套深度上限、重复键覆盖、畸形输入拒绝 |
+| `36_os_path` | Clean/IsAbs/Abs 路径规范化 |
+| `37_math_float` | Trunc/Clamp/NaN/Inf 构造与判定 |
+| `38_http_malformed` | 非法状态行/Content-Length/短正文/畸形 chunked 拒绝 |
+| `39_strlib_rune` | UTF-8 码点切分/计数/查找/反转/左右空白 |
+| `40_os_mtime` | FileModTimeMs 正数/缺失路径 -1、FileSize |
+| `41_json_numbers` | 大整数/小数序列化精度 |
+| `42_os_filetype` | IsFile/IsDir 文件与目录判定、缺失路径 |
+| `43_os_stat` | Stat 统一元信息（文件/目录/缺失） |
+| `44_json_float` | 浮点最短往返/指数形式 |
+| `45_http_timeout` | GetTimeout 对不响应服务端快速返回错误 |
+| `46_regexp_capture` | FindStringSubmatch 整体 + 捕获组、未参与组空串 |
+| `47_http_server` | ReadRequest/WriteResponse：GET 路径、POST 正文、状态码 |
+| `48_io_buf` | BufWriter/BufReader：缓冲写、ReadN/ReadLine/ReadAll/EOF |
+| `49_http_serve_file` | ServeFile：Content-Type 与 404 |
+| `50_http_keepalive` | ServerConn：keep-alive 双请求 + chunked 请求体 |

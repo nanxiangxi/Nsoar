@@ -1,0 +1,34 @@
+// 设计来源: 组合交叉验证（D378）—— i128 字段 × 泛型约束 × 接口方法
+// 设计要求: 含 i128 字段的结构体实现接口，经泛型约束函数调用方法，值保真
+// 判定点: describe(Wrap{v:大数}) 输出大数
+package main
+import "fmt"
+
+interface Display
+{
+    fn show(self) : string
+}
+
+fn describe<T: Display>(x T) : string
+{
+    r> x.show()
+}
+
+struct Wrap
+{
+    v i128
+}
+
+impl Wrap : Display
+{
+    fn self show() : string
+    {
+        r> fmt.ToString(self.v)
+    }
+}
+
+fn main()
+{
+    val w := Wrap { v: 170141183460469231731687303715884105727 }
+    fmt.Println(describe(w))
+}

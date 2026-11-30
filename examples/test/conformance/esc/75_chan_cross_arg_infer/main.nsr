@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5.1
+// 设计要求: 未注解的 `val ch := chan.new(cap)` 可从调用实参位置的形参
+//           `Chan<T>` 推断元素类型（第三种来源），之后可正常使用
+// 判定点: fill(ch)! 后 ch 仍可用；recv 读到 fill 发送的数组
+
+package main
+import "fmt"
+
+fn fill(ch Chan<[]i64>)
+{
+    val v []i64 = [8, 9]
+    ch.send(v.move())!
+}
+
+fn main()
+{
+    val ch := chan.new(1)
+    fill(ch)!
+    val m := ch.recv()!
+    if m.ok
+    {
+        assume(m.value.len() > 0)
+        fmt.Println(fmt.ToString(m.value[0]))
+        assume(m.value.len() > 1)
+        fmt.Println(fmt.ToString(m.value[1]))
+    }
+    ch.close()
+}

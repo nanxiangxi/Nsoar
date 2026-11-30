@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §2
+// 设计要求: 可变方法（fn self mut）同样支持多返回值
+// 判定点: 修改 self 字段后按更新后的值返回两个结果
+package main
+import "fmt"
+
+struct Counter
+{
+    n i64
+}
+
+impl Counter
+{
+    fn self mut bump() : (i64, i64)
+    {
+        self.n = self.n + 1
+        r> self.n, self.n * 2
+    }
+}
+
+fn main()
+{
+    val mut c := Counter { n: 0 }
+    val a, b := c.bump()
+    fmt.Println(fmt.ToString(a) + " " + fmt.ToString(b))
+}

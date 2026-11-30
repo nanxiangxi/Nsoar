@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: fmt.ToString 与 Sprintf 系列
+// 判定点: {} 依次替换；占位符多于参数时原样保留
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(42) + " items")
+    fmt.Println(fmt.Sprintf("Hello, {}", "Nsoar"))
+    fmt.Println(fmt.Sprintf2("{} + {} = 3", 1, 2))
+    fmt.Println(fmt.Sprintf3("{} {} {}", 1, 2, 3))
+    fmt.Println(fmt.Sprintf("a={} b={}", 1))
+}

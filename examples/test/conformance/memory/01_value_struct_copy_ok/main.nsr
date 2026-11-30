@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.1
+// 设计要求: 结构体按字段递归判定——纯标量结构是**值类型**，
+//           赋值是复制，源变量保持可用（没有堆资源就没有所有权可转移）。
+// 判定点: val b := a 之后读取 a 合法，输出 1 1
+package main
+import "fmt"
+
+struct Box
+{
+    v i64
+}
+
+fn main()
+{
+    val a := Box{ v: 1 }
+    val b := a
+    fmt.Println(fmt.ToString(b.v))
+    fmt.Println(fmt.ToString(a.v))
+}

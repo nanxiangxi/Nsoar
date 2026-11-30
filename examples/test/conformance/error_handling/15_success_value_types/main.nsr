@@ -1,0 +1,56 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §1、§4.1
+// 设计要求: 成功值可以是 string / bool / 结构体，失败时处理块回退值同类型
+// 判定点: 三种类型的成功值与回退值都被正确传递和读取
+package main
+import "fmt"
+
+struct User
+{
+    id i64
+}
+
+fn text(ok bool) : string !TextError
+{
+    if !ok
+    {
+        r> TextError::Empty
+    }
+    r> "value"
+}
+
+fn flag(ok bool) : bool !FlagError
+{
+    if !ok
+    {
+        r> FlagError::Off
+    }
+    r> true
+}
+
+fn find(ok bool) : User !FindError
+{
+    if !ok
+    {
+        r> FindError::Missing
+    }
+    r> User { id: 7 }
+}
+
+fn main()
+{
+    val a := text(false) !> {
+        fmt.Println("text err " + error)
+        r> "fallback"
+    }
+    val b := flag(false) !> {
+        fmt.Println("flag err " + error)
+        r> false
+    }
+    val u := find(false) !> {
+        fmt.Println("find err " + error)
+        r> User { id: 0 }
+    }
+    fmt.Println(a)
+    fmt.Println(fmt.ToString(b))
+    fmt.Println(fmt.ToString(u.id))
+}

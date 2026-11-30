@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md（变量名唯一）
+// 设计要求: 解包的变量名在同一作用域不能重复
+// 判定点: val x, x := swap(1, 2) 必须编译失败
+package main
+
+fn swap(a i64, b i64) : (i64, i64) { r> b, a }
+
+fn main()
+{
+    val x, x := swap(1, 2)
+}

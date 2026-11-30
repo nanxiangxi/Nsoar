@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1
+// 设计要求: 含句柄字段的结构体可用字面量初始化后正常使用
+// 判定点: Holder{ ch: chan.new(2) } 初始化后发送成功
+
+package main
+import "fmt"
+
+struct Holder
+{
+    ch Chan<i64>
+}
+
+fn main() {
+    val h Holder = Holder{ ch: chan.new(2) }
+    h.ch.send(1)!
+    fmt.Println("ok")
+}

@@ -1,0 +1,4508 @@
+// Package semantic —— 泛型调用的类型实参推断（**arena 版**）
+//
+// 与 Go 版 generics.go 的 `checkGenericCallInference` 及其纯文本辅助
+// （splitGenericTypeName / canonicalGenericName / matchTypePattern /
+// matchFuncEncodingPattern / canonicalFnSeg / fnParamSegs / sameTypeBase）
+// 逐条对应。
+//
+// 判定顺序（15_generics.md §4/§5/§9）：
+//   1. 实参个数（与单态化无关，定义处即可判定）
+//   2. 显式类型实参个数
+//   3. 显式指定优先：先绑定，再与实参推断结果做一致性检查
+//   4. 按形参模式（T / []T / map[K]V / ptr<T> / [N]T / Base<A,B> / fn(...):U）
+//      从实参静态类型反解类型参数
+//   5. 推断失败 → 必须显式指定
+//
+// 注意：泛型形参的**源码文本**必须从声明处取（parser.Param.typ），不能走
+// 符号表里的 DataType——buildFnType 会把解析不出的类型参数折叠成 i64 占位，
+// 那样模式信息就丢了。
+package semantic
+
+import (
+    "nsoar/core"
+    "nsoar/parser"
+    "strlib"
+)
+
+
+// ============================================================================
+// 合并自 check_generic_arena.nsr
+// ============================================================================
+
+// GenericFnDef 泛型函数模板的签名原文（供调用点推断类型实参）。
+//
+// 只含字符串数组，不含递归 DataType——复制/转移都不触碰递归结构。
+struct GenericFnDef
+{
+    // name 符号表里的限定名（`fmt.ToString` / `Pair.get` / `empty`）
+    name string
+    // typeParams 类型参数名列表（声明顺序）
+    typeParams []string
+    // tpConstraints 类型参数约束（与 typeParams 同序，空串=无约束）。
+    // 实例化时要判定「实参是否实现约束接口」（Go 的 tp.Constraint）。
+    tpConstraints []string
+    // paramTypes 各形参的类型**源码文本**（`T` / `[]T` / `map[K]V`）
+    paramTypes []string
+    // retTypes 返回类型的源码文本（空 = 无返回）。
+    // 用于调用点推断泛型调用的**具体**返回类型：符号表里签名是模板
+    // （返回类型就是 `T`），外层再拿 `T` 做泛型推断必然失败。
+    retTypes []string
+}
+
+// GenericStructDef 泛型结构体模板（名字 + 类型参数 + 字段类型源码文本）。
+//
+// 与 GenericFnDef 同样只含字符串数组：实例化时按实参代换字段类型文本，
+// 再交给 resolveTypeName 解析——不保存递归 DataType（D394 的坑）。
+struct GenericStructDef
+{
+    // name 结构体名（包内为限定名，跨包为 `包名.短名`）
+    name string
+    // typeParams 类型参数名列表（声明顺序）
+    typeParams []string
+    // tpConstraints 类型参数约束（与 typeParams 同序，空串=无约束）。
+    tpConstraints []string
+    // fieldNames 字段名（声明顺序）
+    fieldNames []string
+    // fieldTypes 字段类型**源码文本**（`T` / `[]T` / `map[K]V`）
+    fieldTypes []string
+}
+
+// GenericImplMethod 泛型 impl 块里的一个方法（签名源码文本）。
+//
+// 泛型 impl 的方法在符号表里只登记了 `Pair.get_first` 这种**模板**名，
+// 返回类型就是 `A`。实例化出 `Pair<i64,string>` 后要按实参代换签名，
+// 再以 `Pair<i64,string>.get_first` 登记——调用点才能拿到真实返回类型。
+struct GenericImplMethod
+{
+    // typeBase impl 的目标类型基名（`Pair`）
+    typeBase string
+    // typeParams impl 声明的类型参数（`A`,`B`）
+    typeParams []string
+    // name 方法名
+    name string
+    // paramTypes 各形参的类型源码文本
+    paramTypes []string
+    // retTypes 返回类型源码文本（空 = 无返回）
+    retTypes []string
+    // recvMut 是否为 `fn self mut`（可变接收者）
+    recvMut bool
+    // isInstance 是否以 `self` 为接收者（false = 关联函数）
+    isInstance bool
+}
+
+// GenericEnumDef 泛型枚举模板（名字 + 类型参数 + 变体载荷类型源码文本）。
+//
+// 泛型枚举的载荷引用类型参数（`Wrap(v T)`）时，符号表里只能是 Never 占位；
+// 调用点 `show(Box.Wrap(123))` 要从载荷实参反解 T，必须拿到源码文本 `T`。
+struct GenericEnumDef
+{
+    // name 枚举名（包内限定名，跨包 `包名.短名`）
+    name string
+    // typeParams 类型参数名（声明顺序）
+    typeParams []string
+    // variantNames 变体名（声明顺序）
+    variantNames []string
+    // variantFieldTypes 各变体的载荷类型源码文本（按变体顺序展开）
+    variantFieldTypes []string
+    // variantFieldCounts 各变体的载荷字段个数
+    variantFieldCounts []i64
+}
+
+// TypeBinding 一次模式匹配得到的「类型参数 → 具体类型名」绑定。
+struct TypeBinding
+{
+    // name 类型参数名
+    name string
+    // value 推断出的具体类型规范名
+    value string
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 纯文本辅助
+// ══════════════════════════════════════════════════════════════════════════
+
+// splitGenericTypeNameA 拆分 `Base<A,B>` → ("Base", ["A","B"], true)。
+//
+// 按**顶层**逗号切分（尖括号深度为 0 的 `,` 才是分隔符），所以
+// `Box<Box<i64>,string>` 的内层会作为一个完整实参保留。
+fn splitGenericTypeNameA(name string) : (string, []string, bool) {
+    val mut noArgs []string = []
+    if !strlib.EndsWith(name, ">")
+    {
+        r> name, noArgs, false
+    }
+    val idx := strlib.Index(name, "<")
+    if idx <= 0
+    {
+        r> name, noArgs, false
+    }
+    val inner := strlib.SubStr(name, idx + 1, name.len() - idx - 2)
+    val mut args []string = []
+    val mut depth := 0
+    val mut start := 0
+    val mut i := 0
+    for i < inner.len()
+    {
+        val c := strlib.ByteAt(inner, i)
+        if c == 60
+        {
+            depth = depth + 1
+        }
+        else if c == 62
+        {
+            if depth == 0
+            {
+                // 尖括号不配对
+                r> name, noArgs, false
+            }
+            depth = depth - 1
+        }
+        else if c == 44 && depth == 0
+        {
+            args.push(strlib.Trim(strlib.SubStr(inner, start, i - start)))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if depth != 0
+    {
+        r> name, noArgs, false
+    }
+    args.push(strlib.Trim(strlib.SubStr(inner, start, inner.len() - start)))
+    val mut ai := 0
+    for ai < args.len()
+    {
+        if args[ai] == ""
+        {
+            r> name, noArgs, false
+        }
+        ai = ai + 1
+    }
+    r> strlib.SubStr(name, 0, idx), args, true
+}
+
+// lastDotIdx 最后一个 `.` 的下标（找不到返回 -1）。
+fn lastDotIdx(s string) : i64 {
+    val mut out := -1
+    val mut i := 0
+    for i < s.len()
+    {
+        if strlib.ByteAt(s, i) == 46
+        {
+            out = i
+        }
+        i = i + 1
+    }
+    r> out
+}
+
+// shortTypeBaseA 剥掉包限定前缀（`lib.Box` → `Box`）。
+fn shortTypeBaseA(s string) : string {
+    val i := lastDotIdx(s)
+    if i < 0
+    {
+        r> s
+    }
+    r> strlib.SubStr(s, i + 1, s.len() - i - 1)
+}
+
+// sameTypeBaseA 比较泛型基名（容忍包限定前缀）。
+fn sameTypeBaseA(a string, b string) : bool {
+    if a == b
+    {
+        r> true
+    }
+    r> shortTypeBaseA(a) == shortTypeBaseA(b)
+}
+
+// canonicalFnSegA 把函数类型编码里的参数段归一到源码规范名。
+//
+// `__p` 段可能来自 NIR 侧（i64）也可能来自源码侧，不归一会误报推断冲突。
+fn canonicalFnSegA(name string) : string {
+    if name == "i1"
+    {
+        r> "bool"
+    }
+    r> name
+}
+
+// fnParamSegsA 取函数类型编码里的参数类型段（`__p` 之后，下划线分隔）。
+fn fnParamSegsA(typ string) : []string {
+    val mut none []string = []
+    val bi := strlib.Index(typ, "__p")
+    if bi < 0
+    {
+        r> none
+    }
+    r> strlib.Split(strlib.SubStr(typ, bi + 3, typ.len() - bi - 3), "_")
+}
+
+// coreTypeCanonicalNameA 核心类型 → 源码规范名（用于泛型实例名与模式匹配）。
+//
+// 不能复用 `DataType.toString()`：那个是给人看的（`struct X` / `fn(ps): rt`），
+// 这里要的是与 parser 类型文本同构的规范名。
+fn coreTypeCanonicalNameA(t core.DataType) : string {
+    val mut e0 []core.DataType = []
+    match t.kind
+    {
+        core.Kind.I8 => { r> "i8" }
+        core.Kind.I16 => { r> "i16" }
+        core.Kind.I32 => { r> "i32" }
+        core.Kind.I64 => { r> "i64" }
+        core.Kind.I128 => { r> "i128" }
+        core.Kind.U8 => { r> "u8" }
+        core.Kind.U16 => { r> "u16" }
+        core.Kind.U32 => { r> "u32" }
+        core.Kind.U64 => { r> "u64" }
+        core.Kind.U128 => { r> "u128" }
+        core.Kind.F32 => { r> "f32" }
+        core.Kind.F64 => { r> "f64" }
+        core.Kind.Bool => { r> "bool" }
+        core.Kind.String => { r> "string" }
+        core.Kind.Void => { r> "void" }
+        core.Kind.Never => { r> "never" }
+        core.Kind.Ptr =>
+        {
+            if t.elem.len() == 0
+            {
+                r> "ptr"
+            }
+            val mut pe := t.elem[0].clone()
+            r> "ptr<" + coreTypeCanonicalNameA(pe) + ">"
+        }
+        // 名字要先 clone：按值传入的 t 在函数退出时析构，直接返回它的
+        // 字段会让返回值与 t 的析构双持同一块内存（ASan 实测 access-violation）。
+        //
+        // 跨包类型的规范名必须带包前缀（`lib.Circle`）：实例化
+        // `lib.Box<lib.Circle>` 时字段类型要按实参文本代换后重新解析，
+        // 只留短名 `Circle` 在导入方符号表里查不到 → 字段塌成 i64。
+        // Go 侧 `t.Name` 本身就是限定名，这里补齐同一口径。
+        core.Kind.Struct =>
+        {
+            val mut nm := t.name.clone()
+            val mut pk := t.pkg.clone()
+            if pk != "" && !strlib.Contains(nm, ".")
+            {
+                r> pk + "." + nm
+            }
+            r> nm
+        }
+        core.Kind.Enum =>
+        {
+            val mut nm := t.name.clone()
+            val mut pk := t.pkg.clone()
+            if pk != "" && !strlib.Contains(nm, ".")
+            {
+                r> pk + "." + nm
+            }
+            r> nm
+        }
+        core.Kind.Array =>
+        {
+            if t.elem.len() == 0
+            {
+                r> "[]void"
+            }
+            val mut ae := t.elem[0].clone()
+            if t.fixedLen > 0
+            {
+                r> "[" + intToString(t.fixedLen) + "]" + coreTypeCanonicalNameA(ae)
+            }
+            r> "[]" + coreTypeCanonicalNameA(ae)
+        }
+        core.Kind.Map =>
+        {
+            val mut k := ""
+            val mut v := ""
+            if t.key.len() > 0
+            {
+                val mut kt := t.key[0].clone()
+                k = coreTypeCanonicalNameA(kt)
+            }
+            if t.value.len() > 0
+            {
+                val mut vt := t.value[0].clone()
+                v = coreTypeCanonicalNameA(vt)
+            }
+            r> "map[" + k + "]" + v
+        }
+        core.Kind.Task =>
+        {
+            if t.elem.len() == 0
+            {
+                r> "Task<void>"
+            }
+            val mut te := t.elem[0].clone()
+            r> "Task<" + coreTypeCanonicalNameA(te) + ">"
+        }
+        core.Kind.Chan =>
+        {
+            if t.elem.len() == 0
+            {
+                r> "Chan<void>"
+            }
+            val mut ce := t.elem[0].clone()
+            r> "Chan<" + coreTypeCanonicalNameA(ce) + ">"
+        }
+        core.Kind.Shared =>
+        {
+            if t.elem.len() == 0
+            {
+                r> "Shared<void>"
+            }
+            val mut se := t.elem[0].clone()
+            r> "Shared<" + coreTypeCanonicalNameA(se) + ">"
+        }
+        core.Kind.Func =>
+        {
+            // 与 parser 的函数类型编码一致（`fn_<参数个数>_<返回类型>__p...`）。
+            val mut ret := "void"
+            if t.multiReturns.len() > 0
+            {
+                val mut parts []string = []
+                val mut ri := 0
+                for ri < t.multiReturns.len()
+                {
+                    val mut mr := t.multiReturns[ri].clone()
+                    parts.push(coreTypeCanonicalNameA(mr))
+                    ri = ri + 1
+                }
+                ret = "(" + strlib.Join(parts, ",") + ")"
+            }
+            else if t.ret.len() > 0
+            {
+                val mut r0 := t.ret[0].clone()
+                ret = coreTypeCanonicalNameA(r0)
+            }
+            val mut name := "fn_" + intToString(t.params.len()) + "_" + ret
+            if t.params.len() > 0
+            {
+                val mut psegs []string = []
+                val mut pi := 0
+                for pi < t.params.len()
+                {
+                    val mut pt := t.params[pi].clone()
+                    psegs.push(coreTypeCanonicalNameA(pt))
+                    pi = pi + 1
+                }
+                name = name + "__p" + strlib.Join(psegs, "_")
+            }
+            r> name
+        }
+    }
+    r> e0[0].toString()
+}
+
+// matchTypePatternA 用形参模式匹配实参的规范类型名，返回类型参数候选绑定。
+//
+// 纯文本递归：实参已由 coreTypeCanonicalNameA 规范化（数组/Map/泛型实例都
+// 保留结构），因此无需再次解析核心类型。
+fn matchTypePatternA(pattern string, actual string, wanted []string) : []TypeBinding {
+    val mut out []TypeBinding = []
+    if pattern == "" || actual == ""
+    {
+        r> out
+    }
+    if containsStr(wanted, pattern)
+    {
+        out.push(TypeBinding { name: pattern, value: actual })
+        r> out
+    }
+    // 函数类型模式：参数段与返回类型段都参与推断。
+    if strlib.StartsWith(pattern, "fn_")
+    {
+        r> matchFuncEncodingPatternA(pattern, actual, wanted)
+    }
+    val mut pfN, pfRest, pfOk := core.ParseFixedArrayType(pattern)
+    if pfOk
+    {
+        val mut afN, afRest, afOk := core.ParseFixedArrayType(actual)
+        if afOk && pfN == afN
+        {
+            r> matchTypePatternA(pfRest, afRest, wanted)
+        }
+        r> out
+    }
+    if strlib.StartsWith(pattern, "[]")
+    {
+        if strlib.StartsWith(actual, "[]")
+        {
+            val mut ps := strlib.SubStr(pattern, 2, pattern.len() - 2)
+            val mut as := strlib.SubStr(actual, 2, actual.len() - 2)
+            r> matchTypePatternA(ps, as, wanted)
+        }
+        r> out
+    }
+    // 裸指针 ptr<T>：元素类型参与推断。
+    if strlib.StartsWith(pattern, "ptr<") && strlib.EndsWith(pattern, ">")
+    {
+        if strlib.StartsWith(actual, "ptr<") && strlib.EndsWith(actual, ">")
+        {
+            val mut ps := strlib.SubStr(pattern, 4, pattern.len() - 5)
+            val mut as := strlib.SubStr(actual, 4, actual.len() - 5)
+            r> matchTypePatternA(ps, as, wanted)
+        }
+        r> out
+    }
+    if strlib.StartsWith(pattern, "map[")
+    {
+        if !strlib.StartsWith(actual, "map[")
+        {
+            r> out
+        }
+        val pIdx := strlib.Index(pattern, "]")
+        val aIdx := strlib.Index(actual, "]")
+        if pIdx > 4 && aIdx > 4
+        {
+            val mut pk := strlib.SubStr(pattern, 4, pIdx - 4)
+            val mut ak := strlib.SubStr(actual, 4, aIdx - 4)
+            val mut kb := matchTypePatternA(pk, ak, wanted)
+            val mut pv := strlib.SubStr(pattern, pIdx + 1, pattern.len() - pIdx - 1)
+            val mut av := strlib.SubStr(actual, aIdx + 1, actual.len() - aIdx - 1)
+            val mut vb := matchTypePatternA(pv, av, wanted)
+            val mut ki := 0
+            for ki < kb.len()
+            {
+                out.push(kb[ki])
+                ki = ki + 1
+            }
+            val mut vi := 0
+            for vi < vb.len()
+            {
+                out.push(vb[vi])
+                vi = vi + 1
+            }
+        }
+        r> out
+    }
+    val mut pbase, pargs, pok := splitGenericTypeNameA(pattern)
+    if !pok || pargs.len() == 0
+    {
+        r> out
+    }
+    val mut abase, aargs, aok := splitGenericTypeNameA(actual)
+    if !aok || aargs.len() != pargs.len() || !sameTypeBaseA(pbase, abase)
+    {
+        r> out
+    }
+    val mut i := 0
+    for i < pargs.len()
+    {
+        val mut p := pargs[i]
+        val mut a := aargs[i]
+        val mut bs := matchTypePatternA(p, a, wanted)
+        val mut bi := 0
+        for bi < bs.len()
+        {
+            out.push(bs[bi])
+            bi = bi + 1
+        }
+        i = i + 1
+    }
+    r> out
+}
+
+// matchFuncEncodingPatternA 匹配函数类型编码 `fn_<参数个数>_<返回类型>__p...`。
+fn matchFuncEncodingPatternA(pattern string, actual string, wanted []string) : []TypeBinding {
+    val mut out []TypeBinding = []
+    if !strlib.StartsWith(actual, "fn_")
+    {
+        r> out
+    }
+    val mut pRest := strlib.SubStr(pattern, 3, pattern.len() - 3)
+    val mut aRest := strlib.SubStr(actual, 3, actual.len() - 3)
+    // 参数段（`__p<types>`）不属于返回类型，先截掉。
+    val pbi := strlib.Index(pRest, "__p")
+    if pbi >= 0
+    {
+        pRest = strlib.SubStr(pRest, 0, pbi)
+    }
+    val abi := strlib.Index(aRest, "__p")
+    if abi >= 0
+    {
+        aRest = strlib.SubStr(aRest, 0, abi)
+    }
+    val pUS := strlib.Index(pRest, "_")
+    val aUS := strlib.Index(aRest, "_")
+    if pUS <= 0 || aUS <= 0
+    {
+        r> out
+    }
+    val mut pCount := strlib.SubStr(pRest, 0, pUS)
+    val mut aCount := strlib.SubStr(aRest, 0, aUS)
+    if pCount != aCount
+    {
+        r> out
+    }
+    // 参数类型段也参与推断（`fn(T) : U` 的 T 只出现在参数里）。
+    val mut pP := fnParamSegsA(pattern)
+    val mut aP := fnParamSegsA(actual)
+    if pP.len() == aP.len()
+    {
+        val mut i := 0
+        for i < pP.len()
+        {
+            val mut ps := canonicalFnSegA(pP[i])
+            val mut as := canonicalFnSegA(aP[i])
+            val mut bs := matchTypePatternA(ps, as, wanted)
+            val mut bi := 0
+            for bi < bs.len()
+            {
+                out.push(bs[bi])
+                bi = bi + 1
+            }
+            i = i + 1
+        }
+    }
+    val mut pret := strlib.SubStr(pRest, pUS + 1, pRest.len() - pUS - 1)
+    val mut aret := strlib.SubStr(aRest, aUS + 1, aRest.len() - aUS - 1)
+    val mut rb := matchTypePatternA(pret, aret, wanted)
+    val mut ri := 0
+    for ri < rb.len()
+    {
+        out.push(rb[ri])
+        ri = ri + 1
+    }
+    r> out
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 调用点推断
+// ══════════════════════════════════════════════════════════════════════════
+
+impl Checker {
+    // genericDefOfArena 查泛型函数模板签名（按限定名）。
+    //
+    // 模板签名在收集期由 `registerGenericFnArena` 登记（含依赖包），
+    // 这里只做查表；查不到返回空数组。
+    fn self genericDefOfArena(name string) : []GenericFnDef {
+        val mut none []GenericFnDef = []
+        val mut i := 0
+        for i < self.genericDefs.len()
+        {
+            if self.genericDefs[i].name == name
+            {
+                val mut one []GenericFnDef = []
+                val mut d := self.genericDefs[i].clone()
+                one.push(d)
+                r> one
+            }
+            i = i + 1
+        }
+        r> none
+    }
+
+    // checkGenericCallInferenceArena 校验泛型调用的类型实参（arena 版）。
+    //
+    // 对应 Go 版 `checkGenericCallInference`。被调方已解析成限定名与实参
+    // 索引列表；模板查不到时静默返回（外部/未知符号由别的检查负责）。
+    fn self mut checkGenericCallInferenceArena(
+        mut nodes []parser.AstNode
+        key i64
+        calleeLabel string
+        args []i64
+        typeArgs []string
+    ) : bool {
+        val mut found := self.genericDefOfArena(calleeLabel)
+        if found.len() == 0
+        {
+            r> false
+        }
+        val mut def := found[0].clone()
+        if def.typeParams.len() == 0
+        {
+            r> false
+        }
+        // 1. 实参个数：与单态化无关，定义处即可判定（D179）。
+        if args.len() != def.paramTypes.len()
+        {
+            self.addDiagOnce(self.here(), "函数调用参数数量不匹配: 期望 " + intToString(def.paramTypes.len()) + " 个参数, 得到 " + intToString(args.len()) + " 个", genericDiagKey(key, 0))
+            r> true
+        }
+        // 2. 显式类型实参：个数必须一致（13）。
+        val explicit := typeArgs.len() > 0
+        if explicit && typeArgs.len() != def.typeParams.len()
+        {
+            self.addDiagOnce(self.here(), "泛型函数 '" + shortTypeBaseA(calleeLabel) + "' 的类型参数数量不匹配: 期望 " + intToString(def.typeParams.len()) + " 个，得到 " + intToString(typeArgs.len()) + " 个", genericDiagKey(key, 0))
+            r> true
+        }
+        val mut bindings []string = []
+        val mut bound []bool = []
+        val mut ti := 0
+        for ti < def.typeParams.len()
+        {
+            bindings.push("")
+            bound.push(false)
+            ti = ti + 1
+        }
+        if explicit
+        {
+            val mut ei := 0
+            for ei < typeArgs.len()
+            {
+                bindings[ei] = self.canonicalGenericArgArena(def.typeParams, bindings, bound, typeArgs[ei])
+                bound[ei] = true
+                ei = ei + 1
+            }
+        }
+        // 3. 从实参推断：按形参模式匹配实参静态类型。
+        val mut i := 0
+        for i < def.paramTypes.len()
+        {
+            if i < args.len()
+            {
+                val mut pattern := def.paramTypes[i]
+                if pattern != ""
+                {
+                    val mut av := args[i]
+                    val mut at := self.inf.inferExprArena(self.st, nodes, av)
+                    // 泛型枚举构造 `Box.Wrap(123)` 的静态类型是裸模板 `Box`
+                    // （类型实参只能从载荷反解），按「实际名 = 裸基名」走
+                    // 模式匹配必然绑不上。这里直接从载荷实参反解。
+                    val mut enumBindings := self.inferGenericEnumCtorBindingsArena(nodes, av, def.typeParams)
+                    if enumBindings.len() > 0
+                    {
+                        val mut ei2 := 0
+                        for ei2 < enumBindings.len()
+                        {
+                            val mut b0 := enumBindings[ei2]
+                            val idx0 := paramIndexOfArena(def.typeParams, b0.name)
+                            if idx0 >= 0 && idx0 < bindings.len() && bindings[idx0] == ""
+                            {
+                                bindings[idx0] = b0.value
+                                // 必须置 bound：只写 bindings 不置位，第 4 步仍判「未绑定」。
+                                bound[idx0] = true
+                            }
+                            ei2 = ei2 + 1
+                        }
+                    }
+                    if at.len() > 0
+                    {
+                        // 先 clone 再传：按值传数组元素会把子值移出数组，
+                        // 数组随后析构 → 双持同一块内存（ASan 实测）。
+                        val mut a0c := at[0].clone()
+                        val mut actual := coreTypeCanonicalNameA(a0c)
+                        val mut bs := matchTypePatternA(pattern, actual, def.typeParams)
+                        val mut bi := 0
+                        for bi < bs.len()
+                        {
+                            val mut b := bs[bi]
+                            val idx := paramIndexOfArena(def.typeParams, b.name)
+                            if idx >= 0
+                            {
+                                if !bound[idx]
+                                {
+                                    bindings[idx] = b.value
+                                    bound[idx] = true
+                                }
+                                else if bindings[idx] != b.value
+                                {
+                                    if explicit
+                                    {
+                                        // 未定型字面量按形参类型窄化（与普通函数实参
+                                        // 一致）：`id<i128>(42)` 合法，越界由下面的
+                                        // 范围检查报「超出可表示范围」。
+                                        // 对应 Go 的 literalCompatHandled 分支。
+                                        val mut fitKind := kindCodeOfTypeNameA(bindings[idx])
+                                        val mut fits := false
+                                        if fitKind >= 0
+                                        {
+                                            val mut litNode := args[i]
+                                            fits = literalFitsKindA(nodes, litNode, fitKind)
+                                        }
+                                        if !fits
+                                        {
+                                            self.addDiagOnce(self.here(), "实参类型 '" + b.value + "' 与显式指定的类型参数 '" + b.name + "' = '" + bindings[idx] + "' 不一致", genericDiagKey(key, 16 + i))
+                                        }
+                                    }
+                                    else
+                                    {
+                                        self.addDiagOnce(self.here(), "类型参数 '" + b.name + "' 的推断冲突: 先前推断为 '" + bindings[idx] + "'，此处为 '" + b.value + "'", genericDiagKey(key, 16 + i))
+                                    }
+                                }
+                            }
+                            bi = bi + 1
+                        }
+                    }
+                }
+            }
+            i = i + 1
+        }
+        // 4. 仍未绑定 → 必须显式指定（§4.4.4）。
+        //
+        // 泛型函数/impl 的**模板体**里不报：那里形参类型就是类型参数，
+        // 具体类型要等单态化（Go 版干脆跳过泛型体分析）。真正需要显式
+        // 指定的是非泛型调用点。
+        if self.inGenericBody == 0
+        {
+            val mut ui := 0
+            for ui < def.typeParams.len()
+            {
+                if !bound[ui]
+                {
+                    self.addDiagOnce(self.here(), "无法推断类型参数 '" + def.typeParams[ui] + "'，请显式指定（如 '" + shortTypeBaseA(calleeLabel) + "<" + def.typeParams[ui] + ">(...)'）", genericDiagKey(key, 32 + ui))
+                }
+                ui = ui + 1
+            }
+        }
+        r> true
+    }
+}
+
+// genericDiagKey 泛型推断诊断的去重键。
+//
+// 同一个调用会被 `checkArenaExpr` 与 `checkCallArena` 各检查一次，而一次
+// 调用可能产生多条不同诊断（冲突 + 未绑定）。因此键 = 节点索引 × 64 + 类别槽，
+// 不同类别各占一个槽，互不吞掉。
+fn genericDiagKey(node i64, slot i64) : i64 {
+    r> node * 64 + slot
+}
+
+// paramIndexOfArena 类型参数名 → 下标（找不到返回 -1）。
+fn paramIndexOfArena(names []string, want string) : i64 {
+    val mut i := 0
+    for i < names.len()
+    {
+        if names[i] == want
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// canonicalGenericArgArena 把显式类型实参规范化为源码类型名。
+//
+// 自举侧没有类型参数绑定环境（模板体内不做单态化检查），因此只需
+// 「能解析成具体类型就取规范名，否则保留原文」。
+impl Checker {
+    fn self mut canonicalGenericArgArena(names []string, bindings []string, bound []bool, arg string) : string {
+        val mut a := strlib.Trim(arg)
+        // 显式实参本身是外层类型参数（泛型体内 `identity<T>(...)`）：按已有绑定解析。
+        val idx := paramIndexOfArena(names, a)
+        if idx >= 0 && idx < bound.len() && bound[idx]
+        {
+            r> bindings[idx]
+        }
+        val mut t := self.inf.resolveTypeName(self.st, a)
+        if t.len() > 0 && t[0].kind != core.Kind.Never
+        {
+            val mut t0 := t[0].clone()
+            r> coreTypeCanonicalNameA(t0)
+        }
+        r> a
+    }
+}
+
+// kindCodeOfTypeNameA 源码类型名 → kindCode 编码（未知返回 -1）。
+//
+// 用于「显式类型参数下未定型字面量按目标类型窄化」的判定：只需要种类，
+// 不构造 DataType（避免移动类型跨函数传递）。
+fn kindCodeOfTypeNameA(name string) : i64 {
+    val mut nm := strlib.Trim(name)
+    if nm == "i8"
+    {
+        r> 0
+    }
+    if nm == "i16"
+    {
+        r> 1
+    }
+    if nm == "i32"
+    {
+        r> 2
+    }
+    if nm == "i64"
+    {
+        r> 3
+    }
+    if nm == "i128"
+    {
+        r> 4
+    }
+    if nm == "u8"
+    {
+        r> 5
+    }
+    if nm == "u16"
+    {
+        r> 6
+    }
+    if nm == "u32"
+    {
+        r> 7
+    }
+    if nm == "u64"
+    {
+        r> 8
+    }
+    if nm == "u128"
+    {
+        r> 9
+    }
+    if nm == "f32"
+    {
+        r> 10
+    }
+    if nm == "f64"
+    {
+        r> 11
+    }
+    if nm == "bool"
+    {
+        r> 12
+    }
+    if nm == "string"
+    {
+        r> 13
+    }
+    r> -1
+}
+
+// explicitTypeArgsOfArena 从被调方名字里取显式类型实参（`f<i64,string>` → ["i64","string"]）。
+//
+// 自举 parser 把 `f<i64>(...)` 的类型实参拼进了标识符文本，CallExpr 的
+// typeArgs 槽恒为空，因此显式类型实参必须从名字里剥。
+fn explicitTypeArgsOfArena(name string) : []string {
+    val mut none []string = []
+    val mut base, args, ok := splitGenericTypeNameA(name)
+    if !ok
+    {
+        r> none
+    }
+    r> args
+}
+
+impl Checker {
+    // inferGenericEnumCtorBindingsArena 泛型枚举构造实参 → 类型参数绑定。
+    //
+    // `show(Box.Wrap(123))`：实参是 `Box.Wrap(123)`，Box 的载荷类型是 `T`，
+    // 载荷实参 `123` 的类型 i64 就是 T。这是规范 §4 的「从构造载荷反解」，
+    // Go 版在 InferExprType 里按变体载荷签名推（这里按源码文本等价实现）。
+    // 非枚举构造 / 非泛型枚举 / 解不出 → 空（调用方退回普通路径）。
+    fn self mut inferGenericEnumCtorBindingsArena(mut nodes []parser.AstNode, argNode i64, typeParams []string) : []TypeBinding {
+        val mut none []TypeBinding = []
+        if argNode < 0 || typeParams.len() == 0
+        {
+            r> none
+        }
+        if parser.KindAt(nodes, argNode) != parser.Kind.CallExpr
+        {
+            r> none
+        }
+        val mut callee := parser.SlotAt(nodes, argNode, 0)
+        if parser.KindAt(nodes, callee) != parser.Kind.InfixExpr || parser.OpAt(nodes, callee) != "."
+        {
+            r> none
+        }
+        val mut recv := parser.SlotAt(nodes, callee, 0)
+        val mut methNode := parser.SlotAt(nodes, callee, 1)
+        if parser.KindAt(nodes, recv) != parser.Kind.Identifier || parser.KindAt(nodes, methNode) != parser.Kind.Identifier
+        {
+            r> none
+        }
+        val mut ename := parser.NameAt(nodes, recv)
+        val mut vname := parser.NameAt(nodes, methNode)
+        val mut esym := self.st.lookup(ename)
+        if esym.len() == 0 || esym[0].kind != SymKind.Enum || esym[0].typ.len() == 0
+        {
+            r> none
+        }
+        if esym[0].genericParams.len() == 0
+        {
+            r> none
+        }
+        val mut et := esym[0].typ[0].clone()
+        if et.kind != core.Kind.Enum
+        {
+            r> none
+        }
+        val vs := et.enumVariant(vname)
+        if vs.len() == 0
+        {
+            r> none
+        }
+        val mut cargs := parser.KidsAt(nodes, argNode)
+        if cargs.len() != vs[0].fields.len()
+        {
+            r> none
+        }
+        val mut out []TypeBinding = []
+        val mut i := 0
+        for i < cargs.len()
+        {
+            // 载荷字段类型的规范名：泛型枚举的载荷占位是 Never，此时
+            // 只能从模板源码文本取（收集期存进 GenericEnumDef）。
+            val mut pat := self.enumPayloadTypeTextArena(ename, vname, i)
+            if pat != ""
+            {
+                val mut av := cargs[i]
+                val mut at := self.inf.inferExprArena(self.st, nodes, av)
+                if at.len() > 0
+                {
+                    val mut a0 := at[0].clone()
+                    val mut actual := coreTypeCanonicalNameA(a0)
+                    val mut bs := matchTypePatternA(pat, actual, typeParams)
+                    val mut bi := 0
+                    for bi < bs.len()
+                    {
+                        val mut b := bs[bi]
+                        if paramIndexOfArena(typeParams, b.name) >= 0
+                        {
+                            val mut dup := false
+                            val mut oi := 0
+                            for oi < out.len()
+                            {
+                                if out[oi].name == b.name
+                                {
+                                    dup = true
+                                }
+                                oi = oi + 1
+                            }
+                            if !dup
+                            {
+                                out.push(b)
+                            }
+                        }
+                        bi = bi + 1
+                    }
+                }
+            }
+            i = i + 1
+        }
+        r> out
+    }
+}
+
+impl Checker {
+    // enumPayloadTypeTextArena 泛型枚举某变体第 i 个载荷字段的类型源码文本。
+    fn self enumPayloadTypeTextArena(enumName string, variantName string, idx i64) : string {
+        val mut i := 0
+        for i < self.genericEnumDefs.len()
+        {
+            if sameTypeBaseA(self.genericEnumDefs[i].name, enumName)
+            {
+                val mut d := self.genericEnumDefs[i].clone()
+                // 按变体顺序累加偏移找到该变体的字段起点
+                val mut off := 0
+                val mut vi := 0
+                for vi < d.variantNames.len()
+                {
+                    if d.variantNames[vi] == variantName
+                    {
+                        if vi < d.variantFieldCounts.len() && idx < d.variantFieldCounts[vi] &&
+                           off + idx < d.variantFieldTypes.len()
+                        {
+                            val mut out := d.variantFieldTypes[off + idx].clone()
+                            r> out
+                        }
+                        r> ""
+                    }
+                    if vi < d.variantFieldCounts.len()
+                    {
+                        off = off + d.variantFieldCounts[vi]
+                    }
+                    vi = vi + 1
+                }
+            }
+            i = i + 1
+        }
+        r> ""
+    }
+}
+
+impl Checker {
+    // checkTypeConstraintsArena 泛型实例化的类型参数约束检查。
+    //
+    // 对照 Go 的 Translator.ImplementsInterface + specializeStruct /
+    // specializeFunc：
+    //   - 类型实参仍是类型参数（`Box<T>` 在泛型体内）→ 跳过，由外层实例化检查；
+    //   - 实参未实现约束接口 → 报「未实现约束接口」。
+    // 接口实现表来自收集期的 `impl X : Iface` 登记（typeImpls）。
+    fn self mut checkTypeConstraintsArena(concreteArgs []string, constraints []string, typeParams []string) {
+        val mut i := 0
+        for i < concreteArgs.len()
+        {
+            if i < constraints.len() && i < typeParams.len()
+            {
+                val mut iface := constraints[i].clone()
+                if iface != ""
+                {
+                    val mut concrete := strlib.Trim(concreteArgs[i].clone())
+                    // 实参仍是类型参数 → 由外层实例化检查（Go 的 isTypeParamName）。
+                    if !isTypeParamNameA(concrete)
+                    {
+                        if !self.implementsIfaceArena(concrete, iface)
+                        {
+                            self.addDiagOnce(self.here(), "类型 '" + concrete + "' 未实现约束接口 '" + iface + "'（类型参数 " + typeParams[i] + "）", 910000 + i)
+                        }
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // implementsIfaceArena 类型是否实现了接口（名字可带包限定前缀）。
+    //
+    // 与 Go 的 interfaceNameAliases 同款：写出的名字与短名互为别名。
+    fn self implementsIfaceArena(typeName string, ifaceName string) : bool {
+        val mut i := 0
+        for i < self.typeImpls.len()
+        {
+            val mut ent := self.typeImpls[i]
+            val mut bar := strlib.Index(ent, "|")
+            if bar > 0
+            {
+                val mut tn := strlib.SubStr(ent, 0, bar)
+                val mut iName := strlib.SubStr(ent, bar + 1, ent.len() - bar - 1)
+                if sameTypeBaseA(tn, typeName) && sameTypeBaseA(iName, ifaceName)
+                {
+                    r> true
+                }
+            }
+            i = i + 1
+        }
+        r> false
+    }
+}
+
+// isTypeParamNameA 名字是否是「尚未特化的类型参数」。
+//
+// Go 的 isTypeParamName 同款判据：短名全大写（T/U/V/K/E，允许 T2 带数字）。
+// 用户类型通常更长（Circle/Bad），不会误判。
+fn isTypeParamNameA(name string) : bool {
+    if name == "" || name.len() > 3
+    {
+        r> false
+    }
+    val mut c0 := strlib.ByteAt(name, 0)
+    if c0 < 65 || c0 > 90
+    {
+        r> false
+    }
+    val mut i := 1
+    for i < name.len()
+    {
+        val mut c := strlib.ByteAt(name, i)
+        if !((c >= 65 && c <= 90) || (c >= 48 && c <= 57))
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// ============================================================================
+// 合并自 infer.nsr
+// ============================================================================
+
+// Inferrer 表达式类型推断器。
+struct Inferrer
+{
+    // file 当前文件（诊断用）
+    file string
+    // pkg 当前包名
+    pkg string
+    // fnDefs 泛型函数模板签名（调用点推断具体返回类型用）。
+    // 由 Checker.setGenericDefs 注入；含依赖包。
+    //
+    // 符号表里的签名是**模板**（`fn identity<T>(x T) : T` 的返回类型就是 `T`），
+    // 直接拿它当调用结果类型，外层再按 `T` 做泛型推断必然失败
+    // （`val a := identity<i64>(42); fmt.ToString(a)` 报「无法推断 T」）。
+    // 因此推断器需要模板原文，在调用点把返回类型里的类型参数代换掉。
+    // 对应 Go 的 `inferGenericCallReturnType`。
+    fnDefs []GenericFnDef
+    // structDefs 泛型结构体模板（字段类型源码文本），由 Checker 注入。
+    // `Box<i64> { value: 42 }` 的字段类型要按实参代换后解析，符号表里
+    // 裸名 `Box` 的字段只是 Never 占位。
+    structDefs []GenericStructDef
+    // implMethods 泛型 impl 块的方法签名模板，由 Checker 注入。
+    // 实例化 `Pair<i64,string>` 时按实参代换签名，把
+    // `Pair<i64,string>.get_first` 登记进符号表——否则调用点拿到的
+    // 还是模板签名（返回类型 `A`），推不出具体类型。
+    implMethods []GenericImplMethod
+    // typeImpls 类型实现接口表（`类型|接口`）。实例化时判定约束用，
+    // 由 Checker.setTypeImpls 注入（Go 的 Translator.typeImplements）。
+    typeImpls []string
+    // pendingDiags 推断期产生的待报诊断（约束不满足等）。
+    // 推断器没有诊断收集器，暂存后由 Checker 取走并入自己的表。
+    pendingDiags []string
+}
+
+// NewInferrer 创建推断器。
+//
+// 推断器**不持有符号表**：符号表按 `mut st` 参数传入每个方法。
+// 这是为了对齐 Go 的 `InferExprType(expr, st *SymbolTable)` —— Go 用指针，
+// 自举侧用可变借用。若让推断器持有一份 `SymbolTable` 值副本，每次进出
+// 作用域都要整表深拷贝，而表里含递归 DataType（结构体字段/枚举载荷
+// 互相引用），深拷贝会按错误长度分配（D394：nClone 请求 1TB）。
+fn NewInferrer(file string, pkg string) : Inferrer {
+    r> Inferrer { file: file, pkg: pkg, fnDefs: [], structDefs: [], implMethods: [], typeImpls: [], pendingDiags: [] }
+}
+
+impl Inferrer {
+    // inferExpr 推断表达式的类型。
+    //
+    // 返回**引用**给符号表里登记的类型：调用方拿到的是副本
+    // （DataType 是移动类型，返回值天然是独立副本）。
+    fn self mut inferExpr(mut st SymbolTable, e parser.Node) : []core.DataType {
+        // 用语句式 match + 局部变量：值位置 match 要求所有分支同类型，
+        // 而这里分支里调用的推断函数返回 []DataType，_ 分支返回空数组
+        // 也要显式构造，否则推断会退化。
+        val mut out []core.DataType = []
+        match e
+        {
+            parser.Node.Ident(name) =>
+            {
+                out = self.inferIdent(st, name)
+            }
+            parser.Node.IntLit(v, _) =>
+            {
+                out = literal(core.Kind.I64)
+            }
+            parser.Node.FloatLit(v) =>
+            {
+                out = literal(core.Kind.F64)
+            }
+            parser.Node.StrLit(v) =>
+            {
+                out = literal(core.Kind.String)
+            }
+            parser.Node.BoolLit(v) =>
+            {
+                out = literal(core.Kind.Bool)
+            }
+            parser.Node.Infix(left, op, right) =>
+            {
+                out = self.inferInfix(st, left, op, right)
+            }
+            parser.Node.Prefix(op, right) =>
+            {
+                out = self.inferPrefix(st, op, right)
+            }
+            parser.Node.Call(callee, args, typeArgs) =>
+            {
+                out = self.inferCall(st, callee, args)
+            }
+            parser.Node.Index(left, index) =>
+            {
+                out = self.inferIndex(st, left)
+            }
+            parser.Node.StructLit2(name, fnames, fvals) =>
+            {
+                out = self.inferStructLit(st, name)
+            }
+            parser.Node.Array(elems, hint) =>
+            {
+                out = self.inferArray(st, elems, hint)
+            }
+            parser.Node.MapLit2(keys, vals) =>
+            {
+                out = self.inferMap(st, vals)
+            }
+            parser.Node.Cast(target, value) =>
+            {
+                out = self.inferCast(st, target, value)
+            }
+            parser.Node.Assign(left, op, right) =>
+            {
+                out = self.inferExpr(st, right)
+            }
+            parser.Node.Yield(value) =>
+            {
+                out = self.inferExpr(st, value)
+            }
+            parser.Node.Suspend(value) =>
+            {
+                out = self.inferExpr(st, value)
+            }
+            parser.Node.Spawn(call) =>
+            {
+                // spawn call_expr → Task<T>，T 是被调方的返回类型
+                // （推不出时按 i64）。对应 Go types.go:368。
+                //
+                // 泛型被调方（`spawn task<i128>(...)`）的返回类型静态推不出
+                // （需要实例化），直接按 i64 占位——挂起判定只关心 Task
+                // 句柄本身，元素类型不影响。
+                val mut inner []core.DataType = []
+                val mut c := call.clone()
+                match c
+                {
+                    parser.Node.Call(callee, args, typeArgs) =>
+                    {
+                        val mut nm := ""
+                        match callee
+                        {
+                            parser.Node.Ident(n) =>
+                            {
+                                nm = n
+                            }
+                            _ =>
+                            {
+                            }
+                        }
+                        if !strlib.Contains(nm, "<")
+                        {
+                            val mut cc := callee.clone()
+                            val mut ca := args.clone()
+                            inner = self.inferCall(st, cc, ca)
+                        }
+                    }
+                    _ =>
+                    {
+                    }
+                }
+                val mut elem := core.Prim(core.Kind.I64)
+                if inner.len() > 0
+                {
+                    elem = inner[0].clone()
+                }
+                val mut one []core.DataType = []
+                one.push(core.NewTask(elem))
+                out = one
+            }
+            parser.Node.Scope(body, isTry) =>
+            {
+                // try_scope 的块值由末尾的 `y>` 或最后一条表达式语句产出；
+                // 普通 scope 只作语句、无值。对应 Go types.go 的 ScopeExpr 分支
+                // （Go 用语义层回填的 ValueType，自举侧就地推断）。
+                if !isTry
+                {
+                    out = literal(core.Kind.Void)
+                }
+                else
+                {
+                    val mut b := body.clone()
+                    match b
+                    {
+                        parser.Node.Block(stmts) =>
+                        {
+                            if stmts.len() > 0
+                            {
+                                // 末条语句：`y> v` 或裸表达式语句 `v`
+                                val mut last := stmts[stmts.len() - 1].clone()
+                                match last
+                                {
+                                    parser.Node.ExprStmt(e) =>
+                                    {
+                                        val mut ec := e.clone()
+                                        match ec
+                                        {
+                                            parser.Node.Yield(v) => { out = self.inferExpr(st, v) }
+                                            _ => { out = self.inferExpr(st, e) }
+                                        }
+                                    }
+                                    _ =>
+                                    {
+                                    }
+                                }
+                            }
+                        }
+                        _ =>
+                        {
+                        }
+                    }
+                }
+            }
+            parser.Node.ErrorHandler(expr, handler) =>
+            {
+                out = self.inferExpr(st, expr)
+            }
+            parser.Node.Closure(params, retTypes, body) =>
+            {
+                out = self.inferClosure(st, params, retTypes)
+            }
+            _ =>
+            {
+            }
+        }
+        r> out
+    }
+
+    // ── 各表达式形态 ──────────────────────────────────────────────────────
+
+    // inferIdent 标识符 / 点号链（`x` / `pkg.Name` / `Type.Variant`）。
+    fn self mut inferIdent(mut st SymbolTable, name string) : []core.DataType {
+        val found := st.lookup(name)
+        if found.len() > 0
+        {
+            // 直接返回 `found[0].typ` 的**深拷贝**：SymbolTable.lookup 已经
+            // clone 出独立 Symbol，这里把它的 typ 数组整体深拷贝一份带出去。
+            // 逐元素 push 是浅拷贝（DataType 含 elem/fields 子数组），
+            // 局部 sym 析构后元素悬垂（实测枚举类型被读成 void）。
+            val mut sym := found[0].clone()
+            val mut out := sym.typ.clone()
+            r> out
+        }
+        // 可能是枚举变体（`Color.Red`）或包限定名，由 inferQualified 处理
+        r> self.inferQualified(st, name)
+    }
+
+    // inferQualified 解析点号链的类型。
+    //
+    // 三种可能：
+    //   1. 枚举变体 `Color.Red`      → 类型是 Color
+    //   2. 包内类型 `pkg.Point`      → 类型是 pkg.Point
+    //   3. 未知                        → 空
+    fn self mut inferQualified(mut st SymbolTable, name string) : []core.DataType {
+        val dot := lastDotIndex(name)
+        if dot < 0
+        {
+            r> []
+        }
+        val left := substring(name, 0, dot)
+        val right := substring(name, dot + 1, name.len())
+        // 跨包符号（`fmt.ToString` / `sync.Mutex`）由 Collector 以限定名
+        // 定义进**主符号表**（publishPkgSymbols），所以这里直接查 st 即可——
+        // 与 Go 版 `a.st.Resolve(qualified)` 一致，不需要单独的 pkgEnv。
+        val leftSym := st.lookup(left)
+        if leftSym.len() == 0
+        {
+            // 整串就是限定名（`fmt.ToString`）：直接查。
+            val whole := st.lookup(name)
+            if whole.len() > 0
+            {
+                r> whole[0].typ
+            }
+            r> []
+        }
+        // 枚举变体：左边是枚举类型，右边是变体名
+        if leftSym[0].kind == SymKind.Enum
+        {
+            val mut et := leftSym[0].typ
+            if et.len() > 0 && et[0].kind == core.Kind.Enum
+            {
+                if et[0].enumVariant(right).len() > 0
+                {
+                    val mut one []core.DataType = []
+                    one.push(et[0])
+                    r> one
+                }
+            }
+        }
+        r> []
+    }
+
+    // inferInfix 中缀表达式。
+    fn self mut inferInfix(mut st SymbolTable, left parser.Node, op string, right parser.Node) : []core.DataType {
+        // 点号访问：字段 / 包成员
+        if op == "."
+        {
+            r> self.inferFieldAccess(st, left, right)
+        }
+        // 比较与逻辑运算结果恒为 bool
+        if op == "==" || op == "!=" || op == "<" || op == ">" ||
+           op == "<=" || op == ">=" || op == "&&" || op == "||"
+        {
+            r> literal(core.Kind.Bool)
+        }
+        // 算术运算：字符串 + 字符串 → 字符串，其余按数值提升
+        // 立即把两侧结果复制成自有数组：`r> []` 这类空返回可能指向被下一次
+        // inferExpr 复用的临时区（实测右操作数一分析完 lt0.len 就变成 13）。
+        val mut lt := copyTypes(self.inferExpr(st, left))
+        val mut rt := copyTypes(self.inferExpr(st, right))
+        if op == "+" && isStringType(lt) && isStringType(rt)
+        {
+            r> literal(core.Kind.String)
+        }
+        // 无类型数字字面量采用另一操作数的类型（Go 常量规则）：
+        // `ub / 3`（ub:u8, 3 字面量）结果类型是 u8，而非 i64。
+        if lt.len() > 0 && rt.len() > 0 && isNumericKindT(lt[0].kind)
+        {
+            if isNumericLiteralNode(right) && !isNumericLiteralNode(left)
+            {
+                r> lt
+            }
+        }
+        if lt.len() > 0 && rt.len() > 0 && isNumericKindT(rt[0].kind)
+        {
+            if isNumericLiteralNode(left) && !isNumericLiteralNode(right)
+            {
+                r> rt
+            }
+        }
+        r> promoteNumeric(lt, rt)
+    }
+
+    // inferFieldAccess `obj.field` 的类型。
+    fn self mut inferFieldAccess(mut st SymbolTable, left parser.Node, right parser.Node) : []core.DataType {
+        val fieldName := nodeName(right)
+        val lt := self.inferExpr(st, left)
+        if lt.len() == 0
+        {
+            r> []
+        }
+        val t := lt[0]
+        // 结构体字段
+        if t.kind == core.Kind.Struct
+        {
+            val mut i := 0
+            for i < t.fields.len()
+            {
+                if t.fields[i].name == fieldName
+                {
+                    val mut one []core.DataType = []
+                    one.push(t.fields[i].typ)
+                    r> one
+                }
+                i = i + 1
+            }
+        }
+        // 枚举变体 `Color.Red` / 载荷构造 `Shape.Circle(...)`：结果类型是枚举本身。
+        if t.kind == core.Kind.Enum
+        {
+            if t.enumVariant(fieldName).len() > 0
+            {
+                val mut one []core.DataType = []
+                one.push(t)
+                r> one
+            }
+        }
+        r> []
+    }
+
+    // inferPrefix 前缀表达式（一元运算）。
+    fn self mut inferPrefix(mut st SymbolTable, op string, right parser.Node) : []core.DataType {
+        if op == "!"
+        {
+            r> literal(core.Kind.Bool)
+        }
+        // `-x` / `+x`：保持操作数类型
+        r> self.inferExpr(st, right)
+    }
+
+    // inferCall 调用的返回类型。
+    fn self mut inferCall(mut st SymbolTable, callee parser.Node, args []parser.Node) : []core.DataType {
+        // 内置容器方法 `recv.method(...)`（len/clone/get/set/push…）：
+        // 接收者类型直接决定返回类型。必须在「函数值调用」之前处理，
+        // 否则 callee 推断为空 → 返回类型丢失（如 `m.clone()` 回落成 i8）。
+        if isDotInfix(callee)
+        {
+            val recv := dotLeft(callee)
+            val method := dotMethodName(callee)
+            // 接收者名字只取一次：expNameOf 与 inferExpr 都会消费 recv，
+            // 重复使用会让 recv 被消费两次（ASan access-violation）。
+            val recvName := expNameOf(recv)
+            // mem.* 原语（19_unsafe.md §5）：接收者 `mem` 不是变量，
+            // 类型固定按内建命名空间给。alloc/zeroed → ptr，其余见各自规则。
+            if recvName == "mem" && st.lookup("mem").len() == 0
+            {
+                val mut one []core.DataType = []
+                if method == "alloc" || method == "zeroed" || method == "realloc" || method == "addressOf" || method == "dataOf"
+                {
+                    one.push(core.NewPtr(u8PtrElems()))
+                    r> one
+                }
+                if method == "sizeOf" || method == "alignOf"
+                {
+                    r> literal(core.Kind.I64)
+                }
+                r> []
+            }
+            // 通道构造：chan.new(cap) / chan.new_spsc / chan.new_unbounded。
+            // 元素类型由 val 注解提供；无注解时默认 int64（与翻译器一致）。
+            // 对应 Go src/semantic/types.go:909。
+            if recvName == "chan" && st.lookup("chan").len() == 0
+            {
+                if method == "new" || method == "new_spsc" || method == "new_unbounded"
+                {
+                    val mut one []core.DataType = []
+                    one.push(core.NewChan(core.Prim(core.Kind.I64)))
+                    r> one
+                }
+            }
+            val rt := self.inferExpr(st, recv)
+            if rt.len() > 0
+            {
+                val b := self.builtinMethodType(st, rt[0], method)
+                if b.len() > 0
+                {
+                    r> b
+                }
+                // 枚举变体构造 `Enum.Variant(args)`：结果类型是枚举本身。
+                if rt[0].kind == core.Kind.Enum && rt[0].enumVariant(method).len() > 0
+                {
+                    val mut one []core.DataType = []
+                    one.push(rt[0])
+                    r> one
+                }
+                // move/clone 保持类型；share → Shared<T>
+                if method == "move" || method == "clone"
+                {
+                    r> copyTypes(rt)
+                }
+                if method == "share"
+                {
+                    val mut one []core.DataType = []
+                    if rt[0].kind == core.Kind.Shared
+                    {
+                        one.push(rt[0])
+                    }
+                    else
+                    {
+                        one.push(core.NewShared(rt[0]))
+                    }
+                    r> one
+                }
+                // 跨包方法 `recv.Method(...)`：接收者是**变量**，其类型是
+                // 跨包结构体（`net.Listener`）。符号表里方法按
+                // `包名.类型.方法` 登记（publishPkgSymbols），按此拼名查。
+                // 对应 Go：先推断接收者类型，再用「类型.方法」查。
+                if rt[0].kind == core.Kind.Struct && rt[0].pkg != ""
+                {
+                    val qual := rt[0].pkg + "." + rt[0].name + "." + method
+                    val qsym := st.lookup(qual)
+                    if qsym.len() > 0 && qsym[0].typ.len() > 0 && qsym[0].typ[0].kind == core.Kind.Func
+                    {
+                        val qt := qsym[0].typ[0]
+                        if qt.multiReturns.len() > 0
+                        {
+                            if qt.multiReturns.len() == 1
+                            {
+                                val mut one []core.DataType = []
+                                one.push(qt.multiReturns[0])
+                                r> one
+                            }
+                            r> []
+                        }
+                        r> copyTypes(qt.ret)
+                    }
+                }
+            }
+            // 跨包关联函数 `pkg.Type.Method(...)`（`sync.Semaphore.New(3)`）：
+            // 接收者是类型名而不是值，推断不出 Func 类型。这类调用在符号表里
+            // 以完整限定名登记（Collector.publishPkgSymbols），直接查即可。
+            // 对应 Go：`a.st.Resolve(qualified)` 拿函数类型。
+            val mut fullName := dotChainName(callee)
+            if fullName != ""
+            {
+                val fsym := st.lookup(fullName)
+                if fsym.len() > 0 && fsym[0].typ.len() > 0 && fsym[0].typ[0].kind == core.Kind.Func
+                {
+                    val ft := fsym[0].typ[0]
+                    if ft.multiReturns.len() > 0
+                    {
+                        if ft.multiReturns.len() == 1
+                        {
+                            val mut one []core.DataType = []
+                            one.push(ft.multiReturns[0])
+                            r> one
+                        }
+                        r> []
+                    }
+                    r> copyTypes(ft.ret)
+                }
+            }
+        }
+        // 直接函数：`f(...)`
+        val calleeType := self.inferExpr(st, callee)
+        if calleeType.len() > 0 && calleeType[0].kind == core.Kind.Func
+        {
+            val f := calleeType[0]
+            if f.multiReturns.len() > 0
+            {
+                // 多返回值：类型是第一个（调用点解包时按位置取）
+                if f.multiReturns.len() == 1
+                {
+                    val mut one []core.DataType = []
+                    one.push(f.multiReturns[0])
+                    r> one
+                }
+                r> []
+            }
+            r> copyTypes(f.ret)
+        }
+        r> []
+    }
+
+    // builtinMethodType 内置容器方法的返回类型（对齐 Go builtinMethodType）。
+    fn self mut builtinMethodType(mut st SymbolTable, recv core.DataType, method string) : []core.DataType {
+        // 裸指针方法（19_unsafe.md §4）：cast<T> 换元素类型、load 取元素值、
+        // offset 移动、isNull 判空。cast 的类型实参在自举 parser 里被拼进
+        // 方法名（`cast<i64>`），按前缀识别并从名字里取元素类型。
+        if recv.kind == core.Kind.Ptr
+        {
+            if method == "isNull"
+            {
+                r> literal(core.Kind.Bool)
+            }
+            if method == "load"
+            {
+                // recv.elem[0] 是借用视图：先整份 clone 出元素数组，
+                // 再从 clone 里取，避免 recv 析构后 one 悬垂。
+                val mut ec := recv.elem.clone()
+                val mut one []core.DataType = []
+                if ec.len() > 0
+                {
+                    one.push(ec[0])
+                }
+                else
+                {
+                    one.push(core.Prim(core.Kind.U8))
+                }
+                r> one
+            }
+            if method == "store"
+            {
+                r> literal(core.Kind.Void)
+            }
+            if method == "offset"
+            {
+                // recv 是形参，直接 push 会把它整体移进数组（调用方那份
+                // 随即失效）。clone 出独立副本再装。
+                val mut rc := recv.clone()
+                val mut one []core.DataType = []
+                one.push(rc)
+                r> one
+            }
+            if strlib.StartsWith(method, "cast<")
+            {
+                val inner := strlib.SubStr(method, 5, method.len() - 6)
+                val mut et := self.resolveTypeName(st, inner)
+                val mut one []core.DataType = []
+                if et.len() > 0
+                {
+                    val mut ec := et.clone()
+                    one.push(core.NewPtr(ec))
+                }
+                else
+                {
+                    one.push(core.NewPtr(u8PtrElems()))
+                }
+                r> one
+            }
+        }
+        if method == "len"
+        {
+            if recv.kind == core.Kind.Shared
+            {
+                if recv.elem.len() > 0 && recv.elem[0].kind == core.Kind.String
+                {
+                    r> literal(core.Kind.I64)
+                }
+                r> []
+            }
+            r> literal(core.Kind.I64)
+        }
+        if recv.kind == core.Kind.Array
+        {
+            if method == "cap"
+            {
+                r> literal(core.Kind.I64)
+            }
+            if method == "pop"
+            {
+                r> copyTypes(recv.elem)
+            }
+            if method == "push" || method == "remove" || method == "reserve"
+            {
+                r> literal(core.Kind.Void)
+            }
+        }
+        if recv.kind == core.Kind.Map
+        {
+            if method == "has"
+            {
+                r> literal(core.Kind.Bool)
+            }
+            if method == "keys"
+            {
+                val mut one []core.DataType = []
+                one.push(core.NewArray(core.Prim(core.Kind.String)))
+                r> one
+            }
+            if method == "values"
+            {
+                val vt := copyTypes(recv.value)
+                val mut one []core.DataType = []
+                if vt.len() > 0
+                {
+                    one.push(core.NewArray(vt[0]))
+                }
+                r> one
+            }
+            if method == "get"
+            {
+                r> copyTypes(recv.value)
+            }
+            if method == "set" || method == "del"
+            {
+                r> literal(core.Kind.Void)
+            }
+        }
+        // Chan<T>：recv → Option<T>（关闭时 None）；send/close → void
+        if recv.kind == core.Kind.Chan
+        {
+            if method == "recv"
+            {
+                val et := copyTypes(recv.elem)
+                val mut one []core.DataType = []
+                if et.len() > 0
+                {
+                    one.push(core.NewOption(et[0]))
+                }
+                r> one
+            }
+            if method == "send" || method == "close"
+            {
+                r> literal(core.Kind.Void)
+            }
+        }
+        // Task<T>：wait → T；cancel → void
+        if recv.kind == core.Kind.Task
+        {
+            if method == "wait"
+            {
+                r> copyTypes(recv.elem)
+            }
+            if method == "cancel"
+            {
+                r> literal(core.Kind.Void)
+            }
+        }
+        // Shared<T>：get → T（标量）
+        if recv.kind == core.Kind.Shared
+        {
+            if method == "get"
+            {
+                r> copyTypes(recv.elem)
+            }
+        }
+        r> []
+    }
+
+    // inferIndex `arr[i]` / `m[k]` 的元素类型。
+    fn self mut inferIndex(mut st SymbolTable, left parser.Node) : []core.DataType {
+        val lt := self.inferExpr(st, left)
+        if lt.len() == 0
+        {
+            r> []
+        }
+        // 注意：不能直接 `r> lt[0].elem`——lt 是局部数组，返回其元素字段的
+        // 子切片会让返回值的底层缓冲与 lt 共享，lt 析构时被回收 → 悬垂
+        // （实测 ASan global-buffer-overflow 于上层 nClone）。逐元素复制成
+        // 独立数组再返回，切断与 lt 的共享。
+        val t := lt[0]
+        if t.kind == core.Kind.Array
+        {
+            val mut out []core.DataType = []
+            val mut i := 0
+            for i < t.elem.len()
+            {
+                out.push(t.elem[i])
+                i = i + 1
+            }
+            r> out
+        }
+        if t.kind == core.Kind.Map
+        {
+            val mut out []core.DataType = []
+            val mut i := 0
+            for i < t.value.len()
+            {
+                out.push(t.value[i])
+                i = i + 1
+            }
+            r> out
+        }
+        r> []
+    }
+
+    // inferStructLit 结构体字面量的类型。
+    fn self mut inferStructLit(mut st SymbolTable, name string) : []core.DataType {
+        val sym := st.lookup(name)
+        if sym.len() > 0 && sym[0].kind == SymKind.Struct
+        {
+            r> sym[0].typ
+        }
+        r> []
+    }
+
+    // inferArray 数组字面量的类型。
+    //
+    // 有类型提示（`[]i64{...}`）直接用；否则取首元素类型。
+    fn self mut inferArray(mut st SymbolTable, elems []parser.Node, hint string) : []core.DataType {
+        if hint != ""
+        {
+            val mut h := self.resolveTypeName(st, hint)
+            if h.len() > 0
+            {
+                val mut one []core.DataType = []
+                one.push(core.NewArray(h[0]))
+                r> one
+            }
+        }
+        if elems.len() > 0
+        {
+            val et := self.inferExpr(st, elems[0])
+            if et.len() > 0
+            {
+                val mut one []core.DataType = []
+                one.push(core.NewArray(et[0]))
+                r> one
+            }
+        }
+        r> []
+    }
+
+    // inferMap Map 字面量的类型。键固定 string。
+    fn self mut inferMap(mut st SymbolTable, vals []parser.Node) : []core.DataType {
+        val mut vt := core.Prim(core.Kind.I64)
+        if vals.len() > 0
+        {
+            val t := self.inferExpr(st, vals[0])
+            if t.len() > 0
+            {
+                vt = t[0].clone()
+            }
+        }
+        val mut one []core.DataType = []
+        one.push(core.NewMap(core.Prim(core.Kind.String), vt))
+        r> one
+    }
+
+    // inferCast 类型转换：结果恒为目标类型。
+    fn self mut inferCast(mut st SymbolTable, target string, value parser.Node) : []core.DataType {
+        r> self.resolveTypeName(st, target)
+    }
+
+    // inferClosure 闭包的类型（函数值）。
+    fn self mut inferClosure(mut st SymbolTable, params []parser.Param, retTypes []string) : []core.DataType {
+        val mut ps []core.DataType = []
+        val mut i := 0
+        for i < params.len()
+        {
+            val mut t := self.resolveTypeName(st, params[i].typ)
+            if t.len() > 0
+            {
+                ps.push(t[0])
+            }
+            else
+            {
+                ps.push(core.Prim(core.Kind.I64))
+            }
+            i = i + 1
+        }
+        val mut rt := core.Prim(core.Kind.Void)
+        if retTypes.len() > 0
+        {
+            val mut t := self.resolveTypeName(st, retTypes[0])
+            if t.len() > 0
+            {
+                rt = t[0].clone()
+            }
+        }
+        val mut one []core.DataType = []
+        one.push(core.NewFunc(ps, rt))
+        r> one
+    }
+
+}
+
+// ============================================================================
+// 辅助
+// ============================================================================
+
+// literal 构造单类型结果。
+fn literal(k core.Kind) : []core.DataType {
+    val mut one []core.DataType = []
+    // 先落到局部再 push：直接把临时值推进数组，元素会指向调用方的
+    // 临时区，返回后即悬垂（实测后续读到 kind 错乱）。
+    val mut t := core.Prim(k)
+    one.push(t)
+    r> one
+}
+
+// isStringType 是否为 string 类型。
+fn isStringType(t []core.DataType) : bool {
+    if t.len() == 0
+    {
+        r> false
+    }
+    r> t[0].kind == core.Kind.String
+}
+
+// promoteNumeric 数值类型提升。
+//
+// 规则（与参考实现一致）：
+//   - 一方是 f64 → f64（f64 优先）
+//   - 否则取更宽的有符号/无符号类型
+//   - 都推不出 → 空（未定类型字面量交给上下文）
+fn promoteNumeric(a []core.DataType, b []core.DataType) : []core.DataType {
+    if a.len() == 0 && b.len() == 0
+    {
+        r> []
+    }
+    if a.len() == 0
+    {
+        r> b
+    }
+    if b.len() == 0
+    {
+        r> a
+    }
+    val ta := a[0]
+    val tb := b[0]
+    if ta.kind == core.Kind.F64 || tb.kind == core.Kind.F64
+    {
+        r> literal(core.Kind.F64)
+    }
+    if ta.kind == core.Kind.F32 || tb.kind == core.Kind.F32
+    {
+        r> literal(core.Kind.F32)
+    }
+    // 整数：取更宽的
+    if ta.kind == tb.kind
+    {
+        r> a
+    }
+    if ta.isSigned() && !tb.isSigned()
+    {
+        r> a
+    }
+    if !ta.isSigned() && tb.isSigned()
+    {
+        r> b
+    }
+    r> a
+}
+
+// isNumericKindT 判断 kind 是否数值（整数或浮点）。
+fn isNumericKindT(k core.Kind) : bool {
+    r> match k
+    {
+        core.Kind.I8 => true
+        core.Kind.I16 => true
+        core.Kind.I32 => true
+        core.Kind.I64 => true
+        core.Kind.I128 => true
+        core.Kind.U8 => true
+        core.Kind.U16 => true
+        core.Kind.U32 => true
+        core.Kind.U64 => true
+        core.Kind.U128 => true
+        core.Kind.F32 => true
+        core.Kind.F64 => true
+        _ => false
+    }
+}
+
+// isNumericLiteralNode 判断节点是否为数字字面量（整数/浮点）。
+fn isNumericLiteralNode(n parser.Node) : bool {
+    r> match n
+    {
+        parser.Node.IntLit(_, _) => true
+        parser.Node.FloatLit(_) => true
+        _ => false
+    }
+}
+
+// isDotInfix 判断节点是否为点号中缀（`recv.method`）。
+fn isDotInfix(n parser.Node) : bool {
+    r> match n
+    {
+        parser.Node.Infix(_, op, _) => op == "."
+        _ => false
+    }
+}
+
+// dotLeft 取点号表达式左侧（接收者）。
+fn dotLeft(n parser.Node) : parser.Node {
+    r> match n
+    {
+        parser.Node.Infix(left, op, _) => left.clone()
+        _ => parser.Node.Empty
+    }
+}
+
+// dotChainName 把 `a.b.c` 形式的点号链拼成 `a.b.c` 字符串；非纯标识符链返回 ""。
+//
+// 用于查「跨包关联函数」`pkg.Type.Method`——这类符号在符号表里按完整
+// 限定名登记，需要把链拼回一个名字才能查到。
+fn dotChainName(n parser.Node) : string {
+    val mut out := ""
+    val mut probe := n.clone()
+    match probe
+    {
+        parser.Node.Ident(name) =>
+        {
+            out = name
+        }
+        parser.Node.Infix(left, op, right) =>
+        {
+            if op == "."
+            {
+                val mut ln := dotChainName(left)
+                val mut rn := ""
+                match right
+                {
+                    parser.Node.Ident(r) =>
+                    {
+                        rn = r
+                    }
+                    _ =>
+                    {
+                    }
+                }
+                if ln != "" && rn != ""
+                {
+                    out = ln + "." + rn
+                }
+            }
+        }
+        _ =>
+        {
+        }
+    }
+    r> out
+}
+
+// dotMethodName 取点号表达式右侧的方法名。
+fn dotMethodName(n parser.Node) : string {
+    val mut out := ""
+    match n
+    {
+        parser.Node.Infix(_, op, right) =>
+        {
+            out = nodeName(right)
+        }
+        _ =>
+        {
+        }
+    }
+    r> out
+}
+
+// copyTypes 逐元素复制成独立数组（切断与宿主切片的底层缓冲共享）。
+fn copyTypes(src []core.DataType) : []core.DataType {
+    val mut out []core.DataType = []
+    val mut i := 0
+    for i < src.len()
+    {
+        out.push(src[i])
+        i = i + 1
+    }
+    r> out
+}
+
+// u8PtrElems ptr<u8> 的元素列表（裸 `ptr` 按字节指针处理）。
+fn u8PtrElems() : []core.DataType {
+    val mut one []core.DataType = []
+    one.push(core.Prim(core.Kind.U8))
+    r> one
+}
+
+// nodeName 取标识符节点里的名字（不是标识符时返回空）。
+fn nodeName(n parser.Node) : string {
+    r> match n
+    {
+        parser.Node.Ident(name) => name
+        _ => ""
+    }
+}
+
+// lastDotIndex 最后一个点号的下标（没有返回 -1）。
+fn lastDotIndex(s string) : i64 {
+    val mut i := s.len() - 1
+    for i >= 0
+    {
+        if strlib.ByteAt(s, i) == 46
+        {
+            r> i
+        }
+        i = i - 1
+    }
+    r> -1
+}
+
+// substring 取子串 [start, end)。
+//
+// strlib.SubStr 的第三个参数是**长度**而不是结束下标，这里换算。
+fn substring(s string, start i64, end i64) : string {
+    if start >= s.len() || end <= start
+    {
+        r> ""
+    }
+    r> strlib.SubStr(s, start, end - start)
+}
+
+// typeBaseNameInfer 去掉泛型实参：`Box<T>` → `Box`。
+fn typeBaseNameInfer(name string) : string {
+    val mut i := 0
+    for i < name.len()
+    {
+        if strlib.ByteAt(name, i) == 60
+        {
+            r> substring(name, 0, i)
+        }
+        i = i + 1
+    }
+    r> name
+}
+
+// ============================================================================
+// 合并自 infer_arena.nsr
+// ============================================================================
+
+impl Inferrer {
+    // inferExprArena 表达式类型推断（arena 版）。e 为节点索引，-1 返回空。
+    fn self mut inferExprArena(mut st SymbolTable, mut nodes []parser.AstNode, e i64) : []core.DataType {
+        val mut out []core.DataType = []
+        if e < 0
+        {
+            r> out
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.Identifier
+        {
+            val mut nmv := parser.NameAt(nodes, e)
+            r> self.inferIdentArena(st, nmv)
+        }
+        if k == parser.Kind.IntLit
+        {
+            r> literalA(core.Kind.I64)
+        }
+        if k == parser.Kind.FloatLit
+        {
+            r> literalA(core.Kind.F64)
+        }
+        if k == parser.Kind.StringLit
+        {
+            r> literalA(core.Kind.String)
+        }
+        if k == parser.Kind.BoolLit
+        {
+            r> literalA(core.Kind.Bool)
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            val l := parser.SlotAt(nodes, e, 0)
+            val rgt := parser.SlotAt(nodes, e, 1)
+            val mut opv := parser.OpAt(nodes, e)
+            r> self.inferInfixArena(st, nodes, l, opv, rgt)
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val rgt := parser.SlotAt(nodes, e, 0)
+            val mut opv := parser.OpAt(nodes, e)
+            r> self.inferPrefixArena(st, nodes, opv, rgt)
+        }
+        if k == parser.Kind.CallExpr
+        {
+            val callee := parser.SlotAt(nodes, e, 0)
+            val mut args := parser.KidsAt(nodes, e)
+            r> self.inferCallArena(st, nodes, callee, args)
+        }
+        if k == parser.Kind.IndexExpr
+        {
+            val mut ix := parser.SlotAt(nodes, e, 0)
+            r> self.inferIndexArena(st, nodes, ix)
+        }
+        if k == parser.Kind.SliceExpr
+        {
+            // 切片结果总是动态切片：定长数组 [N]T 切片后为 []T（Go 版同款）。
+            val mut sl := parser.SlotAt(nodes, e, 0)
+            val mut lt := copyTypes(self.inferExprArena(st, nodes, sl))
+            if lt.len() > 0 && lt[0].kind == core.Kind.Array && lt[0].fixedLen > 0
+            {
+                val mut elem := lt[0].elem[0].clone()
+                val mut one []core.DataType = []
+                one.push(core.NewArray(elem))
+                r> one
+            }
+            r> lt
+        }
+        if k == parser.Kind.StructLit
+        {
+            val mut sln := parser.NameAt(nodes, e)
+            val mut sfn := parser.NamesAt(nodes, e)
+            val mut sfv := parser.KidsAt(nodes, e)
+            r> self.inferStructLitArena(st, nodes, sln, sfn, sfv)
+        }
+        if k == parser.Kind.ArrayLit
+        {
+            val mut elems := parser.KidsAt(nodes, e)
+            val mut hint := parser.NameAt(nodes, e)
+            r> self.inferArrayArena(st, nodes, elems, hint)
+        }
+        if k == parser.Kind.MapLit
+        {
+            val mut vals := parser.Kids2At(nodes, e)
+            r> self.inferMapArena(st, nodes, vals)
+        }
+        if k == parser.Kind.CastExpr
+        {
+            val v := parser.SlotAt(nodes, e, 0)
+            val mut tgt := parser.NameAt(nodes, e)
+            r> self.inferCastArena(st, nodes, tgt, v)
+        }
+        // 赋值表达式的类型是被赋值的右侧
+        if k == parser.Kind.AssignExpr
+        {
+            val mut asg := parser.SlotAt(nodes, e, 1)
+            r> self.inferExprArena(st, nodes, asg)
+        }
+        // yield / suspend / 错误处理：类型取自内部表达式
+        if k == parser.Kind.YieldExpr
+        {
+            val mut inner := parser.SlotAt(nodes, e, 0)
+            r> self.inferExprArena(st, nodes, inner)
+        }
+        if k == parser.Kind.SuspendExpr
+        {
+            val mut inner := parser.SlotAt(nodes, e, 0)
+            r> self.inferExprArena(st, nodes, inner)
+        }
+        if k == parser.Kind.ErrorHandlerExpr
+        {
+            val mut inner := parser.SlotAt(nodes, e, 0)
+            r> self.inferExprArena(st, nodes, inner)
+        }
+        if k == parser.Kind.SpawnExpr
+        {
+            val mut sp := parser.SlotAt(nodes, e, 0)
+            r> self.inferSpawnArena(st, nodes, sp)
+        }
+        if k == parser.Kind.ScopeExpr
+        {
+            r> self.inferScopeArena(st, nodes, e)
+        }
+        if k == parser.Kind.ClosureExpr
+        {
+            val mut params := parser.ParamsAt(nodes, e)
+            val mut retTypes := parser.Names2At(nodes, e)
+            r> self.inferClosureArena(st, params, retTypes)
+        }
+        // 值位置的分支表达式：类型取首个分支里顶层 `y>` 的值类型
+        // （Go 版 inferIfExprType / inferSwitchExprType / inferMatchExprType，
+        // 分支类型一致性由 check 层校验）。
+        if k == parser.Kind.IfStmt
+        {
+            r> self.inferIfExprArena(st, nodes, e)
+        }
+        if k == parser.Kind.SwitchStmt
+        {
+            r> self.inferSwitchExprArena(st, nodes, e)
+        }
+        if k == parser.Kind.MatchStmt
+        {
+            r> self.inferMatchExprArena(st, nodes, e)
+        }
+        r> out
+    }
+
+    // inferBlockYieldArena 块里第一个顶层 `y>` 的值类型（无则空）。
+    //
+    // 只认块**顶层**的 `y>`：嵌在 if/for 里的 `y>` 属于内层表达式。
+    //
+    // `y>` 的实参常常是**本块内声明**的局部变量（`val s := "aa"; y> s`），
+    // 而块作用域在推断时并未压栈，直接推断查不到名字 → 类型为空 →
+    // 外层 `fmt.Println(x)` 报「无法推断类型参数 T」。因此这里临时压一层
+    // 作用域，把块内 `val` 依次登记，推断完再弹栈。
+    fn self mut inferBlockYieldArena(mut st SymbolTable, mut nodes []parser.AstNode, block i64) : []core.DataType {
+        val mut none []core.DataType = []
+        if block < 0 || parser.KindAt(nodes, block) != parser.Kind.BlockStmt
+        {
+            r> none
+        }
+        val mut ss := parser.KidsAt(nodes, block)
+        st.enter("")
+        val mut result []core.DataType = []
+        val mut done := false
+        val mut i := 0
+        for i < ss.len()
+        {
+            if !done
+            {
+                val mut s := ss[i]
+                val k := parser.KindAt(nodes, s)
+                if k == parser.Kind.ValStmt
+                {
+                    self.defineBlockLocalsArena(st, nodes, s)
+                }
+                else if k == parser.Kind.ExprStmt
+                {
+                    val mut inner := parser.SlotAt(nodes, s, 0)
+                    if parser.KindAt(nodes, inner) == parser.Kind.YieldExpr
+                    {
+                        val mut v := parser.SlotAt(nodes, inner, 0)
+                        result = self.inferExprArena(st, nodes, v)
+                        done = true
+                    }
+                }
+            }
+            i = i + 1
+        }
+        st.exit()
+        r> result
+    }
+
+    // inferBlockTailArena 块末条表达式语句的值类型（在块作用域内推断）。
+    //
+    // try_scope 的块值除了 `y>` 还可以是末尾表达式（`try_scope { x + 1 }`）。
+    fn self mut inferBlockTailArena(mut st SymbolTable, mut nodes []parser.AstNode, block i64) : []core.DataType {
+        val mut none []core.DataType = []
+        if block < 0 || parser.KindAt(nodes, block) != parser.Kind.BlockStmt
+        {
+            r> none
+        }
+        val mut ss := parser.KidsAt(nodes, block)
+        if ss.len() == 0
+        {
+            r> none
+        }
+        st.enter("")
+        val mut i := 0
+        for i < ss.len()
+        {
+            val mut s := ss[i]
+            if parser.KindAt(nodes, s) == parser.Kind.ValStmt
+            {
+                self.defineBlockLocalsArena(st, nodes, s)
+            }
+            i = i + 1
+        }
+        val mut last := ss[ss.len() - 1]
+        val mut result []core.DataType = []
+        if parser.KindAt(nodes, last) == parser.Kind.ExprStmt
+        {
+            val mut inner := parser.SlotAt(nodes, last, 0)
+            result = self.inferExprArena(st, nodes, inner)
+        }
+        st.exit()
+        r> result
+    }
+
+    // defineBlockLocalsArena 把块内一条 `val` 声明登记到当前作用域（推断用）。
+    //
+    // 只服务类型推断：不报诊断、不参与所有权判定（那些由 Checker 在
+    // 自己的作用域里完成）。因此这里只挑「名字 + 类型」这一维。
+    fn self mut defineBlockLocalsArena(mut st SymbolTable, mut nodes []parser.AstNode, s i64) {
+        val mut names := parser.NamesAt(nodes, s)
+        val mut types := parser.Names2At(nodes, s)
+        val mut values := parser.KidsAt(nodes, s)
+        val isMut := parser.IsMutAt(nodes, s)
+        val mut i := 0
+        for i < names.len()
+        {
+            val mut t []core.DataType = []
+            if i < types.len() && types[i] != ""
+            {
+                val mut tn := types[i].clone()
+                t = self.resolveTypeName(st, tn)
+            }
+            else if values.len() == 1 && names.len() == 1
+            {
+                val mut v := values[0]
+                t = self.inferExprArena(st, nodes, v)
+            }
+            val mut nm := names[i].clone()
+            val mut owned []core.DataType = []
+            val mut j := 0
+            for j < t.len()
+            {
+                // 逐元素复制：t 是推断返回的临时数组，直接 push 会让
+                // 符号表与 t 双持子数组（t 析构后悬垂）。
+                val mut one := t[j].clone()
+                owned.push(one)
+                j = j + 1
+            }
+            val mut pkgN := self.pkg.clone()
+            val mut fileN := self.file.clone()
+            st.define(Symbol {
+                name: nm
+                kind: SymKind.Variable
+                typ: owned
+                isMut: isMut
+                isParam: false
+                isIterVar: false
+                exported: false
+                pkg: pkgN
+                file: fileN
+                pos: parser.Pos { file: fileN, line: 0, column: 0 }
+                genericParams: []
+                errorGroup: ""
+                isExtern: false
+            })
+            i = i + 1
+        }
+    }
+
+    // inferIfExprArena 值位置 if 的类型：then 分支的 `y>`，否则沿 else-if
+    // / else 链继续找（Go 版 inferIfExprType）。
+    fn self mut inferIfExprArena(mut st SymbolTable, mut nodes []parser.AstNode, e i64) : []core.DataType {
+        val mut body := parser.SlotAt(nodes, e, 1)
+        val mut t := self.inferBlockYieldArena(st, nodes, body)
+        if t.len() > 0
+        {
+            r> t
+        }
+        val mut alt := parser.SlotAt(nodes, e, 2)
+        if alt < 0
+        {
+            val mut none []core.DataType = []
+            r> none
+        }
+        val ak := parser.KindAt(nodes, alt)
+        if ak == parser.Kind.IfStmt
+        {
+            r> self.inferIfExprArena(st, nodes, alt)
+        }
+        if ak == parser.Kind.BlockStmt
+        {
+            r> self.inferBlockYieldArena(st, nodes, alt)
+        }
+        val mut none []core.DataType = []
+        r> none
+    }
+
+    // inferSwitchExprArena 值位置 switch 的类型：首个带 `y>` 的 case，
+    // 否则 default（Go 版 inferSwitchExprType）。
+    fn self mut inferSwitchExprArena(mut st SymbolTable, mut nodes []parser.AstNode, e i64) : []core.DataType {
+        val mut cs := parser.SwitchCasesAt(nodes, e)
+        val mut i := 0
+        for i < cs.len()
+        {
+            val mut cb := cs[i].body
+            val mut t := self.inferBlockYieldArena(st, nodes, cb)
+            if t.len() > 0
+            {
+                r> t
+            }
+            i = i + 1
+        }
+        val mut db := parser.SlotAt(nodes, e, 2)
+        r> self.inferBlockYieldArena(st, nodes, db)
+    }
+
+    // inferMatchExprArena 值位置 match 的类型：首个带 `y>` 的分支，
+    // 否则通配分支（Go 版 inferMatchExprType）。
+    fn self mut inferMatchExprArena(mut st SymbolTable, mut nodes []parser.AstNode, e i64) : []core.DataType {
+        val mut cs := parser.CasesAt(nodes, e)
+        val mut i := 0
+        for i < cs.len()
+        {
+            val mut cb := cs[i].body
+            val mut t := self.inferBlockYieldArena(st, nodes, cb)
+            if t.len() > 0
+            {
+                r> t
+            }
+            i = i + 1
+        }
+        val mut wb := parser.SlotAt(nodes, e, 2)
+        r> self.inferBlockYieldArena(st, nodes, wb)
+    }
+
+    // inferSpawnArena spawn call_expr → Task<T>，T 是被调方的返回类型。
+    //
+    // 泛型被调方（`spawn task<i128>(...)`）的返回类型静态推不出（需要
+    // 实例化），直接按 i64 占位——挂起判定只关心 Task 句柄本身。
+    fn self mut inferSpawnArena(mut st SymbolTable, mut nodes []parser.AstNode, call i64) : []core.DataType {
+        val mut inner []core.DataType = []
+        if parser.KindAt(nodes, call) == parser.Kind.CallExpr
+        {
+            val callee := parser.SlotAt(nodes, call, 0)
+            val mut nm := ""
+            if parser.KindAt(nodes, callee) == parser.Kind.Identifier
+            {
+                nm = parser.NameAt(nodes, callee)
+            }
+            if !containsSubstrA(nm, "<")
+            {
+                val mut ca := parser.KidsAt(nodes, call)
+                inner = self.inferCallArena(st, nodes, callee, ca)
+            }
+        }
+        val mut elem := core.Prim(core.Kind.I64)
+        if inner.len() > 0
+        {
+            elem = inner[0].clone()
+        }
+        val mut one []core.DataType = []
+        one.push(core.NewTask(elem))
+        r> one
+    }
+
+    // inferScopeArena scope / try_scope 的类型。
+    //
+    // try_scope 的块值由末尾的 `y>` 或最后一条表达式语句产出；
+    // 普通 scope 只作语句、无值（void）。
+    fn self mut inferScopeArena(mut st SymbolTable, mut nodes []parser.AstNode, e i64) : []core.DataType {
+        if !parser.IsTryAt(nodes, e)
+        {
+            r> literalA(core.Kind.Void)
+        }
+        val body := parser.SlotAt(nodes, e, 0)
+        if parser.KindAt(nodes, body) != parser.Kind.BlockStmt
+        {
+            r> []
+        }
+        // 块值 = 末尾 `y>` 或末尾表达式，都在块作用域内推断
+        // （`try_scope { val mut x := []i64{...}; y> x }` 的 x 是块内局部）。
+        r> self.inferBlockTailArena(st, nodes, body)
+    }
+
+    // inferIdentArena 标识符 / 点号链（`x` / `pkg.Name` / `Type.Variant`）。
+    fn self mut inferIdentArena(mut st SymbolTable, name string) : []core.DataType {
+        val found := st.lookup(name)
+        if found.len() > 0
+        {
+            // 深拷贝类型数组：SymbolTable.lookup 已 clone 出独立 Symbol，
+            // 这里再整体深拷贝一份带出去（逐元素 push 是浅拷贝，局部 sym
+            // 析构后 DataType 内部子数组会悬垂）。
+            val mut sym := found[0].clone()
+            val mut out := sym.typ.clone()
+            r> out
+        }
+        // 泛型实例名 `Box<i64>` 出现在表达式位置（`Box<i64>.new(...)` 的
+        // 接收者、静态方法接收者）：解析时按模板实例化，类型就是实例本身。
+        if strlib.Contains(name, "<")
+        {
+            val mut gt := self.resolveTypeName(st, name)
+            if gt.len() > 0
+            {
+                r> gt
+            }
+        }
+        r> self.inferQualifiedArena(st, name)
+    }
+
+    // inferQualifiedArena 解析点号链类型（枚举变体 / 包内类型 / 未知）。
+    fn self mut inferQualifiedArena(mut st SymbolTable, name string) : []core.DataType {
+        val dot := lastDotIndexA(name)
+        if dot < 0
+        {
+            r> []
+        }
+        val mut left := substringA(name, 0, dot)
+        val mut right := substringA(name, dot + 1, name.len())
+        // 跨包符号由 Collector 以限定名定义进主符号表，这里直接查。
+        val leftSym := st.lookup(left)
+        if leftSym.len() == 0
+        {
+            val whole := st.lookup(name)
+            if whole.len() > 0
+            {
+                r> whole[0].typ
+            }
+            r> []
+        }
+        // 包成员 `pkg.Name`（`consts.Limit` / `lib.Make()` 的值）：发布时
+        // 已按限定名登记，直接查整名。漏了这一步会让跨包常量/变量的类型
+        // 恒为空，外层 `fmt.ToString(...)` 报「无法推断类型参数 T」。
+        if leftSym[0].kind == SymKind.Package
+        {
+            val mut whole2 := st.lookup(name)
+            if whole2.len() > 0 && whole2[0].typ.len() > 0
+            {
+                val mut wt := whole2[0].typ.clone()
+                r> wt
+            }
+            r> []
+        }
+        // 枚举变体：左边是枚举类型，右边是变体名
+        if leftSym[0].kind == SymKind.Enum
+        {
+            val mut et := leftSym[0].typ
+            if et.len() > 0 && et[0].kind == core.Kind.Enum
+            {
+                if et[0].enumVariant(right).len() > 0
+                {
+                    val mut one []core.DataType = []
+                    one.push(et[0])
+                    r> one
+                }
+            }
+        }
+        r> []
+    }
+
+    // inferInfixArena 中缀表达式。
+    fn self mut inferInfixArena(mut st SymbolTable, mut nodes []parser.AstNode, left i64, op string, right i64) : []core.DataType {
+        // 点号访问：字段 / 包成员
+        if op == "."
+        {
+            r> self.inferFieldAccessArena(st, nodes, left, right)
+        }
+        // 比较与逻辑运算结果恒为 bool
+        if op == "==" || op == "!=" || op == "<" || op == ">" ||
+           op == "<=" || op == ">=" || op == "&&" || op == "||"
+        {
+            r> literalA(core.Kind.Bool)
+        }
+        // 算术运算：两侧结果立即复制成自有数组（空返回可能指向被下一次
+        // 推断复用的临时区）。
+        val mut lt := copyTypes(self.inferExprArena(st, nodes, left))
+        val mut rt := copyTypes(self.inferExprArena(st, nodes, right))
+        if op == "+" && isStringType(lt) && isStringType(rt)
+        {
+            r> literalA(core.Kind.String)
+        }
+        // 无类型数字字面量采用另一操作数的类型（Go 常量规则）。
+        if lt.len() > 0 && rt.len() > 0 && isNumericKindT(lt[0].kind)
+        {
+            if isNumericLiteralNodeArena(nodes, right) && !isNumericLiteralNodeArena(nodes, left)
+            {
+                r> lt
+            }
+        }
+        if lt.len() > 0 && rt.len() > 0 && isNumericKindT(rt[0].kind)
+        {
+            if isNumericLiteralNodeArena(nodes, left) && !isNumericLiteralNodeArena(nodes, right)
+            {
+                r> rt
+            }
+        }
+        r> promoteNumeric(lt, rt)
+    }
+
+    // inferFieldAccessArena `obj.field` 的类型。
+    fn self mut inferFieldAccessArena(mut st SymbolTable, mut nodes []parser.AstNode, left i64, right i64) : []core.DataType {
+        val fieldName := parser.NameAt(nodes, right)
+        // 包限定值 `pkg.Name`（含函数作一等值、全局变量、类型）：
+        // 发布进主符号表的限定名直接查（Go 版 InferInfixType 同款分支）。
+        // 左侧是包符号时它的 typ 恒为空，走不到下面的字段访问。
+        if parser.KindAt(nodes, left) == parser.Kind.Identifier
+        {
+            val mut ln := parser.NameAt(nodes, left)
+            val ls := st.lookup(ln)
+            if ls.len() > 0 && ls[0].kind == SymKind.Package && fieldName != ""
+            {
+                val qs := st.lookup(ln + "." + fieldName)
+                if qs.len() > 0
+                {
+                    r> qs[0].typ
+                }
+            }
+            // 类型名成员 `Point.new`（关联函数/静态方法）作一等值：
+            // 符号表里按 `类型名.方法名` 登记，左侧是类型符号时直接查。
+            // 漏了这条会让 `val f := Point.new` 的 f 类型为空，
+            // 后续 `f(9)` 的返回类型也推不出。
+            if ls.len() > 0 && ls[0].isType() && fieldName != ""
+            {
+                val mut tn := ls[0].name.clone()
+                val mut qn2 := tn + "." + fieldName
+                val qs2 := st.lookup(qn2)
+                if qs2.len() > 0 && qs2[0].typ.len() > 0
+                {
+                    val mut qt := qs2[0].typ.clone()
+                    r> qt
+                }
+            }
+        }
+        val lt := self.inferExprArena(st, nodes, left)
+        if lt.len() == 0
+        {
+            r> []
+        }
+        val mut t core.DataType = lt[0].clone()
+        // Shared<T> 只读字段访问：自动解引用到 T（Go 版 InferInfixType 的
+        // `leftType.Kind == core.TypeShared` 分支）。`c.name` 里 c 是
+        // Shared<Config>，字段属于 Config 而不是句柄本身。
+        if t.kind == core.Kind.Shared && t.elem.len() > 0
+        {
+            val mut se := t.elem[0].clone()
+            if se.kind == core.Kind.String && fieldName == "len"
+            {
+                r> literalA(core.Kind.I64)
+            }
+            t = se.clone()
+        }
+        // 自引用结构体的字段类型是**壳**（收集字段时该类型自身还没填完，
+        // 值语义下不可能内联递归）。此时字段表为空，改用符号表里那份完整
+        // 定义——否则 `node.kids[0].name` 这类链式访问推不出类型。
+        if t.kind == core.Kind.Struct && t.fields.len() == 0 && t.name != ""
+        {
+            val mut self0 := st.lookup(t.name)
+            if self0.len() > 0 && self0[0].typ.len() > 0 && self0[0].typ[0].kind == core.Kind.Struct
+            {
+                t = self0[0].typ[0].clone()
+            }
+        }
+        // 结构体字段
+        if t.kind == core.Kind.Struct
+        {
+            val mut i := 0
+            for i < t.fields.len()
+            {
+                if t.fields[i].name == fieldName
+                {
+                    val mut one []core.DataType = []
+                    one.push(t.fields[i].typ)
+                    r> one
+                }
+                i = i + 1
+            }
+            // 方法作为一等值：`obj.method` → 该方法的函数类型（接收者由
+            // 调用点隐式提供）。Go 版 InferInfixType 同款分支。
+            // 漏了它 `val get := c.get` 的 get 类型为空，`get()` 的返回
+            // 类型也就推不出。
+            val mut mname0 := t.name.clone()
+            val mut mn0 := mname0 + "." + fieldName
+            val ms0 := st.lookup(mn0)
+            if ms0.len() > 0 && ms0[0].kind == SymKind.Function && ms0[0].typ.len() > 0 &&
+               ms0[0].typ[0].kind == core.Kind.Func
+            {
+                val mut mt0 := ms0[0].typ.clone()
+                r> mt0
+            }
+        }
+        // 枚举变体 / 载荷构造：结果类型是枚举本身。
+        if t.kind == core.Kind.Enum
+        {
+            if t.enumVariant(fieldName).len() > 0
+            {
+                val mut one []core.DataType = []
+                one.push(t)
+                r> one
+            }
+        }
+        r> []
+    }
+
+    // inferPrefixArena 前缀表达式（一元运算）。
+    fn self mut inferPrefixArena(mut st SymbolTable, mut nodes []parser.AstNode, op string, right i64) : []core.DataType {
+        if op == "!"
+        {
+            r> literalA(core.Kind.Bool)
+        }
+        // `-x` / `+x`：保持操作数类型
+        r> self.inferExprArena(st, nodes, right)
+    }
+
+    // inferIndexArena 下标表达式的元素类型。
+    fn self mut inferIndexArena(mut st SymbolTable, mut nodes []parser.AstNode, left i64) : []core.DataType {
+        val mut out []core.DataType = []
+        val lt := self.inferExprArena(st, nodes, left)
+        if lt.len() == 0
+        {
+            r> out
+        }
+        val t := lt[0]
+        // 数组 / 定长数组 → 元素类型（逐元素复制，切断与 lt 的共享）。
+        if t.kind == core.Kind.Array
+        {
+            val mut one []core.DataType = []
+            val mut i := 0
+            for i < t.elem.len()
+            {
+                val mut e := t.elem[i].clone()
+                one.push(e)
+                i = i + 1
+            }
+            r> one
+        }
+        // Map[K]V → 值类型（注意值类型存在 `value` 而不是 `elem`）。
+        if t.kind == core.Kind.Map
+        {
+            val mut one []core.DataType = []
+            val mut i := 0
+            for i < t.value.len()
+            {
+                val mut e := t.value[i].clone()
+                one.push(e)
+                i = i + 1
+            }
+            r> one
+        }
+        // 字符串下标 → 字节
+        if t.kind == core.Kind.String
+        {
+            r> literalA(core.Kind.U8)
+        }
+        r> out
+    }
+
+    // inferStructLitArena 结构体字面量的类型。
+    //
+    // 泛型结构体分两种写法（15_generics.md §3/§4.2）：
+    //   - `Box<i64> { value: 42 }`：显式实参，直接实例化；
+    //   - `Box { values: [1, 2, 3] }`：从字段值的静态类型反推实参。
+    // 实例名（`Box<i64>`）登记进包级作用域，同一实例只建一次。
+    fn self mut inferStructLitArena(mut st SymbolTable, mut nodes []parser.AstNode, name string, fnames []string, fvals []i64) : []core.DataType {
+        val mut out []core.DataType = []
+        if name == ""
+        {
+            r> out
+        }
+        val found := st.lookup(name)
+        if found.len() > 0
+        {
+            val mut sym := found[0].clone()
+            // 裸泛型结构体符号的字段是 Never 占位（单态化前不知道），
+            // 不能拿它当字面量的类型——继续往下走实例化。
+            if sym.genericParams.len() == 0
+            {
+                val mut t := sym.typ.clone()
+                if t.len() > 0
+                {
+                    r> t
+                }
+            }
+        }
+        val mut base, args, hasArgs := splitGenericTypeNameA(name)
+        val mut def := self.findStructDefArena(base)
+        if def.name == ""
+        {
+            r> out
+        }
+        if !hasArgs
+        {
+            val mut d0 := def.clone()
+            val mut inferred := self.inferBareGenericStructArena(st, nodes, d0, fnames, fvals)
+            if inferred.len() == 0
+            {
+                r> out
+            }
+            args = inferred
+        }
+        r> self.instantiateStructArena(st, def, args)
+    }
+
+    // findStructDefArena 查泛型结构体模板（限定名优先，再按短名匹配）。
+    fn self findStructDefArena(name string) : GenericStructDef {
+        val mut i := 0
+        for i < self.structDefs.len()
+        {
+            if self.structDefs[i].name == name
+            {
+                val mut d := self.structDefs[i].clone()
+                r> d
+            }
+            i = i + 1
+        }
+        if strlib.Contains(name, ".")
+        {
+            r> GenericStructDef { name: "", typeParams: [], fieldNames: [], fieldTypes: [] }
+        }
+        val mut j := 0
+        for j < self.structDefs.len()
+        {
+            if sameTypeBaseA(self.structDefs[j].name, name)
+            {
+                val mut d2 := self.structDefs[j].clone()
+                r> d2
+            }
+            j = j + 1
+        }
+        r> GenericStructDef { name: "", typeParams: [], fieldNames: [], fieldTypes: [] }
+    }
+
+    // instantiateStructArena 按类型实参实例化泛型结构体并登记到符号表
+    // （Go 的 instantiateGenericStruct）。
+    //
+    // 先登记空壳再填字段：字段类型可能自引用（`struct Node<T> { next T }`
+    // 的 `T` 就是 `Node<T>` 本身），没有壳就先解析会无限递归。
+    fn self mut instantiateStructArena(mut st SymbolTable, def GenericStructDef, args []string) : []core.DataType {
+        val mut none []core.DataType = []
+        val mut defParams := def.typeParams.clone()
+        val mut defCons := def.tpConstraints.clone()
+        val mut defNames := def.fieldNames.clone()
+        val mut defTypes := def.fieldTypes.clone()
+        val mut defName := def.name.clone()
+        if defName == "" || args.len() != defParams.len()
+        {
+            r> none
+        }
+        // 实参仍是模板自身的类型参数（声明期形状校验 `Box<T>`，或泛型函数
+        // 体内尚未单态化）：不能实例化出 `Box<T>` 这种伪实例——它的字段
+        // 类型会解析回 `Box<T>` 自己，深拷贝/打印时无限递归（实测栈溢出）。
+        // 与 Go 的 instantiateGenericStruct 同款守卫。
+        val mut gi0 := 0
+        for gi0 < args.len()
+        {
+            val mut argEl := args[gi0].clone()
+            val mut a0s := strlib.Trim(argEl)
+            val mut gp := defParams.clone()
+            if paramIndexOfArena(gp, a0s) >= 0
+            {
+                r> none
+            }
+            gi0 = gi0 + 1
+        }
+        // 实参是**泛型 impl 自己声明的**类型参数（`impl<X,Y> Pair<X,Y>` 的
+        // 接收者类型 `Pair<X,Y>`）：这只是模板形状，不是真实例。它和结构体
+        // 模板的形参名往往不同（X vs A），上面按 `defParams` 比对漏掉，
+        // 会造出 `Pair<X,Y>` 这种伪实例（字段全塌成 i64），后续深拷贝读到
+        // 已释放内存。与 Go 的 ResolveTypeParam 守卫同一意图。
+        val mut gi1 := 0
+        for gi1 < args.len()
+        {
+            val mut argEl1 := args[gi1].clone()
+            val mut a1s := strlib.Trim(argEl1)
+            val mut mi1 := 0
+            for mi1 < self.implMethods.len()
+            {
+                if sameTypeBaseA(self.implMethods[mi1].typeBase, defName)
+                {
+                    val mut implTps := self.implMethods[mi1].typeParams.clone()
+                    if paramIndexOfArena(implTps, a1s) >= 0
+                    {
+                        r> none
+                    }
+                }
+                mi1 = mi1 + 1
+            }
+            gi1 = gi1 + 1
+        }
+        // 实参规范化：能解析成具体类型就取规范名，实例名才稳定
+        // （`Box<i64>` 与 `Box<i64 >` 必须是同一个实例）。
+        val mut canon []string = []
+        val mut ci := 0
+        for ci < args.len()
+        {
+            val mut argEl2 := args[ci].clone()
+            val mut a := strlib.Trim(argEl2)
+            val mut at := self.resolveTypeName(st, a)
+            if at.len() > 0 && at[0].kind != core.Kind.Never
+            {
+                val mut a0 := at[0].clone()
+                a = coreTypeCanonicalNameA(a0)
+            }
+            canon.push(a)
+            ci = ci + 1
+        }
+        val mut baseName := defName.clone()
+        val mut joined := strlib.Join(canon.clone(), ",")
+        val mut canonical := baseName + "<" + joined + ">"
+        // 类型参数约束：实参必须实现约束接口（Go 的 specializeStruct 同款）。
+        val mut consCopy := defCons.clone()
+        val mut tpCopy := defParams.clone()
+        val mut canonPass := canon.clone()
+        val mut consMsg := self.checkTypeConstraintsArena(canonPass, consCopy, tpCopy)
+        if consMsg != ""
+        {
+            self.pendingDiags.push(consMsg)
+        }
+        // `lookup` 的形参是 `name string`（按值），传 canonical 会把字符串
+        // 移走——之后再读 canonical 就是悬垂内存（实测：后面 NewStruct/clone
+        // 按垃圾长度分配，栈溢出）。凡「之后还要用」的字符串都先复制再传。
+        val mut lookupName := canonical.clone()
+        val mut existing := st.lookup(lookupName)
+        if existing.len() > 0 && existing[0].typ.len() > 0
+        {
+            val mut et := existing[0].typ.clone()
+            r> et
+        }
+        // 登记空壳：字段类型可能自引用，先有壳再填。
+        //
+        // **`canonical` 在这里被复制进 Symbol**：字符串按值传参会把原变量
+        // 移走，之后再读它就是悬垂内存（实测深拷贝时按垃圾长度分配 →
+        // 栈溢出）。因此每次消费都先复制一份再传。
+        val mut empty []core.StructField = []
+        val mut shellName := canonical.clone()
+        val mut shell []core.DataType = []
+        shell.push(core.NewStruct(shellName, empty))
+        val mut symName := canonical.clone()
+        val mut symPkg := self.pkg.clone()
+        val mut symFile := self.file.clone()
+        val mut symFile2 := self.file.clone()
+        val mut baseForExport := defName.clone()
+        val mut exportedFlag := isExported(shortTypeBaseA(baseForExport))
+        st.defineGlobal(Symbol {
+            name: symName
+            kind: SymKind.Struct
+            typ: shell
+            isMut: false
+            isParam: false
+            isIterVar: false
+            exported: exportedFlag
+            pkg: symPkg
+            file: symFile
+            pos: parser.Pos { file: symFile2, line: 0, column: 0 }
+            genericParams: []
+            errorGroup: ""
+            isExtern: false
+        })
+        // 字段类型按实参代换后解析；解析不出按 i64 兜底（与 Go 一致）。
+        //
+        // **两遍走**：先只算类型放进 `fdts`，再单独组装字段表。
+        // 单遍「算一个 push 一个」会让字段类型与循环变量共用生命周期，
+        // 退出循环后 StructField 里的 DataType 悬垂（实测：clone 时按垃圾
+        // 长度分配 → 栈溢出）。
+        val mut tps := defParams.clone()
+        val mut fdts []core.DataType = []
+        val mut fi := 0
+        for fi < defNames.len()
+        {
+            val mut fsrc := ""
+            if fi < defTypes.len()
+            {
+                val mut fsrc0 := defTypes[fi].clone()
+                fsrc = fsrc0
+            }
+            val mut fdt := core.Prim(core.Kind.I64)
+            if fsrc != ""
+            {
+                val mut ccopy := canon.clone()
+                val mut tcopy := tps.clone()
+                val mut ftxt := substituteTypeNameWithBindingsA(fsrc, tcopy, ccopy)
+                val mut fr := self.resolveTypeName(st, ftxt)
+                if fr.len() > 0
+                {
+                    val mut f0 := fr[0].clone()
+                    fdt = f0
+                }
+            }
+            fdts.push(fdt)
+            fi = fi + 1
+        }
+        val mut fs []core.StructField = []
+        val mut fj := 0
+        for fj < defNames.len()
+        {
+            val mut fsName := defNames[fj].clone()
+            val mut fsType := fdts[fj].clone()
+            val mut exportedF := isExported(fsName.clone())
+            fs.push(core.StructField {
+                name: fsName
+                typ: fsType
+                exported: exportedF
+                index: fj
+            })
+            fj = fj + 1
+        }
+        val mut structName := canonical.clone()
+        val mut built := core.NewStruct(structName, fs)
+        // 符号表与返回值各持一份：先复制一份登记，原值交出去。
+        val mut registered := built.clone()
+        val mut holder []core.DataType = []
+        holder.push(registered)
+        val mut setTypeName := canonical.clone()
+        st.setType(setTypeName, holder)
+        // 泛型 impl 块的方法：按实参代换签名后以实例名为前缀登记
+        // （Go 的 registerGenericMethodSymbol）。不登记的话 `p.get_first()`
+        // 只能查到模板 `Pair.get_first`（返回类型是 `A`），推不出具体类型。
+        val mut bname := defName.clone()
+        val mut ccopy2 := canon.clone()
+        val mut cname := canonical.clone()
+        self.registerImplMethodsForArena(st, bname, cname, ccopy2)
+        val mut out []core.DataType = []
+        out.push(built)
+        r> out
+    }
+
+    // registerImplMethodsForArena 把泛型 impl 的方法按实参代换后登记。
+    //
+    // 只处理**已登记**的方法符号不存在的名字：同一实例多次触发时幂等。
+    fn self mut registerImplMethodsForArena(mut st SymbolTable, typeBase string, canonical string, args []string) {
+        // args/canonical/im 在循环里反复用：按值传参会把原值移走，
+        // 必须逐次复制（见 instantiateStructArena 的同类说明）。
+        val mut tps := args.clone()
+        val mut canonName := canonical.clone()
+        val mut tbase := typeBase.clone()
+        val mut mi := 0
+        for mi < self.implMethods.len()
+        {
+            val mut im := self.implMethods[mi].clone()
+            if sameTypeBaseA(im.typeBase, tbase) && im.typeParams.len() == tps.len()
+            {
+                val mut cname1 := canonName.clone()
+                val mut mname := im.name.clone()
+                val mut fullName := cname1 + "." + mname
+                val mut lookupName := fullName.clone()
+                val existing := st.lookup(lookupName)
+                if existing.len() == 0
+                {
+                    val mut ps []core.DataType = []
+                    val mut pi := 0
+                    for pi < im.paramTypes.len()
+                    {
+                        val mut asrc := im.paramTypes[pi].clone()
+                        val mut tc1 := im.typeParams.clone()
+                        val mut ac1 := tps.clone()
+                        val mut ptxt := substituteTypeNameWithBindingsA(asrc, tc1, ac1)
+                        val mut pdt := core.Prim(core.Kind.I64)
+                        val mut pr := self.resolveTypeName(st, ptxt)
+                        if pr.len() > 0
+                        {
+                            val mut p0 := pr[0].clone()
+                            pdt = p0
+                        }
+                        ps.push(pdt)
+                        pi = pi + 1
+                    }
+                    val mut rdt := core.Prim(core.Kind.Void)
+                    if im.retTypes.len() > 0
+                    {
+                        val mut rsrc := im.retTypes[0].clone()
+                        val mut tc2 := im.typeParams.clone()
+                        val mut ac2 := tps.clone()
+                        val mut rtxt := substituteTypeNameWithBindingsA(rsrc, tc2, ac2)
+                        val mut rr := self.resolveTypeName(st, rtxt)
+                        if rr.len() > 0
+                        {
+                            val mut r0 := rr[0].clone()
+                            rdt = r0
+                        }
+                    }
+                    val mut ft []core.DataType = []
+                    ft.push(core.NewFunc(ps, rdt))
+                    val mut symName := fullName.clone()
+                    val mut symPkg := self.pkg.clone()
+                    val mut symFile := self.file.clone()
+                    val mut symFileB := self.file.clone()
+                    val mut symExported := isExported(mname)
+                    st.defineGlobal(Symbol {
+                        name: symName
+                        kind: SymKind.Function
+                        typ: ft
+                        isMut: false
+                        isParam: false
+                        isIterVar: false
+                        exported: symExported
+                        pkg: symPkg
+                        file: symFile
+                        pos: parser.Pos { file: symFileB, line: 0, column: 0 }
+                        genericParams: []
+                        errorGroup: ""
+                        isExtern: false
+                        recvMut: im.recvMut
+                        isInstanceMethod: im.isInstance
+                        hasBody: true
+                    })
+                }
+            }
+            mi = mi + 1
+        }
+    }
+
+    // inferBareGenericStructArena 从字面量字段值反推类型实参
+    // （Go 的 genericStructLiteralArgs，15_generics.md §4.2）。
+    //
+    // 按**声明顺序**遍历模板字段（不是字面量顺序）：模式匹配依赖字段类型。
+    // 任一类型参数没绑定就整体失败——宁可报「请显式指定」也不猜。
+    fn self mut inferBareGenericStructArena(mut st SymbolTable, mut nodes []parser.AstNode, def GenericStructDef, fnames []string, fvals []i64) : []string {
+        val mut none []string = []
+        if def.name == ""
+        {
+            r> none
+        }
+        val mut bindings []string = []
+        val mut bi := 0
+        for bi < def.typeParams.len()
+        {
+            bindings.push("")
+            bi = bi + 1
+        }
+        val mut fi := 0
+        for fi < def.fieldNames.len()
+        {
+            val mut vi := -1
+            val mut k := 0
+            for k < fnames.len()
+            {
+                if fnames[k] == def.fieldNames[fi]
+                {
+                    vi = k
+                }
+                k = k + 1
+            }
+            if vi >= 0 && vi < fvals.len()
+            {
+                val mut pattern := ""
+                if fi < def.fieldTypes.len()
+                {
+                    pattern = def.fieldTypes[fi]
+                }
+                val mut av := fvals[vi]
+                val at := self.inferExprArena(st, nodes, av)
+                if at.len() > 0
+                {
+                    // 先 clone 再传：按值传数组元素会把子值移出数组，
+                    // 数组随后析构 → 双持同一块内存（ASan 实测）。
+                    val mut a0t := at[0].clone()
+                    val mut actual := coreTypeCanonicalNameA(a0t)
+                    val mut bs := matchTypePatternA(pattern, actual, def.typeParams)
+                    val mut bj := 0
+                    for bj < bs.len()
+                    {
+                        val mut b := bs[bj]
+                        val idx := paramIndexOfArena(def.typeParams, b.name)
+                        if idx >= 0 && idx < bindings.len() && bindings[idx] == ""
+                        {
+                            bindings[idx] = b.value
+                        }
+                        bj = bj + 1
+                    }
+                }
+            }
+            fi = fi + 1
+        }
+        val mut ui := 0
+        for ui < bindings.len()
+        {
+            if bindings[ui] == ""
+            {
+                r> none
+            }
+            ui = ui + 1
+        }
+        r> bindings
+    }
+
+    // inferArrayArena 数组字面量的类型（元素类型取第一个元素的整数提升后）。
+    fn self mut inferArrayArena(mut st SymbolTable, mut nodes []parser.AstNode, elems []i64, hint string) : []core.DataType {
+        // 类型提示（`[]string{}` / `[3]i64{...}`）优先：空字面量的元素类型
+        // 只能来自提示，忽略它会让 `b := []string{}` 推成 []i64。
+        if hint != ""
+        {
+            val mut h := self.resolveTypeName(st, hint)
+            if h.len() > 0
+            {
+                val mut one []core.DataType = []
+                val mut ht := h[0].clone()
+                one.push(core.NewArray(ht))
+                r> one
+            }
+        }
+        if elems.len() > 0
+        {
+            val mut e0 := elems[0]
+            val et := self.inferExprArena(st, nodes, e0)
+            if et.len() > 0
+            {
+                val mut one []core.DataType = []
+                val mut et0 := et[0].clone()
+                one.push(core.NewArray(et0))
+                r> one
+            }
+        }
+        r> []
+    }
+
+    // inferMapArena Map 字面量的类型（值类型取第一个值的类型）。
+    fn self mut inferMapArena(mut st SymbolTable, mut nodes []parser.AstNode, vals []i64) : []core.DataType {
+        val mut valT := core.Prim(core.Kind.I64)
+        val mut n := vals.len()
+        if n > 0
+        {
+            val mut v0 := vals[0]
+            val vt := self.inferExprArena(st, nodes, v0)
+            if vt.len() > 0 && vt[0].kind != core.Kind.Void
+            {
+                valT = vt[0].clone()
+            }
+        }
+        val mut out []core.DataType = []
+        out.push(core.NewMap(core.Prim(core.Kind.String), valT))
+        r> out
+    }
+
+    // inferCastArena 类型转换的目标类型。
+    //
+    // 与 inferCast 等价：目标类型名交给 resolveTypeName（它已覆盖
+    // 内建标量、别名、跨包类型）。
+    fn self mut inferCastArena(mut st SymbolTable, mut nodes []parser.AstNode, target string, value i64) : []core.DataType {
+        r> self.resolveTypeName(st, target)
+    }
+
+    // inferClosureArena 闭包的类型（fn 类型）。
+    fn self mut inferClosureArena(mut st SymbolTable, params []parser.Param, retTypes []string) : []core.DataType {
+        val mut ps []core.DataType = []
+        val mut i := 0
+        for i < params.len()
+        {
+            val mut t := self.resolveTypeName(st, params[i].typ)
+            if t.len() > 0
+            {
+                val mut one := t[0].clone()
+                ps.push(one)
+            }
+            i = i + 1
+        }
+        // 多返回值闭包：`fn() : (i64, i64)` 的类型是 fn() : void，
+        // 各返回值类型记进 multiReturns（与 Go 版 types.go:291-304 一致）。
+        if retTypes.len() > 1
+        {
+            val mut multi []core.DataType = []
+            val mut k := 0
+            for k < retTypes.len()
+            {
+                val mut rn := retTypes[k]
+                val mut rt := self.resolveTypeName(st, rn)
+                val mut mt := core.Prim(core.Kind.I64)
+                if rt.len() > 0
+                {
+                    val mut src := rt[0].clone()
+                    mt = src
+                }
+                multi.push(mt)
+                k = k + 1
+            }
+            val mut ft := core.NewFunc(ps, core.Prim(core.Kind.Void))
+            ft.multiReturns = multi
+            val mut outm []core.DataType = []
+            outm.push(ft)
+            r> outm
+        }
+        val mut rd := core.Prim(core.Kind.Void)
+        if retTypes.len() > 0
+        {
+            val mut rt0 := retTypes[0]
+            val mut rdt := self.resolveTypeName(st, rt0)
+            if rdt.len() > 0
+            {
+                rd = rdt[0].clone()
+            }
+        }
+        val mut out []core.DataType = []
+        out.push(core.NewFunc(ps, rd))
+        r> out
+    }
+}
+
+// isNumericLiteralNodeArena 节点是否为数字字面量（整数/浮点）。
+fn isNumericLiteralNodeArena(mut nodes []parser.AstNode, i i64) : bool {
+    val k := parser.KindAt(nodes, i)
+    r> k == parser.Kind.IntLit || k == parser.Kind.FloatLit
+}
+
+// ── 本地辅助副本 ──────────────────────────────────────────────────────
+//
+// 单文件编译模式下同包其他文件的自由函数不可见（D391 已知限制），
+// 因此这里保留与 infer.nsr 等价、带 infA 前缀的私有副本。
+
+// literalA 单个基础类型的类型数组。
+fn literalA(k core.Kind) : []core.DataType {
+    val mut one []core.DataType = []
+    // 先落到局部再 push：直接推进临时值会让元素指向调用方临时区。
+    val mut t := core.Prim(k)
+    one.push(t)
+    r> one
+}
+
+// substringA 取 [start, end) 区间（按字节）。
+fn substringA(s string, start i64, end i64) : string {
+    val mut out := ""
+    val mut i := start
+    for i < end && i < s.len()
+    {
+        out = out + strlib.SubStr(s, i, i + 1)
+        i = i + 1
+    }
+    r> out
+}
+
+// lastDotIndexA 最后一个点号的下标（没有返回 -1）。
+fn lastDotIndexA(s string) : i64 {
+    val mut i := s.len() - 1
+    for i >= 0
+    {
+        if strlib.ByteAt(s, i) == 46
+        {
+            r> i
+        }
+        i = i - 1
+    }
+    r> -1
+}
+
+// containsSubstrA 字符串包含子串。
+fn containsSubstrA(s string, sub string) : bool {
+    r> strlib.Contains(s, sub)
+}
+
+impl Inferrer {
+    // builtinMethodTypeArena 内置容器方法的返回类型（对齐 Go builtinMethodType）。
+    //
+    // 纯类型逻辑，与 AST 无关，因此与 builtinMethodType 逐行等价。
+    fn self mut builtinMethodTypeArena(mut st SymbolTable, recv core.DataType, method string) : []core.DataType {
+        // 裸指针方法：cast<T> / load / offset / isNull
+        if recv.kind == core.Kind.Ptr
+        {
+            if method == "isNull"
+            {
+                r> literalA(core.Kind.Bool)
+            }
+            if method == "load"
+            {
+                val mut ec := recv.elem.clone()
+                val mut one []core.DataType = []
+                if ec.len() > 0
+                {
+                    one.push(ec[0])
+                }
+                else
+                {
+                    one.push(core.Prim(core.Kind.U8))
+                }
+                r> one
+            }
+            if method == "store"
+            {
+                r> literalA(core.Kind.Void)
+            }
+            if method == "offset"
+            {
+                val mut rc := recv.clone()
+                val mut one []core.DataType = []
+                one.push(rc)
+                r> one
+            }
+            if strlib.StartsWith(method, "cast<")
+            {
+                val mut inner := strlib.SubStr(method, 5, method.len() - 6)
+                val mut et := self.resolveTypeName(st, inner)
+                val mut one []core.DataType = []
+                if et.len() > 0
+                {
+                    val mut ec := et.clone()
+                    one.push(core.NewPtr(ec))
+                }
+                else
+                {
+                    one.push(core.NewPtr(u8PtrElemsA()))
+                }
+                r> one
+            }
+        }
+        if method == "len"
+        {
+            if recv.kind == core.Kind.Shared
+            {
+                if recv.elem.len() > 0 && recv.elem[0].kind == core.Kind.String
+                {
+                    r> literalA(core.Kind.I64)
+                }
+                r> []
+            }
+            r> literalA(core.Kind.I64)
+        }
+        if recv.kind == core.Kind.Array
+        {
+            if method == "cap"
+            {
+                r> literalA(core.Kind.I64)
+            }
+            if method == "pop"
+            {
+                r> copyTypes(recv.elem)
+            }
+            if method == "push" || method == "remove" || method == "reserve"
+            {
+                r> literalA(core.Kind.Void)
+            }
+        }
+        if recv.kind == core.Kind.Map
+        {
+            if method == "has"
+            {
+                r> literalA(core.Kind.Bool)
+            }
+            if method == "keys"
+            {
+                val mut one []core.DataType = []
+                one.push(core.NewArray(core.Prim(core.Kind.String)))
+                r> one
+            }
+            if method == "values"
+            {
+                val vt := copyTypes(recv.value)
+                val mut one []core.DataType = []
+                if vt.len() > 0
+                {
+                    one.push(core.NewArray(vt[0]))
+                }
+                r> one
+            }
+            if method == "get"
+            {
+                r> copyTypes(recv.value)
+            }
+            if method == "set" || method == "del"
+            {
+                r> literalA(core.Kind.Void)
+            }
+        }
+        // Chan<T>：recv → Option<T>；send/close → void
+        if recv.kind == core.Kind.Chan
+        {
+            if method == "recv"
+            {
+                val et := copyTypes(recv.elem)
+                val mut one []core.DataType = []
+                if et.len() > 0
+                {
+                    one.push(core.NewOption(et[0]))
+                }
+                r> one
+            }
+            if method == "send" || method == "close"
+            {
+                r> literalA(core.Kind.Void)
+            }
+        }
+        // Task<T>：wait → T；cancel → void
+        if recv.kind == core.Kind.Task
+        {
+            if method == "wait"
+            {
+                r> copyTypes(recv.elem)
+            }
+            if method == "cancel"
+            {
+                r> literalA(core.Kind.Void)
+            }
+        }
+        // Shared<T>：get → T（标量）
+        if recv.kind == core.Kind.Shared
+        {
+            if method == "get"
+            {
+                r> copyTypes(recv.elem)
+            }
+        }
+        r> []
+    }
+}
+
+// u8PtrElemsA ptr<u8> 的元素列表（裸 ptr 按字节指针处理）。
+fn u8PtrElemsA() : []core.DataType {
+    val mut one []core.DataType = []
+    val mut e := core.Prim(core.Kind.U8)
+    one.push(e)
+    r> one
+}
+
+impl Inferrer {
+    // inferGenericCallReturnArena 泛型函数调用的**具体**返回类型（Go 版
+    // inferGenericCallReturnType）。
+    //
+    // 步骤：找模板 → 绑定类型参数（显式实参优先，否则按实参静态类型匹配
+    // 形参模式）→ 把绑定代进返回类型文本 → 解析成 DataType。
+    // 不是泛型调用 / 推不出具体返回类型 → 空（调用方走普通路径）。
+    fn self mut inferGenericCallReturnArena(mut st SymbolTable, mut nodes []parser.AstNode, callee i64, args []i64) : []core.DataType {
+        val mut none []core.DataType = []
+        val mut name := dotChainNameArena(nodes, callee)
+        if name == ""
+        {
+            r> none
+        }
+        val mut explicit []string = []
+        val mut base, eargs, eok := splitGenericTypeNameA(name)
+        if eok
+        {
+            name = base
+            explicit = eargs
+        }
+        else
+        {
+            // 静态方法 `Pair<i64,string>.new(...)`：类型实参写在接收者里，
+            // 模板按 `Pair.new` 登记，这里把接收者的实参当作显式类型实参。
+            val ld := lastDotIdx(name)
+            if ld > 0
+            {
+                val mut recvPart := strlib.SubStr(name, 0, ld)
+                val mut mname := strlib.SubStr(name, ld + 1, name.len() - ld - 1)
+                val mut rbase, rargs, rok := splitGenericTypeNameA(recvPart)
+                if rok && rargs.len() > 0
+                {
+                    val mut cand := rbase + "." + mname
+                    val mut cdef := self.findGenericFnDefArena(cand)
+                    if cdef.name != "" && cdef.typeParams.len() == rargs.len()
+                    {
+                        name = cand
+                        explicit = rargs
+                    }
+                }
+            }
+        }
+        val mut def := self.findGenericFnDefArena(name)
+        if def.name == ""
+        {
+            r> none
+        }
+        if def.retTypes.len() == 0
+        {
+            r> none
+        }
+        // 绑定：显式实参按位置优先；否则逐个形参按模式匹配实参类型。
+        val mut bindings []string = []
+        val mut bi := 0
+        for bi < def.typeParams.len()
+        {
+            bindings.push("")
+            bi = bi + 1
+        }
+        if explicit.len() > 0
+        {
+            val mut ei := 0
+            for ei < explicit.len()
+            {
+                if ei < bindings.len()
+                {
+                    bindings[ei] = strlib.Trim(explicit[ei])
+                }
+                ei = ei + 1
+            }
+        }
+        else
+        {
+            val mut pi := 0
+            for pi < def.paramTypes.len()
+            {
+                if pi < args.len()
+                {
+                    val mut pattern := def.paramTypes[pi]
+                    if pattern != ""
+                    {
+                        val mut av := args[pi]
+                        val at := self.inferExprArena(st, nodes, av)
+                        if at.len() > 0
+                        {
+                            // 先 clone 再传：按值传数组元素会把子值移出数组，
+                            // 数组随后析构 → 双持同一块内存（ASan 实测）。
+                            val mut a0t := at[0].clone()
+                            val mut actual := coreTypeCanonicalNameA(a0t)
+                            val mut bs := matchTypePatternA(pattern, actual, def.typeParams)
+                            val mut bj := 0
+                            for bj < bs.len()
+                            {
+                                val mut b := bs[bj]
+                                val idx := paramIndexOfArena(def.typeParams, b.name)
+                                if idx >= 0 && idx < bindings.len() && bindings[idx] == ""
+                                {
+                                    bindings[idx] = b.value
+                                }
+                                bj = bj + 1
+                            }
+                        }
+                    }
+                }
+                pi = pi + 1
+            }
+        }
+        // 仍有未绑定的类型参数 → 返回类型不完整，交给普通路径（空类型）。
+        val mut ui := 0
+        for ui < bindings.len()
+        {
+            if bindings[ui] == ""
+            {
+                r> none
+            }
+            ui = ui + 1
+        }
+        val mut retName := def.retTypes[0]
+        val mut sub := substituteTypeNameWithBindingsA(retName, def.typeParams, bindings)
+        val mut rt := self.resolveTypeName(st, sub)
+        if rt.len() == 0 && sub != retName
+        {
+            val mut rt2 := self.resolveTypeName(st, retName)
+            rt = rt2
+        }
+        // 解析不出 / 解析成类型参数本身（`T` → 未定义）都算失败。
+        if rt.len() == 0 || rt[0].kind == core.Kind.Never
+        {
+            r> none
+        }
+        r> rt
+    }
+    // findGenericFnDefArena 查泛型模板（限定名优先，再按短名后缀匹配）。
+    //
+    // 与 Go 的 `genericDefForCall` 一致：`fmt.ToString` 直接命中；包内短名
+    // 调用（`identity`）按 `.<短名>` 后缀匹配到 `pkg.identity`。
+    fn self findGenericFnDefArena(name string) : GenericFnDef {
+        val mut i := 0
+        for i < self.fnDefs.len()
+        {
+            if self.fnDefs[i].name == name
+            {
+                val mut d := self.fnDefs[i].clone()
+                r> d
+            }
+            i = i + 1
+        }
+        if strlib.Contains(name, ".")
+        {
+            r> GenericFnDef { name: "", typeParams: [], paramTypes: [], retTypes: [] }
+        }
+        val mut suffix := "." + name
+        val mut j := 0
+        for j < self.fnDefs.len()
+        {
+            if strlib.EndsWith(self.fnDefs[j].name, suffix)
+            {
+                val mut d2 := self.fnDefs[j].clone()
+                r> d2
+            }
+            j = j + 1
+        }
+        r> GenericFnDef { name: "", typeParams: [], paramTypes: [], retTypes: [] }
+    }
+
+    // inferCallArena 调用的返回类型（arena 版）。
+    //
+    // 分三类（与 Go 版一致）：
+    //   ① 点号调用 `recv.method(...)`：内置容器方法 / mem.* / chan.new /
+    //      枚举变体构造 / move-clone-share / 跨包方法 / 跨包关联函数；
+    //   ② 直接函数 `f(...)`：查函数类型签名；
+    //   ③ 推不出 → 空（调用方跳过相关诊断）。
+    fn self mut inferCallArena(mut st SymbolTable, mut nodes []parser.AstNode, callee i64, args []i64) : []core.DataType {
+        // 泛型函数调用：先按显式类型实参/实参静态类型绑定类型参数，代入返回
+        // 类型得到**具体**类型。必须早于普通解析——符号表里只有模板签名
+        // （`fn identity<T>(x T) : T` 的返回类型就是 `T`），直接当结果用会让
+        // 外层再按 `T` 做泛型推断失败（Go 版 inferGenericCallReturnType）。
+        val mut ga := cloneIdxList(args)
+        val mut gt := self.inferGenericCallReturnArena(st, nodes, callee, ga)
+        if gt.len() > 0
+        {
+            r> gt
+        }
+        val ck := parser.KindAt(nodes, callee)
+        // 点号调用
+        if ck == parser.Kind.InfixExpr && parser.OpAt(nodes, callee) == "."
+        {
+            val recv := parser.SlotAt(nodes, callee, 0)
+            val mut method := ""
+            val methNode := parser.SlotAt(nodes, callee, 1)
+            if parser.KindAt(nodes, methNode) == parser.Kind.Identifier
+            {
+                method = parser.NameAt(nodes, methNode)
+            }
+            // 接收者名字只取一次（重复取会消费 recv）
+            val mut recvName := ""
+            if parser.KindAt(nodes, recv) == parser.Kind.Identifier
+            {
+                recvName = parser.NameAt(nodes, recv)
+            }
+            // mem.* 原语：接收者 mem 不是变量，类型固定按内建命名空间给。
+            if recvName == "mem" && st.lookup("mem").len() == 0
+            {
+                val mut one []core.DataType = []
+                if method == "alloc" || method == "zeroed" || method == "realloc" || method == "addressOf" || method == "dataOf"
+                {
+                    one.push(core.NewPtr(u8PtrElemsA()))
+                    r> one
+                }
+                if method == "sizeOf" || method == "alignOf"
+                {
+                    r> literalA(core.Kind.I64)
+                }
+                // 原子原语（unsafe.md §5.4）：add/sub 返回新值、cas 返回读到的
+                // 旧值，都按 i64；loadPtr/intToPtr 返回裸指针；ptrToInt 返回 i64。
+                if method == "atomicLoad" || method == "atomicAdd" || method == "atomicSub" || method == "atomicCas" || method == "ptrToInt"
+                {
+                    r> literalA(core.Kind.I64)
+                }
+                if method == "loadPtr" || method == "intToPtr"
+                {
+                    one.push(core.NewPtr(u8PtrElemsA()))
+                    r> one
+                }
+                // stringFrom 返回新字符串；atomicStore/atomicFence/copy/move/
+                // zero/free 都是 void。
+                if method == "stringFrom"
+                {
+                    r> literalA(core.Kind.String)
+                }
+                // mem.call<R>(fnptr, ...)：返回类型就是显式类型实参 R
+                // （unsafe.md §5.6）。R 被 parser 拼进了方法名（`call<i64>`）。
+                if strlib.StartsWith(method, "call")
+                {
+                    val mut cbase, cargs, cok := splitGenericTypeNameA(method)
+                    if cok && cargs.len() == 1
+                    {
+                        val mut rt := self.resolveTypeName(st, cargs[0])
+                        if rt.len() > 0
+                        {
+                            r> rt
+                        }
+                    }
+                    r> literalA(core.Kind.Void)
+                }
+                r> []
+            }
+            // 通道构造：chan.new(cap) 等，元素类型默认 int64。
+            if recvName == "chan" && st.lookup("chan").len() == 0
+            {
+                if method == "new" || method == "new_spsc" || method == "new_unbounded"
+                {
+                    val mut one []core.DataType = []
+                    one.push(core.NewChan(core.Prim(core.Kind.I64)))
+                    r> one
+                }
+            }
+            val mut rt := self.inferExprArena(st, nodes, recv)
+            if rt.len() > 0
+            {
+                val mut b := self.builtinMethodTypeArena(st, rt[0], method)
+                if b.len() > 0
+                {
+                    r> b
+                }
+                // 枚举变体构造 `Enum.Variant(args)`：结果类型是枚举本身。
+                if rt[0].kind == core.Kind.Enum && rt[0].enumVariant(method).len() > 0
+                {
+                    val mut one []core.DataType = []
+                    one.push(rt[0])
+                    r> one
+                }
+                // move/clone 保持类型；share → Shared<T>
+                if method == "move" || method == "clone"
+                {
+                    r> copyTypes(rt)
+                }
+                if method == "share"
+                {
+                    val mut one []core.DataType = []
+                    if rt[0].kind == core.Kind.Shared
+                    {
+                        one.push(rt[0])
+                    }
+                    else
+                    {
+                        one.push(core.NewShared(rt[0]))
+                    }
+                    r> one
+                }
+                // 本地方法 `recv.Method(...)`：接收者是变量，类型是本地结构体/枚举。
+                // 符号表里方法按 `类型名.方法名` 登记（Go 版 types.go 同款兜底）。
+                if (rt[0].kind == core.Kind.Struct || rt[0].kind == core.Kind.Enum) && rt[0].pkg == ""
+                {
+                    val mut lqual := rt[0].name + "." + method
+                    val lsym := st.lookup(lqual)
+                    if lsym.len() > 0 && lsym[0].typ.len() > 0 && lsym[0].typ[0].kind == core.Kind.Func
+                    {
+                        val lt := lsym[0].typ[0]
+                        if lt.multiReturns.len() > 0
+                        {
+                            if lt.multiReturns.len() == 1
+                            {
+                                val mut one []core.DataType = []
+                                one.push(lt.multiReturns[0])
+                                r> one
+                            }
+                            r> []
+                        }
+                        r> copyTypes(lt.ret)
+                    }
+                }
+                // 跨包方法 `recv.Method(...)`：接收者是变量、类型是跨包结构体/枚举。
+                // 符号表里方法按 `包名.类型.方法` 登记。
+                // 枚举也要走这条：`impl Ev { fn self describe() }` 的跨包调用
+                // `e.describe()` 漏掉就推不出返回类型。
+                if (rt[0].kind == core.Kind.Struct || rt[0].kind == core.Kind.Enum) && rt[0].pkg != ""
+                {
+                    val mut qual := rt[0].pkg + "." + rt[0].name + "." + method
+                    val qsym := st.lookup(qual)
+                    if qsym.len() > 0 && qsym[0].typ.len() > 0 && qsym[0].typ[0].kind == core.Kind.Func
+                    {
+                        val qt := qsym[0].typ[0]
+                        if qt.multiReturns.len() > 0
+                        {
+                            if qt.multiReturns.len() == 1
+                            {
+                                val mut one []core.DataType = []
+                                one.push(qt.multiReturns[0])
+                                r> one
+                            }
+                            r> []
+                        }
+                        r> copyTypes(qt.ret)
+                    }
+                }
+            }
+            // 跨包关联函数 `pkg.Type.Method(...)`：接收者是类型名而非值，
+            // 符号表里以完整限定名登记，直接查。
+            val mut fullName := dotChainNameArena(nodes, callee)
+            if fullName != ""
+            {
+                val fsym := st.lookup(fullName)
+                if fsym.len() > 0 && fsym[0].typ.len() > 0 && fsym[0].typ[0].kind == core.Kind.Func
+                {
+                    val ft := fsym[0].typ[0]
+                    if ft.multiReturns.len() > 0
+                    {
+                        if ft.multiReturns.len() == 1
+                        {
+                            val mut one []core.DataType = []
+                            one.push(ft.multiReturns[0])
+                            r> one
+                        }
+                        r> []
+                    }
+                    r> copyTypes(ft.ret)
+                }
+            }
+        }
+        // 直接函数 `f(...)`
+        val mut calleeType := self.inferExprArena(st, nodes, callee)
+        if calleeType.len() > 0 && calleeType[0].kind == core.Kind.Func
+        {
+            val f := calleeType[0]
+            if f.multiReturns.len() > 0
+            {
+                if f.multiReturns.len() == 1
+                {
+                    val mut one []core.DataType = []
+                    one.push(f.multiReturns[0])
+                    r> one
+                }
+                r> []
+            }
+            r> copyTypes(f.ret)
+        }
+        r> []
+    }
+}
+
+// dotChainNameArena 把 `a.b.c` 形式的点号链拼成字符串；非纯标识符链返回 ""。
+//
+// 用于查「跨包关联函数」`pkg.Type.Method`——这类符号按完整限定名登记。
+fn dotChainNameArena(mut nodes []parser.AstNode, n i64) : string {
+    val k := parser.KindAt(nodes, n)
+    if k == parser.Kind.Identifier
+    {
+        r> parser.NameAt(nodes, n)
+    }
+    if k == parser.Kind.InfixExpr
+    {
+        val mut opv := parser.OpAt(nodes, n)
+        if opv == "."
+        {
+            val left := parser.SlotAt(nodes, n, 0)
+            val right := parser.SlotAt(nodes, n, 1)
+            val mut ln := dotChainNameArena(nodes, left)
+            val mut rn := ""
+            if parser.KindAt(nodes, right) == parser.Kind.Identifier
+            {
+                rn = parser.NameAt(nodes, right)
+            }
+            if ln != "" && rn != ""
+            {
+                r> ln + "." + rn
+            }
+        }
+    }
+    r> ""
+}
+
+// substituteTypeNameWithBindingsA 把类型名里的类型参数按绑定替换（Go 版
+// substituteTypeNameWithBindings）。
+//
+// 递归覆盖 `T` / `[]T` / `[N]T` / `map[K]V` / `ptr<T>` / `Base<A,B>`；
+// 函数类型编码 `fn_<n>_<ret>__p...` 的参数段与返回段各自替换后拼回。
+fn substituteTypeNameWithBindingsA(typeName string, params []string, bindings []string) : string {
+    val mut nm := strlib.Trim(typeName)
+    val idx := paramIndexOfArena(params, nm)
+    if idx >= 0 && idx < bindings.len()
+    {
+        r> bindings[idx]
+    }
+    // [N]T
+    val mut fnN, fnElem, fnOk := core.ParseFixedArrayType(nm)
+    if fnOk
+    {
+        r> "[" + intToString(fnN) + "]" + substituteTypeNameWithBindingsA(fnElem, params, bindings)
+    }
+    // []T
+    if strlib.StartsWith(nm, "[]")
+    {
+        val mut rest := strlib.SubStr(nm, 2, nm.len() - 2)
+        r> "[]" + substituteTypeNameWithBindingsA(rest, params, bindings)
+    }
+    // ptr<T>
+    if strlib.StartsWith(nm, "ptr<") && strlib.EndsWith(nm, ">")
+    {
+        val mut rest := strlib.SubStr(nm, 4, nm.len() - 5)
+        r> "ptr<" + substituteTypeNameWithBindingsA(rest, params, bindings) + ">"
+    }
+    // map[K]V
+    if strlib.StartsWith(nm, "map[")
+    {
+        val mi := strlib.Index(nm, "]")
+        if mi > 4
+        {
+            val mut k := strlib.SubStr(nm, 4, mi - 4)
+            val mut v := strlib.SubStr(nm, mi + 1, nm.len() - mi - 1)
+            r> "map[" + substituteTypeNameWithBindingsA(k, params, bindings) + "]" +
+               substituteTypeNameWithBindingsA(v, params, bindings)
+        }
+    }
+    // 函数类型编码 fn_<n>_<ret>__p<types>
+    if strlib.StartsWith(nm, "fn_")
+    {
+        val mut head := nm
+        val mut pSuffix := ""
+        val pi := strlib.Index(nm, "__p")
+        if pi >= 0
+        {
+            head = strlib.SubStr(nm, 0, pi)
+            val mut segs := strlib.Split(strlib.SubStr(nm, pi + 3, nm.len() - pi - 3), "_")
+            val mut sj := 0
+            for sj < segs.len()
+            {
+                segs[sj] = substituteTypeNameWithBindingsA(segs[sj], params, bindings)
+                sj = sj + 1
+            }
+            pSuffix = "__p" + strlib.Join(segs, "_")
+        }
+        // head 形如 `fn_2_i64`：第一段是参数个数，第二段起是返回类型。
+        val mut rest := strlib.SubStr(head, 3, head.len() - 3)
+        val us := strlib.Index(rest, "_")
+        if us > 0
+        {
+            val mut cnt := strlib.SubStr(rest, 0, us)
+            val mut rt := strlib.SubStr(rest, us + 1, rest.len() - us - 1)
+            r> "fn_" + cnt + "_" + substituteTypeNameWithBindingsA(rt, params, bindings) + pSuffix
+        }
+        r> nm + pSuffix
+    }
+    // Base<A,B>
+    val mut gbase, gargs, gok := splitGenericTypeNameA(nm)
+    if gok && gargs.len() > 0
+    {
+        val mut out []string = []
+        val mut gi := 0
+        for gi < gargs.len()
+        {
+            out.push(substituteTypeNameWithBindingsA(gargs[gi], params, bindings))
+            gi = gi + 1
+        }
+        r> gbase + "<" + strlib.Join(out, ",") + ">"
+    }
+    r> nm
+}
+
+impl Inferrer {
+    // inferGenericCallMultiReturnsArena 泛型调用的**全部**返回类型。
+    //
+    // `fn pair<T>(a T, b T) : (T, T)` 的 retTypes 是 ["T","T"]；单返回版
+    // 只取第一个，多值解包 `val x, y := pair(1,2)` 拿不到第二个的真实类型。
+    // 绑定逻辑与单返回版一致，只是把每个 retType 都代换解析一遍。
+    // 任一返回值解析不出 → 整体返回空（调用方退回保守登记）。
+    fn self mut inferGenericCallMultiReturnsArena(mut st SymbolTable, mut nodes []parser.AstNode, callee i64, args []i64) : []core.DataType {
+        val mut none []core.DataType = []
+        val mut name := dotChainNameArena(nodes, callee)
+        if name == ""
+        {
+            r> none
+        }
+        val mut explicit []string = []
+        val mut base, eargs, eok := splitGenericTypeNameA(name)
+        if eok
+        {
+            name = base
+            explicit = eargs
+        }
+        val mut def := self.findGenericFnDefArena(name)
+        if def.name == "" || def.retTypes.len() < 2
+        {
+            r> none
+        }
+        val mut bindings []string = []
+        val mut bi := 0
+        for bi < def.typeParams.len()
+        {
+            bindings.push("")
+            bi = bi + 1
+        }
+        if explicit.len() > 0
+        {
+            val mut ei := 0
+            for ei < explicit.len()
+            {
+                if ei < bindings.len()
+                {
+                    bindings[ei] = strlib.Trim(explicit[ei])
+                }
+                ei = ei + 1
+            }
+        }
+        else
+        {
+            val mut pi := 0
+            for pi < def.paramTypes.len()
+            {
+                if pi < args.len()
+                {
+                    val mut pattern := def.paramTypes[pi]
+                    if pattern != ""
+                    {
+                        val mut av := args[pi]
+                        val at := self.inferExprArena(st, nodes, av)
+                        if at.len() > 0
+                        {
+                            val mut a0t := at[0].clone()
+                            val mut actual := coreTypeCanonicalNameA(a0t)
+                            val mut bs := matchTypePatternA(pattern, actual, def.typeParams)
+                            val mut bj := 0
+                            for bj < bs.len()
+                            {
+                                val mut b := bs[bj]
+                                val idx := paramIndexOfArena(def.typeParams, b.name)
+                                if idx >= 0 && idx < bindings.len() && bindings[idx] == ""
+                                {
+                                    bindings[idx] = b.value
+                                }
+                                bj = bj + 1
+                            }
+                        }
+                    }
+                }
+                pi = pi + 1
+            }
+        }
+        val mut ui := 0
+        for ui < bindings.len()
+        {
+            if bindings[ui] == ""
+            {
+                r> none
+            }
+            ui = ui + 1
+        }
+        val mut out []core.DataType = []
+        val mut ri := 0
+        for ri < def.retTypes.len()
+        {
+            val mut rtName := def.retTypes[ri].clone()
+            val mut bc := bindings.clone()
+            val mut tp := def.typeParams.clone()
+            val mut sub := substituteTypeNameWithBindingsA(rtName, tp, bc)
+            val mut rt := self.resolveTypeName(st, sub)
+            if rt.len() == 0
+            {
+                r> none
+            }
+            val mut r0 := rt[0].clone()
+            if r0.kind == core.Kind.Never
+            {
+                r> none
+            }
+            out.push(r0)
+            ri = ri + 1
+        }
+        r> out
+    }
+}
+
+impl Inferrer {
+    // checkTypeConstraintsArena 实例化的类型参数约束检查（Inferrer 侧）。
+    //
+    // 与 Checker.checkTypeConstraintsArena 同款判定（Go 的 ImplementsInterface），
+    // 但实例化发生在推断器里，诊断由调用方收集。
+    fn self checkTypeConstraintsArena(concreteArgs []string, constraints []string, typeParams []string) : string {
+        val mut i := 0
+        for i < concreteArgs.len()
+        {
+            if i < constraints.len() && i < typeParams.len()
+            {
+                val mut iface := constraints[i].clone()
+                if iface != ""
+                {
+                    val mut concrete := strlib.Trim(concreteArgs[i].clone())
+                    if !isTypeParamNameA(concrete)
+                    {
+                        if !self.implementsIfaceArena(concrete, iface)
+                        {
+                            r> "类型 '" + concrete + "' 未实现约束接口 '" + iface + "'（类型参数 " + typeParams[i] + "）"
+                        }
+                    }
+                }
+            }
+            i = i + 1
+        }
+        r> ""
+    }
+
+    // implementsIfaceArena 类型是否实现了接口（短名/限定名互为别名）。
+    fn self implementsIfaceArena(typeName string, ifaceName string) : bool {
+        val mut i := 0
+        for i < self.typeImpls.len()
+        {
+            val mut ent := self.typeImpls[i]
+            val mut bar := strlib.Index(ent, "|")
+            if bar > 0
+            {
+                val mut tn := strlib.SubStr(ent, 0, bar)
+                val mut iName := strlib.SubStr(ent, bar + 1, ent.len() - bar - 1)
+                if sameTypeBaseA(tn, typeName) && sameTypeBaseA(iName, ifaceName)
+                {
+                    r> true
+                }
+            }
+            i = i + 1
+        }
+        r> false
+    }
+    // resolveTypeName 类型名 → 类型（内置优先，再查符号表）。
+    fn self mut resolveTypeName(mut st SymbolTable, name string) : []core.DataType {
+        if name == ""
+        {
+            r> []
+        }
+        val mut builtin := core.ResolveTypeName(name)
+        if builtin.len() > 0
+        {
+            r> builtin
+        }
+        // []T
+        if itStartsWith(name, "[]")
+        {
+            val mut elem := self.resolveTypeName(st, itSubstring(name, 2, name.len()))
+            if elem.len() > 0
+            {
+                val mut one []core.DataType = []
+                one.push(core.NewArray(elem[0]))
+                r> one
+            }
+            r> []
+        }
+        // [N]T
+        val n, elemName, isFixed := core.ParseFixedArrayType(name)
+        if isFixed
+        {
+            val mut elem := self.resolveTypeName(st, elemName)
+            if elem.len() > 0
+            {
+                val mut one []core.DataType = []
+                one.push(core.NewFixedArray(n, elem[0]))
+                r> one
+            }
+            r> []
+        }
+        // map[K]V
+        val mKey, mVal, isMap := core.ParseMapType(name)
+        if isMap
+        {
+            val mut kt := self.resolveTypeName(st, mKey)
+            val mut vt := self.resolveTypeName(st, mVal)
+            if kt.len() > 0 && vt.len() > 0
+            {
+                val mut one []core.DataType = []
+                one.push(core.NewMap(kt[0], vt[0]))
+                r> one
+            }
+            r> []
+        }
+        // 函数值类型 fn_<n>_<ret>__p<types>
+        val fRet, fParams, isFn := core.ParseFuncSig(name)
+        if isFn
+        {
+            val mut ps []core.DataType = []
+            val mut pi := 0
+            for pi < fParams.len()
+            {
+                val pt := self.resolveTypeName(st, fParams[pi])
+                if pt.len() > 0
+                {
+                    ps.push(pt[0])
+                }
+                else
+                {
+                    ps.push(core.Prim(core.Kind.I64))
+                }
+                pi = pi + 1
+            }
+            val mut rdt := core.Prim(core.Kind.Void)
+            if fRet == "void"
+            {
+                rdt = core.Prim(core.Kind.Void)
+            }
+            else
+            {
+                val rt := self.resolveTypeName(st, fRet)
+                if rt.len() > 0
+                {
+                    rdt = rt[0].clone()
+                }
+                else
+                {
+                    rdt = core.Prim(core.Kind.I64)
+                }
+            }
+            val mut one []core.DataType = []
+            one.push(core.NewFunc(ps, rdt))
+            r> one
+        }
+        // 单参泛型句柄 Chan<T>/Task<T>/Shared<T>/ptr<T>/Option<T>；其它泛型实参
+        // （用户结构体 `Box<i64>`）不在此处理，落到下面的按基名符号查找。
+        val gBase, gInner, isG1 := core.ParseGeneric1(name)
+        if isG1 && (gBase == "Chan" || gBase == "Task" || gBase == "Shared" || gBase == "ptr" || gBase == "Option")
+        {
+            val mut it := self.resolveTypeName(st, gInner)
+            if it.len() > 0
+            {
+                if gBase == "Chan"
+                {
+                    val mut one []core.DataType = []
+                    one.push(core.NewChan(it[0]))
+                    r> one
+                }
+                if gBase == "Task"
+                {
+                    val mut one []core.DataType = []
+                    one.push(core.NewTask(it[0]))
+                    r> one
+                }
+                if gBase == "Shared"
+                {
+                    val mut one []core.DataType = []
+                    one.push(core.NewShared(it[0]))
+                    r> one
+                }
+                if gBase == "ptr"
+                {
+                    val mut elems []core.DataType = []
+                    elems.push(it[0])
+                    val mut one []core.DataType = []
+                    one.push(core.NewPtr(elems))
+                    r> one
+                }
+                if gBase == "Option"
+                {
+                    val mut one []core.DataType = []
+                    one.push(core.NewOption(it[0]))
+                    r> one
+                }
+            }
+            r> []
+        }
+        val sym := st.lookup(name)
+        if sym.len() > 0 && sym[0].isType()
+        {
+            r> sym[0].typ
+        }
+        // 用户泛型结构体 `Box<i64>`：按模板实例化（Go 的
+        // validateGenericTypeName → instantiateGenericStruct）。
+        // 必须早于下面的按基名查找——裸 `Box` 的字段是 Never 占位，
+        // 拿它当 `Box<i64>` 的类型会让 `b.value` 推不出类型。
+        val mut gBase2, gArgs2, gOk2 := itSplitGeneric(name)
+        if gOk2 && gArgs2.len() > 0
+        {
+            val mut sdef := self.findStructDefArena(gBase2)
+            if sdef.name != ""
+            {
+                val mut inst := self.instantiateStructArena(st, sdef, gArgs2)
+                if inst.len() > 0
+                {
+                    r> inst
+                }
+            }
+        }
+        // 允许带泛型实参 `Box<T>`：按基名再查一次
+        val base := itBaseName(name)
+        if base != name
+        {
+            val bsym := st.lookup(base)
+            if bsym.len() > 0 && bsym[0].isType()
+            {
+                r> bsym[0].typ
+            }
+        }
+        r> []
+    }
+
+}
+// itStartsWith 字符串前缀判断。
+fn itStartsWith(s string, prefix string) : bool {
+    if s.len() < prefix.len()
+    {
+        r> false
+    }
+    r> strlib.SubStr(s, 0, prefix.len()) == prefix
+}
+
+// itSubstring 取子串 [start, end)（strlib.SubStr 第三参数是长度）。
+fn itSubstring(s string, start i64, end i64) : string {
+    if start >= s.len() || end <= start
+    {
+        r> ""
+    }
+    r> strlib.SubStr(s, start, end - start)
+}
+
+// itLastDot 最后一个 '.' 的下标（-1 表示没有）。
+fn itLastDot(s string) : i64 {
+    val mut i := s.len() - 1
+    for i >= 0
+    {
+        if strlib.ByteAt(s, i) == 46
+        {
+            r> i
+        }
+        i = i - 1
+    }
+    r> -1
+}
+
+// itBaseName 去掉泛型实参：`Box<T>` → `Box`。
+fn itBaseName(name string) : string {
+    val mut i := 0
+    for i < name.len()
+    {
+        if strlib.ByteAt(name, i) == 60
+        {
+            r> itSubstring(name, 0, i)
+        }
+        i = i + 1
+    }
+    r> name
+}
+
+// itSplitGeneric 拆分 `Base<A,B>` → ("Base", ["A","B"], true)。
+//
+// 与 check_generic_arena.nsr 的 splitGenericTypeNameA 等价（单文件编译
+// 模式看不到同包其他文件的自由函数，故各留一份）。按**顶层**逗号切分，
+// `Box<Box<i64>,string>` 的内层作为一个完整实参保留。
+fn itSplitGeneric(name string) : (string, []string, bool) {
+    val mut noArgs []string = []
+    if name.len() == 0 || strlib.ByteAt(name, name.len() - 1) != 62
+    {
+        r> name, noArgs, false
+    }
+    val idx := strlib.Index(name, "<")
+    if idx <= 0
+    {
+        r> name, noArgs, false
+    }
+    val inner := itSubstring(name, idx + 1, name.len() - 1)
+    val mut args []string = []
+    val mut depth := 0
+    val mut start := 0
+    val mut i := 0
+    for i < inner.len()
+    {
+        val c := strlib.ByteAt(inner, i)
+        if c == 60
+        {
+            depth = depth + 1
+        }
+        else if c == 62
+        {
+            if depth == 0
+            {
+                r> name, noArgs, false
+            }
+            depth = depth - 1
+        }
+        else if c == 44 && depth == 0
+        {
+            args.push(strlib.Trim(itSubstring(inner, start, i)))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if depth != 0
+    {
+        r> name, noArgs, false
+    }
+    args.push(strlib.Trim(itSubstring(inner, start, inner.len())))
+    val mut ai := 0
+    for ai < args.len()
+    {
+        if args[ai] == ""
+        {
+            r> name, noArgs, false
+        }
+        ai = ai + 1
+    }
+    r> itSubstring(name, 0, idx), args, true
+}
+

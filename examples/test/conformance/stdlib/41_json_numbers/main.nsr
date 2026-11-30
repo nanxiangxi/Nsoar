@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §json
+// 判定点: 安全整数范围内的数字按整数精确序列化，不再被 %g 的 6 位有效数字截断。
+package main
+
+import (
+    "fmt"
+    "json"
+)
+
+fn main()
+{
+    val v, ok := json.Parse("[123456789,9007199254740991,0.1,-2]")
+    if ok
+    {
+        fmt.Println(json.Stringify(v))
+    }
+    else
+    {
+        fmt.Println("parse-failed")
+    }
+    val o, ook := json.Parse("{\"id\":123456789}")
+    if ook
+    {
+        fmt.Println(json.Stringify(o))
+    }
+    else
+    {
+        fmt.Println("obj-failed")
+    }
+}

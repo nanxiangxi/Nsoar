@@ -1,0 +1,9 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §1
+// 设计要求: Map 键统一按一个机器字哈希/存储，128 位装不下 → 编译期拒绝
+// 判定点: map[i128]string 报「类型 'i128' 不能作为 Map 的键」
+package main
+
+fn main()
+{
+    val mut m map[i128]string = {}
+}

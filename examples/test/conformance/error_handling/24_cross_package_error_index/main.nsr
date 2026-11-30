@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §2、§7.3
+// 设计要求: 全程序错误索引跨包共享；跨包返回的 `组名.标签` 可正确显示
+// 判定点: 另一个包返回的错误在 main 的处理块中显示为 `ReadError.Missing`
+package main
+import "fmt"
+import "nsoartest/test/fixtures/errors/source"
+
+fn main()
+{
+    val a := source.Read(true) !> {
+        fmt.Println("err " + error)
+        r> 0
+    }
+    val b := source.Read(false) !> {
+        fmt.Println("err " + error)
+        r> 0
+    }
+    fmt.Println(fmt.ToString(a + b))
+}

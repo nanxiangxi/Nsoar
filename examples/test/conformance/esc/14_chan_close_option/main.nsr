@@ -1,0 +1,18 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5、§一
+// 设计要求: recv()! 返回 Option<T>；close 后返回 ok=false
+// 判定点: 关闭空通道后 recv 得到 None，输出 closed
+
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(2)
+    ch.close()
+    val m := ch.recv()!
+    if m.ok {
+        fmt.Println("data")
+    } else {
+        fmt.Println("closed")
+    }
+}

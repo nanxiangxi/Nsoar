@@ -1,0 +1,159 @@
+; Token 列表: 157 个
+
+  0: Type=package         Literal="package"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 5:1
+  1: Type=IDENT           Literal="main"               Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 5:9
+  2: Type=import          Literal="import"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 6:1
+  3: Type=STRING_LIT      Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 6:8
+  4: Type=import          Literal="import"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 7:1
+  5: Type=STRING_LIT      Literal="strlib"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 7:8
+  6: Type=fn              Literal="fn"                 Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 9:1
+  7: Type=IDENT           Literal="main"               Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 9:4
+  8: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 9:8
+  9: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 9:9
+ 10: Type={               Literal="{"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 10:1
+ 11: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:5
+ 12: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:8
+ 13: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:9
+ 14: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:16
+ 15: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:17
+ 16: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:20
+ 17: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:21
+ 18: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:29
+ 19: Type=IDENT           Literal="strlib"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:30
+ 20: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:36
+ 21: Type=IDENT           Literal="Equal"              Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:37
+ 22: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:42
+ 23: Type=STRING_LIT      Literal="x"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:43
+ 24: Type=,               Literal=","                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:46
+ 25: Type=STRING_LIT      Literal="x"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:48
+ 26: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:51
+ 27: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:52
+ 28: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 11:53
+ 29: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:5
+ 30: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:8
+ 31: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:9
+ 32: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:16
+ 33: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:17
+ 34: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:20
+ 35: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:21
+ 36: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:29
+ 37: Type=IDENT           Literal="strlib"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:30
+ 38: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:36
+ 39: Type=IDENT           Literal="Equal"              Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:37
+ 40: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:42
+ 41: Type=STRING_LIT      Literal="x"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:43
+ 42: Type=,               Literal=","                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:46
+ 43: Type=STRING_LIT      Literal="y"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:48
+ 44: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:51
+ 45: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:52
+ 46: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 12:53
+ 47: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:5
+ 48: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:8
+ 49: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:9
+ 50: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:16
+ 51: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:17
+ 52: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:20
+ 53: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:21
+ 54: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:29
+ 55: Type=IDENT           Literal="strlib"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:30
+ 56: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:36
+ 57: Type=IDENT           Literal="Contains"           Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:37
+ 58: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:45
+ 59: Type=STRING_LIT      Literal="hello"              Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:46
+ 60: Type=,               Literal=","                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:53
+ 61: Type=STRING_LIT      Literal="ell"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:55
+ 62: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:60
+ 63: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:61
+ 64: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 13:62
+ 65: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:5
+ 66: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:8
+ 67: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:9
+ 68: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:16
+ 69: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:17
+ 70: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:20
+ 71: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:21
+ 72: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:29
+ 73: Type=IDENT           Literal="strlib"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:30
+ 74: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:36
+ 75: Type=IDENT           Literal="StartsWith"         Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:37
+ 76: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:47
+ 77: Type=STRING_LIT      Literal="hello"              Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:48
+ 78: Type=,               Literal=","                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:55
+ 79: Type=STRING_LIT      Literal="he"                 Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:57
+ 80: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:61
+ 81: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:62
+ 82: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 14:63
+ 83: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:5
+ 84: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:8
+ 85: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:9
+ 86: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:16
+ 87: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:17
+ 88: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:20
+ 89: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:21
+ 90: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:29
+ 91: Type=IDENT           Literal="strlib"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:30
+ 92: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:36
+ 93: Type=IDENT           Literal="EndsWith"           Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:37
+ 94: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:45
+ 95: Type=STRING_LIT      Literal="hello"              Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:46
+ 96: Type=,               Literal=","                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:53
+ 97: Type=STRING_LIT      Literal="lo"                 Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:55
+ 98: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:59
+ 99: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:60
+100: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 15:61
+101: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:5
+102: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:8
+103: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:9
+104: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:16
+105: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:17
+106: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:20
+107: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:21
+108: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:29
+109: Type=IDENT           Literal="strlib"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:30
+110: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:36
+111: Type=IDENT           Literal="Compare"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:37
+112: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:44
+113: Type=STRING_LIT      Literal="a"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:45
+114: Type=,               Literal=","                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:48
+115: Type=STRING_LIT      Literal="b"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:50
+116: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:53
+117: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:54
+118: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 16:55
+119: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:5
+120: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:8
+121: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:9
+122: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:16
+123: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:17
+124: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:20
+125: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:21
+126: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:29
+127: Type=IDENT           Literal="strlib"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:30
+128: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:36
+129: Type=IDENT           Literal="Compare"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:37
+130: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:44
+131: Type=STRING_LIT      Literal="a"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:45
+132: Type=,               Literal=","                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:48
+133: Type=STRING_LIT      Literal="a"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:50
+134: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:53
+135: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:54
+136: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 17:55
+137: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:5
+138: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:8
+139: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:9
+140: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:16
+141: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:17
+142: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:20
+143: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:21
+144: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:29
+145: Type=IDENT           Literal="strlib"             Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:30
+146: Type=.               Literal="."                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:36
+147: Type=IDENT           Literal="Compare"            Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:37
+148: Type=(               Literal="("                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:44
+149: Type=STRING_LIT      Literal="b"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:45
+150: Type=,               Literal=","                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:48
+151: Type=STRING_LIT      Literal="a"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:50
+152: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:53
+153: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:54
+154: Type=)               Literal=")"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 18:55
+155: Type=}               Literal="}"                  Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 19:1
+156: Type=EOF             Literal=""                   Pos=examples/test/conformance/string/12_strlib_predicates/main.nsr 19:2

@@ -1,0 +1,33 @@
+// 设计来源: Nsoar/pkg/std/regexp/1.0.0/regexp.nsr（捕获组）
+// 判定点: FindStringSubmatch 返回整体匹配 + 各捕获组；未参与匹配的组为空串。
+package main
+
+import (
+    "fmt"
+    "regexp"
+)
+
+fn show(pat string, text string)
+{
+    val prog, classes, err := regexp.Compile(pat)
+    if err != ""
+    {
+        fmt.Println("bad=" + err)
+        r>
+    }
+    val subs := regexp.FindStringSubmatch(prog, classes, text)
+    fmt.Println(fmt.ToString(subs.len()))
+    val mut i := 0
+    for i < subs.len()
+    {
+        fmt.Println("[" + fmt.ToString(i) + "]=" + subs[i])
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    show("(clang) version ([0-9]+)", "clang version 23")
+    show("(a)(b)?", "a")
+    show("x([0-9]{2})-([a-z]+)", "x42-abc")
+}

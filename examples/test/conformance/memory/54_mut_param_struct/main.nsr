@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（D309）
+// 设计要求: mut 参数对**结构体**同样成立——字段修改对调用方可见
+// 判定点: 被调方改两个字段后，调用方读到新值
+
+package main
+import "fmt"
+
+struct Counter
+{
+    hits i64
+    name string
+}
+
+fn bump(mut c Counter, by i64)
+{
+    c.hits = c.hits + by
+    c.name = "bumped"
+}
+
+fn main()
+{
+    val mut c := Counter { hits: 0, name: "orig" }
+    bump(c, 5)
+    fmt.Println(fmt.ToString(c.hits))
+    fmt.Println(c.name)
+    bump(c, 2)
+    fmt.Println(fmt.ToString(c.hits))
+}

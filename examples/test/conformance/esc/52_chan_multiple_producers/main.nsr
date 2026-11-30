@@ -1,0 +1,23 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: 通道支持任意多发送者；共享句柄 clone 指向同一通道
+// 判定点: 两个生产者分别发送 1/2，作用域收尾后两次 recv 求和为 3
+
+package main
+import "fmt"
+
+fn produce(ch Chan<i64>, v i64)
+{
+    ch.send(v)!
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(4)
+    scope {
+        spawn produce(ch.clone(), 1)
+        spawn produce(ch.clone(), 2)
+    }
+    val a := ch.recv()!
+    val b := ch.recv()!
+    fmt.Println(fmt.ToString(a.value + b.value))
+}

@@ -1,0 +1,33 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.2（跨包泛型枚举上下文推断 D381）
+// 设计要求: 跨包泛型枚举的类型标注 lib.Maybe<i64> 能正确解析（此前跨包限定名
+//           符号丢失 GenericEnum → 标注被兜底成 i64）；无显式实参的构造
+//           lib.Maybe.Some(7) 从标注推断实例类型；嵌套构造逐层推断
+// 判定点: 单层推断=7；嵌套 lib.Maybe<lib.Maybe<i64>> 解出 55
+package main
+import "fmt"
+import "gxenuminf/lib"
+
+fn main()
+{
+    // 无显式实参，从标注 lib.Maybe<i64> 推断
+    val c lib.Maybe<i64> = lib.Maybe.Some(7)
+    val n := match c
+    {
+        lib.Maybe.Some(v) => v
+        lib.Maybe.None => 0
+    }
+    fmt.Println(fmt.ToString(n))
+
+    // 跨包嵌套泛型枚举：内层靠外层载荷字段类型 lib.Maybe<i64> 推断
+    val b lib.Maybe<lib.Maybe<i64>> = lib.Maybe.Some(lib.Maybe.Some(55))
+    val m := match b
+    {
+        lib.Maybe.Some(inner) => match inner
+        {
+            lib.Maybe.Some(x) => x
+            lib.Maybe.None => -1
+        }
+        lib.Maybe.None => -2
+    }
+    fmt.Println(fmt.ToString(m))
+}

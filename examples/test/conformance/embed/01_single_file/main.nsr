@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/21_embed.md §2、§3
+// 设计要求: embed("file") 把文件内容变成编译期常量；单文件赋给 string。
+// 判定点: 内容与文件完全一致（含末尾换行）
+package main
+import "fmt"
+
+embed("data.txt")
+val Content string = ""
+
+fn main()
+{
+    fmt.Println(fmt.ToString(Content.len()))
+}

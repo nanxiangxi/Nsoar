@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §7
+// 设计要求: strlib.SubStr 的 start/len 非法时 panic
+// 判定点: SubStr("abc", -1, 2) 运行时 panic
+
+package main
+import "strlib"
+
+fn main()
+{
+    val s := strlib.SubStr("abc", -1, 2)
+}

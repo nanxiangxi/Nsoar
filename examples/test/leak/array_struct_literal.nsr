@@ -1,0 +1,22 @@
+// 数组字面量的内联值结构体元素：元素按字段内联复制；源字面量在栈上构造，
+// 不得为每个元素泄漏一份堆本体。
+package main
+import "fmt"
+
+struct Box
+{
+    label string
+}
+
+fn main()
+{
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 300000
+    {
+        val a []Box = [Box { label: fmt.ToString(i) }, Box { label: "y" }]
+        total = total + a.len()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

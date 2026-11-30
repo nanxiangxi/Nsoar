@@ -1,0 +1,72 @@
+package handlers
+
+import (
+    "fmt"
+    "time"
+    "webapp/http"
+    "webapp/platform"
+)
+
+// ============================================================================
+// JSON API 处理器
+//
+// 每个函数接收已解析的请求与当前计数，返回**完整的响应字节流**。
+// 不直接写 socket —— 由 main 里的连接处理函数统一发送与关闭。
+// 这样处理器可以在测试里直接调用、断言返回的字符串。
+// ============================================================================
+
+// Health 健康检查：返回服务状态与累计处理请求数。
+fn Health(req http.Request, hits i64) : string {
+    r> http.BuildJSON(
+        200
+        "{\"status\":\"ok\",\"engine\":\"nsoar\",\"requests\":" + fmt.ToString(hits) + "}"
+    )
+}
+
+// Time 返回服务器当前时间（Unix 毫秒）与平台名。
+fn Time(req http.Request, hits i64) : string {
+    val now := time.NowMs()
+    r> http.BuildJSON(
+        200
+        "{\"unix_ms\":" + fmt.ToString(now) + ",\"server\":\"" + http.EscapeHTML(platform.OS()) + "\"}"
+    )
+}
+
+// Echo 回显查询串里的 msg 参数，并给出其字节长度。
+fn Echo(req http.Request, hits i64) : string {
+    val msg := http.QueryParam(req.query, "msg")
+    r> http.BuildJSON(
+        200
+        "{\"you_said\":\"" + http.EscapeHTML(msg) + "\",\"length\":" + fmt.ToString(msg.len()) + "}"
+    )
+}
+
+// Fib 用朴素递归计算斐波那契，验证产物具备真实计算能力而非返回静态页。
+// n 上限 38（约 1 亿次调用级别），防止单个请求长时间占用 worker。
+fn Fib(req http.Request, hits i64) : string {
+    val n := http.QueryInt(req.query, "n", 25, 38)
+    val started := time.NowMs()
+    val v := fib(n)
+    val cost := time.NowMs() - started
+    r> http.BuildJSON(
+        200
+        "{\"n\":" + fmt.ToString(n) + ",\"fib\":" + fmt.ToString(v) + ",\"elapsed_ms\":" + fmt.ToString(cost) + "}"
+    )
+}
+
+// Headers 回显请求行解析结果（方法 / 路径 / 查询串 / 版本）。
+fn Headers(req http.Request, hits i64) : string {
+    r> http.BuildJSON(
+        200
+        "{\"method\":\"" + http.EscapeHTML(req.method) + "\",\"path\":\"" + http.EscapeHTML(req.path) + "\",\"query\":\"" + http.EscapeHTML(req.query) + "\",\"version\":\"" + http.EscapeHTML(req.version) + "\"}"
+    )
+}
+
+// fib 朴素递归斐波那契。
+fn fib(n i64) : i64 {
+    if n < 2
+    {
+        r> n
+    }
+    r> fib(n - 1) + fib(n - 2)
+}

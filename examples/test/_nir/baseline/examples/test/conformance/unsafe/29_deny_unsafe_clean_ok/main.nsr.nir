@@ -1,0 +1,39 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    arr.set %v40, 0, 1
+    arr.set %v40, 1, 2
+    arr.set %v40, 2, 3
+    %xs = val_decl []i64, %v40
+    %sum = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v41 = val_ref %i
+    %v42 = val_ref %xs
+    %v43 = arr.len %v42
+    %v44 = icmp slt %v41, %v43
+    br %v44, label %bb2, label %bb4
+  bb2: [for.body]
+    %v45 = val_ref %sum
+    %v46 = val_ref %xs
+    %v47 = val_ref %i
+    %v48 = arr.get %v46, %v47
+    %v49 = add %v45, %v48
+    write %sum, %v49
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v51 = val_ref %sum
+    %v52 = call string @fmt.ToString_i64(%v51)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    scope_end %fn_exit pops=1 vars=[xs sum i]
+    ret void
+}
+

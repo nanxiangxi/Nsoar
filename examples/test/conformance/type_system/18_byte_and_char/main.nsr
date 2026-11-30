@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §2/§7
+// 设计要求: u8 是 u8 的别名（可互换）；u8 是 1 字节无符号整数（等价 u8）；
+//           二者零值均为 0，窄宽度运算按无符号回绕
+// 判定点: u8 赋给 u8、u8+100 回绕为 44、u8 200 转 i64 为 200、
+//         u8 100+100=200、显式 u8(-1) 截断为 255、未初始化 u8 为 0
+package main
+import "fmt"
+
+fn main()
+{
+    val b u8 = 200
+    val u u8 = b
+    val sum u8 = b + 100
+    val c u8 = 200
+    val ca u8 = 100
+    val cb u8 = 100
+    val cs u8 = ca + cb
+    val casted u8 = u8(-1)
+    val z u8
+    fmt.Println(fmt.ToString(i64(u)))
+    fmt.Println(fmt.ToString(i64(sum)))
+    fmt.Println(fmt.ToString(i64(c)))
+    fmt.Println(fmt.ToString(i64(cs)))
+    fmt.Println(fmt.ToString(i64(casted)))
+    fmt.Println(fmt.ToString(i64(z)))
+}

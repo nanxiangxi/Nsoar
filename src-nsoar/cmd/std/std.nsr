@@ -1,0 +1,328 @@
+// Package std —— 编译标准库与运行时为静态库
+//
+// 对应 Go 版 src/cmd/std/std.go。
+//
+// **编译本身走正规管线**：每个包调用 build.CompileWith（内部是「词法 → 语法 →
+// 语义 → NIR → codegen → clang -c」），只把终点从「可执行文件」换成「.o」
+//（Options.emitObject），随后用 llvm-ar 归成 .a。
+//
+// 目录职责（规范 09_编译器/05 §10.0）：
+//   Nsoar/pkg/std/<pkg>/<ver>/*.nsr  标准库（用户可 import）
+//   src/runtime/nsr/*.nsr            运行时内核（用户不可见，D244）
+// 两者的产物都落在 Nsoar/pkg/lib/ 下。
+package std
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+    "nsoar/cli"
+    buildCmd "nsoar/cmd/build"
+    "nsoar/toolchain"
+)
+
+// RunStd 命令入口。
+fn RunStd(args []string) : string {
+    val mut logDir := ""
+    val mut targetPlatform := ""
+    val mut sysroot := ""
+    val mut i := 0
+    for i < args.len()
+    {
+        if args[i] == "--log" && i + 1 < args.len()
+        {
+            i = i + 1
+            logDir = args[i]
+        }
+        else if args[i] == "--target" && i + 1 < args.len()
+        {
+            i = i + 1
+            targetPlatform = args[i]
+        }
+        else if args[i] == "--sysroot" && i + 1 < args.len()
+        {
+            i = i + 1
+            sysroot = args[i]
+        }
+        i = i + 1
+    }
+
+    val ar := resolveAr()
+    val stdlibDir := findStdlibDir()
+    if stdlibDir == ""
+    {
+        r> "未找到标准库目录（查找 pkg/std/）"
+    }
+    val outDir := os.JoinPath(os.PathDir(stdlibDir), "lib")
+    if !os.MkdirAll(outDir)
+    {
+        r> "无法创建输出目录 " + outDir
+    }
+
+    cli.PrintInfo("编译标准库")
+    cli.PrintInfo("源码目录: " + stdlibDir)
+    cli.PrintInfo("输出目录: " + outDir)
+
+    val packages := collectPackages(stdlibDir)
+    cli.PrintInfo("找到 " + fmt.ToString(packages.len()) + " 个标准库包")
+    val mut compiled := 0
+    val mut failed := 0
+    val mut pi := 0
+    for pi < packages.len()
+    {
+        val pkgDir := packages[pi]
+        val name := os.PathBase(pkgDir)
+        val files := collectNsrFiles(pkgDir)
+        if files.len() > 0
+        {
+            cli.PrintInfo("编译 " + name + "...")
+            val libFile := os.JoinPath(outDir, name + "/lib" + name + ".a")
+            val err := buildOnePackage(name, files, libFile, targetPlatform, sysroot, logDir)
+            if err != ""
+            {
+                cli.PrintWarning("  " + err)
+                failed = failed + 1
+            }
+            else
+            {
+                cli.PrintSuccess("  " + name + ": " + libFile)
+                compiled = compiled + 1
+            }
+        }
+        pi = pi + 1
+    }
+
+    if failed > 0 || compiled == 0
+    {
+        r> "标准库编译失败：成功 " + fmt.ToString(compiled) + " 个包，失败 " + fmt.ToString(failed) + " 个"
+    }
+    cli.PrintSuccess("标准库编译完成（" + fmt.ToString(compiled) + " 个包）")
+    r> ""
+}
+
+// buildOnePackage 用正规管线把一个包编译为静态库。
+fn buildOnePackage(name string, files []string, libFile string, targetPlatform string, sysroot string, logDir string) : string {
+    val objFile := os.JoinPath(os.PathDir(libFile), name + ".o")
+    if !os.MkdirAll(os.PathDir(libFile))
+    {
+        r> "无法创建目录 " + os.PathDir(libFile)
+    }
+    // 包内第一个文件作入口；driver 的 CollectProjectArenaInto 会收集同目录
+    // 其余 .nsr（同包多文件）。
+    val mut opts := buildCmd.NewBuildOptions()
+    opts.emitObject = objFile
+    opts.targetPlatform = targetPlatform
+    opts.sysroot = sysroot
+    opts.allowIntrinsic = true
+    opts.mergedPackage = true
+    if logDir != ""
+    {
+        opts.logStages = "all"
+    }
+    val _, cerr := buildCmd.CompileWith(files[0], opts)
+    if cerr != ""
+    {
+        r> cerr
+    }
+    val arErr := createStaticLib(arFromList([objFile]), libFile)
+    os.RemoveFile(objFile)
+    if arErr != ""
+    {
+        r> "创建 " + os.PathBase(libFile) + " 失败: " + arErr
+    }
+    r> ""
+}
+
+// arFromList 单元素数组辅助。
+fn arFromList(xs []string) : []string {
+    r> xs
+}
+
+// resolveAr 定位 llvm-ar：随附工具链优先，其次 PATH。
+fn resolveAr() : string {
+    val tc := toolchain.Resolve()
+    if tc.ar != ""
+    {
+        r> tc.ar
+    }
+    r> "llvm-ar"
+}
+
+// createStaticLib 用 llvm-ar 归档（覆盖式创建）。
+fn createStaticLib(objFiles []string, libFile string) : string {
+    os.RemoveFile(libFile) // 覆盖：rcs 会向已有归档追加，旧成员会残留
+    val ar := resolveAr()
+    val mut cmd := quoteArg(ar) + " rcs " + quoteArg(libFile)
+    val mut i := 0
+    for i < objFiles.len()
+    {
+        cmd = cmd + " " + quoteArg(objFiles[i])
+        i = i + 1
+    }
+    val rc := os.Exec(cmd)
+    if rc != 0
+    {
+        r> "llvm-ar 退出码 " + fmt.ToString(rc)
+    }
+    r> ""
+}
+
+// collectPackages 收集 pkg/std 下的包目录（每个包目录下有版本子目录）。
+//
+// 返回**版本目录**路径（如 pkg/std/fmt/1.0.0），与 Go 版 collectPackages 一致。
+fn collectPackages(stdlibDir string) : []string {
+    val entries := os.ListDir(stdlibDir)
+    val mut out []string = []
+    val mut i := 0
+    for i < entries.len()
+    {
+        val pkgDir := os.JoinPath(stdlibDir, entries[i])
+        if os.IsDir(pkgDir)
+        {
+            // 版本子目录：取其中有 .nsr 的
+            val vers := os.ListDir(pkgDir)
+            val mut vi := 0
+            val mut found := false
+            for vi < vers.len()
+            {
+                val vp := os.JoinPath(pkgDir, vers[vi])
+                if os.IsDir(vp)
+                {
+                    val fs := collectNsrFiles(vp)
+                    if fs.len() > 0
+                    {
+                        out.push(vp)
+                        found = true
+                        break
+                    }
+                }
+                vi = vi + 1
+            }
+            // 扁平布局（无版本目录）：直接用包目录
+            if !found
+            {
+                val fs := collectNsrFiles(pkgDir)
+                if fs.len() > 0
+                {
+                    out.push(pkgDir)
+                }
+            }
+        }
+        i = i + 1
+    }
+    r> out
+}
+
+// collectNsrFiles 收集目录下的 .nsr 文件（不递归），按名排序。
+fn collectNsrFiles(dir string) : []string {
+    val entries := os.ListDir(dir)
+    val mut files []string = []
+    val mut i := 0
+    for i < entries.len()
+    {
+        val p := os.JoinPath(dir, entries[i])
+        if !os.IsDir(p) && strlib.EndsWith(entries[i], ".nsr")
+        {
+            files.push(p)
+        }
+        i = i + 1
+    }
+    r> SortStringsUp(files)
+}
+
+// SortStringsUp 字符串升序（插入排序）。
+fn SortStringsUp(s []string) : []string {
+    val mut i := 1
+    for i < s.len()
+    {
+        val mut j := i
+        for j > 0
+        {
+            if s[j] < s[j - 1]
+            {
+                val mut tmp := s[j]
+                s[j] = s[j - 1]
+                s[j - 1] = tmp
+                j = j - 1
+            }
+            else
+            {
+                break
+            }
+        }
+        i = i + 1
+    }
+    r> s
+}
+
+// findStdlibDir 查找标准库目录。
+fn findStdlibDir() : string {
+    val exe := os.Executable()
+    val mut roots []string = []
+    if exe != ""
+    {
+        val dir := os.PathDir(exe)
+        roots.push(os.JoinPath(dir, "../pkg/std"))
+        roots.push(os.JoinPath(dir, "pkg/std"))
+        roots.push(os.JoinPath(dir, "../../Nsoar/pkg/std"))
+        roots.push(os.JoinPath(dir, "../pkg/stdlib"))
+    }
+    val cwd := os.CurrentDir()
+    if cwd != ""
+    {
+        val mut d := cwd
+        val mut i := 0
+        for i < 6
+        {
+            roots.push(os.JoinPath(d, "Nsoar/pkg/std"))
+            roots.push(os.JoinPath(d, "pkg/std"))
+            val parent := os.PathDir(d)
+            if parent == d || parent == ""
+            {
+                break
+            }
+            d = parent
+            i = i + 1
+        }
+    }
+    val mut ri := 0
+    for ri < roots.len()
+    {
+        if os.IsDir(roots[ri])
+        {
+            r> roots[ri]
+        }
+        ri = ri + 1
+    }
+    r> ""
+}
+
+// quoteArg 命令行参数加引号。
+fn quoteArg(s string) : string {
+    val mut need := false
+    val mut i := 0
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if c == 32 || c == 9 || c == 34 || c == 38 || c == 124 || c == 60 || c == 62
+        {
+            need = true
+        }
+        i = i + 1
+    }
+    if !need
+    {
+        r> s
+    }
+    r> "\"" + s + "\""
+}
+
+// Usage 命令用法行。
+fn Usage() : string {
+    r> "nsoar std [--log all]"
+}
+
+// Description 命令说明。
+fn Description() : string {
+    r> "编译标准库与运行时为静态库"
+}

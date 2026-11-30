@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §6
+// 设计要求: 接收函数参数的函数（高阶函数）也可以作为一等值
+// 判定点: val g := apply 后通过函数值调用 apply，具名函数参数转发正确
+
+package main
+import "fmt"
+
+fn twice(x i64) : i64
+{
+    r> x * 2
+}
+
+fn apply(f fn(i64) : i64, x i64) : i64
+{
+    r> f(x)
+}
+
+fn main()
+{
+    val g := apply
+    fmt.Println(fmt.ToString(g(twice, 5)))
+}

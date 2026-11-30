@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: 泛型 impl 的实例方法可返回 []T，单态化后数组返回值所有权正确
+// 判定点: Box<i64>.dup2() 与 Box<string>.dup2() 分别返回对应元素类型的数组
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+impl<T> Box<T>
+{
+    fn self dup2() : []T
+    {
+        r> [self.value, self.value]
+    }
+}
+
+fn main()
+{
+    val a := Box<i64> { value: 4 }
+    val b := Box<string> { value: "q" }
+    // S5：返回值数组长度由方法体字面量确定，契约显式声明。
+    val r1 := a.dup2()
+    assume(r1.len() > 1)
+    val r2 := b.dup2()
+    assume(r2.len() > 1)
+    fmt.Println(fmt.ToString(r1[1]) + r2[1])
+}

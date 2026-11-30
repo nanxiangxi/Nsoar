@@ -1,0 +1,455 @@
+package runtime
+
+// ============================================================================
+// 调度器切片 S3：就绪队列（D241）
+//
+// 本文件职责：就绪队列、runnext 单槽、通道诊断计数。
+// 覆盖切片：S3 就绪队列、runnext、chan 统计
+//
+// 调度器/通道/任务代码原在单个 sched.nsr（9000+ 行）里，现按 D239–D257 的
+// 切片边界拆分。同一 package runtime，跨文件符号直接可见。
+//
+// 每个 worker 一条 FIFO 就绪队列（head/tail），入队/出队在 worker 自己的
+// 锁内完成；空闲 worker 可从别人队列「窃取」尾部任务做负载均衡。
+//
+// 队列节点直接复用任务对象的 `next` 字段（与 C 版一致）——所以本模块
+// 通过 __task_off_next() 拿偏移，不需要知道任务对象的其余布局。
+// ============================================================================
+
+intrinsic fn __worker_off_head() : i64
+intrinsic fn __worker_off_tail() : i64
+intrinsic fn __worker_off_pending() : i64
+intrinsic fn __worker_off_lock() : i64
+intrinsic fn __worker_off_parked() : i64
+intrinsic fn __worker_off_id() : i64
+intrinsic fn __worker_off_runnext() : i64
+intrinsic fn __worker_sizeof() : i64
+intrinsic fn __workers_base() : ptr
+// nsoar_plat_pause：CPU 自旋提示（x86 的 pause）。
+// 必须在使用点**之前**声明：同包符号按「先定义后调用」解析，声明写在
+// 使用点之后时调用会被**静默丢弃**（D261 踩到：自旋循环整段消失）。
+extern fn nsoar_plat_pause()
+
+// ============================================================================
+// runnext：单槽「下一个就跑」的本地入队（D289）
+//
+// 本地唤醒（LOCAL_WAKE，`taskWake` 里 target = gCurWorker）走这个槽而不是
+// 普通队列：worker 每轮先取 runnext，命中就省掉**一次入队锁 + 一次出队锁**。
+// 通道 ping-pong 这类「一唤醒就切换」的形态里，这两把锁约占单次交接成本的
+// 一半（实测 cap 1：1M 条 302ms ≈ 143ns/交接，其中 ~6 次锁操作）。
+//
+// 槽只有一格：已被占用时退回普通队列——不挤掉已有任务，也保持「同队列内
+// FIFO」。runnext 只改变**何时**跑，不改变环形里的值顺序。
+//
+// 与 worker 的 park 协议构成 Dekker 配对（见 workerMain）：
+//   唤醒方：CAS(runnext) → 读 parked
+//   worker：置 parked=1 → 取 runnext
+// 两侧都是 seq_cst，必有一方看到对方，不会丢唤醒。
+// ============================================================================
+val mut gRunnext i64 = 0
+val mut gRunnextInit i64 = 0
+
+// runnextEnabled NSOAR_RUNNEXT=0 可关闭（做 A/B 与回退）。
+fn runnextEnabled() : i64
+{
+    if gRunnextInit == 0
+    {
+        unsafe
+        {
+            gRunnext = getenvInt(mem.dataOf("NSOAR_RUNNEXT"), 1)
+        }
+        gRunnextInit = 1
+    }
+    r> gRunnext
+}
+
+// runnextPut 尝试把 t 放进 w 的 runnext 槽；成功返回 1，槽已占用返回 0。
+fn runnextPut(w ptr, t ptr) : i64
+{
+    unsafe
+    {
+        if mem.atomicCas(w.offset(__worker_off_runnext()), 0, mem.ptrToInt(t)) == 0
+        {
+            r> 1
+        }
+        r> 0
+    }
+}
+
+// runnextTake 原子取走 w 的 runnext（空则 nil）。
+fn runnextTake(w ptr) : ptr
+{
+    unsafe
+    {
+        val slot := w.offset(__worker_off_runnext())
+        for true
+        {
+            val cur := mem.atomicLoad(slot)
+            if cur == 0
+            {
+                r> nullPtr()
+            }
+            if mem.atomicCas(slot, cur, 0) == cur
+            {
+                r> mem.intToPtr(cur)
+            }
+        }
+        // 不可达：上面的 for true 每条路径都 return；仅为满足返回路径检查。
+        r> nilPtrValue()
+    }
+}
+
+// runnextPeek 只读查看槽是否非空（用于「本地还有活就别自旋」的判定）。
+fn runnextPeek(w ptr) : i64
+{
+    unsafe
+    {
+        if w.isNull()
+        {
+            r> 0
+        }
+        r> mem.atomicLoad(w.offset(__worker_off_runnext()))
+    }
+}
+
+// ============================================================================
+// 通道交接诊断计数（NSOAR_CHAN_STATS=1 才启用）
+//
+// 全部定义在文件前段：同包符号按「先定义后调用」解析，写在后面时调用会被
+// 静默丢弃（D261 踩过，自旋循环整段消失）。
+// 计数点只做「一次全局读 + 自增」；关闭时是一次可预测的读 + 分支。
+// 注意：这些是普通全局量，多生产者场景会有缓存行争用——**只用于归因，
+// 不用来对比性能**（测性能时 NSOAR_CHAN_STATS 必须为 0）。
+// ============================================================================
+val mut gChanStats i64 = 0
+val mut gChanStatsInit i64 = 0
+val mut gCntSendFast i64 = 0
+val mut gCntSendSpin i64 = 0
+val mut gCntSendPark i64 = 0
+val mut gCntRecvFast i64 = 0
+val mut gCntRecvSpin i64 = 0
+val mut gCntRecvPark i64 = 0
+val mut gCntWakeTasks i64 = 0
+// 周期计数（TSC）：把一次交接拆成「任务体 / 唤醒 / 慢路径」三段。
+val mut gCycTaskRun i64 = 0
+val mut gCycWake i64 = 0
+val mut gCycSlow i64 = 0
+val mut gCycRunFixed i64 = 0
+val mut gCycBody i64 = 0
+val mut gCycSendCall i64 = 0
+val mut gCycResume i64 = 0
+val mut gCntTaskRun i64 = 0
+
+extern fn nsoar_tsc() : i64
+
+fn chanStatsOn() : i64
+{
+    if gChanStatsInit == 0
+    {
+        unsafe
+        {
+            gChanStats = getenvInt(mem.dataOf("NSOAR_CHAN_STATS"), 0)
+        }
+        gChanStatsInit = 1
+    }
+    r> gChanStats
+}
+
+// chanSpinBudget：通道 park 前自旋次数（D261）。
+//
+// 只在本 worker **自身没有其他就绪任务**时自旋：有活就不该旋——
+// 立刻 park 让出执行流，别的 worker 才能推进对端（idle 基准正是这种：
+// 任务挂着等很久，自旋纯属浪费，实测 17ms → 175ms）。
+// 单 worker 同理必须直接 park（自旋期间对端根本跑不起来）。
+val mut gSpinBudgetCfg i64 = 0
+val mut gSpinBudgetInit i64 = 0
+
+// waitSpinBudget：task.wait() 在 park 前的自旋次数（D262）。
+val mut gWaitSpin i64 = 0
+val mut gWaitSpinInit i64 = 0
+
+fn waitSpinBudget() : i64
+{
+    if gWaitSpinInit == 0
+    {
+        unsafe
+        {
+            gWaitSpin = getenvInt(mem.dataOf("NSOAR_WAIT_SPIN"), 4000)
+        }
+        gWaitSpinInit = 1
+    }
+    r> gWaitSpin
+}
+
+// spscSpinBudget：SPSC 通道 park 前的自旋次数。
+//
+// 小容量（cap 1/2/4/8/16）下每 cap 条消息就有一次「满/空 → 挂起」，
+// 而 SPSC 的位置推进是纯 store，自旋重试极便宜——自旋吸收掉一次交接
+// 比真挂起再唤醒快一个数量级。预算必须**短**：全额自旋会让对端在同一
+// worker 上被饿死（历史 17→24ms 的退化就是全额预算造成的）。
+val mut gSpscSpin i64 = 0
+val mut gSpscSpinInit i64 = 0
+
+fn spscSpinBudget() : i64
+{
+    if gSpscSpinInit == 0
+    {
+        unsafe
+        {
+            gSpscSpin = getenvInt(mem.dataOf("NSOAR_SPSC_SPIN"), 64)
+        }
+        gSpscSpinInit = 1
+    }
+    r> gSpscSpin
+}
+
+// 主线程通道自旋的连续未命中次数（D268 自适应用）。
+thread_local mut tMainSpinScore i64
+
+fn chanSpinBudget(single i64) : i64
+{
+    if gSpinBudgetInit == 0
+    {
+        unsafe
+        {
+            gSpinBudgetCfg = getenvInt(mem.dataOf("NSOAR_CHAN_SPIN"), 2000)
+        }
+        gSpinBudgetInit = 1
+    }
+    if gSpinBudgetCfg == 0 || __workers_live() <= 1
+    {
+        r> 0
+    }
+    // 主线程（非 worker）也允许**短**自旋：spawn_join 这类「主线程收、
+    // 任务发」的形态里，主线程每次 recv 都落 cv 阻塞就是一次完整跨核
+    // 唤醒往返（实测每条 ~5.5us）。给一小截预算吸收「数据马上就到」的
+    // 窗口，超时后照常 park——不能给全量预算，否则空等场景会空转占核
+    // （idle 基准的历史教训）。
+    if gCurWorker.isNull()
+    {
+        // 主线程（协调线程）：按「最近是否命中」自适应（D268）。
+        //
+        // spawn_join 这类「主线程收、任务发」的形态里数据几乎总是马上就到，
+        // 值得用完整预算（实测 137ms → 93ms）；但 idle 基准里主线程是纯空等，
+        // 全额自旋会让它白占一个核（22ms → 26ms）。
+        //
+        // 区分信号很简单：**上一次自旋有没有拿到数据**。命中就把预算加满，
+        // 空手一次就退回短预算——不需要知道上层在跑什么基准。
+        // 命中/未命中做指数平滑评分（0..8）：命中 +2，空手 -1。
+        // 稳态下「数据常到」的场景迅速爬满、给全额预算；「纯空等」场景
+        // 稳定在低位、只给短预算。比「连续 N 次」更不容易被偶发抖动带偏。
+        if tMainSpinScore >= 4
+        {
+            r> gSpinBudgetCfg
+        }
+        r> 32
+    }
+    // 本地队列有活就不能旋：那多半是被唤醒的对端在等本任务让出执行流，
+    // 自旋会把它饿死（§10.4 消融③ 的教训）。这条必须排在 SPSC 之前。
+    // runnext 里的任务同理（它比队列更急，是本 worker 的「下一个就跑」）。
+    if wPending(gCurWorker) > 0 || runnextPeek(gCurWorker) != 0
+    {
+        r> 0
+    }
+    // SPSC（单发单收）：两端各跑一个任务，本地队列恒空，上面的判定挡不住它，
+    // 会一路旋到底反把对方压慢（历史实测 spsc 17→24ms，那是**全额**预算）。
+    // 只给短预算：足以吸收「对方刚腾出槽位」的窗口，又不长时间霸占。
+    // 预算可配（NSOAR_SPSC_SPIN，0 = 关闭）；默认值由 cap 扫描标定。
+    if single != 0
+    {
+        r> spscSpinBudget()
+    }
+    r> gSpinBudgetCfg
+}
+
+
+intrinsic fn __workers_live() : i64
+
+fn wHead(w ptr) : ptr
+{
+    unsafe
+    {
+        r> mem.loadPtr(w.offset(__worker_off_head()))
+    }
+}
+
+fn setWHead(w ptr, v ptr)
+{
+    unsafe
+    {
+        mem.storePtr(w.offset(__worker_off_head()), v)
+    }
+}
+
+fn wTail(w ptr) : ptr
+{
+    unsafe
+    {
+        r> mem.loadPtr(w.offset(__worker_off_tail()))
+    }
+}
+
+fn setWTail(w ptr, v ptr)
+{
+    unsafe
+    {
+        mem.storePtr(w.offset(__worker_off_tail()), v)
+    }
+}
+
+fn wPending(w ptr) : i64
+{
+    unsafe
+    {
+        r> loadI32(w, __worker_off_pending())
+    }
+}
+
+fn setWPending(w ptr, v i64)
+{
+    unsafe
+    {
+        storeI32(w, __worker_off_pending(), v)
+    }
+}
+
+fn wLock(w ptr) : ptr
+{
+    unsafe
+    {
+        r> w.offset(__worker_off_lock())
+    }
+}
+
+// pushLocked 在调用方已持有 w 的锁时把任务追加到队尾。
+// （与 C 版 nsoar_task_push_locked 逐项等价）
+linkname("nsoar_task_push_locked")
+fn taskPushLocked(w ptr, t ptr)
+{
+    unsafe
+    {
+        mem.storePtr(t.offset(__task_off_next()), nullPtr())
+        val tail := wTail(w)
+        if !tail.isNull()
+        {
+            mem.storePtr(tail.offset(__task_off_next()), t)
+        }
+        else
+        {
+            setWHead(w, t)
+        }
+        setWTail(w, t)
+        setWPending(w, wPending(w) + 1)
+    }
+}
+
+// popLocked 在调用方已持有 w 的锁时从队头取一个任务（空则返回 nil）。
+linkname("nsoar_task_pop_locked")
+fn taskPopLocked(w ptr) : ptr
+{
+    unsafe
+    {
+        val t := wHead(w)
+        if !t.isNull()
+        {
+            setWHead(w, mem.loadPtr(t.offset(__task_off_next())))
+            if wHead(w).isNull()
+            {
+                setWTail(w, nullPtr())
+            }
+            mem.storePtr(t.offset(__task_off_next()), nullPtr())
+            if wPending(w) > 0
+            {
+                setWPending(w, wPending(w) - 1)
+            }
+        }
+        r> t
+    }
+}
+
+// taskPop 取任务（内部加锁）。
+linkname("nsoar_task_pop")
+fn taskPop(w ptr) : ptr
+{
+    unsafe
+    {
+        __lock_lock(wLock(w))
+        val t := taskPopLocked(w)
+        __lock_unlock(wLock(w))
+        r> t
+    }
+}
+
+// taskSteal 从其他 worker 队列尾部窃取一个「未绑定 Fiber」的任务。
+// 遍历所有 worker（跳过自己），逐个加锁扫描；找到一个就取走。
+linkname("nsoar_task_steal")
+fn taskSteal(self ptr) : ptr
+{
+    unsafe
+    {
+        val base := __workers_base()
+        val live := __workers_live()
+        val wsz := __worker_sizeof()
+        val mut i := 0
+        for i < live
+        {
+            val w := base.offset(i * wsz)
+            if w != self
+            {
+                __lock_lock(wLock(w))
+                val mut found := nullPtr()
+                val mut foundPrev := nullPtr()
+                val mut prev := nullPtr()
+                val mut cur := wHead(w)
+                for !cur.isNull()
+                {
+                    // 只窃取未绑定 Fiber 的任务（Fiber 任务有栈亲和性）
+                    if mem.loadPtr(cur.offset(__task_off_fiber())) == nilPtrValue()
+                    {
+                        found = cur
+                        foundPrev = prev
+                    }
+                    prev = cur
+                    cur = mem.loadPtr(cur.offset(__task_off_next()))
+                }
+                if !found.isNull()
+                {
+                    val fnext := mem.loadPtr(found.offset(__task_off_next()))
+                    if !foundPrev.isNull()
+                    {
+                        mem.storePtr(foundPrev.offset(__task_off_next()), fnext)
+                    }
+                    else
+                    {
+                        setWHead(w, fnext)
+                    }
+                    if wTail(w) == found
+                    {
+                        setWTail(w, foundPrev)
+                    }
+                    mem.storePtr(found.offset(__task_off_next()), nullPtr())
+                    if wPending(w) > 0
+                    {
+                        setWPending(w, wPending(w) - 1)
+                    }
+                }
+                __lock_unlock(wLock(w))
+                if !found.isNull()
+                {
+                    r> found
+                }
+            }
+            i = i + 1
+        }
+        r> nullPtr()
+    }
+}
+
+fn nilPtrValue() : ptr
+{
+    unsafe
+    {
+        r> mem.intToPtr(0)
+    }
+}
+

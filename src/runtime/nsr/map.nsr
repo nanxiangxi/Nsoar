@@ -1,0 +1,1476 @@
+package runtime
+
+// ============================================================================
+// Map：可增长开链哈希表（运行时自举 D224 / 泛型键 D350）
+//
+// 布局：
+//   Map 控制块 : [count:8][nbuckets:8][buckets_ptr:8][slab_ptr:8][slab_used:8]
+//                后接初始 32 个桶槽（内联在控制块分配内；扩容后 buckets_ptr 指向独立桶）
+//   桶数组     : nbuckets 个 8 字节槽，每槽是节点链头（0 = 空）
+//   桶节点     : [key:8][val:valSize][next:8]   全部在静态 region 分配；
+//                每个 Map 前 8 个节点来自一次分配的 slab，超过后逐节点分配
+//
+// **值槽宽度 valSize 是编译期常量**（D378）：一字类型 8 字节，
+// 128 位整数 16 字节。由编译器按静态值类型传入，运行期不判断——
+// 与数组的 elemSize 同一机制。next 指针偏移 = 8 + valSize。
+//
+// **控制块不存键类型**。键类型是编译期静态信息：编译器在每处 get/set
+// 直接选好专用入口（`_s` 字符串 / `_i` 标量），运行期不需要也无法
+// 判断键是什么类型。存一个运行期标签意味着每次操作多一次内存加载 +
+// 一次分支——那是把编译期能定的事推给运行时，Nsoar 不允许。
+//
+// 扩容：负载因子 > 3/4 时桶数扩为 4 倍并重挂节点（减少大 Map 的重复 rehash）。
+// 指针槽一律用 mem.loadPtr / mem.storePtr（按机器字读写），不用 ptr<ptr>。
+// ============================================================================
+
+// 桥接到 C 侧基础构造（数组分配 / 字符串深拷贝）
+intrinsic fn __string_copy(s ptr) : ptr
+
+fn StringCopyShared(s ptr) : ptr
+{
+    r> __string_copy(s)
+}
+
+// newStringArray 分配字符串数组（MAL：没有堆，长生命周期容器进静态 region）。
+fn newStringArray(count i64) : ptr
+{
+    if count < 0
+    {
+        r> arrayNewStatic(8, 0)
+    }
+    r> arrayNewStatic(8, count)
+}
+
+fn emptyStringArray() : ptr
+{
+    r> arrayNewStatic(8, 0)
+}
+
+// 字符串 ARC（`stringRetain` / `stringRelease`）与分配同在 str.nsr —— 见
+// 那里的说明（字符串是 region 之外唯一自带 LC 的对象，分配/释放必须成对）。
+
+// 空指针（Nsoar 的 ptr 零值）
+fn nilPtr() : ptr
+{
+    val p ptr
+    r> p
+}
+
+// mapHashDjb2 字符串键的 DJB2 字节哈希（与 C 版逐位一致）。
+fn mapHashDjb2(key i64) : i64
+{
+    val p := mem.intToPtr(key)
+    if p.isNull()
+    {
+        r> 0
+    }
+    val n := p.offset(-8).cast<i64>().load()
+    val mut h := 5381
+    val mut i := 0
+    for i < n
+    {
+        val b := i64(p.offset(i).cast<i8>().load()) & 0xFF
+        h = ((h << 5) + h) + b
+        i = i + 1
+    }
+    r> h & 0x7FFFFFFFFFFFFFFF
+}
+
+// mix64 64 位整数混合（splitmix64 的终结器）。
+//
+// 为什么要混合：Map 的桶号是 `hash & (nb-1)`，只用低位。若直接拿
+// 连续整数（1,2,3…）当哈希，低位全一样 → 全部落进同一桶，退化成链表。
+// 混合后高低位都被打散，顺序整数也能均匀分布。
+fn mix64(x i64) : i64
+{
+    // 常数用十进制写：`0x` 字面量受 i64 有符号范围限制，超过 2^63
+    // 的位模式无法直接写成十六进制。
+    //   0xBF58476D1CE4E5B9 = -4658895280553007687
+    //   0x94D049BB133111EB = -7723592293110705685
+    val mut h := x
+    h = (h ^ (h >> 30)) * -4658895280553007687
+    h = (h ^ (h >> 27)) * -7723592293110705685
+    h = h ^ (h >> 31)
+    r> h & 0x7FFFFFFFFFFFFFFF
+}
+
+// mapHash 按键种类算哈希。
+//
+// 键恒以「8 字节机器字」存放在节点里：
+//   - 字符串：字符指针（哈希它的内容）；
+//   - 数值 / 枚举 tag / 裸指针地址：**值本身就是这个机器字**。
+// 所以非字符串键直接对该机器字做混合，**不能解引用**——它是个值，
+// 不是地址（解引用 `1` 会读地址 0x1 直接段错误）。
+fn mapHash(key i64) : i64
+{
+    r> mix64(key)
+}
+
+// bytesEq 比较两块内存 n 字节
+fn bytesEq(a ptr, b ptr, n i64) : bool
+{
+    val mut i := 0
+    for i < n
+    {
+        if a.offset(i).cast<i8>().load() != b.offset(i).cast<i8>().load()
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// keyEq 按键种类比较两个键。
+//
+// 字符串按内容比（长度 + 逐字节）；其余键都是单个机器字，直接按位比。
+// 浮点也按位比：Map 键用位相等而非 `==`，这样 NaN 与 -0.0 都有确定的
+// 行为（-0.0 与 0.0 视为不同键，与 Go 一致）。
+//
+// 注意非字符串分支比较的是**值本身**（`a.cast<i64>()`），不是它指向
+// 的内存——键就是一个机器字，不是地址。
+// keyEqFor 按键类型比较（isString 由调用方在编译期确定）。
+fn keyEqFor(a i64, b i64, isString bool) : bool
+{
+    if isString
+    {
+        r> keyEqString(a, b)
+    }
+    r> a == b
+}
+
+// keyEqString 字符串键比较（长度 + 逐字节）。
+fn keyEqString(a i64, b i64) : bool
+{
+    val ap := mem.intToPtr(a)
+    val bp := mem.intToPtr(b)
+    if ap.isNull() || bp.isNull()
+    {
+        r> ap.isNull() && bp.isNull()
+    }
+    val al := ap.offset(-8).cast<i64>().load()
+    val bl := bp.offset(-8).cast<i64>().load()
+    if al != bl
+    {
+        r> false
+    }
+    r> bytesEq(ap, bp, al)
+}
+
+fn keyEq(a i64, b i64) : bool
+{
+    r> a == b
+}
+
+// keyInvalid 键是否无效（只对字符串键有意义）。
+//
+// 非字符串键是**值**不是地址：整数 0、浮点 0.0、空指针值都是合法键，
+// 一律判空会把 `m[0] = x` 静默丢弃。
+fn keyInvalid(m ptr, key i64) : bool
+{
+    if m.isNull()
+    {
+        r> true
+    }
+    r> mem.intToPtr(key).isNull()
+}
+
+// keyForStore 把键转成「存进节点」的形式。
+//
+// 字符串键必须深拷贝一份（调用方的字符串可能立刻被释放，Map 要自己持有）；
+// 其余键本身就是值（整数/浮点/bool/枚举 tag/指针地址），原样存即可。
+//
+// 缺这条判断时，整数键会被当字符串指针去拷贝 → 读 `key-8` 直接段错误。
+fn keyForStoreString(key i64) : i64
+{
+    r> mem.ptrToInt(StringCopyShared(mem.intToPtr(key)))
+}
+
+// 控制块字段访问
+fn mapCountRaw(m ptr) : i64
+{
+    r> m.cast<i64>().load()
+}
+
+fn mapNumBuckets(m ptr) : i64
+{
+    r> m.offset(8).cast<i64>().load()
+}
+
+fn mapBuckets(m ptr) : ptr
+{
+    r> mem.loadPtr(m.offset(16))
+}
+
+fn mapBucketSlot(m ptr, idx i64) : ptr
+{
+    r> mapBuckets(m).offset(idx * 8)
+}
+
+// ---------------------------------------------------------------------------
+// 节点布局（D378）：[key:8][val:valSize][next:8]
+//
+// 值槽宽 valSize 是编译期常量（一字 8 / 128 位 16）。next 指针紧跟在
+// 值槽之后，偏移 = 8 + valSize。所有遍历/插入/删除都必须用 nodeNextOff，
+// 不能再硬编码 offset(16)——那是「valSize 恒 8」时的特例。
+// ---------------------------------------------------------------------------
+
+// nodeNextOff 返回节点的 next 指针偏移
+fn nodeNextOff(valSize i64) : i64
+{
+    r> 8 + valSize
+}
+
+
+// mapNew 创建控制块 + 初始 32 桶。
+//
+// **不接收键类型**：键类型是编译期信息，每处 get/set 由编译器选好专用
+// 入口，控制块里不需要也不该存运行期标签。
+linkname("nsoar_map_new")
+fn mapNew() : i64
+{
+    // MAL：没有堆，只有 region。Map 是**长生命周期对象**（可返回、可入容器、
+    // 可跨作用域），因此归**静态 region**——与 arrayNewStatic 同一机制。
+    //
+    // 返回**句柄**（形态 A：tag:32 | slot:32），与数组完全一致。
+    // 此前返回 i8* 指针：绕过 MAL 的句柄抽象，deref 无边界检查、
+    // 无法参与 direct_load、与数组的类型规则分叉。
+    // 控制块 + 初始 32 桶**一次分配**（56 + 32*8 = 312B）：
+    // 24/32 偏移留给节点 slab 元数据；小 Map 创建少一次 region 分配，
+    // 且控制块与桶相邻，缓存更友好。
+    val mh := allocStaticZeroed(56 + 32 * 8)
+    if mh == 0
+    {
+        r> 0
+    }
+    val m := handleToPtr(mh)
+    m.offset(8).cast<i64>().store(32)
+    // 桶指针槽存**地址**（内部实现直接按指针算术访问）——
+    // 句柄只在分配时用于定位，落地到槽里转成地址。
+    mem.storePtr(m.offset(16), m.offset(56))
+    r> mh
+}
+
+// mapFindString 字符串键专用查找（DJB2 + 内容比较）。
+//
+// 单态化版本：键种类由**编译器**按静态类型选定入口名，运行期既不读
+// 任何标签、也不在循环里分支。字符串键是最常用的一类，把分支从热路径
+// 拿掉后每次查找省一次内存加载 + 一次比较。
+fn mapFindStringH(m ptr, key i64, valSize i64, hash i64) : ptr
+{
+    val nb := mapNumBuckets(m)
+    val h := hash & (nb - 1)
+    val slot := mapBucketSlot(m, h)
+    val nextOff := nodeNextOff(valSize)
+    val mut e := mem.loadPtr(slot)
+    for !e.isNull()
+    {
+        val k := mem.ptrToInt(mem.loadPtr(e))
+        if keyEqString(k, key)
+        {
+            r> e
+        }
+        e = mem.loadPtr(e.offset(nextOff))
+    }
+    r> nilPtr()
+}
+
+fn mapFindString(m ptr, key i64, valSize i64) : ptr
+{
+    r> mapFindStringH(m, key, valSize, mapHashDjb2(key))
+}
+
+// mapFindScalar 标量键专用查找（值混合 + 按位比较）。
+//
+// 整数/浮点/bool/枚举/指针共用同一套逻辑：键就是机器字，哈希混合后
+// 直接比较值。这几种键在运行期没有任何差别，所以一个特化版本即可，
+// 不需要按 Kind 再细分（细分只会让二进制变大，不带来性能）。
+fn mapFindScalarH(m ptr, key i64, valSize i64, hash i64) : ptr
+{
+    val nb := mapNumBuckets(m)
+    val h := hash & (nb - 1)
+    val slot := mapBucketSlot(m, h)
+    val nextOff := nodeNextOff(valSize)
+    val mut e := mem.loadPtr(slot)
+    for !e.isNull()
+    {
+        val k := mem.ptrToInt(mem.loadPtr(e))
+        if k == key
+        {
+            r> e
+        }
+        e = mem.loadPtr(e.offset(nextOff))
+    }
+    r> nilPtr()
+}
+
+fn mapFindScalar(m ptr, key i64, valSize i64) : ptr
+{
+    r> mapFindScalarH(m, key, valSize, mix64(key))
+}
+
+// hashForGrow 扩容重挂时的哈希（按 isString 选算法）。
+fn hashForGrow(k i64, isString bool) : i64
+{
+    if isString
+    {
+        r> mapHashDjb2(k)
+    }
+    r> mix64(k)
+}
+
+// keyInsertForm 键的存储形式：字符串深拷贝，其余原样。
+fn keyInsertForm(key i64, isString bool) : i64
+{
+    if isString
+    {
+        r> keyForStoreString(key)
+    }
+    r> key
+}
+
+// 节点 slab：每个 Map 首次插入时一次分配 8 个节点，控制块
+// offset24 存 slab 地址、offset32 存已用数量。小 Map（<=8 项）因此
+// 只有控制块+桶、slab 两次分配，而不是每个 entry 一次。超过 8 项后
+// 回退到逐节点分配；slab 节点删除时不单独 free，随 Map 存储整体回收。
+fn mapSlabPtr(m ptr) : ptr
+{
+    r> mem.loadPtr(m.offset(24))
+}
+
+fn mapSlabUsed(m ptr) : i64
+{
+    r> m.offset(32).cast<i64>().load()
+}
+
+fn mapAllocNodeFor(m ptr, valSize i64) : ptr
+{
+    val nodeSize := 16 + valSize
+    val slab := mapSlabPtr(m)
+    if slab.isNull()
+    {
+        val h := allocStatic(nodeSize * 8)
+        if h == 0
+        {
+            r> nilPtr()
+        }
+        val p := handleToPtr(h)
+        mem.storePtr(m.offset(24), p)
+        m.offset(32).cast<i64>().store(1)
+        r> p
+    }
+    val used := mapSlabUsed(m)
+    if used < 8
+    {
+        m.offset(32).cast<i64>().store(used + 1)
+        r> slab.offset(used * nodeSize)
+    }
+    r> handleToPtr(allocStatic(nodeSize))
+}
+
+fn mapIsSlabNode(m ptr, node ptr, valSize i64) : bool
+{
+    val slab := mapSlabPtr(m)
+    if slab.isNull()
+    {
+        r> false
+    }
+    val n := mem.ptrToInt(node)
+    val s := mem.ptrToInt(slab)
+    val e := s + 8 * (16 + valSize)
+    r> n >= s && n < e
+}
+
+fn mapReleaseNode(m ptr, node ptr, valSize i64)
+{
+    if !mapIsSlabNode(m, node, valSize)
+    {
+        staticFreeRaw(node)
+    }
+}
+
+// mapAllocNode 单个节点分配（slab 溢出后使用）。
+fn mapAllocNode(size i64) : i64
+{
+    val mut n := size
+    if n <= 0
+    {
+        n = 24
+    }
+    r> allocStatic(n)
+}
+
+// mapFindGeneric 通用查找（isString 由调用方在编译期确定后传入）。
+fn mapFindGeneric(m ptr, key i64, isString bool, valSize i64) : ptr
+{
+    if isString
+    {
+        r> mapFindString(m, key, valSize)
+    }
+    r> mapFindScalar(m, key, valSize)
+}
+
+// mapGrow 桶数 ×4 并重挂节点（减少大 Map 的重复 rehash）。
+fn mapGrow(m ptr, isString bool, valSize i64)
+{
+    val oldNb := mapNumBuckets(m)
+    val mut grow := 4
+    val newNb := oldNb * grow
+    // 桶数组同样归静态 region（MAL：没有堆）。旧桶不 free——region 内的
+    // 对象不单独回收，随 region 生命周期结束整体归还。
+    val newBh := allocStaticZeroed(newNb * 8)
+    if newBh == 0
+    {
+        r>
+    }
+    val newBuckets := handleToPtr(newBh)
+    val nextOff := nodeNextOff(valSize)
+    val oldBuckets := mapBuckets(m)
+    val mut i := 0
+    for i < oldNb
+    {
+        val mut e := mem.loadPtr(oldBuckets.offset(i * 8))
+        for !e.isNull()
+        {
+            val next := mem.loadPtr(e.offset(nextOff))
+            val k := mem.ptrToInt(mem.loadPtr(e))
+            val h := hashForGrow(k, isString) & (newNb - 1)
+            val slot := newBuckets.offset(h * 8)
+            mem.storePtr(e.offset(nextOff), mem.loadPtr(slot))
+            mem.storePtr(slot, e)
+            e = next
+        }
+        i = i + 1
+    }
+    // 初始 32 桶内联在控制块内；扩容后的桶是独立分配。
+    // 旧桶只在独立分配时释放，内联桶随控制块一起回收。
+    if oldBuckets != m.offset(56)
+    {
+        staticFreeRaw(oldBuckets)
+    }
+    mem.storePtr(m.offset(16), newBuckets)
+    m.offset(8).cast<i64>().store(newNb)
+}
+
+// mapInsert 新增节点（调用方保证键不存在）。
+//
+// v 是**指向值数据**的指针，按 valSize 字节拷贝进节点值槽（D378）。
+// 值为指针型时 valSize=8，效果与旧的 mem.storePtr 一致。
+fn mapInsertH(m ptr, key i64, v ptr, isString bool, valSize i64, hash i64)
+{
+    val nb := mapNumBuckets(m)
+    val cnt := mapCountRaw(m)
+    if (cnt + 1) * 4 > nb * 3
+    {
+        mapGrow(m, isString, valSize)
+    }
+    val nb2 := mapNumBuckets(m)
+    val slot := mapBucketSlot(m, hash & (nb2 - 1))
+    val nextOff := nodeNextOff(valSize)
+    val node := mapAllocNodeFor(m, valSize)
+    if node.isNull()
+    {
+        r>
+    }
+    mem.storePtr(node, mem.intToPtr(key))
+    mem.copy(node.offset(8), v, valSize)
+    mem.storePtr(node.offset(nextOff), mem.loadPtr(slot))
+    mem.storePtr(slot, node)
+    m.cast<i64>().store(cnt + 1)
+}
+
+fn mapInsert(m ptr, key i64, v ptr, isString bool, valSize i64)
+{
+    mapInsertH(m, key, v, isString, valSize, hashForGrow(key, isString))
+}
+
+linkname("nsoar_map_len")
+fn mapLen(mH i64) : i64
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> 0
+    }
+    r> mapCountRaw(m)
+}
+
+linkname("nsoar_map_del")
+fn mapDel(mH i64, key i64, isString bool, valSize i64)
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r>
+    }
+    if isString && keyInvalid(m, key)
+    {
+        r>
+    }
+    val nextOff := nodeNextOff(valSize)
+    val nb := mapNumBuckets(m)
+    val h := hashForGrow(key, isString) & (nb - 1)
+    val slot := mapBucketSlot(m, h)
+    val mut prev := nilPtr()
+    val mut e := mem.loadPtr(slot)
+    for !e.isNull()
+    {
+        val k := mem.ptrToInt(mem.loadPtr(e))
+        if keyEqFor(k, key, isString)
+        {
+            val next := mem.loadPtr(e.offset(nextOff))
+            if prev.isNull()
+            {
+                mem.storePtr(slot, next)
+            }
+            else
+            {
+                mem.storePtr(prev.offset(nextOff), next)
+            }
+            if isString && k != 0
+            {
+                stringRelease(mem.intToPtr(k))
+            }
+            // 节点是独立静态分配：摘链后立即回收（否则反复 del/增删会泄漏）
+            mapReleaseNode(m, e, valSize)
+            m.cast<i64>().store(mapCountRaw(m) - 1)
+            r>
+        }
+        prev = e
+        e = mem.loadPtr(e.offset(nextOff))
+    }
+}
+
+linkname("nsoar_map_keys")
+fn mapKeysImpl(mAddr i64, valSize i64) : ptr
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mAddr)
+    if m.isNull()
+    {
+        r> nilPtr()
+    }
+    val nextOff := nodeNextOff(valSize)
+    val cnt := mapCountRaw(m)
+    val arr := newStringArray(cnt)
+    val nb := mapNumBuckets(m)
+    val mut idx := 0
+    val mut i := 0
+    for i < nb
+    {
+        val mut e := mem.loadPtr(mapBucketSlot(m, i))
+        for !e.isNull()
+        {
+            val k := mem.loadPtr(e)
+            if !k.isNull()
+            {
+                stringRetain(k)
+                mem.storePtr(arr.offset(idx * 8), k)
+                idx = idx + 1
+            }
+            e = mem.loadPtr(e.offset(nextOff))
+        }
+        i = i + 1
+    }
+    r> arr
+}
+
+linkname("nsoar_map_keys_int")
+fn mapKeysInt(mH i64, valSize i64, keySize i64) : ptr
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> nilPtr()
+    }
+    if m.isNull()
+    {
+        r> emptyStringArray()
+    }
+    // 非 string 键：键本身是机器字值，不快照不 retain。
+    // 快照数组按**元素真实宽度**（keySize）构造：[]u32 的键快照是 4 字节
+    // 元素，与语言类型一致；节点里的键槽仍是 8 字节字槽。
+    val nextOff := nodeNextOff(valSize)
+    val cnt := mapCountRaw(m)
+    val arr := arrayNewStatic(keySize, cnt)
+    val nb := mapNumBuckets(m)
+    val mut idx := 0
+    val mut i := 0
+    for i < nb
+    {
+        val mut e := mem.loadPtr(mapBucketSlot(m, i))
+        for !e.isNull()
+        {
+            mem.copy(arr.offset(idx * keySize), e, keySize)
+            idx = idx + 1
+            e = mem.loadPtr(e.offset(nextOff))
+        }
+        i = i + 1
+    }
+    r> arr
+}
+
+// mapValuesInt 所有值的快照数组（整数语义：按位模式复制，不 retain）。
+// 元素槽宽 = valSize（128 位值 16 字节，D378）。
+linkname("nsoar_map_values_int")
+fn mapValuesInt(mH i64, valSize i64, elemSize i64) : ptr
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> nilPtr()
+    }
+    if m.isNull()
+    {
+        r> emptyStringArray()
+    }
+    val nextOff := nodeNextOff(valSize)
+    val cnt := mapCountRaw(m)
+    val arr := arrayNewStatic(elemSize, cnt)
+    val nb := mapNumBuckets(m)
+    val mut idx := 0
+    val mut i := 0
+    for i < nb
+    {
+        val mut e := mem.loadPtr(mapBucketSlot(m, i))
+        for !e.isNull()
+        {
+            mem.copy(arr.offset(idx * elemSize), e.offset(8), elemSize)
+            idx = idx + 1
+            e = mem.loadPtr(e.offset(nextOff))
+        }
+        i = i + 1
+    }
+    r> arr
+}
+
+// mapKeysH 句柄版键快照（MAL 句柄编码：返回值是堆数组 → 堆句柄）。
+linkname("nsoar_map_keys_h")
+fn mapKeysH(mAddr i64, valSize i64) : i64
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    //
+    // **完全内联实现，不调用 mapKeysImpl**：Nsoar 编译器在「形参名与
+    // 被调函数形参名相同」时会丢参数（实测 mapKeysH(mH) → mapKeys(mH)
+    // 收到 0）。改名规避无效（可能是符号表按名字索引的更深缺陷）。
+    // 内联后不跨函数传这个值，彻底避开。
+    val m := mem.intToPtr(mAddr)
+    if m.isNull()
+    {
+        r> 0
+    }
+    val nextOff := nodeNextOff(valSize)
+    val cnt := mapCountRaw(m)
+    val arr := newStringArray(cnt)
+    val nb := mapNumBuckets(m)
+    val mut idx := 0
+    val mut i := 0
+    for i < nb
+    {
+        val mut e := mem.loadPtr(mapBucketSlot(m, i))
+        for !e.isNull()
+        {
+            val k := mem.loadPtr(e)
+            if !k.isNull()
+            {
+                stringRetain(k)
+                mem.storePtr(arr.offset(idx * 8), k)
+                idx = idx + 1
+            }
+            e = mem.loadPtr(e.offset(nextOff))
+        }
+        i = i + 1
+    }
+    if arr.isNull()
+    {
+        r> 0
+    }
+    r> arrayCellFor(arr)
+}
+
+// mapKeysIntH 句柄版非 string 键快照。
+linkname("nsoar_map_keys_int_h")
+fn mapKeysIntH(mAddr i64, valSize i64, keySize i64) : i64
+{
+    // 完全内联（同 mapKeysH：跨函数传 mAddr 会丢值）。
+    val m := mem.intToPtr(mAddr)
+    if m.isNull()
+    {
+        r> 0
+    }
+    val nextOff := nodeNextOff(valSize)
+    val cnt := mapCountRaw(m)
+    val arr := arrayNewStatic(keySize, cnt)
+    val nb := mapNumBuckets(m)
+    val mut idx := 0
+    val mut i := 0
+    for i < nb
+    {
+        val mut e := mem.loadPtr(mapBucketSlot(m, i))
+        for !e.isNull()
+        {
+            mem.copy(arr.offset(idx * keySize), e, keySize)
+            idx = idx + 1
+            e = mem.loadPtr(e.offset(nextOff))
+        }
+        i = i + 1
+    }
+    if arr.isNull()
+    {
+        r> 0
+    }
+    r> arrayCellFor(arr)
+}
+
+// mapValuesIntH 句柄版值快照。
+linkname("nsoar_map_values_int_h")
+fn mapValuesIntH(mAddr i64, valSize i64, elemSize i64) : i64
+{
+    // 完全内联（同 mapKeysH：跨函数传 mAddr 会丢值）。
+    val m := mem.intToPtr(mAddr)
+    if m.isNull()
+    {
+        r> 0
+    }
+    val nextOff := nodeNextOff(valSize)
+    val cnt := mapCountRaw(m)
+    val arr := arrayNewStatic(elemSize, cnt)
+    val nb := mapNumBuckets(m)
+    val mut idx := 0
+    val mut i := 0
+    for i < nb
+    {
+        val mut e := mem.loadPtr(mapBucketSlot(m, i))
+        for !e.isNull()
+        {
+            mem.copy(arr.offset(idx * elemSize), e.offset(8), elemSize)
+            idx = idx + 1
+            e = mem.loadPtr(e.offset(nextOff))
+        }
+        i = i + 1
+    }
+    if arr.isNull()
+    {
+        r> 0
+    }
+    r> arrayCellFor(arr)
+}
+
+// mapValuesDescH 句柄版 desc 值快照。
+// mapWalkH 遍历 Map 的所有条目，对每个条目调用 cb(ctx, keySlot, valSlot)。
+//
+// 布局（桶数组 / 节点 / 键值槽 / next 偏移）只存在于运行时；编译器生成的
+// 回调只按**类型语义**释放键/值（MAL §5.3：析构段由编译期生成；§9.8：
+// 物理布局归运行时）。节点与键值本体归 region，不在此 free。
+//
+// 回调 ABI：`fn(ctx i64, k i8*, v i8*)` —— k/v 指向节点里的槽位。
+// ctx 目前恒为 0，保留给后续阶段（如带 halt 的遍历）。
+linkname("nsoar_map_walk_h")
+fn mapWalkH(mH i64, cb i64, ctx i64, valSize i64)
+{
+    val m := handleToPtr(mH)
+    if m.isNull() || cb == 0
+    {
+        r>
+    }
+    val nextOff := nodeNextOff(valSize)
+    val nb := mapNumBuckets(m)
+    val mut i := 0
+    for i < nb
+    {
+        val mut e := mem.loadPtr(mapBucketSlot(m, i))
+        for !e.isNull()
+        {
+            mem.call<void>(cb, ctx, e, e.offset(8))
+            e = mem.loadPtr(e.offset(nextOff))
+        }
+        i = i + 1
+    }
+}
+
+linkname("nsoar_map_clone_h")
+fn mapCloneH(srcH i64, cb i64, keyKind i64, valSize i64) : i64
+{
+    // 编译期生成的 mapclone 只负责「值怎么克隆、键怎么存」的回调；
+    // 新控制块/桶数组/节点插入全部走这里的原始布局逻辑（MAL §9.8）。
+    if srcH == 0 || cb == 0
+    {
+        r> 0
+    }
+    val m := handleToPtr(srcH)
+    if m.isNull()
+    {
+        r> 0
+    }
+    val fresh := mapNewRaw(keyKind)
+    if fresh.isNull()
+    {
+        r> 0
+    }
+    val fh := ptrToHandle(fresh)
+    val nextOff := nodeNextOff(valSize)
+    val nb := mapNumBuckets(m)
+    val mut i := 0
+    for i < nb
+    {
+        val mut e := mem.loadPtr(mapBucketSlot(m, i))
+        for !e.isNull()
+        {
+            // 回调 ABI：fn(dstH i64, k i8*, v i8*)；dstH 是**新 Map 句柄**，
+            // 回调内部用 nsoar_map_set_ptr_raw 插入克隆后的值。
+            mem.call<void>(cb, fh, e, e.offset(8))
+            e = mem.loadPtr(e.offset(nextOff))
+        }
+        i = i + 1
+    }
+    r> fh
+}
+
+linkname("nsoar_map_values_desc_h")
+fn mapValuesDescH(mAddr i64, cloneFn i64, valSize i64, elemSize i64) : i64
+{
+    // 完全内联（同 mapKeysH：跨函数传 mAddr 会丢值）。
+    val m := mem.intToPtr(mAddr)
+    if m.isNull()
+    {
+        r> 0
+    }
+    val nextOff := nodeNextOff(valSize)
+    val cnt := mapCountRaw(m)
+    val arr := arrayNewStatic(elemSize, cnt)
+    val nb := mapNumBuckets(m)
+    val lazy := cloneFn == 0
+    val mut idx := 0
+    val mut i := 0
+    for i < nb
+    {
+        val mut e := mem.loadPtr(mapBucketSlot(m, i))
+        for !e.isNull()
+        {
+            if lazy
+            {
+                // 惰性标量：按快照数组的元素宽度复制低字节
+                // （节点槽恒为机器字宽，值在低字节）。
+                mem.copy(arr.offset(idx * elemSize), e.offset(8), elemSize)
+            }
+            else
+            {
+                // 值的克隆语义由编译期生成的槽级克隆决定。
+                mem.call<void>(cloneFn, e.offset(8), arr.offset(idx * elemSize))
+            }
+            idx = idx + 1
+            e = mem.loadPtr(e.offset(nextOff))
+        }
+        i = i + 1
+    }
+    if arr.isNull()
+    {
+        r> 0
+    }
+    r> arrayCellFor(arr)
+}
+
+// ---------------------------------------------------------------------------
+// 值语义变体（S2-E3）：值的释放/克隆由编译器生成的槽级函数指针决定，
+// 运行时不再保存或解释 desc（MAL §9.8）。
+// ---------------------------------------------------------------------------
+
+
+
+// mapSetDesc 带值语义的写入（内部实现，isString 由包装函数传入常量）。
+//
+// v 是**指向值数据**的指针，按 valSize 字节拷贝进节点值槽（D378）。
+// 覆盖时先用编译期生成的 dropFn 释放旧值（0 = 惰性，无操作）。
+fn mapSetDesc(m ptr, key i64, v ptr, dropFn i64, isString bool, valSize i64)
+{
+    if isString && keyInvalid(m, key)
+    {
+        r>
+    }
+    val h := hashForGrow(key, isString)
+    val mut e := nilPtr()
+    if isString
+    {
+        e = mapFindStringH(m, key, valSize, h)
+    }
+    else
+    {
+        e = mapFindScalarH(m, key, valSize, h)
+    }
+    if !e.isNull()
+    {
+        // 旧值的释放语义由编译期生成的槽级析构决定（0 = 惰性，无操作）。
+        if dropFn != 0
+        {
+            mem.call<void>(dropFn, e.offset(8))
+        }
+        mem.copy(e.offset(8), v, valSize)
+        r>
+    }
+    mapInsertH(m, keyInsertForm(key, isString), v, isString, valSize, h)
+}
+
+// mapDelDesc 带值描述的删除（内部实现）。
+fn mapDelDesc(m ptr, key i64, dropFn i64, isString bool, valSize i64)
+{
+    if isString && keyInvalid(m, key)
+    {
+        r>
+    }
+    val nextOff := nodeNextOff(valSize)
+    val nb := mapNumBuckets(m)
+    val h := hashForGrow(key, isString) & (nb - 1)
+    val slot := mapBucketSlot(m, h)
+    val mut prev := nilPtr()
+    val mut e := mem.loadPtr(slot)
+    for !e.isNull()
+    {
+        val k := mem.ptrToInt(mem.loadPtr(e))
+        if keyEqFor(k, key, isString)
+        {
+            val next := mem.loadPtr(e.offset(nextOff))
+            if prev.isNull()
+            {
+                mem.storePtr(slot, next)
+            }
+            else
+            {
+                mem.storePtr(prev.offset(nextOff), next)
+            }
+            // 旧值的释放语义由编译期生成的槽级析构决定（0 = 惰性）。
+            if dropFn != 0
+            {
+                mem.call<void>(dropFn, e.offset(8))
+            }
+            if isString && k != 0
+            {
+                stringRelease(mem.intToPtr(k))
+            }
+            // 节点是独立静态分配：摘链后立即回收（否则反复 del/增删会泄漏）
+            mapReleaseNode(m, e, valSize)
+            m.cast<i64>().store(mapCountRaw(m) - 1)
+            r>
+        }
+        prev = e
+        e = mem.loadPtr(e.offset(nextOff))
+    }
+}
+
+// mapValuesDesc 值的快照数组，每元素按描述深克隆（或按位拷贝惰性值）。
+// 元素槽宽 = valSize（D378）。
+linkname("nsoar_map_values_desc")
+fn mapValuesDesc(mH i64, cloneFn i64, valSize i64, elemSize i64) : ptr
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> nilPtr()
+    }
+    if m.isNull()
+    {
+        r> emptyStringArray()
+    }
+    val nextOff := nodeNextOff(valSize)
+    val cnt := mapCountRaw(m)
+    val arr := arrayNewStatic(elemSize, cnt)
+    val nb := mapNumBuckets(m)
+    val lazy := cloneFn == 0
+    val mut idx := 0
+    val mut i := 0
+    for i < nb
+    {
+        val mut e := mem.loadPtr(mapBucketSlot(m, i))
+        for !e.isNull()
+        {
+            if lazy
+            {
+                mem.copy(arr.offset(idx * elemSize), e.offset(8), elemSize)
+            }
+            else
+            {
+                // 值的克隆语义由编译期生成的槽级克隆决定。
+                mem.call<void>(cloneFn, e.offset(8), arr.offset(idx * elemSize))
+            }
+            idx = idx + 1
+            e = mem.loadPtr(e.offset(nextOff))
+        }
+        i = i + 1
+    }
+    r> arr
+}
+
+// ============================================================================
+// 单态化入口（D353）
+//
+// 编译器按**静态键类型**选择入口名，运行时按入口名直接走专用实现：
+//   字符串键 → nsoar_map_get_s / _has_s / _set_s / _del_s
+//   标量键   → nsoar_map_get_i / _has_i / _set_i / _del_i
+//
+// 为什么值得单态化：哈希算法与键比较方式由键种类决定，若放在运行期
+// 每次 get/set 都要先读标签再分支。移到编译期后这两步彻底消失。
+// Nsoar 不担心二进制膨胀（一种键类型多几百字节），要的是性能。
+//
+// 字符串与标量两档足够：整数/浮点/bool/枚举/指针在运行期都是「一个
+// 机器字 + 按位比较」，再细分只会增大二进制而不带来任何收益。
+// ============================================================================
+
+// mapGetString 返回**值本身**（一字槽，旧语义）。
+// 128 位值另走 mapGetStringWide（返回地址，由编译期按宽度 load）。
+linkname("nsoar_map_get_s")
+fn mapGetString(mH i64, key i64, valSize i64) : ptr
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> nilPtr()
+    }
+    if keyInvalid(m, key)
+    {
+        r> nilPtr()
+    }
+    val e := mapFindString(m, key, valSize)
+    if e.isNull()
+    {
+        r> nilPtr()
+    }
+    r> mem.loadPtr(e.offset(8))
+}
+
+// gWideZeroSlot 宽值（128 位）未命中时返回的静态零值槽（16 字节全零）。
+// 保证调用方总能安全 load，无需运行期判空（D378）。
+val mut gWideZeroSlot := nilPtr()
+
+fn wideZeroSlot() : ptr
+{
+    if gWideZeroSlot.isNull()
+    {
+        gWideZeroSlot = mem.zeroed(16)
+    }
+    r> gWideZeroSlot
+}
+
+// mapGetStringWide 宽值（128 位）读取：返回值槽地址（e+8）。
+// 未命中返回静态零值槽（16 字节全零），调用方可无条件 load。
+linkname("nsoar_map_get_ws")
+fn mapGetStringWide(mH i64, key i64, valSize i64) : ptr
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> nilPtr()
+    }
+    if keyInvalid(m, key)
+    {
+        r> wideZeroSlot()
+    }
+    val e := mapFindString(m, key, valSize)
+    if e.isNull()
+    {
+        r> wideZeroSlot()
+    }
+    r> e.offset(8)
+}
+
+linkname("nsoar_map_get_i")
+fn mapGetScalar(mH i64, key i64, valSize i64) : ptr
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> nilPtr()
+    }
+    if m.isNull()
+    {
+        r> nilPtr()
+    }
+    val e := mapFindScalar(m, key, valSize)
+    if e.isNull()
+    {
+        r> nilPtr()
+    }
+    r> mem.loadPtr(e.offset(8))
+}
+
+// mapGetScalarWide 宽值（128 位）读取：返回值槽地址（e+8）。
+// 未命中返回静态零值槽（同 mapGetStringWide）。
+linkname("nsoar_map_get_wi")
+fn mapGetScalarWide(mH i64, key i64, valSize i64) : ptr
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> nilPtr()
+    }
+    if m.isNull()
+    {
+        r> wideZeroSlot()
+    }
+    val e := mapFindScalar(m, key, valSize)
+    if e.isNull()
+    {
+        r> wideZeroSlot()
+    }
+    r> e.offset(8)
+}
+
+// gInlineZeroSlot 内联值结构体未命中时返回的零值块（按需扩容复用）。
+// 调用方把它当本体指针读取字段，必须保证 valSize 字节可读且全零。
+val mut gInlineZeroSlot := nilPtr()
+val mut gInlineZeroSlotCap := 0
+
+fn inlineZeroSlot(size i64) : ptr
+{
+    if gInlineZeroSlot.isNull() || gInlineZeroSlotCap < size
+    {
+        val mut cap := size
+        if cap < 64
+        {
+            cap = 64
+        }
+        gInlineZeroSlot = mem.zeroed(cap)
+        gInlineZeroSlotCap = cap
+    }
+    r> gInlineZeroSlot
+}
+
+// 内联值槽读取：命中返回节点值槽地址（e+8），未命中返回零值块。
+// 节点值槽宽由 valSize 决定（编译器已按同一宽度计算 next 偏移）。
+linkname("nsoar_map_get_slot_s")
+fn mapGetStringSlot(mH i64, key i64, valSize i64) : ptr
+{
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> inlineZeroSlot(valSize)
+    }
+    if keyInvalid(m, key)
+    {
+        r> inlineZeroSlot(valSize)
+    }
+    val e := mapFindString(m, key, valSize)
+    if e.isNull()
+    {
+        r> inlineZeroSlot(valSize)
+    }
+    r> e.offset(8)
+}
+
+linkname("nsoar_map_get_slot_i")
+fn mapGetScalarSlot(mH i64, key i64, valSize i64) : ptr
+{
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> inlineZeroSlot(valSize)
+    }
+    val e := mapFindScalar(m, key, valSize)
+    if e.isNull()
+    {
+        r> inlineZeroSlot(valSize)
+    }
+    r> e.offset(8)
+}
+
+linkname("nsoar_map_has_s")
+fn mapHasString(mH i64, key i64, valSize i64) : i64
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> 0
+    }
+    if keyInvalid(m, key)
+    {
+        r> 0
+    }
+    if mapFindString(m, key, valSize).isNull()
+    {
+        r> 0
+    }
+    r> 1
+}
+
+linkname("nsoar_map_has_i")
+fn mapHasScalar(mH i64, key i64, valSize i64) : i64
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r> 0
+    }
+    if m.isNull()
+    {
+        r> 0
+    }
+    if mapFindScalar(m, key, valSize).isNull()
+    {
+        r> 0
+    }
+    r> 1
+}
+
+linkname("nsoar_map_del_s")
+fn mapDelString(mH i64, key i64, valSize i64)
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r>
+    }
+    if keyInvalid(m, key)
+    {
+        r>
+    }
+    // 从桶链上摘除节点：必须改「前驱的 next」或「桶槽本身」，
+    // 只改被删节点自己的 next 会让桶继续指向已释放内存。
+    val nextOff := nodeNextOff(valSize)
+    val nb := mapNumBuckets(m)
+    val h := mapHashDjb2(key) & (nb - 1)
+    val slot := mapBucketSlot(m, h)
+    val mut prev := nilPtr()
+    val mut e := mem.loadPtr(slot)
+    for !e.isNull()
+    {
+        val k := mem.ptrToInt(mem.loadPtr(e))
+        if keyEqString(k, key)
+        {
+            val next := mem.loadPtr(e.offset(nextOff))
+            if prev.isNull()
+            {
+                mem.storePtr(slot, next)
+            }
+            else
+            {
+                mem.storePtr(prev.offset(nextOff), next)
+            }
+            if k != 0
+            {
+                stringRelease(mem.intToPtr(k))
+            }
+            // 节点是独立静态分配：摘链后立即回收（否则反复 del/增删会泄漏）
+            mapReleaseNode(m, e, valSize)
+            m.cast<i64>().store(mapCountRaw(m) - 1)
+            r>
+        }
+        prev = e
+        e = mem.loadPtr(e.offset(nextOff))
+    }
+}
+
+linkname("nsoar_map_del_i")
+fn mapDelScalar(mH i64, key i64, valSize i64)
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r>
+    }
+    if m.isNull()
+    {
+        r>
+    }
+    // 同 mapDelString：摘链必须改前驱/桶槽，标量键没有键本体要 release。
+    val nextOff := nodeNextOff(valSize)
+    val nb := mapNumBuckets(m)
+    val h := mix64(key) & (nb - 1)
+    val slot := mapBucketSlot(m, h)
+    val mut prev := nilPtr()
+    val mut e := mem.loadPtr(slot)
+    for !e.isNull()
+    {
+        if mem.ptrToInt(mem.loadPtr(e)) == key
+        {
+            val next := mem.loadPtr(e.offset(nextOff))
+            if prev.isNull()
+            {
+                mem.storePtr(slot, next)
+            }
+            else
+            {
+                mem.storePtr(prev.offset(nextOff), next)
+            }
+            // 节点是独立静态分配：摘链后立即回收（否则反复 del/增删会泄漏）
+            mapReleaseNode(m, e, valSize)
+            m.cast<i64>().store(mapCountRaw(m) - 1)
+            r>
+        }
+        prev = e
+        e = mem.loadPtr(e.offset(nextOff))
+    }
+}
+
+linkname("nsoar_map_set_s")
+fn mapSetString(mH i64, key i64, v ptr, valSize i64)
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r>
+    }
+    if keyInvalid(m, key)
+    {
+        r>
+    }
+    val h := mapHashDjb2(key)
+    val e := mapFindStringH(m, key, valSize, h)
+    if !e.isNull()
+    {
+        mem.copy(e.offset(8), v, valSize)
+        r>
+    }
+    mapInsertH(m, keyInsertForm(key, true), v, true, valSize, h)
+}
+
+linkname("nsoar_map_set_i")
+fn mapSetScalar(mH i64, key i64, v ptr, valSize i64)
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r>
+    }
+    if m.isNull()
+    {
+        r>
+    }
+    val h := mix64(key)
+    val e := mapFindScalarH(m, key, valSize, h)
+    if !e.isNull()
+    {
+        mem.copy(e.offset(8), v, valSize)
+        r>
+    }
+    mapInsertH(m, key, v, false, valSize, h)
+}
+
+// ============================================================================
+// 带值描述的入口（单态化）
+//
+// 值描述决定「旧值怎么深释放」，键类型决定「键怎么哈希/比较/存」。
+// 两者都是编译期信息，所以各生成字符串/标量两档，运行期零判断。
+// ============================================================================
+
+linkname("nsoar_map_set_desc_s")
+fn mapSetDescString(mH i64, key i64, v ptr, dropFn i64, valSize i64)
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r>
+    }
+    mapSetDesc(m, key, v, dropFn, true, valSize)
+}
+
+linkname("nsoar_map_set_desc_i")
+fn mapSetDescScalar(mH i64, key i64, v ptr, dropFn i64, valSize i64)
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r>
+    }
+    mapSetDesc(m, key, v, dropFn, false, valSize)
+}
+
+linkname("nsoar_map_del_desc_s")
+fn mapDelDescString(mH i64, key i64, dropFn i64, valSize i64)
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r>
+    }
+    mapDelDesc(m, key, dropFn, true, valSize)
+}
+
+linkname("nsoar_map_del_desc_i")
+fn mapDelDescScalar(mH i64, key i64, dropFn i64, valSize i64)
+{
+    // 调用点已 handleToPtr（codegen 的 mapPtrOperand），这里收到的是地址。
+    val m := mem.intToPtr(mH)
+    if m.isNull()
+    {
+        r>
+    }
+    mapDelDesc(m, key, dropFn, false, valSize)
+}
+
+// mapFreeStorage 释放静态 region Map 的物理存储（节点、桶数组、控制块）。
+//
+// 键/值的析构由编译期生成的 mapdrop（遍历回调）先完成；这里只回收内存。
+// 非静态句柄（作用域/任务 arena）是 no-op。
+linkname("nsoar_map_free_storage")
+fn mapFreeStorage(mH i64, valSize i64)
+{
+    if mH == 0
+    {
+        r>
+    }
+    // 当前 arena 的 Map：region 回滚整体回收，直接返回——不要为了判定
+    // 「是否静态」去拿静态 region 全局锁（每个 Map drop 一次会在多任务下
+    // 串行化，同 arrayFreeStorage 的修复）。
+    if (mH >> 32) == loadI64(tagSlot(arenaCurrent()))
+    {
+        r>
+    }
+    if !handleIsStatic(mH)
+    {
+        r>
+    }
+    val m := handleToPtr(mH)
+    if m.isNull()
+    {
+        r>
+    }
+    val nextOff := nodeNextOff(valSize)
+    val nb := mapNumBuckets(m)
+    val buckets := mapBuckets(m)
+    if !buckets.isNull()
+    {
+        val mut i := 0
+        for i < nb
+        {
+            val mut e := mem.loadPtr(buckets.offset(i * 8))
+            for !e.isNull()
+            {
+                val next := mem.loadPtr(e.offset(nextOff))
+                if !mapIsSlabNode(m, e, valSize)
+                {
+                    staticFreeRaw(e)
+                }
+                e = next
+            }
+            i = i + 1
+        }
+        // 初始 32 桶内联在控制块里，不能单独 free；独立扩容桶才释放。
+        if buckets != m.offset(56)
+        {
+            staticFreeRaw(buckets)
+        }
+    }
+    // slab 节点随 slab 块整体回收（已删除的 slab 节点不在桶里，也要释放）。
+    val slab := mapSlabPtr(m)
+    if !slab.isNull()
+    {
+        staticFreeRaw(slab)
+    }
+    staticFreeHandle(mH)
+}

@@ -1,0 +1,23 @@
+// 设计来源: S8 字符串令牌遮蔽回归（借用检查器 bc.variables 名字键）
+// 判定点: 循环内 `val k := 拼接串` 与循环外 for-in 变量 `k` 同名时，
+//         前一处 k 仍必须登记作用域释放；否则每轮泄漏一个字符串。
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[string]i64 = {}
+    m.set("x", 1)
+    val mut found := i64(0)
+    val mut i := i64(0)
+    for i < 1000
+    {
+        val k := "z" + fmt.ToString(i)
+        if m.has(k) { found = found + 1 }
+        i = i + 1
+    }
+    val mut total := i64(0)
+    for k in m { total = total + k.len() }
+    fmt.Println(fmt.ToString(found))
+    fmt.Println(fmt.ToString(total))
+}

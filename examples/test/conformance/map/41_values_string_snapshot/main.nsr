@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §5
+// 设计要求: values() 字符串值按引用计数独立快照
+// 判定点: 返回 values 后调用方可安全读取
+
+package main
+import "fmt"
+
+fn values_of() : []string
+{
+    val m := {"a": "x", "b": "y"}
+    r> m.values()
+}
+
+fn main()
+{
+    val vs := values_of()
+    fmt.Println(fmt.ToString(vs.len()))
+    val mut total := 0
+    for v in vs
+    {
+        total = total + v.len()
+    }
+    fmt.Println(fmt.ToString(total))
+}

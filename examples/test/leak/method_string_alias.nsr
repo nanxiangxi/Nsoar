@@ -1,0 +1,33 @@
+// 字符串统一返回 ABI 回归：方法返回字段（别名）。
+//
+// 旧实现：callee 在 return 前 retain（交出拥有引用），调用方又按「方法=
+// 别名」retain 一次 —— 每个不同对象多一份引用，2M 轮峰值 99MB。统一 ABI
+// 后调用方不再 retain，callee 的 return retain 就是交出的那份引用。
+package main
+import "fmt"
+
+struct S
+{
+    name string
+}
+
+impl S
+{
+    fn self Name() : string
+    {
+        r> self.name
+    }
+}
+
+fn main()
+{
+    val mut i := 0
+    val mut last := ""
+    for i < 2000000
+    {
+        val s := S{ name: "v" + fmt.ToString(i) }
+        last = s.Name()
+        i = i + 1
+    }
+    fmt.Println(last)
+}

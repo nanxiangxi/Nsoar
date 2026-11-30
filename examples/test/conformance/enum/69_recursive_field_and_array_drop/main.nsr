@@ -1,0 +1,63 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2（带载荷枚举布局 D337/D381）
+// 设计要求: 带载荷枚举的某个变体同时含「容器字段」和「递归枚举字段」
+//           （如 Fn(params []Param, body Node)）时，drop 描述串里容器/递归字段的
+//           类型表引用 `@N` 后必须带分隔符，否则 `@0` 紧跟下一变体的字段数数字
+//           被连读成 `@01`（表索引错位 → 用错变体描述释放 → 非法指针/双重释放）。
+//           此前递归匹配遍历此类枚举会崩溃。
+// 判定点: 递归遍历含 params([]Param)+body(递归 Node) 的枚举，多轮求值正确
+package main
+import "fmt"
+
+struct Param
+{
+    name string
+}
+
+enum Node
+{
+    Fn(params []Param, body Node)
+    Leaf(v i64)
+}
+
+struct Walker
+{
+    d i64
+}
+
+impl Walker
+{
+    // 递归遍历；同一分支既持有容器字段 params 又递归穿 body
+    fn self walk(n Node) : i64
+    {
+        r> match n
+        {
+            Node.Fn(params, body) => params.len() + self.walk(body)
+            Node.Leaf(v) => v
+        }
+    }
+}
+
+fn mkps() : []Param
+{
+    val mut ps []Param = []
+    ps.push(Param { name: "p" })
+    r> ps
+}
+
+fn main()
+{
+    // 嵌套：Fn(params, Fn(params, Leaf))
+    val inner Node = Node.Fn(mkps().clone(), Node.Leaf(5))
+    val root Node = Node.Fn(mkps().clone(), inner)
+    val w Walker = Walker { d: 0 }
+    // 多轮遍历（每轮都完整 drop 中间结构，触发描述串解析）
+    val mut round := 0
+    val mut total := 0
+    for round < 3
+    {
+        total = total + w.walk(root)
+        round = round + 1
+    }
+    // 每轮：1(外层params) + 1(内层params) + 5 = 7；三 轮 = 21
+    fmt.Println(fmt.ToString(total))
+}

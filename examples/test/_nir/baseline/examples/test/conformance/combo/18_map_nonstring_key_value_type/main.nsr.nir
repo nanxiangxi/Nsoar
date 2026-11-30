@@ -1,0 +1,28 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = map.new i64, i8*
+    %m = val_decl mut map[i64]string, %v40
+    %v41 = val_ref %m
+    map.set %v41, 1, @.str.0
+    %v42 = val_ref %m
+    %v43 = map.get %v42, 1
+    <nil> = call void @nsoar_string_retain(%v43)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    %v45 = map.new Color, i8*
+    %cm = val_decl mut map[Color]string, %v45
+    %v46 = val_ref %cm
+    map.set %v46, 0, @.str.1
+    %v47 = val_ref %cm
+    %v48 = map.get %v47, 0
+    <nil> = call void @nsoar_string_retain(%v48)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    scope_end %fn_exit pops=0 vars=[m cm]
+    ret void
+}
+

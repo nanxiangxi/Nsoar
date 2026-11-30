@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §1/§2/§5（用户文档 docs/语言文档/02_类型系统/README.md）
+// 设计要求: 显式声明类型优先于推断；字面量可初始化对应类型的变量
+// 判定点: i64/f64/i8/u16/f32/string/bool 显式声明均可编译并输出正确值
+package main
+import "fmt"
+
+fn main() {
+    val x i64 = 42
+    val y f64 = 3.14
+    val c i8 = 100
+    val u u16 = 65535
+    val f f32 = 1.5
+    val s string = "ok"
+    val b bool = true
+    fmt.Println(fmt.ToString(x))
+    fmt.Println(fmt.ToString(i64(y * 2.0)))
+    fmt.Println(fmt.ToString(i64(c)))
+    fmt.Println(fmt.ToString(i64(u)))
+    fmt.Println(fmt.ToString(i64(f * 2.0)))
+    fmt.Println(s)
+    if b {
+        fmt.Println("bool-ok")
+    }
+}

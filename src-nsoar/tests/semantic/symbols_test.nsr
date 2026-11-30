@@ -1,0 +1,127 @@
+// 符号表单元测试：作用域进出、遮蔽、同名冲突、查找。
+package main
+
+import "fmt"
+import "nsoar/core"
+import "nsoar/semantic"
+import "nsoar/parser"
+
+fn check(name string, got bool, want bool) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " want " + fmt.ToString(want))
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut st := semantic.NewSymbolTable()
+
+    // 初始只有包级作用域
+    fails = fails + check("initial level", st.level() == 0, true)
+    fails = fails + check("not in function", st.inFunction(), false)
+
+    // 定义全局符号
+    val mut fs []core.DataType = []
+    fs.push(core.Prim(core.Kind.I64))
+    val ok1 := st.define(semantic.Symbol {
+        name: "g"
+        kind: semantic.SymKind.Constant
+        typ: fs
+        isMut: false
+        isParam: false
+        isIterVar: false
+        exported: false
+        pkg: ""
+        file: "a.nsr"
+        pos: dummyPos()
+        genericParams: []
+    })
+    fails = fails + check("define g", ok1, true)
+    fails = fails + check("lookup g", st.lookup("g").len() == 1, true)
+    fails = fails + check("lookup missing", st.lookup("nope").len() == 0, true)
+
+    // 同名重复定义应失败
+    val mut fs2 []core.DataType = []
+    fs2.push(core.Prim(core.Kind.I64))
+    val ok2 := st.define(semantic.Symbol {
+        name: "g"
+        kind: semantic.SymKind.Constant
+        typ: fs2
+        isMut: false
+        isParam: false
+        isIterVar: false
+        exported: false
+        pkg: ""
+        file: "a.nsr"
+        pos: dummyPos()
+        genericParams: []
+    })
+    fails = fails + check("duplicate g rejected", ok2, false)
+
+    // 进入内层作用域，遮蔽同名
+    st.enter("f")
+    fails = fails + check("level after enter", st.level() == 1, true)
+    fails = fails + check("in function", st.inFunction(), true)
+    fails = fails + check("funcName", st.funcName() == "f", true)
+
+    val mut fs3 []core.DataType = []
+    fs3.push(core.Prim(core.Kind.String))
+    val ok3 := st.define(semantic.Symbol {
+        name: "g"
+        kind: semantic.SymKind.Variable
+        typ: fs3
+        isMut: true
+        isParam: false
+        isIterVar: false
+        exported: false
+        pkg: ""
+        file: "a.nsr"
+        pos: dummyPos()
+        genericParams: []
+    })
+    fails = fails + check("shadow g in inner", ok3, true)
+
+    // 查找应拿到内层那个（string 类型）
+    val found := st.lookup("g")
+    fails = fails + check("lookup finds shadow", found.len() == 1, true)
+    fails = fails + check("shadow is string", found[0].typ[0].kind == core.Kind.String, true)
+    fails = fails + check("shadow is mut", found[0].isMut, true)
+
+    // 离开作用域后回到外层
+    st.exit()
+    fails = fails + check("level after exit", st.level() == 0, true)
+    val outer := st.lookup("g")
+    fails = fails + check("outer g restored", outer[0].typ[0].kind == core.Kind.I64, true)
+    fails = fails + check("outer g not mut", outer[0].isMut, false)
+
+    // 符号种类判定
+    fails = fails + check("constant isValue", outer[0].isValue(), true)
+    fails = fails + check("constant isType", outer[0].isType(), false)
+    fails = fails + check("hasType", outer[0].hasType(), true)
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}
+
+// parser_pos 构造一个哑位置。
+fn dummyPos() : parser.Pos {
+    r> parser.Pos { file: "a.nsr", line: 1, column: 1 }
+}
+
+// nsoar_parser_ident 构造哑声明节点。
+fn dummyNode() : parser.Node {
+    r> parser.NewIdent("")
+}

@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/04_并发/README.md §2.2（D378）
+// 设计要求: 任务结果槽是 16 字节双字槽；128 位整数可无损搬运
+// 判定点: spawn big() 的 i128 结果经 wait 完整取回（低/高 64 位都正确）
+package main
+import "fmt"
+
+fn big() : i128
+{
+    r> 170141183460469231731687303715884105727 - 42
+}
+
+fn main()
+{
+    scope {
+        val t := spawn big()
+        val v := t.wait()!
+        fmt.Println(fmt.ToString(v))
+    }
+}

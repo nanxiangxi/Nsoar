@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: 泛型 impl 的静态方法可返回含 T 的数组，调用处按结构体实例决定实参
+// 判定点: Box<i64>.make 返回 []i64，元素读取正确
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+impl<T> Box<T>
+{
+    fn make(x T) : []T
+    {
+        r> [x, x]
+    }
+}
+
+fn main()
+{
+    val ys := Box<i64>.make(4)
+    assume(ys.len() > 1)
+    fmt.Println(fmt.ToString(ys[1]))
+}

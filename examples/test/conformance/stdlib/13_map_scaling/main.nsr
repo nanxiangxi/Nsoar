@@ -1,0 +1,49 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md（Map 是平均 O(1) 的哈希表）
+// 设计要求: Map 的插入/查找不得随规模退化（桶数必须随元素增长）。
+// 判定点: 历史缺陷 —— 固定 64 桶时 20 万键每桶 3125 个，退化为 O(n²)
+//         （插入 4.6 秒、查找 4.5 秒）。本用例用 5 万键 + 时间上限锁死。
+package main
+import "fmt"
+import "time"
+
+fn main()
+{
+    // 小 Map：基本语义
+    val small := {"a": 1, "b": 2}
+    fmt.Println(fmt.ToString(small["a"]) + " " + fmt.ToString(small.len()))
+    fmt.Println(fmt.ToString(small.has("b")))
+
+    // 规模测试：5 万键
+    val t0 := time.NowMs()
+    val mut m := {"": 0}
+    val mut i := 0
+    for i < 50000
+    {
+        m[fmt.ToString(i)] = i
+        i = i + 1
+    }
+    val t1 := time.NowMs()
+    val mut acc := 0
+    val mut j := 0
+    for j < 50000
+    {
+        acc = acc + m[fmt.ToString(j)]
+        j = j + 1
+    }
+    val t2 := time.NowMs()
+    fmt.Println(fmt.ToString(m.len()))
+    fmt.Println(fmt.ToString(acc > 0))
+    // 插入与查找各限 500ms（修复前需数秒）
+    fmt.Println(fmt.ToString(t1 - t0 < 500) + " insert-ok")
+    fmt.Println(fmt.ToString(t2 - t1 < 500) + " lookup-ok")
+
+    // 删除后半数
+    val mut k := 0
+    for k < 25000
+    {
+        m.del(fmt.ToString(k))
+        k = k + 1
+    }
+    fmt.Println(fmt.ToString(m.len()))
+    fmt.Println(fmt.ToString(m.has("0")) + " " + fmt.ToString(m.has("49999")))
+}

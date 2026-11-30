@@ -1,0 +1,40 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.3
+// 设计要求: 原先需要 ptr<T> + mem.addressOf 才能做的「就地读写」，
+//           现在直接写普通变量/字段/下标即可——编译器自动维护引用
+// 判定点: 普通变量、结构体字段、数组元素三处的读写都正确
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+fn main()
+{
+    // 普通变量
+    val mut v := -7
+    fmt.Println(fmt.ToString(absOf(v)))
+    v = 7
+    fmt.Println(fmt.ToString(v))
+
+    // 结构体字段
+    val mut p := Point { x: 1, y: 2 }
+    p.x = 10
+    fmt.Println(fmt.ToString(p.x + p.y))
+
+    // 数组元素
+    val mut xs := [3, 4, 5]
+    xs[0] = 30
+    fmt.Println(fmt.ToString(xs[0] + xs[2]))
+}
+
+fn absOf(v i64) : i64
+{
+    if v < 0
+    {
+        r> 0 - v
+    }
+    r> v
+}

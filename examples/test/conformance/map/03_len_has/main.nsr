@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §5
+// 设计要求: has 返回 bool，len 返回个数
+// 判定点: 存在的键 true、不存在 false
+
+package main
+import "fmt"
+
+fn main()
+{
+    val m := {"a": 1, "b": 2}
+    fmt.Println(fmt.ToString(m.len()))
+    fmt.Println(fmt.ToString(m.has("a")))
+    fmt.Println(fmt.ToString(m.has("z")))
+}

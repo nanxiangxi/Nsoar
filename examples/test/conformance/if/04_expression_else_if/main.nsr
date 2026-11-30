@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §3
+// 设计要求: if / else if / else 链整体是一个表达式，只有命中分支的 y> 生效
+// 判定点: code=500 时 message = "Server Error"
+package main
+import "fmt"
+
+fn main() {
+    val code := 500
+    val message := if code == 404
+    {
+        y> "Not Found"
+    }
+    else if code == 500
+    {
+        y> "Server Error"
+    }
+    else
+    {
+        y> "Unknown"
+    }
+    fmt.Println(message)
+}

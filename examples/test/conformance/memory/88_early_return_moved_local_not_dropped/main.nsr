@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/05_内存管理 §2（所有权转移即不再由本作用域释放）
+// 设计要求: 局部变量在**早退分支里被 r> 返回**（所有权已交出）后，
+//           后续另一个 if 合流不得把「已转移」事实清掉——否则作用域结束
+//           会给已返回的本体补一条 drop，返回值的长度字段读成垃圾。
+// 判定点: 早退返回的空数组长度为 0，且 ASan 下无释放后使用
+package main
+import "fmt"
+
+fn pick(n i64) : []i64
+{
+    val mut none []i64 = []
+    if n == 5
+    {
+        r> none
+    }
+    if n == 0
+    {
+        val mut ei := 0
+        ei = ei + 1
+    }
+    val mut one []i64 = []
+    one.push(7)
+    r> one
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(pick(5).len()))
+    fmt.Println(fmt.ToString(pick(1).len()))
+    fmt.Println(fmt.ToString(pick(5).len()))
+}

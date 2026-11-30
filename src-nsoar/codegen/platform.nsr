@@ -1,0 +1,607 @@
+// Package codegen —— 跨平台目标定义
+//
+// 对应 Go 版 src/codegen/platform.go。
+//
+// 支持的目标平台：
+//   桌面：Windows x86_64/arm64, Linux x86_64/arm64, macOS x86_64/arm64
+//   移动：Android arm64, iOS arm64, HarmonyOS arm64
+//   嵌入式：Linux arm (32-bit)
+package codegen
+
+import (
+
+    "fmt"
+    "strlib"
+)
+
+// TargetPlatform 目标平台。
+struct TargetPlatform
+{
+    // triple LLVM 目标三元组
+    triple string
+    // dataLayout LLVM 数据布局串
+    dataLayout string
+    // os 操作系统名（windows, linux, darwin, android, ios, harmonyos）
+    osName string
+    // arch 架构名（x86_64, arm64, arm）
+    arch string
+    // isWindows 是否 Windows（决定输出扩展名 .exe）
+    isWindows bool
+    // isMobile 是否移动平台
+    isMobile bool
+    // sdkSysrootEnv 环境变量名：指向该平台**必须由用户提供**的系统 SDK 根
+    //（Apple SDK / Android NDK / HarmonyOS SDK）。
+    //
+    // 为什么必须用户提供：这些 SDK 受许可限制（Apple）或体积巨大
+    //（NDK ~1GB），不能随编译器分发。随附的只有 mingw（Windows）与
+    // musl（部分 Linux 架构）。
+    sdkSysrootEnv string
+    // sdkSysrootHint 用户未提供 SDK 时的补充说明（怎么装、指到哪）。
+    sdkSysrootHint string
+}
+
+// PlatformKey 一个平台定义的查表项（平台名 → 平台）。
+//
+// Go 用 map[string]*TargetPlatform；自举用平行数组 + 二分查找
+//（Names 已按字典序排好，ListPlatforms 直接返回）。
+struct PlatformKey
+{
+    name string
+    plat TargetPlatform
+}
+
+// Platforms 全部平台定义（按名字字典序）。
+//
+// 对应 Go 的 `var Platforms = map[string]*TargetPlatform{...}`。
+// 顺序按字典序手工排好：查表用线性扫描（约 50 项，编译期一次，开销可忽略），
+// ListPlatforms 直接按顺序取名字即可，不必再排序。
+fn PlatformList() : []PlatformKey {
+    val mut out []PlatformKey = []
+    // === 桌面：Windows ===
+    out.push(PlatformKey {
+        name: "windows-amd64"
+        plat: TargetPlatform {
+        triple: "x86_64-pc-windows-msvc"
+        dataLayout: "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"
+        osName: "windows"
+        arch: "x86_64"
+        isWindows: true
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "windows-arm64"
+        plat: TargetPlatform {
+        triple: "aarch64-pc-windows-msvc"
+        dataLayout: "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+        osName: "windows"
+        arch: "arm64"
+        isWindows: true
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    // windows-gnu：使用随附 mingw-w64（UCRT）系统根 + lld 链接，
+    // 无需安装 MSVC/Windows SDK（对应 Zig 的 x86_64-windows-gnu 目标）。
+    out.push(PlatformKey {
+        name: "windows-gnu-amd64"
+        plat: TargetPlatform {
+        triple: "x86_64-w64-windows-gnu"
+        dataLayout: "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"
+        osName: "windows"
+        arch: "x86_64"
+        isWindows: true
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "windows-gnu-arm64"
+        plat: TargetPlatform {
+        triple: "aarch64-w64-windows-gnu"
+        dataLayout: "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+        osName: "windows"
+        arch: "arm64"
+        isWindows: true
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    // === 桌面：Linux（glibc）===
+    out.push(PlatformKey {
+        name: "linux-amd64"
+        plat: TargetPlatform {
+        triple: "x86_64-unknown-linux-gnu"
+        dataLayout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"
+        osName: "linux"
+        arch: "x86_64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-arm64"
+        plat: TargetPlatform {
+        triple: "aarch64-unknown-linux-gnu"
+        dataLayout: "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+        osName: "linux"
+        arch: "arm64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-arm"
+        plat: TargetPlatform {
+        triple: "arm-unknown-linux-gnueabihf"
+        dataLayout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+        osName: "linux"
+        arch: "arm"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-riscv64"
+        plat: TargetPlatform {
+        triple: "riscv64-unknown-linux-gnu"
+        dataLayout: "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+        osName: "linux"
+        arch: "riscv64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-loongarch64"
+        plat: TargetPlatform {
+        triple: "loongarch64-unknown-linux-gnu"
+        dataLayout: "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+        osName: "linux"
+        arch: "loongarch64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-i386"
+        plat: TargetPlatform {
+        triple: "i386-unknown-linux-gnu"
+        dataLayout: "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128"
+        osName: "linux"
+        arch: "x86"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-mips"
+        plat: TargetPlatform {
+        triple: "mips-unknown-linux-gnu"
+        dataLayout: "E-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64"
+        osName: "linux"
+        arch: "mips"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-mipsle"
+        plat: TargetPlatform {
+        triple: "mipsel-unknown-linux-gnu"
+        dataLayout: "e-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64"
+        osName: "linux"
+        arch: "mipsel"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-mips64"
+        plat: TargetPlatform {
+        triple: "mips64-unknown-linux-gnuabi64"
+        dataLayout: "E-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+        osName: "linux"
+        arch: "mips64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-mips64le"
+        plat: TargetPlatform {
+        triple: "mips64el-unknown-linux-gnuabi64"
+        dataLayout: "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+        osName: "linux"
+        arch: "mips64el"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-ppc64"
+        plat: TargetPlatform {
+        triple: "powerpc64-unknown-linux-gnu"
+        dataLayout: "E-m:e-i64:64-n32:64-S128"
+        osName: "linux"
+        arch: "powerpc64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-ppc64le"
+        plat: TargetPlatform {
+        triple: "powerpc64le-unknown-linux-gnu"
+        dataLayout: "e-m:e-i64:64-n32:64-S128"
+        osName: "linux"
+        arch: "powerpc64le"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-s390x"
+        plat: TargetPlatform {
+        triple: "s390x-unknown-linux-gnu"
+        dataLayout: "E-m:e-i64:64-i128:128-n32:64-S128"
+        osName: "linux"
+        arch: "s390x"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    // === 桌面：Linux（musl）===
+    out.push(PlatformKey {
+        name: "linux-musl-amd64"
+        plat: TargetPlatform {
+        triple: "x86_64-unknown-linux-musl"
+        dataLayout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"
+        osName: "linux"
+        arch: "x86_64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-musl-arm64"
+        plat: TargetPlatform {
+        triple: "aarch64-unknown-linux-musl"
+        dataLayout: "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+        osName: "linux"
+        arch: "arm64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-musl-arm"
+        plat: TargetPlatform {
+        triple: "arm-unknown-linux-musleabihf"
+        dataLayout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+        osName: "linux"
+        arch: "arm"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    out.push(PlatformKey {
+        name: "linux-musl-riscv64"
+        plat: TargetPlatform {
+        triple: "riscv64-unknown-linux-musl"
+        dataLayout: "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+        osName: "linux"
+        arch: "riscv64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+        }
+    })
+    // === 桌面：macOS ===
+    out.push(PlatformKey {
+        name: "macos-amd64"
+        plat: TargetPlatform {
+        triple: "x86_64-apple-darwin"
+        dataLayout: "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"
+        osName: "darwin"
+        arch: "x86_64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: "NSOAR_MACOS_SDK"
+        sdkSysrootHint: "需要 macOS SDK（xcode-select --install 或从 Xcode 提取），指向其根目录"
+        }
+    })
+    out.push(PlatformKey {
+        name: "macos-arm64"
+        plat: TargetPlatform {
+        triple: "aarch64-apple-darwin"
+        dataLayout: "e-m:o-i64:64-i128:128-n32:64-S128"
+        osName: "darwin"
+        arch: "arm64"
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: "NSOAR_MACOS_SDK"
+        sdkSysrootHint: "需要 macOS SDK（xcode-select --install 或从 Xcode 提取），指向其根目录"
+        }
+    })
+    // === 移动：Android ===
+    out.push(PlatformKey {
+        name: "android-arm64"
+        plat: TargetPlatform {
+        triple: "aarch64-linux-android"
+        dataLayout: "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+        osName: "android"
+        arch: "arm64"
+        isWindows: false
+        isMobile: true
+        sdkSysrootEnv: "NSOAR_NDK"
+        sdkSysrootHint: "需要 Android NDK，指向其根目录（含 toolchains/llvm/prebuilt）"
+        }
+    })
+    out.push(PlatformKey {
+        name: "android-arm"
+        plat: TargetPlatform {
+        triple: "armv7a-linux-androideabi"
+        dataLayout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+        osName: "android"
+        arch: "arm"
+        isWindows: false
+        isMobile: true
+        sdkSysrootEnv: "NSOAR_NDK"
+        sdkSysrootHint: "需要 Android NDK，指向其根目录（含 toolchains/llvm/prebuilt）"
+        }
+    })
+    // === 移动：iOS ===
+    out.push(PlatformKey {
+        name: "ios-arm64"
+        plat: TargetPlatform {
+        triple: "aarch64-apple-ios"
+        dataLayout: "e-m:o-i64:64-i128:128-n32:64-S128"
+        osName: "ios"
+        arch: "arm64"
+        isWindows: false
+        isMobile: true
+        sdkSysrootEnv: "NSOAR_IOS_SDK"
+        sdkSysrootHint: "需要 iOS SDK（Xcode），指向 iPhoneOS.platform 下的 SDK 目录"
+        }
+    })
+    // === 移动：HarmonyOS ===
+    out.push(PlatformKey {
+        name: "harmonyos-arm64"
+        plat: TargetPlatform {
+        triple: "aarch64-unknown-linux-ohos"
+        dataLayout: "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+        osName: "harmonyos"
+        arch: "arm64"
+        isWindows: false
+        isMobile: true
+        sdkSysrootEnv: "NSOAR_OHOS_SDK"
+        sdkSysrootHint: "需要 HarmonyOS SDK（DevEco Studio），指向其 native 目录"
+        }
+    })
+    r> out
+}
+
+// GetPlatform 按目标名查平台定义。
+//
+// 对应 Go 的 `GetPlatform(target string) (*TargetPlatform, error)`。
+// 返回 (平台, 是否找到)：找不到时错误消息由调用方拼。
+fn GetPlatform(target string) : (TargetPlatform, bool) {
+    val pl := PlatformList()
+    val mut i := 0
+    for i < pl.len()
+    {
+        if pl[i].name == target
+        {
+            val mut p := pl[i].plat
+            r> p, true
+        }
+        i = i + 1
+    }
+    r> EmptyPlatform(), false
+}
+
+// EmptyPlatform 空平台（查不到时的占位）。
+fn EmptyPlatform() : TargetPlatform {
+    r> TargetPlatform {
+        triple: ""
+        dataLayout: ""
+        osName: ""
+        arch: ""
+        isWindows: false
+        isMobile: false
+        sdkSysrootEnv: ""
+        sdkSysrootHint: ""
+    }
+}
+
+// ListPlatforms 全部平台名（已按字典序）。
+//
+// 对应 Go 的 `ListPlatforms()`：Go 用 sort.Strings 排；自举的
+// PlatformList 已按字典序手工排好，直接取名字。
+fn ListPlatforms() : []string {
+    val pl := PlatformList()
+    val mut out []string = []
+    val mut i := 0
+    for i < pl.len()
+    {
+        out.push(pl[i].name)
+        i = i + 1
+    }
+    r> out
+}
+
+// GetPlatformOrErr 按名字查平台，找不到时给出与 Go 同格式的错误消息。
+fn GetPlatformOrErr(target string) : (TargetPlatform, string) {
+    val p, ok := GetPlatform(target)
+    if ok
+    {
+        r> p, ""
+    }
+    val names := ListPlatforms()
+    r> EmptyPlatform(), "不支持的目标平台: " + target + "\n支持的平台: " + strlib.Join(names, ", ")
+}
+
+// DetectHostPlatform 探测当前主机平台。
+//
+// 对应 Go 的 `DetectHostPlatform()`（用 runtime.GOOS/GOARCH）。
+// 自举没有 runtime 包，用编译期常量 SelfHostOS / SelfHostArch
+// （由构建流程注入；未注入时按 windows-amd64 回退）。
+fn DetectHostPlatform() : TargetPlatform {
+    // 映射 Go OS 名到平台前缀
+    val mut mappedOS := SelfHostOS
+    if mappedOS == "darwin"
+    {
+        mappedOS = "macos"
+    }
+    if mappedOS != "windows" && mappedOS != "linux" && mappedOS != "macos"
+    {
+        mappedOS = "linux"
+    }
+    val key := mappedOS + "-" + SelfHostArch
+    val p, ok := GetPlatform(key)
+    if ok
+    {
+        r> p
+    }
+    // 回退到 linux-amd64
+    val fb, ok2 := GetPlatform("linux-amd64")
+    if ok2
+    {
+        r> fb
+    }
+    r> EmptyPlatform()
+}
+
+// 主机平台常量（构建流程可用 --define 覆盖；默认值按最常见的开发环境）。
+val SelfHostOS string = "windows"
+val SelfHostArch string = "amd64"
+
+// GetTriple 目标三元组（对应 Go 的 GetTriple）。
+fn GetTriple(p TargetPlatform) : string {
+    r> p.triple
+}
+
+// GetDataLayout 数据布局串（对应 Go 的 GetDataLayout）。
+fn GetDataLayout(p TargetPlatform) : string {
+    r> p.dataLayout
+}
+
+// GetLinkerFlags 链接参数（对应 Go 的 GetLinkerFlags）。
+//
+// 主线程栈（D310）：Windows 的 PE 头默认 SizeOfStackReserve 只有 1MB，
+// 而 Linux/macOS 默认 8MB。编译器这类递归下降程序在深层嵌套源码上
+// 会直接栈溢出（实测：每层分配局部数组的递归在 ~1 万层就 0xC00000FD）。
+// 统一提到 8MB 与 Linux 对齐——用户不该因为换个平台就撞上限。
+fn GetLinkerFlags(p TargetPlatform) : []string {
+    val stackBytes := 8 * 1024 * 1024
+    val mut out []string = []
+    if p.osName == "windows"
+    {
+        out.push("-lkernel32")
+        out.push("-lws2_32")
+        out.push("-lshell32")
+        if strlib.Contains(p.triple, "msvc")
+        {
+            out.push("-Wl,/stack:" + fmt.ToString(stackBytes))
+        }
+        else
+        {
+            out.push("-Wl,--stack," + fmt.ToString(stackBytes))
+        }
+        r> out
+    }
+    if p.osName == "linux" || p.osName == "freebsd" || p.osName == "netbsd" ||
+       p.osName == "openbsd" || p.osName == "dragonfly" || p.osName == "solaris"
+    {
+        out.push("-lc")
+        out.push("-lm")
+        r> out
+    }
+    if p.osName == "aix"
+    {
+        out.push("-lc")
+        out.push("-lm")
+        out.push("-lpthread")
+        r> out
+    }
+    if p.osName == "darwin"
+    {
+        out.push("-lc")
+        out.push("-lm")
+        out.push("-lSystem")
+        r> out
+    }
+    if p.osName == "android"
+    {
+        out.push("-lc")
+        out.push("-lm")
+        out.push("-landroid")
+        r> out
+    }
+    if p.osName == "ios"
+    {
+        out.push("-lc")
+        out.push("-lm")
+        out.push("-lSystem")
+        out.push("-framework")
+        out.push("Foundation")
+        r> out
+    }
+    if p.osName == "harmonyos"
+    {
+        out.push("-lc")
+        out.push("-lm")
+        r> out
+    }
+    out.push("-lc")
+    out.push("-lm")
+    r> out
+}
+
+// GetOutputExtension 输出文件扩展名（对应 Go 的 GetOutputExtension）。
+fn GetOutputExtension(p TargetPlatform) : string {
+    if p.isWindows
+    {
+        r> ".exe"
+    }
+    r> ""
+}

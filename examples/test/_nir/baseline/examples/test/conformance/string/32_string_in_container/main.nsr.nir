@@ -1,0 +1,38 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 3
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %a = val_decl string, @.str.0
+    %v40 = struct.new Box
+    %v41 = val_ref %a
+    struct.set %v40, text, %v41
+    %box = val_decl i8*, %v40
+    %v42 = arr.new string
+    %v43 = val_ref %a
+    <nil> = call void @nsoar_string_retain(%v43)
+    arr.set %v42, 0, %v43
+    arr.set %v42, 1, @.str.1
+    %arr = val_decl []string, %v42
+    %v44 = val_ref %box
+    %v45 = struct.get %v44, text
+    <nil> = call void @nsoar_string_retain(%v45)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    %v47 = val_ref %arr
+    %v48 = arr.get %v47, 0
+    %v49 = str.concat %v48, @.str.2
+    %v50 = val_ref %arr
+    %v51 = arr.get %v50, 1
+    %v52 = str.concat %v49, %v51
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    %v54 = val_ref %a
+    <nil> = call void @nsoar_string_retain(%v54)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    scope_end %fn_exit pops=1 vars=[a box arr]
+    ret void
+}
+

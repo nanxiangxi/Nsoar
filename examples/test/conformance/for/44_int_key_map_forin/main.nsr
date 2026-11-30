@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §2（for-in Map）+ D350 泛型键（D382）
+// 设计要求: for-in 遍历**非 string 键**的 Map 必须按键类型处理：键快照走
+//           nsoar_map_keys_int（不 retain 键），快照释放用 "ai"（不按字符串释放）；
+//           绑定变量类型 = 键类型。此前当作 string 键 → 崩溃/类型错。
+// 判定点: int 键 map 遍历求键和正确
+package main
+import "fmt"
+fn main()
+{
+    val mut m map[i64]i64 = {}
+    m[5] = 50
+    m[8] = 80
+    m[11] = 110
+    val mut sum := 0
+    for k in m
+    {
+        sum = sum + k
+    }
+    fmt.Println(fmt.ToString(sum))
+    // 双变量：键+值
+    val mut vsum := 0
+    for k, v in m
+    {
+        vsum = vsum + v
+    }
+    fmt.Println(fmt.ToString(vsum))
+}

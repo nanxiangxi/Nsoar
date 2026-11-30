@@ -1,0 +1,283 @@
+// Package niropt —— NIR 优化（NIR2 → NIR3）
+//
+// 对应 src/nir/opt/。pass 顺序与 Go 完全一致：
+//
+//  1. 常量折叠 + 简单内联（先于 DCE：折叠/内联产生新的死代码）
+//  2. 边界检查消除 BCE（放在折叠/内联之后：内联会摊开小函数体，
+//     更多索引变成常量或暴露成循环归纳变量；放在 DCE 之前，标记随指令存活）
+//  3. 循环内长度缓存（BCE 之后：BCE 依赖循环条件里的 arr.len 形态）
+//  4. 尾调用标记（结果立即被返回的调用点发 tail）
+//  5. DCE + 冗余 drop 消除
+package opt
+
+import (
+    "fmt"
+    "nsoar/nir"
+)
+
+// Optimizer 优化器（Go: type optimizer）。
+struct Optimizer
+{
+    module nir.Module
+    // vrNext 内联克隆的新 VR 起始 ID
+    vrNext i64
+    // valRefNames 当前正在分析的函数的「VR → ValRef 变量名」映射。
+    // 由 eliminateBoundsChecks 逐函数建立，供循环归纳变量证明使用。
+    valRefNames map[i64]string
+    // arrLenSrc 当前函数的「VR → 源数组名」映射（arr.len 结果反查）。
+    arrLenSrc map[i64]string
+    // linkNames 函数名 → LinkName（尾调用标记时判断是否运行时原语）。
+    linkNames map[string]string
+}
+
+// NewOptimizer 建优化器。
+fn NewOptimizer(m nir.Module) : Optimizer
+{
+    r> Optimizer {
+        module: m
+        vrNext: 0
+        valRefNames: {}
+        arrLenSrc: {}
+        linkNames: {}
+    }
+}
+
+// Optimize 优化 NIR 模块（Go: Optimize）。
+fn Optimize(m nir.Module) : nir.Module
+{
+    val mut o := NewOptimizer(m)
+    o.optimize()
+    r> o.module
+}
+
+impl Optimizer
+{
+    // optimize 执行优化（Go: optimizer.optimize）。
+    fn self mut optimize()
+    {
+        // ---- 1) 常量折叠 + 简单内联（先于 DCE：折叠/内联产生新的死代码）----
+        self.vrNext = MaxVRIDOf(self.module)
+        // 收集可内联候选（纯运算小函数）
+        val mut candidates map[string]bool = {}
+        val mut i := 0
+        for i < self.module.Functions.len()
+        {
+            if CanInline(self.module.Functions[i])
+            {
+                candidates[self.module.Functions[i].Name] = true
+            }
+            i = i + 1
+        }
+        if candidates.len() > 0
+        {
+            val mut fi := 0
+            for fi < self.module.Functions.len()
+            {
+                if !self.module.Functions[fi].IsIntrinsic && self.module.Functions[fi].Blocks.len() > 0
+                {
+                    self.inlineCalls(fi, candidates)
+                }
+                fi = fi + 1
+            }
+        }
+        val mut fj := 0
+        for fj < self.module.Functions.len()
+        {
+            if !self.module.Functions[fj].IsIntrinsic && self.module.Functions[fj].Blocks.len() > 0
+            {
+                val mut cross := CrossBlockUsed(self.module.Functions[fj])
+                val mut bi := 0
+                for bi < self.module.Functions[fj].Blocks.len()
+                {
+                    self.foldBlock(fj, bi, cross)
+                    bi = bi + 1
+                }
+            }
+            fj = fj + 1
+        }
+        // ---- 2) 边界检查消除（BCE）----
+        self.eliminateBoundsChecks()
+        // ---- 3) 循环内长度缓存 ----
+        self.hoistLoopLengths()
+        // ---- 4) 尾调用标记 ----
+        self.markTailCalls()
+        // ---- 5) DCE + 冗余 drop 消除 ----
+        val mut fk := 0
+        for fk < self.module.Functions.len()
+        {
+            self.optimizeFunction(fk)
+            fk = fk + 1
+        }
+    }
+
+    // optimizeFunction 优化单个函数（Go: optimizer.optimizeFunction）。
+    fn self mut optimizeFunction(fi i64)
+    {
+        // 先收集整个函数中所有被使用的 VR（跨块引用）
+        val mut usedValues map[i64]bool = {}
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                val mut uses := nir.InstUses(inst)
+                val mut ui := 0
+                for ui < uses.len()
+                {
+                    val mut rid := nir.RegIdOf(uses[ui])
+                    if rid >= 0
+                    {
+                        usedValues[rid] = true
+                    }
+                    ui = ui + 1
+                }
+                ii = ii + 1
+            }
+            val mut term := self.module.Functions[fi].Blocks[bi].Terminator
+            if !nir.IsNoneInst(term)
+            {
+                val mut tuses := nir.InstUses(term)
+                val mut ti := 0
+                for ti < tuses.len()
+                {
+                    val mut rid2 := nir.RegIdOf(tuses[ti])
+                    if rid2 >= 0
+                    {
+                        usedValues[rid2] = true
+                    }
+                    ti = ti + 1
+                }
+            }
+            bi = bi + 1
+        }
+        val mut bj := 0
+        for bj < self.module.Functions[fi].Blocks.len()
+        {
+            self.optimizeBlock(fi, bj, usedValues)
+            bj = bj + 1
+        }
+    }
+
+    // optimizeBlock 优化单个基本块（Go: optimizer.optimizeBlock）。
+    fn self mut optimizeBlock(fi i64, bi i64, mut usedValues map[i64]bool)
+    {
+        // 移除未使用的指令（DCE）。
+        // 注意：不再有「move 后消除冗余 drop」这一趟——所有权转移由语义层
+        // 直接决定是否发 drop，NIR 里不存在 move 指令。
+        self.removeUnusedInstructions(fi, bi, usedValues)
+    }
+
+    // removeUnusedInstructions 移除未使用的指令（Go: removeUnusedInstructions）。
+    //
+    // 保留有副作用的指令：无定义的（store/call void）、调用、数组变更、
+    // 原子操作——它们的副作用与返回值是否被使用无关。
+    fn self mut removeUnusedInstructions(fi i64, bi i64, mut usedValues map[i64]bool)
+    {
+        val mut optimized []nir.Inst = []
+        val mut ii := 0
+        for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+        {
+            val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+            val mut defs := nir.InstDefs(inst)
+            if defs.len() == 0
+            {
+                // 无定义的指令（如 store、call void）总是保留
+                optimized.push(inst)
+                ii = ii + 1
+                continue
+            }
+            // 调用可能有副作用，即使返回值无人使用也必须保留。
+            val mut keepAlways := false
+            match inst
+            {
+                nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) => { keepAlways = true }
+                nir.Inst.CallIndirect(res, fnPtr, args, retType, argTypes) => { keepAlways = true }
+                nir.Inst.StateCall(res, status, fname, args, retType, argTypes, frame, frameSize) => { keepAlways = true }
+                // 数组变更指令有副作用（push 扩容 / pop 递减长度 / remove 移动
+                // 元素）：即使结果未被使用也必须保留。此前 `a.pop()` 作为语句时
+                // 被当作「未使用指令」删除 → 长度不变（静默 no-op）。
+                nir.Inst.ArrPop(res, arr, et) => { keepAlways = true }
+                nir.Inst.ArrPush(res, arr, v, et, arena) => { keepAlways = true }
+                nir.Inst.ArrRemove(res, arr, index, et) => { keepAlways = true }
+                // 原子指令**写内存**，即使结果未被使用也必须保留（D225：
+                // `mem.atomicAdd(p, 1)` 作为语句时结果天然没人用，但副作用是
+                // 计数器真的加了）。此前漏了这条，原子累加被 DCE 整条删除。
+                nir.Inst.Atomic(op, res, ptr, a, b) => { keepAlways = true }
+                _ => { }
+            }
+            if keepAlways
+            {
+                optimized.push(inst)
+                ii = ii + 1
+                continue
+            }
+            // 检查是否有任何定义被使用
+            val mut keep := false
+            val mut di := 0
+            for di < defs.len()
+            {
+                val mut rid := nir.RegIdOf(defs[di])
+                if rid >= 0 && usedValues.has(rid)
+                {
+                    keep = true
+                }
+                di = di + 1
+            }
+            if keep
+            {
+                optimized.push(inst)
+            }
+            ii = ii + 1
+        }
+        val mut blk := self.module.Functions[fi].Blocks[bi]
+        blk.Instrs = optimized
+        self.module.Functions[fi].Blocks[bi] = blk
+    }
+}
+
+// MaxVRIDOf 扫描模块内最大 VR ID + 1（Go: maxVRID）。
+fn MaxVRIDOf(m nir.Module) : i64
+{
+    val mut maxVR := i64(0)
+    val mut fi := 0
+    for fi < m.Functions.len()
+    {
+        val mut bi := 0
+        for bi < m.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < m.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := m.Functions[fi].Blocks[bi].Instrs[ii]
+                val mut defs := nir.InstDefs(inst)
+                val mut di := 0
+                for di < defs.len()
+                {
+                    val mut rid := nir.RegIdOf(defs[di])
+                    if rid >= maxVR
+                    {
+                        maxVR = rid + 1
+                    }
+                    di = di + 1
+                }
+                val mut uses := nir.InstUses(inst)
+                val mut ui := 0
+                for ui < uses.len()
+                {
+                    val mut rid2 := nir.RegIdOf(uses[ui])
+                    if rid2 >= maxVR
+                    {
+                        maxVR = rid2 + 1
+                    }
+                    ui = ui + 1
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    r> maxVR
+}

@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9（D304）
+// 设计要求: 内建并发泛型同样接受泛型实参：Chan<Option<i64>>
+//           （这是 D303 补上 Option 构造器后最自然的组合）
+// 判定点: 发两条（Some(7) / None）再取回，输出 7 与 inner-none
+
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<Option<i64>> = chan.new(2)
+    ch.send(Option.Some(7))!
+    ch.send(Option.None)!
+    val a := ch.recv()!
+    val b := ch.recv()!
+    if a.ok && a.value.ok { fmt.Println(fmt.ToString(a.value.value)) }
+    if b.ok && !b.value.ok { fmt.Println("inner-none") }
+}

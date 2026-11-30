@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局变量初始化可以调用函数（非常量表达式限制只针对常量）
+// 判定点: init_value() 的返回值成为全局变量初值
+
+package main
+import "fmt"
+
+fn init_value() : i64
+{
+    r> 41
+}
+
+val mut Count := init_value()
+
+fn main()
+{
+    fmt.Println(fmt.ToString(Count + 1))
+}

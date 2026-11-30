@@ -1,0 +1,51 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %x = val_decl i64, 42
+    %y = val_decl f64, 3.14
+    %s = val_decl string, @.str.0
+    %b = val_decl i1, true
+    %v40 = add 1, 2
+    %sum = val_decl i64, %v40
+    %v41 = add 3, 1
+    %pi = val_decl f64, %v41
+    %v42 = val_ref %x
+    %v43 = call string @fmt.ToString_i64(%v42)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    %v45 = val_ref %y
+    %v46 = mul %v45, 2
+    %v47 = fptosi %v46 to i64
+    %v48 = call string @fmt.ToString_i64(%v47)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    %v50 = val_ref %s
+    <nil> = call void @nsoar_string_retain(%v50)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = val_ref %b
+    br %v52, label %bb1, label %bb2
+  bb1: [if.then]
+    %v53 = call void @fmt.Println_string(@.str.1)
+    <nil> = call void @nsoar_string_release(@.str.1)
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v54 = val_ref %sum
+    %v55 = call string @fmt.ToString_i64(%v54)
+    %v56 = call void @fmt.Println_string(%v55)
+    <nil> = call void @nsoar_string_release(%v55)
+    %v57 = val_ref %pi
+    %v58 = mul %v57, 10
+    %v59 = fptosi %v58 to i64
+    %v60 = call string @fmt.ToString_i64(%v59)
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    scope_end %fn_exit pops=0 vars=[x y s b sum pi]
+    ret void
+}
+

@@ -1,0 +1,7 @@
+package a
+import "pkgdemo/b"
+
+fn A() : i64
+{
+    r> b.B()
+}

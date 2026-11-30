@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §2
+// 设计要求: 单行注释中的 /* 不开启块注释
+// 判定点: // 后的内容整行跳过，输出 1
+
+package main
+import "fmt"
+
+fn main()
+{
+    // /* not a block
+    val x := 1
+    fmt.Println(fmt.ToString(x))
+}

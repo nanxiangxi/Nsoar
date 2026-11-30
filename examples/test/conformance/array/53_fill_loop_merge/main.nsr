@@ -1,0 +1,52 @@
+// 设计来源: docs/开发流程/内存管理/设计-填充循环合并.md
+// 设计要求: `for i { arr.push(常量) }` 合并为一次 bulk fill，语义不变
+// 判定点: 常量上界、稳定变量上界、零次填充、合并后索引终值
+
+package main
+import "fmt"
+
+fn main()
+{
+    val n := 5
+    val mut a := []i64{}
+    a.reserve(10)
+    val mut i := 0
+    for i < n
+    {
+        a.push(7)
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(a.len()))
+    fmt.Println(fmt.ToString(i))
+    assume(a.len() > 0)
+    fmt.Println(fmt.ToString(a[0]))
+    assume(a.len() > 4)
+    fmt.Println(fmt.ToString(a[4]))
+
+    val mut b := []i64{}
+    b.reserve(10)
+    val mut j := 0
+    for j <= 3
+    {
+        b.push(2)
+        j = j + 1
+    }
+    fmt.Println(fmt.ToString(b.len()))
+    fmt.Println(fmt.ToString(j))
+    assume(b.len() > 0)
+    fmt.Println(fmt.ToString(b[0]))
+    assume(b.len() > 3)
+    fmt.Println(fmt.ToString(b[3]))
+
+    val neg := -2
+    val mut c := []i64{}
+    c.reserve(10)
+    val mut k := 0
+    for k <= neg
+    {
+        c.push(9)
+        k = k + 1
+    }
+    fmt.Println(fmt.ToString(c.len()))
+    fmt.Println(fmt.ToString(k))
+}

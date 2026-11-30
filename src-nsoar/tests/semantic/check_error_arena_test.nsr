@@ -1,0 +1,331 @@
+// check_error 错误处理检查的 arena 版行为测试。
+//
+// 断言 arena 版函数产生的诊断条数：未消费/未声明/组不匹配必须报，
+// 正确写法必须不报。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+struct Ctx
+{
+    mut nodes []parser.AstNode
+    roots []i64
+    checker semantic.Checker
+    ok bool
+}
+
+fn nodesCopy(ns []parser.AstNode) : []parser.AstNode
+{
+    val mut c := ns.clone()
+    r> c
+}
+
+fn rootsCopy(rs []i64) : []i64
+{
+    val mut c := rs.clone()
+    r> c
+}
+
+// mkArena 建 arena 视图。第一个函数会设成当前函数上下文（错误组/函数名）。
+fn mkArena(src string) : Ctx
+{
+    val mut s1 := src.clone()
+    val t1 := lexer.Tokenize(s1, "t.nsr")
+    val mut ast, pd, decls := parser.ParseArena(t1, "t.nsr")
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    semantic.CollectProgramArenaInto(c, ast)
+    val mut st := c.st.clone()
+    val mut ch := semantic.NewChecker(st, "t.nsr", "main")
+    if pd.count > 0
+    {
+        val mut en []parser.AstNode = []
+        val mut er []i64 = []
+        r> Ctx { nodes: en, roots: er, checker: ch, ok: false }
+    }
+    r> Ctx { nodes: ast.nodes, roots: ast.roots, checker: ch, ok: true }
+}
+
+// exprInBody 取块里最后一个表达式（跳过声明语句）的索引。
+fn exprInBody(mut ns []parser.AstNode, b i64) : i64
+{
+    val mut last := -1
+    if b < 0
+    {
+        r> -1
+    }
+    val k := parser.KindAt(ns, b)
+    if k == parser.Kind.UnsafeStmt
+    {
+        val mut ub := parser.SlotAt(ns, b, 0)
+        r> exprInBody(ns, ub)
+    }
+    if k != parser.Kind.BlockStmt
+    {
+        r> -1
+    }
+    val mut ss := parser.KidsAt(ns, b)
+    val mut i := 0
+    for i < ss.len()
+    {
+        val mut s := ss[i]
+        val sk := parser.KindAt(ns, s)
+        if sk == parser.Kind.ReturnStmt
+        {
+            val mut ks := parser.KidsAt(ns, s)
+            if ks.len() > 0
+            {
+                last = ks[0]
+            }
+        }
+        if sk == parser.Kind.ExprStmt
+        {
+            last = parser.SlotAt(ns, s, 0)
+        }
+        if sk == parser.Kind.ValStmt
+        {
+            val mut ks := parser.KidsAt(ns, s)
+            if ks.len() > 0
+            {
+                last = ks[0]
+            }
+        }
+        if sk == parser.Kind.UnsafeStmt
+        {
+            val mut ub := parser.SlotAt(ns, s, 0)
+            val mut idx := exprInBody(ns, ub)
+            if idx >= 0
+            {
+                last = idx
+            }
+        }
+        i = i + 1
+    }
+    r> last
+}
+
+fn expect(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name + " (" + fmt.ToString(got) + " diags)")
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + ", want " + fmt.ToString(want))
+    r> 1
+}
+
+// expectErrorUse 对第一条函数体里的表达式跑 checkErrorGroupUseArena。
+//
+// errGroup 是当前函数声明的错误组（用于 declaresErrGroup 判定）。
+fn expectErrorUse(name string, src string, errGroup string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := findCallInLastFn(ns, rs)
+    if e < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到调用")
+        r> 0
+    }
+    val mut ch := cx.checker
+    ch.setErrorGroupForTest("risky", "AppError")
+    ch.errorGroup = errGroup
+    ch.checkErrorGroupUseArena(ns, e)
+    r> expect(name, ch.diagCount(), want)
+}
+
+// expectTagReturn 错误值在 r> 位置（ErrorTagReturnFull）。
+fn expectTagReturn(name string, src string, errGroup string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := -1
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut idx := exprInBody(ns, body)
+            if idx >= 0
+            {
+                e = idx
+            }
+        }
+        i = i + 1
+    }
+    if e < 0 || parser.KindAt(ns, e) != parser.Kind.ErrorTagExpr
+    {
+        fmt.Println("SKIP " + name + ": 不是错误值节点")
+        r> 0
+    }
+    val mut g := parser.NameAt(ns, e)
+    val mut ch := cx.checker
+    ch.errorGroup = errGroup
+    ch.checkErrorTagReturnFullArena(ns, g, e)
+    r> expect(name, ch.diagCount(), want)
+}
+
+// expectTagValuePos 错误值出现在普通表达式位置。
+fn expectTagValuePos(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := -1
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut idx := exprInBody(ns, body)
+            if idx >= 0
+            {
+                e = idx
+            }
+        }
+        i = i + 1
+    }
+    if e < 0 || parser.KindAt(ns, e) != parser.Kind.ErrorTagExpr
+    {
+        fmt.Println("SKIP " + name + ": 不是错误值节点")
+        r> 0
+    }
+    val mut g := parser.NameAt(ns, e)
+    val mut tg := parser.Name2At(ns, e)
+    val mut ch := cx.checker
+    ch.checkErrorTagValuePositionArena(g, tg)
+    r> expect(name, ch.diagCount(), want)
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut P := "package main\n"
+
+    // 返回 !E 的函数
+    val mut decl := "fn risky() : i64 !AppError\n{\n    r> AppError::Bad\n}\n"
+
+    // 未消费：裸调用返回 !E 且签名未声明 → 报
+    fails = fails + expectErrorUse("unconsumed_nodecl", P + decl + "fn f()\n{\n    val x := risky()\n}\n", "", 1)
+    // 签名声明了也不能替代显式处理 → 报
+    fails = fails + expectErrorUse("unconsumed_decl", P + decl + "fn f() : i64 !AppError\n{\n    val x := risky()\n    r> x\n}\n", "AppError", 1)
+    // 用 !> 正确处理 → 不报
+    fails = fails + expectErrorUse("consumed_ok", P + decl + "fn f() : i64\n{\n    val x := risky() !> {\n        r> 0\n    }\n    r> x\n}\n", "", 0)
+
+    // 错误组重复声明 → 报
+    fails = fails + expectDup("dup_group", "AppError|AppError", 1)
+    fails = fails + expectDup("no_dup", "AppError", 0)
+
+    // 错误值返回：签名未声明 → 报
+    fails = fails + expectTagReturn("tag_nodecl", P + "fn f() : i64\n{\n    r> AppError::Bad\n}\n", "", 1)
+    // 声明的组与值不匹配 → 报
+    fails = fails + expectTagReturn("tag_mismatch", P + "fn f() : i64 !Other\n{\n    r> AppError::Bad\n}\n", "Other", 1)
+    // 声明匹配 → 不报
+    fails = fails + expectTagReturn("tag_ok", P + "fn f() : i64 !AppError\n{\n    r> AppError::Bad\n}\n", "AppError", 0)
+
+    // 错误值在普通表达式位置 → 报
+    fails = fails + expectTagValuePos("tag_value_pos", P + "fn f()\n{\n    val x := AppError::Bad\n}\n", 1)
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}
+
+// expectDup 错误组重复声明检查。
+fn expectDup(name string, eg string, want i64) : i64
+{
+    val cx := mkArena("package main\nfn f()\n{\n}\n")
+    val mut ch := cx.checker
+    ch.checkErrorGroupDup(eg)
+    r> expect(name, ch.diagCount(), want)
+}
+
+// findCallInLastFn 在最后一个函数体里找 Call 节点索引（未包 !> 的裸调用）。
+fn findCallInLastFn(mut ns []parser.AstNode, mut rs []i64) : i64
+{
+    val mut found := -1
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut idx := callInBlk(ns, body)
+            if idx >= 0
+            {
+                found = idx
+            }
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+fn callInBlk(mut ns []parser.AstNode, b i64) : i64
+{
+    if b < 0
+    {
+        r> -1
+    }
+    val k := parser.KindAt(ns, b)
+    if k == parser.Kind.UnsafeStmt
+    {
+        val mut ub := parser.SlotAt(ns, b, 0)
+        r> callInBlk(ns, ub)
+    }
+    if k != parser.Kind.BlockStmt
+    {
+        r> -1
+    }
+    val mut ss := parser.KidsAt(ns, b)
+    val mut i := 0
+    for i < ss.len()
+    {
+        val mut s := ss[i]
+        val sk := parser.KindAt(ns, s)
+        if sk == parser.Kind.ValStmt
+        {
+            val mut ks := parser.KidsAt(ns, s)
+            if ks.len() > 0
+            {
+                val mut k0 := ks[0]
+                if parser.KindAt(ns, k0) == parser.Kind.CallExpr
+                {
+                    r> k0
+                }
+            }
+        }
+        i = i + 1
+    }
+    r> -1
+}

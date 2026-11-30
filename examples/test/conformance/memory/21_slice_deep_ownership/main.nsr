@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §4
+// 设计要求: 切片结果拥有独立所有权，源数组修改不影响切片
+// 判定点: 修改 arr[1] 后切片仍读到 20、30
+package main
+import "fmt"
+
+fn main()
+{
+    val mut arr := []i64{10, 20, 30}
+    val part := arr[1:3]
+    arr[1] = 99
+    fmt.Println(fmt.ToString(part[0]))
+    fmt.Println(fmt.ToString(part[1]))
+}

@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §11
+// 设计要求: 定长数组传参复制——被调方修改不影响调用方，参数不是移动
+// 判定点: 只读/可变参数都能读取；被调方修改后调用方原值不变
+
+package main
+import "fmt"
+
+fn take(a [3]i64) : i64
+{
+    r> a[0] + a[2]
+}
+
+fn takeMut(a [3]i64) : i64
+{
+    a[1] = 100
+    r> a[1]
+}
+
+fn main()
+{
+    val a [3]i64 = [1, 2, 3]
+    fmt.Println(fmt.ToString(take(a)))
+    fmt.Println(fmt.ToString(takeMut(a)))
+    fmt.Println(fmt.ToString(a[1]))
+}

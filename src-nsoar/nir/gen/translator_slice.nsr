@@ -1,0 +1,495 @@
+// Package nir —— 下标 / 切片 / 类型转换 / 赋值
+//
+// 对应 src/nir/gen/translator_slice.go。
+package gen
+
+import (
+    "nsoar/nir"
+    "strlib"
+    "nsoar/parser"
+)
+
+impl Gen {
+    // genIndexArena 数组下标读取（arena 版）。
+    fn self mut genIndex(fi i64, bi i64, mut nodes []parser.AstNode, left i64, idx i64) : nir.Value {
+        val mut ln := left
+        val mut ix0 := idx
+        // 先看接收者是不是 Map：`scores["Alice"]` 必须走 MapGet，
+        // 走 ArrGet 会把 Map 控制块当数组头读，取到垃圾。
+        val mut lt := self.inferTypeFromExprWithContext(nodes, left)
+        if strlib.StartsWith(lt, "map")
+        {
+            val mut mKey := "string"
+            val mut mVal := "i64"
+            val mut rb := strlib.Index(lt, "]")
+            if rb > 4
+            {
+                mKey = strlib.SubStr(lt, 4, rb - 4)
+                if rb + 1 < lt.len()
+                {
+                    mVal = strlib.SubStr(lt, rb + 1, lt.len() - rb - 1)
+                }
+            }
+            val mut mv := self.genExpr(fi, bi, nodes, ln)
+            val mut kv := self.genExpr(fi, bi, nodes, ix0)
+            val rid := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.MapGet(nir.Value.VReg(rid), mv, kv, mKey, mVal))
+            r> nir.Value.VReg(rid)
+        }
+        val arr := self.genExpr(fi, bi, nodes, ln)
+        val ix := self.genExpr(fi, bi, nodes, ix0)
+        val et := self.exprArrayElemType(nodes, left)
+        val rid := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.ArrGet(nir.Value.VReg(rid), arr, ix, et, false))
+        r> nir.Value.VReg(rid)
+    }
+
+
+    // genCastArena 类型转换（arena 版）。
+    fn self mut genCast(fi i64, bi i64, mut nodes []parser.AstNode, target string, value i64) : nir.Value {
+        val mut vn := value
+        val v := self.genExpr(fi, bi, nodes, vn)
+        val mut tg := target
+        val to := self.nirTypeOfSource(tg)
+        val from := self.inferTypeFromExprWithContext(nodes, value)
+        val rid := self.builder.NewVR()
+        r> self.emitCast(fi, bi, rid, v, from, to)
+    }
+
+    // genAssign 赋值表达式（arena 版）。
+    //
+    // 逐分支对照 Go translateAssignExpr（translator_slice.go:179-491）。
+    // 本步已移植：**标识符分支**（全局写入 + 局部写入的字符串/函数值
+    // ARC + 数值拓宽）与合流块消费。
+    // 后续步骤（依赖未移植，见 Go 对应段）：
+    //   - 包限定全局 `pkg.G = v`（loadedPkgNames，跨包机制）；
+    //   - Map/数组下标写入（emitMapSetDesc / 旧元素释放需
+    //     nirTypeToDropDesc 描述链）；
+    //   - 结构体字段写入（同上）；
+    //   - 定长数组 clone、match 借用视图克隆、arena 晋升
+    //     （fixed_array.go / translator_memory 的 clone/promote 未移植）；
+    //   - 枚举右值上下文 hint（enumInstanceHint，D381）。
+    fn self mut genAssign(fi i64, bi i64, mut nodes []parser.AstNode, left i64, op string, right i64) : nir.Value {
+        val mut rn := right
+        val mut rv := self.genExpr(fi, bi, nodes, rn)
+        // if/switch/match 表达式在合流块给出值：后续写入必须挂到合流块
+        // （Go: block = t.consumeMergeBlock(block)，translator_slice.go:191）
+        val mut curB := bi
+        if self.switchMergeBlock >= 0
+        {
+            curB = self.switchMergeBlock
+            self.switchMergeBlock = -1
+        }
+
+        // ── 左侧是标识符（Go:194）──
+        if parser.KindAt(nodes, left) == parser.Kind.Identifier
+        {
+            val mut srcName := parser.NameAt(nodes, left)
+            // 全局变量（局部优先遮蔽；Go:196-205）
+            if !self.varTypes.has(srcName) && self.globalNames.has(srcName)
+            {
+                val mut srcT := self.inferTypeFromExprWithContext(nodes, right)
+                val mut dstT := self.globalTypeString(srcName)
+                // coerceNumeric → emitCast 等价（Go coerceNumeric 内部同样
+                // 发 sext/zext/trunc/sitofp…；同类型/同宽直接返回原值）
+                val ridC := self.builder.NewVR()
+                val mut rvG := rv.clone()
+                val mut rvC := self.emitCast(fi, curB, ridC, rvG, srcT, dstT)
+                // storeGlobalValue 按值转移实参：返回用副本
+                val mut rvRet := rvC.clone()
+                self.storeGlobalValue(fi, curB, nodes, srcName, dstT, rvC, right, false)
+                r> rvRet
+            }
+            // 局部变量：作用域内部名（Go resolveVarName → varAliases；
+            // 自举用 scopeNames 栈，genIdent 同款）
+            val mut writeName := srcName.clone()
+            val mut inner := self.lookupNameInnermost(srcName)
+            if inner != ""
+            {
+                writeName = inner
+            }
+            val mut srcT2 := self.inferTypeFromExprWithContext(nodes, right)
+            // 字符串赋值 ARC：别名先 retain 新值（s = s 自赋值安全；Go:211）
+            if srcT2 == "string"
+            {
+                val mut freshS := false
+                if self.isStringFreshExpr(nodes, right)
+                {
+                    freshS = true
+                }
+                if !freshS
+                {
+                    val mut rvS := rv.clone()
+                    self.emitRetain(fi, curB, rvS)
+                }
+            }
+            // 函数值赋值 ARC：别名 retain（旧对象不在此释放——可能来自借用
+            // 形参；作用域收尾释放槽内当前值。Go:216）
+            if isFnNIRType(srcT2)
+            {
+                val mut freshF := false
+                if self.isFnFreshExpr(nodes, right)
+                {
+                    freshF = true
+                }
+                if !freshF
+                {
+                    val mut rvF := rv.clone()
+                    self.emitClosureRetain(fi, curB, rvF)
+                }
+            }
+            // 字符串旧值释放（Go:220——加载当前值再 release；参数槽初值是
+            // 调用方的借用字符串，释放会造成悬垂 → 跳过）
+            val mut dstT2 := "i64"
+            if self.varTypes.has(writeName)
+            {
+                dstT2 = self.varTypes[writeName]
+            }
+            if dstT2 == "string" && !strlib.StartsWith(writeName, "__mut_param_")
+            {
+                val oldRid := self.builder.NewVR()
+                self.module.AddInst(fi, curB, nir.Inst.ValRef(nir.Value.VReg(oldRid), writeName, "string"))
+                self.emitRelease(fi, curB, nir.Value.VReg(oldRid))
+            }
+            // 数值拓宽（Go:232 coerceNumeric：x = y，x 更宽时插入转换）
+            if self.varTypes.has(writeName)
+            {
+                val ridW := self.builder.NewVR()
+                val mut rvW := rv.clone()
+                rv = self.emitCast(fi, curB, ridW, rvW, srcT2, dstT2)
+            }
+            // 写入（Go:257 WriteInst）
+            val mut rvWr := rv.clone()
+            self.module.AddInst(fi, curB, nir.Inst.Write(writeName, rvWr))
+            r> rv
+        }
+
+        // ── 左侧是索引表达式（Go:284）──
+        if parser.KindAt(nodes, left) == parser.Kind.IndexExpr
+        {
+            val mut idxLeft := parser.SlotAt(nodes, left, 0)
+            val mut idxIdx := parser.SlotAt(nodes, left, 1)
+            val mut ltIdx := self.inferTypeFromExprWithContext(nodes, idxLeft)
+            // Map 下标赋值 m[k] = v（Go:287-333）：与 m.set(k, v) 同语义
+            if strlib.StartsWith(ltIdx, "map")
+            {
+                val mut m := self.translateRootForMutation(fi, curB, nodes, idxLeft)
+                val mut key := self.genExpr(fi, curB, nodes, idxIdx)
+                val mut srcT := self.inferTypeFromExprWithContext(nodes, right)
+                // 别名字符串 retain（Go:293）
+                if srcT == "string"
+                {
+                    val mut freshM := false
+                    if self.isStringFreshExpr(nodes, right)
+                    {
+                        freshM = true
+                    }
+                    if !freshM
+                    {
+                        val mut rvM := rv.clone()
+                        self.emitRetain(fi, curB, rvM)
+                    }
+                }
+                // 函数值别名 retain（Go:297）
+                if isFnNIRType(srcT)
+                {
+                    val mut freshMF := false
+                    if self.isFnFreshExpr(nodes, right)
+                    {
+                        freshMF = true
+                    }
+                    if !freshMF
+                    {
+                        val mut rvMF := rv.clone()
+                        self.emitClosureRetain(fi, curB, rvMF)
+                    }
+                }
+                // 借用视图作为右值（m2[k] / obj.field）：深克隆后存入（Go:313）
+                if self.isBorrowedElemExpr(nodes, right)
+                {
+                    if self.isFieldValueHeapType(srcT)
+                    {
+                        val mut cdM := self.nirTypeToDropDesc(srcT)
+                        if cdM != "" && cdM != "i"
+                        {
+                            val mut rvMC := rv.clone()
+                            val dM := ArenaDesc { Desc: cdM, Table: "" }
+                            rv = self.emitArenaClone(fi, curB, rvMC, dM)
+                        }
+                    }
+                }
+                // 窄整数 Map 值按运行时机器字存储（Go:321）
+                val mut mKeyT, mValT := splitMapNIRType(ltIdx)
+                if self.isNarrowIntNIR(mValT)
+                {
+                    val mut ridM := self.builder.NewVR()
+                    val mut rvMN := rv.clone()
+                    rv = self.emitCast(fi, curB, ridM, rvMN, srcT, "i64")
+                }
+                val mut valDesc := self.nirTypeToDropDesc(srcT)
+                val mut rvMSet := rv.clone()
+                self.emitMapSetDesc(fi, curB, m, key, rvMSet, mKeyT, mValT, valDesc)
+                r> rv
+            }
+            // 数组元素写入 arr[i] = v（Go:337）
+            val mut arr := self.translateRootForMutation(fi, curB, nodes, idxLeft)
+            val mut index := self.genExpr(fi, curB, nodes, idxIdx)
+            val mut srcT2 := self.inferTypeFromExprWithContext(nodes, right)
+            // 别名字符串存入数组：retain（Go:341）
+            if srcT2 == "string"
+            {
+                val mut freshA := false
+                if self.isStringFreshExpr(nodes, right)
+                {
+                    freshA = true
+                }
+                if !freshA
+                {
+                    val mut rvA := rv.clone()
+                    self.emitRetain(fi, curB, rvA)
+                }
+            }
+            // 函数值存入数组元素：别名 retain（Go:345）
+            if isFnNIRType(srcT2)
+            {
+                val mut freshAF := false
+                if self.isFnFreshExpr(nodes, right)
+                {
+                    freshAF = true
+                }
+                if !freshAF
+                {
+                    val mut rvAF := rv.clone()
+                    self.emitClosureRetain(fi, curB, rvAF)
+                }
+            }
+            val mut arrType := self.inferTypeFromExprWithContext(nodes, idxLeft)
+            val mut elemT := ""
+            if isArrayNIRType(arrType)
+            {
+                elemT = arrayElemNIRType(arrType)
+            }
+            // 借用视图作为右值：数组槽位持有独立所有权，先深克隆（Go:350）
+            if elemT != "" && self.isBorrowedElemExpr(nodes, right) && self.isFieldValueHeapType(elemT)
+            {
+                val mut cdA := self.nirTypeToDropDesc(elemT)
+                if cdA != "" && cdA != "i"
+                {
+                    val mut rvAC := rv.clone()
+                    val dA := ArenaDesc { Desc: cdA, Table: "" }
+                    rv = self.emitArenaClone(fi, curB, rvAC, dA)
+                }
+            }
+            // 覆盖元素：按元素描述释放旧值（Go:358-380）。借用型数组
+            // （keys()/视图切片）元素不归本数组所有 → 不释放；
+            // arena 数组用 release_desc（本体与数组同帧），堆数组用 drop_desc。
+            val mut skipDrop := false
+            if parser.KindAt(nodes, idxLeft) != parser.Kind.Identifier
+            {
+                skipDrop = true
+            }
+            if !skipDrop && elemT != ""
+            {
+                val mut elemDesc := self.nirTypeToDropDesc(elemT)
+                if elemDesc != "i"
+                {
+                    val oldRid := self.builder.NewVR()
+                    val mut arrC := arr.clone()
+                    val mut idxC := index.clone()
+                    self.module.AddInst(fi, curB, nir.Inst.ArrGet(nir.Value.VReg(oldRid), arrC, idxC, elemT, false))
+                    self.emitDropDesc(fi, curB, nir.Value.VReg(oldRid), elemDesc)
+                }
+            }
+            // 窄整数元素按 8 字节槽存储：先扩展到 i64（Go:382）
+            if elemT != "" && self.isNarrowIntNIR(elemT)
+            {
+                val mut ridA2 := self.builder.NewVR()
+                val mut rvAN := rv.clone()
+                rv = self.emitCast(fi, curB, ridA2, rvAN, srcT2, "i64")
+            }
+            // 写入（Go:387 ArrSet）
+            val mut arrS := arr.clone()
+            val mut idxS := index.clone()
+            val mut rvS2 := rv.clone()
+            self.module.AddInst(fi, curB, nir.Inst.ArrSet(arrS, idxS, rvS2, elemT, false))
+            r> rv
+        }
+
+        // ── 左侧是点访问：obj.field = v（Go:391）──
+        if parser.KindAt(nodes, left) == parser.Kind.InfixExpr
+        {
+            if parser.OpAt(nodes, left) == "."
+            {
+                val mut objNode := parser.SlotAt(nodes, left, 0)
+                val mut fnode := parser.SlotAt(nodes, left, 1)
+                val mut fieldName := ""
+                if parser.KindAt(nodes, fnode) == parser.Kind.Identifier
+                {
+                    fieldName = parser.NameAt(nodes, fnode)
+                }
+                val mut obj := self.translateRootForMutation(fi, curB, nodes, objNode)
+                // 接收者结构体类型：标识符快路径 → 通用推断（嵌套字段 self.inner.n）
+                val mut structType := ""
+                if parser.KindAt(nodes, objNode) == parser.Kind.Identifier
+                {
+                    val mut onm := parser.NameAt(nodes, objNode)
+                    if self.varStructs.has(onm)
+                    {
+                        structType = self.varStructs[onm]
+                    }
+                }
+                if structType == ""
+                {
+                    structType = self.structTypeOf(nodes, objNode)
+                }
+                val mut fieldType := ""
+                val mut fieldIndex := 0
+                val mut fieldOffset := 0
+                if structType != "" && fieldName != ""
+                {
+                    val mut fnd, fl := self.findField(structType, fieldName)
+                    if fnd
+                    {
+                        fieldType = fl.Typ
+                        fieldIndex = fl.Index
+                        fieldOffset = fl.Offset
+                    }
+                }
+                val mut srcT3 := self.inferTypeFromExprWithContext(nodes, right)
+                // 别名字符串存入结构体字段：retain（Go:429）
+                if srcT3 == "string"
+                {
+                    val mut freshF := false
+                    if self.isStringFreshExpr(nodes, right)
+                    {
+                        freshF = true
+                    }
+                    if !freshF
+                    {
+                        val mut rvF := rv.clone()
+                        self.emitRetain(fi, curB, rvF)
+                    }
+                }
+                // 函数值存入结构体字段：别名 retain（Go:433）
+                if isFnNIRType(srcT3)
+                {
+                    val mut freshFF := false
+                    if self.isFnFreshExpr(nodes, right)
+                    {
+                        freshFF = true
+                    }
+                    if !freshFF
+                    {
+                        val mut rvFF := rv.clone()
+                        self.emitClosureRetain(fi, curB, rvFF)
+                    }
+                }
+                if fieldType != ""
+                {
+                    // 借用视图作为右值：字段持有独立所有权，先深克隆（Go:439）
+                    if self.isBorrowedElemExpr(nodes, right) && self.isFieldValueHeapType(fieldType)
+                    {
+                        val mut cdF := self.nirTypeToDropDesc(fieldType)
+                        if cdF != "" && cdF != "i"
+                        {
+                            val mut rvFC := rv.clone()
+                            val dF := ArenaDesc { Desc: cdF, Table: "" }
+                            rv = self.emitArenaClone(fi, curB, rvFC, dF)
+                        }
+                    }
+                    // 覆盖字段：按字段描述释放旧值（Go:462）
+                    val mut fieldDesc := self.nirTypeToDropDesc(fieldType)
+                    if fieldDesc != "i"
+                    {
+                        val oldRid := self.builder.NewVR()
+                        val mut objC := obj.clone()
+                        self.module.AddInst(fi, curB, nir.Inst.StructGet(nir.Value.VReg(oldRid), objC, fieldName, fieldType, fieldIndex, fieldOffset))
+                        self.emitDropDesc(fi, curB, nir.Value.VReg(oldRid), fieldDesc)
+                    }
+                    // 未定型字面量按字段类型窄化（Go:478）
+                    val mut ridF2 := self.builder.NewVR()
+                    val mut rvFN := rv.clone()
+                    rv = self.emitCast(fi, curB, ridF2, rvFN, srcT3, fieldType)
+                }
+                // 写入（Go:483 StructSet）
+                val mut objS := obj.clone()
+                val mut rvS3 := rv.clone()
+                self.module.AddInst(fi, curB, nir.Inst.StructSet(objS, fieldName, rvS3, fieldType, fieldIndex, fieldOffset))
+                r> rv
+            }
+        }
+
+        // 其余分支（包限定全局 `pkg.G = v`：跨包机制未移植）后续步骤补。
+        r> rv
+    }
+
+    // isNarrowIntNIR 窄整数（位宽 < 64、非浮点）——Map 值/数组元素按 8 字节
+    // 机器字槽存储，写入前须扩展到 i64（Go parseNirNumeric 的 bits<64 判断）。
+    fn self mut isNarrowIntNIR(typ string) : bool
+    {
+        if IsFloatType(typ)
+        {
+            r> false
+        }
+        if typ == "i8" || typ == "i16" || typ == "i32"
+        {
+            r> true
+        }
+        if typ == "u8" || typ == "u16" || typ == "u32"
+        {
+            r> true
+        }
+        r> false
+    }
+
+}
+
+impl Gen {
+    // genSlice 切片表达式 `a[low:high]`（Go translateSliceExpr，
+    // translator_slice.go:69）：元素一律深克隆 → 结果数组拥有独立副本；
+    // 边界检查与逐元素复制在运行时 nsoar_array_slice_desc 完成。
+    fn self mut genSlice(fi i64, bi i64, mut nodes []parser.AstNode, left i64, lowN i64, highN i64) : nir.Value {
+        val mut ln := left
+        val leftV := self.genExpr(fi, bi, nodes, ln)
+        // low 默认 0
+        val mut lowV := nir.Value.CInt(0, "")
+        if lowN >= 0
+        {
+            val mut lowNode := lowN
+            lowV = self.genExpr(fi, bi, nodes, lowNode)
+        }
+        // high 默认源长度
+        val mut highV := nir.Value.CInt(0, "")
+        if highN >= 0
+        {
+            val mut highNode := highN
+            highV = self.genExpr(fi, bi, nodes, highNode)
+        }
+        else
+        {
+            val lenRid := self.builder.NewVR()
+            val mut lv := leftV.clone()
+            self.module.AddInst(fi, bi, nir.Inst.ArrLen(nir.Value.VReg(lenRid), lv))
+            highV = nir.Value.VReg(lenRid)
+        }
+        // 元素 desc：从源类型推断（递归类型退化由 nirTypeToDropDesc 处理）
+        val mut et := self.inferTypeFromExprWithContext(nodes, left)
+        val mut elemDesc := "i"
+        if isArrayNIRType(et)
+        {
+            elemDesc = self.nirTypeToDropDesc(arrayElemNIRType(et))
+        }
+        val rid := self.builder.NewVR()
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut cargs []nir.Value = []
+        cargs.push(leftV)
+        cargs.push(lowV)
+        cargs.push(highV)
+        cargs.push(nir.Value.CCStr(elemDesc))
+        cargs.push(nir.Value.CCStr(""))
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(rid), "nsoar_array_slice_desc", cargs, "i8*", false, av, cd, cf, false, false))
+        r> nir.Value.VReg(rid)
+    }
+}

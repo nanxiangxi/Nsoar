@@ -1,0 +1,133 @@
+; NIR 模块: main
+; 用户函数: 6, 全局变量: 0, 字符串: 11
+
+define i16 @f(i8* %__retptr, i1 %ok) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = val_ref %ok
+    %v1562 = not %v1561
+    br %v1562, label %bb1, label %bb2
+  bb1: [if.then]
+    %v1563 = trunc i16
+    ret %v1563
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v1564 = val_ref %__retptr
+    tuple.set %v1564[0], 7 : i64
+    tuple.set %v1564[1], @.str.6 : string
+    ret 0
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1565 = stackalloc 16
+    %v1566 = call i16 @f(%v1565, false)
+    %v1567 = icmp ne %v1566, 0
+    br %v1567, label %bb2, label %bb1
+  bb1: [error.multi.continue]
+    br label %bb3
+  bb2: [error.multi.handle]
+    %v1568 = call string @error_to_string(%v1566)
+    %__error_1569 = val_decl string, %v1568
+    %v1574 = val_ref %__error_1569
+    %v1575 = call i8* @nsoar_string_concat(@.str.8, %v1574)
+    %v1576 = call void @fmt.Println_string(%v1575)
+    <nil> = call void @nsoar_string_release(%v1575)
+    tuple.set %v1565[0], 0 : i64
+    tuple.set %v1565[1], @.str.9 : string
+    br label %bb4
+  bb3: [error.multi.join]
+    %v1577 = tuple.get %v1565[0] : i64
+    %a = val_decl i64, %v1577
+    %v1578 = tuple.get %v1565[1] : string
+    %b = val_decl string, %v1578
+    %v1581 = val_ref %a
+    %v1582 = call string @fmt.ToString_i64(%v1581)
+    %v1583 = call i8* @nsoar_string_concat(%v1582, @.str.10)
+    <nil> = call void @nsoar_string_release(%v1582)
+    %v1584 = val_ref %b
+    %v1585 = call i8* @nsoar_string_concat(%v1583, %v1584)
+    <nil> = call void @nsoar_string_release(%v1583)
+    %v1586 = call void @fmt.Println_string(%v1585)
+    <nil> = call void @nsoar_string_release(%v1585)
+    %v1626 = val_ref %b
+    <nil> = call void @nsoar_string_release(%v1626)
+    ret void
+  bb4: [error.multi.cleanup]
+    <nil> = call void @nsoar_string_release(%__error_1569)
+    br label %bb3
+}
+
+define string @error_to_string(i16 %idx) {
+  bb0: [entry]
+    %v1588 = val_ref %idx
+    %v1589 = icmp eq %v1588, 1
+    br %v1589, label %bb3, label %bb2
+  bb1: [default]
+    %v1587 = call i8* @nsoar_string_new(@.str.0, 12)
+    ret %v1587
+  bb2: [check_1]
+    br label %bb1
+  bb3: [match_1]
+    %v1590 = call i8* @nsoar_string_new(@.str.0, 5)
+    ret %v1590
+}
+
+define void @slotdrop_f60c4582(i8* %p) {
+  bb0: [entry]
+    %v1591 = val_ref %p
+    %v1592 = icmp ne %v1591, 0
+    br %v1592, label %bb1, label %bb2
+  bb1: [body]
+    %v1593 = elem_addr %v1591+0
+    %v1594 = load i8*, %v1593
+    <nil> = call void @nsoar_string_release(%v1594)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @arrdrop_5e25208d(i64 %h) {
+  bb0: [entry]
+    %v1595 = val_ref %h
+    %v1596 = call i8* @nsoar_array_data_h(%v1595)
+    %v1597 = call i64 @nsoar_array_len(%v1596)
+    %v1598 = alloca i64
+    store 0, %v1598
+    br label %bb1
+  bb1: [cond]
+    %v1599 = load i64, %v1598
+    %v1600 = icmp slt %v1599, %v1597
+    br %v1600, label %bb2, label %bb4
+  bb2: [body]
+    %v1601 = call i8* @nsoar_array_get(%v1596, %v1599, 8)
+    %v1602 = load i8*, %v1601
+    <nil> = call void @nsoar_string_release(%v1602)
+    br label %bb3
+  bb3: [next]
+    %v1603 = add %v1599, 1
+    store %v1603, %v1598
+    br label %bb1
+  bb4: [exit]
+    <nil> = call void @nsoar_array_free_storage(%v1595, 8)
+    ret void
+}
+
+define void @valdroph_392ec623(i64 %v) {
+  bb0: [entry]
+    %v1604 = val_ref %v
+    %v1605 = icmp ne %v1604, 0
+    br %v1605, label %bb1, label %bb2
+  bb1: [body]
+    %v1606 = alloca i8*
+    store %v1604, %v1606
+    %v1607 = elem_addr %v1606+0
+    %v1608 = load i64, %v1607
+    <nil> = call void @arrdrop_5e25208d(%v1608)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+

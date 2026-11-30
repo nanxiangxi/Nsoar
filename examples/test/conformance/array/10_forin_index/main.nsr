@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §7
+// 设计要求: for i, v in arr 中 i 为下标，按顺序遍历
+// 判定点: 下标与元素一一对应
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := [10, 20, 30]
+    for i, v in a
+    {
+        fmt.Println(fmt.ToString(i) + ":" + fmt.ToString(v))
+    }
+}

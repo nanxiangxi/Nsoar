@@ -1,0 +1,43 @@
+// 设计来源: docs/语言文档/04_并发/README.md §4 + docs/语言文档/03_错误处理/README.md §3.3
+// 设计要求: `f()! !>` 的**传播**形态（不带处理块）也要可用：
+//           当前函数必须在签名里声明该错误组
+// 判定点: 内层成功值向上传递；错误路径由最外层 `!> { ... }` 回退为 0
+// 说明: 与 103 互补——103 是本地处理，104 是逐层传播
+
+package main
+import "fmt"
+
+fn compute(ch Chan<i64>) : i64 !ValueError
+{
+    val m := ch.recv()!
+    if m.value < 0
+    {
+        r> ValueError::Negative
+    }
+    r> m.value + 1
+}
+
+fn wrapper(ch Chan<i64>) : i64 !ValueError
+{
+    r> compute(ch)! !>
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(2)
+    val mut total := 0
+    scope
+    {
+        ch.send(41)!
+        total = total + (wrapper(ch.clone())! !>
+        {
+            r> 0
+        })
+        ch.send(-1)!
+        total = total + (wrapper(ch.clone())! !>
+        {
+            r> 0
+        })
+    }
+    fmt.Println(fmt.ToString(total))
+}

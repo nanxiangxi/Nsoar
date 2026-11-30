@@ -1,0 +1,46 @@
+// 设计来源: docs/语言文档/09_编译器/04_代码生成.md（浮点字面量按 IEEE-754
+//           位模式发射）；对照 Go math.Float64bits/Float64frombits。
+// 设计要求: 用户层没有 unsafe；标量位重解释由 std/math 的 TCB 实现提供。
+// 判定点: 1.5 / 负零 / NaN 的位模式往返一致；frombits 还原数值。
+package main
+import "fmt"
+import "math"
+
+fn main()
+{
+    if math.Float64bits(1.5) == i64(0x3FF8000000000000)
+    {
+        fmt.Println("bits 1.5 ok")
+    }
+    else
+    {
+        fmt.Println("bits 1.5 bad")
+    }
+    // 负零 = 0x8000000000000000（i64 最小值）
+    if math.Float64bits(0.0 * -1.0) == (0 - 9223372036854775807 - 1)
+    {
+        fmt.Println("bits -0 ok")
+    }
+    else
+    {
+        fmt.Println("bits -0 bad")
+    }
+    if math.Float64frombits(i64(0x3FF8000000000000)) == 1.5
+    {
+        fmt.Println("frombits 1.5 ok")
+    }
+    else
+    {
+        fmt.Println("frombits 1.5 bad")
+    }
+    // NaN 位模式（含 payload）必须原样往返
+    val nanBits := i64(0x7FF8000000000042)
+    if math.Float64bits(math.Float64frombits(nanBits)) == nanBits
+    {
+        fmt.Println("nan roundtrip ok")
+    }
+    else
+    {
+        fmt.Println("nan roundtrip bad")
+    }
+}

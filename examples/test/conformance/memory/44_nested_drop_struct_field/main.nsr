@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3.3 / §8
+// 设计要求: 结构体字段为带自定义析构的类型时，结构体释放对字段调用 drop
+// 判定点: 作用域结束时输出 drop h
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+struct Holder
+{
+    r Res
+}
+
+fn main()
+{
+    val h := Holder { r: Res{ name: "h" } }
+    fmt.Println("end")
+}

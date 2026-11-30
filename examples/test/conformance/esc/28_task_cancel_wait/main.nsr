@@ -1,0 +1,24 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.6
+// 设计要求: task.cancel() 显式取消，wait()! 仍可收尾
+// 判定点: 取消后作用域正常退出，输出 canceled
+
+package main
+import "fmt"
+
+fn work()
+{
+    val mut i := 0
+    for i < 100000000 {
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    scope {
+        val t := spawn work()
+        t.cancel()
+        t.wait()!
+    }
+    fmt.Println("canceled")
+}

@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5
+// 设计要求: 空数组 pop 是运行时 panic
+// 判定点: 空数组 pop 以 panic 终止
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a := [1]
+    a.pop()
+    fmt.Println(fmt.ToString(a.pop()))
+}

@@ -1,0 +1,17 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 8
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %x = val_decl mut i64, 1
+    %v1563 = val_ref %x
+    %v1564 = call string @fmt.ToString_i64(%v1563)
+    %__defer_arg_1565 = val_decl string, %v1564
+    write %x, 2
+    %v1570 = call void @fmt.Println_string(@.str.7)
+    %v1571 = val_ref %__defer_arg_1565
+    %v1572 = call void @fmt.Println_string(%v1571)
+    ret void
+}
+

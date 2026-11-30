@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/17_interface.md §2
+// 设计要求: 导入包导出的接口也可用短名写 impl（别名/短名可见性）
+// 判定点: 同一文件内 impl Item : Display 与 fmt.Sprintf 协同工作
+
+package main
+
+import "fmt"
+
+struct Tag {
+    text string
+}
+
+impl Tag : Display {
+    fn self toString() : string {
+        r> "#" + self.text
+    }
+}
+
+fn main() {
+    val t := Tag { text: "v1" }
+    fmt.Println(t)
+    fmt.Println(fmt.ToString(t))
+}

@@ -1,0 +1,11 @@
+package main
+import "fmt"
+import "nsoar/module"
+
+fn main()
+{
+    val v, e := module.ParseVersion("1.2")
+    fmt.Println(fmt.ToString(v.major) + "." + fmt.ToString(v.minor) + " " + e)
+    val c, ce := module.ParseConstraint("^1.0")
+    fmt.Println(module.ConstraintString(c) + " " + ce)
+}

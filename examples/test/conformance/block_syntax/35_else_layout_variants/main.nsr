@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §4（2026-10-25 用户确认）
+// 设计要求: else 与 '}' 之间可换行、可空格、也可紧贴，均合法
+// 判定点: `} else {`、换行 `else {`、`}else{` 三种布局都能正确分支
+package main
+import "fmt"
+
+fn main()
+{
+    val x := 2
+    if x == 1 {
+        fmt.Println("a")
+    } else {
+        fmt.Println("b")
+    }
+    if x == 1 {
+        fmt.Println("c")
+    }
+    else {
+        fmt.Println("d")
+    }
+    if x == 1 {
+        fmt.Println("e")
+    }else{
+        fmt.Println("f")
+    }
+}

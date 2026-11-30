@@ -1,0 +1,14 @@
+package main
+import "fmt"
+
+struct Box
+{
+    xs []i64
+}
+
+fn main()
+{
+    val a := Box { xs: [] }
+    val b := a
+    fmt.Println(fmt.ToString(a.xs.len()))
+}

@@ -1,0 +1,83 @@
+; NIR 模块: main
+; 用户函数: 6, 全局变量: 2, 字符串: 0
+
+define void @bump(i64 %n, i64 %k) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %n
+    %v41 = val_ref %k
+    %v42 = add %v40, %v41
+    write %n, %v42
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @pushOne([]i64 %xs) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v44 = val_ref %xs
+    %v45 = arr.push %v44, 1
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v46 = global_load @g__main_nsr_G : i64
+    %v47 = call void @bump(%v46, 5)
+    %v48 = global_load @g__main_nsr_G : i64
+    %v49 = call string @fmt.ToString_i64(%v48)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    %v51 = global_load @g__main_nsr_G : i64
+    %v52 = call void @bump(%v51, 7)
+    %v53 = global_load @g__main_nsr_G : i64
+    %v54 = call string @fmt.ToString_i64(%v53)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = global_load @g__main_nsr_GA : []i64
+    %v57 = call i8* @nsoar_clone_desc(%v56, c"ai", c"")
+    %v58 = call void @pushOne(%v57)
+    %v59 = global_load @g__main_nsr_GA : []i64
+    %v60 = call i8* @nsoar_clone_desc(%v59, c"ai", c"")
+    %v61 = call void @pushOne(%v60)
+    %v62 = global_load @g__main_nsr_GA : []i64
+    %v63 = call i8* @nsoar_clone_desc(%v62, c"ai", c"")
+    %v64 = arr.len %v63
+    %v65 = call string @fmt.ToString_i64(%v64)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_file__main_nsr() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v67 = global_load @g__main_nsr_G : i64
+    global_store @g__main_nsr_G = 0 : i64
+    %v68 = arr.new i64
+    %v69 = global_load @g__main_nsr_GA : []i64
+    <nil> = call void @nsoar_drop_desc(%v69, c"ai", c"")
+    global_store @g__main_nsr_GA = %v68 : []i64
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_pkg_main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v70 = call void @nsr_init_file__main_nsr()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_globals() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v71 = call void @nsr_init_pkg_main()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

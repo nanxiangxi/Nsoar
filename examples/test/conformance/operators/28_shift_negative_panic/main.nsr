@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 变量移位位数为负时运行时 panic
+// 判定点: 1 << n（n = -1）触发 panic「移位位数为负」
+
+package main
+import "fmt"
+
+fn main()
+{
+    val n i64 = -1
+    fmt.Println(fmt.ToString(1 << n))
+}

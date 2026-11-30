@@ -1,0 +1,113 @@
+package main
+
+import "fmt"
+import "os"
+import "strlib"
+import "notes/store"
+
+// ============================================================================
+// notes — 文件持久化的笔记工具（Nsoar 演示项目）
+//
+// 用法：
+//   notes add <text>   添加一条笔记
+//   notes list         列出全部笔记
+//   notes done <id>    标记完成
+//   notes remove <id>  删除
+//   notes stats        统计
+//   notes path         数据文件路径
+//
+// 数据目录：当前目录下的 __notes_data/
+// ============================================================================
+
+val DataDir := "__notes_data"
+
+fn usage() {
+    fmt.Println("usage: notes <add|list|done|remove|stats|path> [arg]")
+    fmt.Println("  add <text>   append a note")
+    fmt.Println("  list         list all notes")
+    fmt.Println("  done <id>    mark a note as done")
+    fmt.Println("  remove <id>  delete a note")
+    fmt.Println("  stats        summary")
+    fmt.Println("  path         print data file path")
+}
+
+fn doAdd(text string) {
+    if strlib.Len(text) == 0 {
+        fmt.Println("error: empty note text")
+    } else {
+        val id := store.Add(DataDir, text)
+        fmt.Println(fmt.Sprintf("added note {}", id))
+    }
+}
+
+fn doList() {
+    val notes := store.Load(DataDir)
+    if notes.len() == 0 {
+        fmt.Println("(no notes)")
+    } else {
+        for n in notes {
+            fmt.Println(store.Render(n))
+        }
+    }
+}
+
+fn doDone(arg string) {
+    val id := strlib.ToInt(arg)
+    if id <= 0 {
+        fmt.Println("error: id must be a positive integer")
+    } else {
+        if store.MarkDone(DataDir, id) {
+            fmt.Println(fmt.Sprintf("note {} marked done", id))
+        } else {
+            fmt.Println(fmt.Sprintf("error: note {} not found", id))
+        }
+    }
+}
+
+fn doRemove(arg string) {
+    val id := strlib.ToInt(arg)
+    if id <= 0 {
+        fmt.Println("error: id must be a positive integer")
+    } else {
+        if store.Remove(DataDir, id) {
+            fmt.Println(fmt.Sprintf("note {} removed", id))
+        } else {
+            fmt.Println(fmt.Sprintf("error: note {} not found", id))
+        }
+    }
+}
+
+fn doStats() {
+    val notes := store.Load(DataDir)
+    val mut done := 0
+    for n in notes {
+        if n.done {
+            done = done + 1
+        }
+    }
+    fmt.Println(fmt.Sprintf3("total {}, done {}, open {}", notes.len(), done, notes.len() - done))
+}
+
+fn main() {
+    if os.ArgCount() < 2 {
+        usage()
+    } else {
+        val cmd := os.Arg(1)
+        if strlib.Equal(cmd, "add") {
+            doAdd(os.Arg(2))
+        } else if strlib.Equal(cmd, "list") {
+            doList()
+        } else if strlib.Equal(cmd, "done") {
+            doDone(os.Arg(2))
+        } else if strlib.Equal(cmd, "remove") {
+            doRemove(os.Arg(2))
+        } else if strlib.Equal(cmd, "stats") {
+            doStats()
+        } else if strlib.Equal(cmd, "path") {
+            fmt.Println(store.FilePath(DataDir))
+        } else {
+            fmt.Println(fmt.Sprintf("error: unknown command '{}'", cmd))
+            usage()
+        }
+    }
+}

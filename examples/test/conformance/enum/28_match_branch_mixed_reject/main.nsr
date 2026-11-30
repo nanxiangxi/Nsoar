@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5
+// 设计要求: match 分支块的多行布局按通用块规则
+// 判定点: 分支首语句与 '{' 同行、'}' 跨行必须编译失败
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+}
+
+fn main()
+{
+    val c := Color.Red
+    match c
+    {
+        Color.Red => { fmt.Println("red")
+        }
+        Color.Green => { }
+    }
+}

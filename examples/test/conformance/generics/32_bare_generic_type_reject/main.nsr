@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3
+// 设计要求: 泛型结构体必须写类型实参才是具体类型（`Box<i64>`），裸名非法
+// 判定点: `val b Box = ...` 使用裸泛型名，编译报错并提示需要类型实参
+
+package main
+
+struct Box<T>
+{
+    value T
+}
+
+fn main()
+{
+    val b Box = Box { value: 1 }
+}

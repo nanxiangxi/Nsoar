@@ -1,0 +1,22 @@
+// 设计来源: 组合交叉验证（D378）—— 全局结构体常量含 128 位字段
+// 设计要求: val 全局结构体常量含 i128 字段时，本体按真实槽宽分配、
+//            字段偏移按前缀和算（否则越界写 + nClone 读越界崩溃）
+// 判定点: 读 C.name / C.big（大数）/ C.n 全部正确
+package main
+import "fmt"
+
+struct Config
+{
+    name string
+    big i128
+    n i64
+}
+
+val C Config = Config { name: "x", big: 170141183460469231731687303715884105727, n: 5 }
+
+fn main()
+{
+    fmt.Println(C.name)
+    fmt.Println(fmt.ToString(C.big))
+    fmt.Println(fmt.ToString(C.n))
+}

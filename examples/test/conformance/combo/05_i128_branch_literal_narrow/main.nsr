@@ -1,0 +1,40 @@
+// 设计来源: 组合交叉验证（D378）—— 字面量分支窄化到 i128（if/switch/match）
+// 设计要求: if / switch 值位置的分支里，无注解整数字面量按首分支类型(i128)窄化
+// 判定点: pick(1) 得大数、pick(-1) 得 0、sw(0) 得大数、sw(5) 得 0
+package main
+import "fmt"
+
+fn pick(n i64) : i128
+{
+    r> if n > 0
+    {
+        y> 170141183460469231731687303715884105727
+    }
+    else
+    {
+        y> 0
+    }
+}
+
+fn sw(n i64) : i128
+{
+    r> switch n
+    {
+        case 0:
+        {
+            y> 170141183460469231731687303715884105727
+        }
+        default:
+        {
+            y> 0
+        }
+    }
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(pick(1)))
+    fmt.Println(fmt.ToString(pick(-1)))
+    fmt.Println(fmt.ToString(sw(0)))
+    fmt.Println(fmt.ToString(sw(5)))
+}

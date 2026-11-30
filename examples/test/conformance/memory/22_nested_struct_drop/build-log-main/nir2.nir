@@ -1,0 +1,95 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 7
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_205 = val_decl i64
+    scope_begin %fn region=1
+    %total = val_decl mut i64, 0
+    %r = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v1561 = val_ref %r
+    %v1562 = icmp slt %v1561, 50
+    br %v1562, label %bb2, label %bb4
+  bb2: [for.body]
+    %__nsoar_rmark_206 = val_decl i64
+    scope_begin %loop region=2
+    %v1563 = struct.new Pair
+    %v1564 = struct.new Box
+    %v1567 = val_ref %r
+    %v1568 = mod %v1567, 10
+    %v1569 = call string @fmt.ToString_i64(%v1568)
+    struct.set %v1564, label : string, %v1569
+    struct.set %v1563, a : Box, %v1564
+    %v1570 = struct.new Box
+    %v1571 = val_ref %r
+    %v1572 = mod %v1571, 10
+    %v1573 = call string @fmt.ToString_i64(%v1572)
+    struct.set %v1570, label : string, %v1573
+    struct.set %v1563, b : Box, %v1570
+    %p = val_decl Pair, %v1563
+    %v1574 = val_ref %total
+    %v1575 = val_ref %p
+    %v1576 = val_ref %a
+    %v1577 = struct.get %v1575, a
+    %v1578 = val_ref %label
+    %v1579 = struct.get %v1577, label
+    %v1580 = str.len %v1579
+    %v1581 = add %v1574, %v1580
+    %v1582 = val_ref %p
+    %v1583 = val_ref %b
+    %v1584 = struct.get %v1582, b
+    %v1585 = val_ref %label
+    %v1586 = struct.get %v1584, label
+    %v1587 = str.len %v1586
+    %v1588 = add %v1581, %v1587
+    write %total, %v1588
+    %v1589 = arr.new Pair
+    %xs = val_decl mut []Pair, %v1589
+    %v1590 = val_ref %xs
+    %v1591 = val_ref %p
+    %v1592 = arr.push %v1590, %v1591
+    write %xs, %v1592
+    %v1593 = val_ref %xs
+    %v1594 = arr.len %v1593
+    %v1595 = icmp sgt %v1594, 0
+    assume %v1595
+    %v1596 = val_ref %total
+    %v1597 = val_ref %xs
+    %v1598 = arr.get %v1597, 0
+    %v1599 = val_ref %a
+    %v1600 = struct.get %v1598, a
+    %v1601 = val_ref %label
+    %v1602 = struct.get %v1600, label
+    %v1603 = str.len %v1602
+    %v1604 = add %v1596, %v1603
+    %v1605 = val_ref %xs
+    %v1606 = arr.get %v1605, 0
+    %v1607 = val_ref %b
+    %v1608 = struct.get %v1606, b
+    %v1609 = val_ref %label
+    %v1610 = struct.get %v1608, label
+    %v1611 = str.len %v1610
+    %v1612 = add %v1604, %v1611
+    write %total, %v1612
+    %v1613 = val_ref %r
+    %v1614 = add %v1613, 1
+    write %r, %v1614
+    drop %xs : stack
+    drop %p : struct
+    %v1622 = val_ref %__nsoar_rmark_206
+    <nil> = call void @nsoar_region_release(%v1622)
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v1619 = val_ref %total
+    %v1620 = call string @fmt.ToString_i64(%v1619)
+    %v1621 = call void @fmt.Println_string(%v1620)
+    <nil> = call void @nsoar_string_release(%v1620)
+    %v1623 = val_ref %__nsoar_rmark_205
+    <nil> = call void @nsoar_region_release(%v1623)
+    ret void
+}
+

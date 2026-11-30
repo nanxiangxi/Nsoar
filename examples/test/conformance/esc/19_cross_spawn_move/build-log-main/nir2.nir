@@ -1,0 +1,71 @@
+; NIR 模块: main
+; 用户函数: 5, 全局变量: 0, 字符串: 0
+
+define void @w(i8* %a__dp, i64 %a__ln) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call i64 @nsoar_scope_begin()
+    %__fn_scope_41 = val_decl i64, %v40
+    %v42 = arr.new i64
+    arr.set %v42, 0, 1
+    arr.set %v42, 1, 2
+    arr.set %v42, 2, 3
+    %arr = val_decl []i64, %v42
+    %v43 = call i64 @nsoar_scope_begin()
+    %v44 = val_ref %arr
+    %__spawn_arg_45 = val_decl []i64, %v44
+    %v57 = ptrtoint @closure_drop_54 to i64
+    %v58 = call i8* @nsoar_closure_new(2, %v57, 8)
+    %v59 = ptrtoint @closure_46 to i64
+    arr.set %v58, 0, %v59
+    %v60 = val_ref %__spawn_arg_45
+    %v61 = call i64 @nsoar_clone_desc_h(%v60, desc, c"")
+    arr.set %v58, 1, %v61
+    %v65 = ptrtoint @spawn_drop_62 to i64
+    %v67 = ptrtoint @closure_46 to i64
+    %v66 = call i64 @nsoar_task_spawn_st(%v58, %v65, 0, c"", %v67, 0, 0, 1, 1)
+    %v68 = call i16 @nsoar_scope_end_err(%v43)
+    %v69 = sext i64
+    <nil> = call void @nsoar_scope_panic_if_err(%v69)
+    br label %bb1
+  bb1: [scope_cont]
+    %v70 = val_ref %__fn_scope_41
+    <nil> = call void @nsoar_scope_end_to(%v70)
+    ret void
+}
+
+define i64 @closure_46(i8* %__closure) {
+  bb0: [entry]
+    %v47 = val_ref %__closure
+    %v48 = arr.get %v47, 1
+    %__cap___spawn_arg_45_49 = val_decl []i64, %v48
+    %v50 = val_ref %__cap___spawn_arg_45_49
+    %v51 = arr.deref %v50
+    %v52 = arr.len %v50
+    %v53 = call void @w(%v51, %v52)
+    ret 0
+}
+
+define void @closure_drop_54(i8* %__obj) {
+  bb0: [entry]
+    %v55 = val_ref %__obj
+    %v56 = arr.get %v55, 1
+    <nil> = call void @nsoar_drop_desc_h(%v56, desc, c"")
+    ret void
+}
+
+define void @spawn_drop_62(i8* %__obj) {
+  bb0: [entry]
+    %v63 = val_ref %__obj
+    %v64 = arr.get %v63, 1
+    <nil> = call void @nsoar_drop_desc_h(%v64, desc, c"")
+    <nil> = call void @nsoar_closure_release(%v63)
+    ret void
+}
+

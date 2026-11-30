@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/09_编译器/04_代码生成.md（D310 栈大小）
+// 设计要求: 主线程栈预留 8MB（Windows 的 PE 头默认只有 1MB，与 Linux 的
+//           8MB 不一致 → 同一份递归代码换平台就栈溢出）。
+// 判定点: 1 万层带局部数组的递归正常返回（改前 Windows 上 2 万层就 0xC00000FD）
+// 说明: 递归上限约 8–10 万层（每帧 ~80 字节）。真实源码嵌套很少超 100 层。
+
+package main
+import "fmt"
+
+fn deep(k i64) : i64
+{
+    if k <= 0
+    {
+        r> 0
+    }
+    val mut buf []i64 = []
+    buf.push(k)
+    assume(buf.len() > 0)
+    r> buf[0] + deep(k - 1)
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(deep(10000)))
+}

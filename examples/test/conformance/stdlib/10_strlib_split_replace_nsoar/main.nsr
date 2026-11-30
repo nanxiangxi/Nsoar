@@ -1,0 +1,60 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §strlib（Split/Replace）
+//           + docs/语言文档/09_编译器/05_运行时与并发架构.md §10（运行时自举）
+// 设计要求: Split / Replace / ReplaceFirst 由 Nsoar 实现（D211），
+//           语义与原 C 版逐项一致，且保持 O(n)（[string] + Join）。
+// 判定点:
+//   1. Split：空分隔符按字节、保留空尾片、无命中单元素、连续分隔符产出空片段、
+//      多字节分隔符、多字节字符内容不被切坏。
+//   2. Replace：全部替换 / 只换首个 / 空 old 返回原串 / 未命中返回原串 /
+//      替换为空串 / 替换串内含分隔符 / 多字节匹配且不重叠。
+package main
+import "fmt"
+import "strlib"
+
+fn dump(tag string, arr []string)
+{
+    val mut s := tag + ":["
+    val mut i := 0
+    for i < arr.len()
+    {
+        if i > 0
+        {
+            s = s + "|"
+        }
+        s = s + arr[i]
+        i = i + 1
+    }
+    fmt.Println(s + "]")
+}
+
+fn main()
+{
+    dump("a", strlib.Split("a,b,c", ","))
+    dump("b", strlib.Split("a,,c", ","))
+    dump("c", strlib.Split("abc", ","))
+    dump("d", strlib.Split("", ","))
+    dump("e", strlib.Split("a,", ","))
+    dump("f", strlib.Split(",a", ","))
+    dump("g", strlib.Split(",", ","))
+    dump("h", strlib.Split("abc", ""))
+    dump("i", strlib.Split("", ""))
+    dump("j", strlib.Split("aXXbXXc", "XX"))
+    dump("k", strlib.Split("aaa", "aa"))
+    dump("l", strlib.Split("中文,测试", ","))
+    // 空分隔符按字节切：多字节字符会长度为 1 的字节片段（与原 C 一致）
+    val mb := strlib.Split("中文", "")
+    assume(mb.len() > 0)
+    fmt.Println(fmt.ToString(mb.len()) + " " + fmt.ToString(mb[0].len()))
+
+    fmt.Println("[" + strlib.Replace("hello world", "o", "0") + "]")
+    fmt.Println("[" + strlib.ReplaceFirst("hello world", "o", "0") + "]")
+    fmt.Println("[" + strlib.Replace("aaa", "a", "aa") + "]")
+    fmt.Println("[" + strlib.Replace("abc", "", "x") + "]")
+    fmt.Println("[" + strlib.Replace("abc", "z", "x") + "]")
+    fmt.Println("[" + strlib.Replace("abc", "abc", "") + "]")
+    fmt.Println("[" + strlib.Replace("", "a", "b") + "]")
+    fmt.Println("[" + strlib.Replace("aaa", "aa", "b") + "]")
+    fmt.Println("[" + strlib.ReplaceFirst("aaa", "aa", "b") + "]")
+    fmt.Println("[" + strlib.Replace("中文测试中文", "中文", "EN") + "]")
+    fmt.Println("[" + strlib.Replace("a.b.c", ".", "::") + "]")
+}

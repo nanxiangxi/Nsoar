@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §7（闭包捕获是借用）
+// 设计要求: 被闭包捕获的变量不能重新赋值（闭包持有旧值，重赋值后悬垂）
+// 判定点: 捕获 a 之后 a = ... 必须编译失败
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a := []i64{11, 22, 33}
+    val f := fn() : i64 { r> a[0] }
+    a = []i64{1, 2}
+    fmt.Println(fmt.ToString(f()))
+}

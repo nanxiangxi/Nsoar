@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1 + 02_function.md §6（D335）
+// 设计要求: 枚举载荷可以是函数值，match 绑定后可直接调用
+// 判定点: `Op.F(f) => f(21)` 能正确调用（此前绑定变量未识别为函数值，
+//         生成 `call void` 的非法 IR）
+
+package main
+
+import "fmt"
+
+enum Op
+{
+    F(f fn(i64) : i64)
+    Const(v i64)
+}
+
+fn dbl(x i64) : i64
+{
+    r> x * 2
+}
+
+fn apply(o Op, x i64) : i64
+{
+    r> match o
+    {
+        Op.F(f) => f(x)
+        Op.Const(v) => v + x
+    }
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(apply(Op.F(dbl), 21)))
+    fmt.Println(fmt.ToString(apply(Op.Const(10), 5)))
+}

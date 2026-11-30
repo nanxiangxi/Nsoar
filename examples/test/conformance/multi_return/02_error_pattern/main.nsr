@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §2（用户文档 docs/语言文档/01_语法/14_multi_return.md）
+// 设计要求: (T, string) 的“结果 + 错误信息”模式；不同分支返回不同内容
+// 判定点: 成功路径与除零路径都按声明顺序返回两个值
+package main
+import "fmt"
+
+fn divide(a i64, b i64) : (i64, string)
+{
+    if b == 0
+    {
+        r> 0, "division by zero"
+    }
+    r> a / b, "ok"
+}
+
+fn main()
+{
+    val result, err := divide(10, 2)
+    fmt.Println(fmt.ToString(result) + " " + err)
+
+    val zero, err2 := divide(10, 0)
+    fmt.Println(fmt.ToString(zero) + " " + err2)
+}

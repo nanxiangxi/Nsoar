@@ -1,0 +1,74 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §2、§2.1
+// 设计要求: 双引号字符串与单引号字符字面量并存，互不干扰；
+//           字符串里的单引号无需转义；容器/switch/比较等场景都正常
+// 判定点: 各场景输出与预期一致
+package main
+import "fmt"
+
+fn main()
+{
+    // 字符串含单引号（不是字符字面量）
+    fmt.Println("A:" + "it's ok")
+
+    // 字符串里转义双引号与单引号
+    fmt.Println("B:" + "he said \"hi\" and \'bye\'")
+
+    // 字符字面量：普通 / 双引号字符 / 单引号字符 / 反斜杠
+    fmt.Println("C:" + fmt.ToString('a'))
+    fmt.Println("D:" + fmt.ToString('"'))
+    fmt.Println("E:" + fmt.ToString('\''))
+    fmt.Println("F:" + fmt.ToString('\\'))
+
+    // 字符在数组里
+    val arr []u8 = ['a', 'b', 'c']
+    fmt.Println("G:" + fmt.ToString(arr.len()))
+
+    // 字符在 map 值里
+    val mut m map[string]u8 = {}
+    m.set("x", 'y')
+    fmt.Println("H:" + fmt.ToString(m["x"]))
+
+    // 字符参与算术与比较
+    val c := 'a'
+    fmt.Println("I:" + fmt.ToString(c + 1))
+    if 'a' < 'b'
+    {
+        fmt.Println("J:lt")
+    }
+
+    // switch 的字符 case
+    val semi := ';'
+    switch semi
+    {
+        case ';':
+        {
+            fmt.Println("K:semicolon")
+        }
+        default:
+        {
+            fmt.Println("K:other")
+        }
+    }
+
+    // switch 的字符串 case
+    switch "abc"
+    {
+        case "abc":
+        {
+            fmt.Println("L:abc")
+        }
+        default:
+        {
+            fmt.Println("L:other")
+        }
+    }
+
+    // 字符串拼接含单引号字面量
+    fmt.Println("M:" + "a" + "'" + "b")
+
+    // 中文字符串（引号是语法边界，内容不受影响）
+    fmt.Println("N:" + "「引号」")
+
+    // 空字符串
+    fmt.Println("O:[" + "" + "]")
+}

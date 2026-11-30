@@ -1,0 +1,52 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §http
+// 判定点: ServeFile 按扩展名设置 Content-Type；不存在的文件返回 404。
+package main
+
+import (
+    "fmt"
+    "http"
+    "net"
+    "os"
+)
+
+fn serve(l net.Listener, path string)
+{
+    val mut i := 0
+    for i < 2
+    {
+        val c := l.Accept()!
+        val req, ok := http.ReadRequest(c, 1048576)!
+        if ok
+        {
+            val mut target := path
+            if req.Path() == "/missing"
+            {
+                target = path + ".nope"
+            }
+            http.ServeFile(c, target)!
+        }
+        c.Close()
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val p := os.CreateTemp("nsoar_www")
+    os.WriteFile(p + ".txt", "hello-file")
+    val l := net.Listen(0)
+    val port := l.Port()
+    val base := "http://127.0.0.1:" + fmt.ToString(port)
+    scope
+    {
+        spawn serve(l.clone(), p + ".txt")
+        val r1, e1 := http.Get(base + "/a.txt")!
+        fmt.Println("ok=" + fmt.ToString(e1 == ""))
+        fmt.Println(fmt.ToString(r1.Status()) + " " + r1.Body())
+        fmt.Println("ct=" + r1.Header("Content-Type"))
+        val r2, e2 := http.Get(base + "/missing")!
+        fmt.Println("ok404=" + fmt.ToString(e2 == ""))
+        fmt.Println(fmt.ToString(r2.Status()))
+    }
+    os.RemoveFile(p + ".txt")
+}

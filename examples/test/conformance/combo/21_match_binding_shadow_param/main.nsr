@@ -1,0 +1,32 @@
+// 设计来源: 组合交叉验证（D378）—— match 绑定名与函数参数/外层变量同名（遮蔽）
+// 设计要求: 分支绑定用内部唯一名，LLVM 局部名不冲突；分支外参数/变量类型不被覆盖
+// 判定点: 典型 AST 求值器：fn eval(e) + Expr.Neg(e) 分支 + match 后复用 e
+package main
+import "fmt"
+
+enum Expr
+{
+    Num(n i64)
+    Add(l Expr, r Expr)
+    Mul(l Expr, r Expr)
+    Neg(e Expr)
+}
+
+fn eval(e Expr) : i64
+{
+    r> match e
+    {
+        Expr.Num(n) => n
+        Expr.Add(l, r) => eval(l) + eval(r)
+        Expr.Mul(l, r) => eval(l) * eval(r)
+        Expr.Neg(e) => 0 - eval(e)
+    }
+}
+
+fn main()
+{
+    val e := Expr.Mul(Expr.Add(Expr.Num(2), Expr.Num(3)), Expr.Num(4))
+    fmt.Println(fmt.ToString(eval(e)))
+    val n := Expr.Neg(Expr.Num(5))
+    fmt.Println(fmt.ToString(eval(n)))
+}

@@ -1,0 +1,48 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §10（运行时自举）
+// 设计要求: strlib.Join / ToLower / ToUpper / Sprintf 改为 Nsoar 实现后，
+//           语义与 C 版一致，且**性能必须不低于** C 版（不许因迁移退化）。
+// 判定点:
+//   1. Join 的边界（空数组 / 空分隔符 / 空元素 / 单元素）正确
+//   2. ToLower/ToUpper 非 ASCII 原样保留
+//   3. 性能断言：40KB 文本的 Join/ToLower 必须在上限内完成
+//      （逐字节 SubStr+Join 写法慢 69 倍，Buf 版才达标）
+package main
+import "fmt"
+import "strlib"
+import "time"
+
+fn main()
+{
+    // 1) Join 边界
+    fmt.Println("[" + strlib.Join([]string{}, "-") + "]")
+    fmt.Println("[" + strlib.Join([]string{"a"}, "-") + "]")
+    fmt.Println("[" + strlib.Join([]string{"a", "b", "c"}, "-") + "]")
+    fmt.Println("[" + strlib.Join([]string{"a", "b"}, "") + "]")
+    fmt.Println("[" + strlib.Join([]string{"", "", ""}, "-") + "]")
+    fmt.Println("[" + strlib.Join([]string{"a", "", "b"}, "-") + "]")
+    fmt.Println("[" + strlib.Join([]string{"中文", "测试"}, "|") + "]")
+    fmt.Println("[" + strlib.Join([]string{"a", "b"}, "XY") + "]")
+
+    // 2) 大小写
+    fmt.Println(strlib.ToLower("HeLLo 中文ABC"))
+    fmt.Println(strlib.ToUpper("HeLLo 中文abc"))
+    fmt.Println(fmt.ToString(strlib.ToLower("").len()))
+
+    // 3) 性能：40KB
+    val mut parts := []string{}
+    val mut k := 0
+    for k < 2000
+    {
+        parts.push("abcdefghijABCDEFGHIJ")
+        k = k + 1
+    }
+    val t0 := time.NowMs()
+    val big := strlib.Join(parts, ",")
+    val t1 := time.NowMs()
+    val low := strlib.ToLower(big)
+    val t2 := time.NowMs()
+    fmt.Println(fmt.ToString(big.len()))
+    fmt.Println(fmt.ToString(low.len()))
+    fmt.Println(fmt.ToString(t1 - t0 < 100) + " join-ok")
+    fmt.Println(fmt.ToString(t2 - t1 < 100) + " lower-ok")
+}

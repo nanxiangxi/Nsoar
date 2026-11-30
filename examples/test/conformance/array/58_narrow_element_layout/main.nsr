@@ -1,0 +1,129 @@
+// 设计来源: docs/开发流程/内存管理/设计-数组元素内联与可变形参ABI.md §六
+// 设计要求: 数组元素按真实宽度密集存储（i8/u8=1、i16/u16=2、i32/u32/f32=4），
+//           相邻元素不得互相覆盖；填充/批量追加/切片/Map 快照/克隆同宽
+// 判定点: 连续 push 后逐项读回、常量填充、切片、Map 窄键值快照、数组值克隆
+
+package main
+import "fmt"
+
+fn main()
+{
+    // u32：4 字节元素，push 循环（批量追加）后逐项读回
+    val mut a := []u32{}
+    val mut i := 0
+    for i < 5
+    {
+        a.push(u32(i * 1000 + 7))
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(a.len()))
+    assume(a.len() > 0)
+    fmt.Println(fmt.ToString(i64(a[0])))
+    assume(a.len() > 4)
+    fmt.Println(fmt.ToString(i64(a[4])))
+
+    // 常量填充（填充合并路径）也按 4 字节写
+    val mut b := []u32{}
+    b.reserve(10)
+    val mut j := 0
+    for j < 6
+    {
+        b.push(u32(9))
+        j = j + 1
+    }
+    assume(b.len() > 5)
+    fmt.Println(fmt.ToString(i64(b[5])))
+    fmt.Println(fmt.ToString(b.len()))
+
+    // i16：2 字节元素，负值原样保留
+    val mut c := []i16{}
+    c.push(i16(0 - 3))
+    c.push(i16(300))
+    assume(c.len() > 0)
+    assume(c.len() > 1)
+    fmt.Println(fmt.ToString(i64(c[0])) + " " + fmt.ToString(i64(c[1])))
+
+    // f32：4 字节浮点
+    val mut d := []f32{}
+    d.push(f32(1.5))
+    d.push(f32(2.25))
+    assume(d.len() > 0)
+    assume(d.len() > 1)
+    fmt.Println(fmt.ToString(d[0]) + " " + fmt.ToString(d[1]))
+
+    // u8：1 字节元素，连续写后求和（任何越界覆盖都会破坏后续元素）
+    val mut e := []u8{}
+    val mut k := 0
+    for k < 8
+    {
+        e.push(u8(k * 3))
+        k = k + 1
+    }
+    val mut sum := 0
+    val mut m := 0
+    for m < 8
+    {
+        sum = sum + i64(e[m])
+        m = m + 1
+    }
+    fmt.Println(fmt.ToString(sum))
+
+    // 窄元素切片：按元素宽度复制（8 字节步长会读越界）
+    val mut f := []u32{}
+    val mut q := 0
+    for q < 6
+    {
+        f.push(u32(q + 100))
+        q = q + 1
+    }
+    val g := f[2:5]
+    fmt.Println(fmt.ToString(g.len()))
+    assume(g.len() > 0)
+    assume(g.len() > 2)
+    fmt.Println(fmt.ToString(i64(g[0])) + " " + fmt.ToString(i64(g[2])))
+
+    val mut h := []i8{}
+    h.push(i8(1))
+    h.push(i8(2))
+    h.push(i8(3))
+    val hh := h[1:3]
+    assume(hh.len() > 0)
+    assume(hh.len() > 1)
+    fmt.Println(fmt.ToString(i64(hh[0])) + " " + fmt.ToString(i64(hh[1])))
+
+    // Map 窄键/值快照：快照数组与语言类型同宽（4 字节）
+    val mut mm map[u32]u32 = {}
+    mm[u32(1)] = u32(10)
+    mm[u32(2)] = u32(20)
+    val ks := mm.keys()
+    val vs := mm.values()
+    val mut ksum := 0
+    val mut ki := 0
+    for ki < ks.len()
+    {
+        ksum = ksum + i64(ks[ki])
+        ki = ki + 1
+    }
+    val mut vsum := 0
+    val mut vi := 0
+    for vi < vs.len()
+    {
+        vsum = vsum + i64(vs[vi])
+        vi = vi + 1
+    }
+    fmt.Println(fmt.ToString(ks.len()))
+    fmt.Println(fmt.ToString(ksum))
+    fmt.Println(fmt.ToString(vsum))
+
+    // Map 的数组值快照：值按 desc 深克隆，克隆出的 []u32 元素宽度一致
+    val mut src := []u32{}
+    src.push(u32(7))
+    src.push(u32(8))
+    val mut m2 := {1: src}
+    val vs2 := m2.values()
+    assume(vs2.len() > 0)
+    val row := vs2[0]
+    assume(row.len() > 0)
+    assume(row.len() > 1)
+    fmt.Println(fmt.ToString(i64(row[0])) + " " + fmt.ToString(i64(row[1])))
+}

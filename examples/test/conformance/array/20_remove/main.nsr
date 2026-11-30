@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5
+// 设计要求: remove(i) 删除元素、后续元素前移
+// 判定点: 长度减一且剩余元素顺序正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a := [1, 2, 3]
+    a.remove(1)
+    fmt.Println(fmt.ToString(a.len()))
+    assume(a.len() > 1)
+    fmt.Println(fmt.ToString(a[1]))
+}

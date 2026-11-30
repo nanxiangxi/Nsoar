@@ -1,0 +1,61 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §6
+// 设计要求: 反复建连/关闭 200 次——fd 号会被内核复用，若 `closesocket` 执行了
+//           两次就会关掉**另一条**连接（历史上表现为 13–30% 的客户端读到 RST）
+// 判定点: 200 轮全部 echo 成功，计数 200
+
+package main
+import "fmt"
+import "net"
+
+fn handle(c net.Conn)
+{
+    val data := c.Read(1024)!
+    if data.len() > 0
+    {
+        c.Write(data)!
+    }
+    c.Close()
+}
+
+fn serve(l net.Listener, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            r>
+        }
+        spawn handle(c.clone())
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val l := net.Listen(0)
+    val port := l.Port()
+    val mut ok := 0
+    scope
+    {
+        spawn serve(l.clone(), 200)
+        val mut k := 0
+        for k < 200
+        {
+            val c := net.Connect("127.0.0.1", port)!
+            if c.Valid()
+            {
+                c.Write("seq")!
+                val back := c.Read(1024)!
+                if back == "seq"
+                {
+                    ok = ok + 1
+                }
+            }
+            c.Close()
+            k = k + 1
+        }
+    }
+    fmt.Println(fmt.ToString(ok))
+}

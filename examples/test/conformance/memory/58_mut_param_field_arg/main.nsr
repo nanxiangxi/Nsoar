@@ -1,0 +1,36 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（D309）
+// 设计要求: `mut` 参数是可变借用，实参可以是**结构体字段**（不只是裸变量）。
+//           入参形式为 `obj.field` 时，被调方的修改必须落回宿主结构体。
+// 判定点: 字段被加两次、嵌套字段可见；宿主其余字段不受影响。
+// 回归点: 翻译器曾只对裸标识符取址，字段实参退化成「传值」→ 被调方把值当
+//         指针写 → 段错误（访问 0 地址）。
+package main
+
+import "fmt"
+
+struct Inner
+{
+    n i64
+}
+
+struct Outer
+{
+    a Inner
+    b Inner
+}
+
+fn bump(mut s Inner, k i64)
+{
+    s.n = s.n + k
+}
+
+fn main()
+{
+    val mut o := Outer { a: Inner { n: 1 }, b: Inner { n: 2 } }
+    bump(o.a, 10)
+    fmt.Println(fmt.ToString(o.a.n))   // 11
+    bump(o.a, 5)
+    fmt.Println(fmt.ToString(o.a.n))   // 16
+    bump(o.b, 20)
+    fmt.Println(fmt.ToString(o.a.n) + " " + fmt.ToString(o.b.n))   // 16 22
+}

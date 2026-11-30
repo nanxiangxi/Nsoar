@@ -1,0 +1,20 @@
+// 设计来源: 组合交叉验证（D378）—— 嵌套泛型 Box<i128> × 结构体数组
+// 设计要求: Box<i128> 字段与 []Box<i128> 元素（堆副本）读写保真
+// 判定点: b.v=大数；arr[0].v=大数-5
+package main
+import "fmt"
+
+struct Box<T>
+{
+    v T
+}
+
+fn main()
+{
+    val big i128 = 170141183460469231731687303715884105727
+    val b := Box<i128> { v: big }
+    fmt.Println(fmt.ToString(b.v))
+    val mut arr []Box<i128> = []
+    arr.push(Box<i128> { v: big - 5 })
+    fmt.Println(fmt.ToString(arr[0].v))
+}

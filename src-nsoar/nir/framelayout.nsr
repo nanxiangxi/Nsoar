@@ -1,0 +1,265 @@
+// Package nir —— 状态机帧布局（backend=states）
+//
+// 对应 src/nir/framelayout.go。帧头固定：
+//
+//	+0   pc        i64   0 = 从头开始；>0 = 恢复目标块 ID
+//	+8   result    16B   状态机返回值（DONE 时由 StateReturnInst 写入）。
+//	                      16 字节以容纳 128 位结果（D378）；标量只用低 8 字节。
+//	+24  参数区   每个参数占 SlotBytes(type) 字节（128 位占 16 字节）
+//
+// 之后依次是：局部变量（ValDecl）、核心 AllocaInst、StackAllocInst、其余
+// 有定义的虚拟寄存器槽。所有值槽按 8 字节对齐；StackAlloc 按实际字节数。
+//
+// **命名规约**：槽用 "n:<变量名>" 与 "v:<VR ID>" 作为键。参数偏移按参数
+// 类型序列累加（见 ParamOffsetOf），调用方与被调方用同一规则。
+package nir
+
+import "fmt"
+
+// 帧头常量（对应 Go 的 FramePCOffset / FrameResultOffset / FrameResultSize / FrameParamBase）。
+val FramePCOffset i64 = 0
+val FrameResultOffset i64 = 8
+// FrameResultSize 结果区字节数：容纳 128 位结果（D378）。
+val FrameResultSize i64 = 16
+// FrameParamBase 参数区起点。
+val FrameParamBase i64 = 24
+
+// FrameLayout 状态机帧布局（Go: type FrameLayout）。
+//
+// 字段与 Go 完全一致：Size / Slots / AllocData / Names。
+struct FrameLayout
+{
+    Size i64
+    // Slots 槽键 → 偏移（"n:<变量名>" / "v:<VR ID>"）。
+    Slots map[string]i64
+    // AllocData AllocaInst/StackAllocInst 的**数据区**偏移（与 Go 同名字段一致）。
+    // 它们除了一个 8 字节“指针槽”外还需要独立的数据区——否则指针指向自己的
+    // 槽，写入数据会覆盖指针本身。
+    AllocData map[i64]i64
+    // names 保持分配顺序（调试/打印用）。
+    Names []string
+    // nextOff 下一个空闲偏移（Go 的局部变量 next，函数内闭包捕获的那份）。
+    NextOff i64
+}
+
+// align8 向上对齐到 8 字节（Go: (v+7) &^ 7）。
+fn Align8(v i64) : i64
+{
+    r> (v + 7) - ((v + 7) % 8)
+}
+
+// ParamOffsetOf 按**参数类型序列**计算第 index 个参数的帧偏移。
+//
+// 帧参数区布局：+24 起依次排布，每个参数占 SlotBytes(type) 字节。
+// 128 位参数占 16 字节，因此其后参数的偏移不再是 24+8*i。
+// 调用方（emitStateCall 写参数）与被调方（帧布局读参数）必须用同一规则。
+fn ParamOffsetOf(paramTypes []string, index i64) : i64
+{
+    val mut off := FrameParamBase
+    val mut i := 0
+    for i < index && i < paramTypes.len()
+    {
+        off = off + SlotBytes(paramTypes[i])
+        i = i + 1
+    }
+    r> off
+}
+
+// ParamAreaSize 返回参数区的总字节数（含对齐）。
+fn ParamAreaSize(paramTypes []string) : i64
+{
+    val mut off := FrameParamBase
+    val mut i := 0
+    for i < paramTypes.len()
+    {
+        off = off + SlotBytes(paramTypes[i])
+        i = i + 1
+    }
+    r> Align8(off)
+}
+
+// newFrameLayout 构造空布局。
+fn NewFrameLayout() : FrameLayout
+{
+    r> FrameLayout { Size: 0, Slots: {}, AllocData: {}, Names: [], NextOff: 0 }
+}
+
+impl FrameLayout
+{
+    // alloc 分配 size 字节，返回偏移（<8 按 8 算）。对应 Go 的 alloc 闭包。
+    fn self mut alloc(size i64) : i64
+    {
+        val mut sz := size
+        if sz < 8
+        {
+            sz = 8
+        }
+        val off := self.NextOff
+        self.NextOff = Align8(self.NextOff + sz)
+        r> off
+    }
+
+    // add 登记一个槽（已存在则返回原偏移）。对应 Go 的 add 闭包。
+    fn self mut add(key string, size i64) : i64
+    {
+        if self.Slots.has(key)
+        {
+            r> self.Slots[key]
+        }
+        val off := self.alloc(size)
+        self.Slots[key] = off
+        self.Names.push(key)
+        r> off
+    }
+
+    // allocData 为 VR 分配一块独立数据区（已存在则返回原偏移）。
+    // 对应 Go 的 `if _, ok := l.AllocData[id]; !ok { l.AllocData[id] = alloc(n) }`。
+    fn self mut allocData(vrId i64, size i64) : i64
+    {
+        if self.AllocData.has(vrId)
+        {
+            r> self.AllocData[vrId]
+        }
+        val off := self.alloc(size)
+        self.AllocData[vrId] = off
+        r> off
+    }
+
+    // allocDataOf 查 VR 的独立数据区偏移（无则 -1）。
+    fn self allocDataOf(vrId i64) : i64
+    {
+        if !self.AllocData.has(vrId)
+        {
+            r> -1
+        }
+        r> self.AllocData[vrId]
+    }
+}
+
+// ComputeFrameLayout 扫描函数体（必须已经过状态机 pass，指令集为最终形态）。
+//
+// 对应 Go 的 ComputeFrameLayout。VR 的静态类型决定帧槽宽度（D378）：
+// 128 位值占两字（16 字节），否则跨挂起点后只保留低 64 位 → 静默截断。
+fn ComputeFrameLayout(f Function) : FrameLayout
+{
+    val mut l := NewFrameLayout()
+    l.NextOff = 16
+    val vrIds, vrTys := BuildVRTypeMap(f)
+    // 参数类型序列（所有参数槽由调用方按固定偏移写入，不参与 next 递增）。
+    val mut paramTypes []string = []
+    val mut pi := 0
+    for pi < f.Params.len()
+    {
+        paramTypes.push(f.Params[pi].Type)
+        pi = pi + 1
+    }
+    val mut i := 0
+    for i < f.Params.len()
+    {
+        val mut key := "n:" + f.Params[i].Name
+        l.Slots[key] = ParamOffsetOf(paramTypes, i)
+        i = i + 1
+    }
+    l.NextOff = ParamAreaSize(paramTypes)
+    val mut bi := 0
+    for bi < f.Blocks.len()
+    {
+        val mut ii := 0
+        for ii < f.Blocks[bi].Instrs.len()
+        {
+            val inst := f.Blocks[bi].Instrs[ii]
+            match inst
+            {
+                Inst.ValDecl(name, typ, init, isMut, line) =>
+                {
+                    // 局部变量槽按其声明类型的槽宽分配
+                    l.add("n:" + name, SlotBytes(typ))
+                }
+                Inst.Alloca(res, typ) =>
+                {
+                    val rid := RegIdOf(res)
+                    if rid >= 0
+                    {
+                        l.add("v:" + fmt.ToString(rid), 8)
+                        l.allocData(rid, 8)
+                    }
+                }
+                Inst.StackAlloc(res, size) =>
+                {
+                    val rid2 := RegIdOf(res)
+                    if rid2 >= 0
+                    {
+                        l.add("v:" + fmt.ToString(rid2), 8)
+                        l.allocData(rid2, size)
+                    }
+                }
+                _ => { }
+            }
+            // 指令定义的 VR 槽按静态类型决定宽度（128 位 → 16 字节）。
+            val defs := InstDefs(inst)
+            val mut di := 0
+            for di < defs.len()
+            {
+                val ridD := RegIdOf(defs[di])
+                if ridD >= 0
+                {
+                    l.add("v:" + fmt.ToString(ridD), SlotBytes(VrTypeAt(vrIds, vrTys, ridD)))
+                }
+                di = di + 1
+            }
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+    l.Size = Align8(l.NextOff)
+    if l.Size < FrameParamBase
+    {
+        l.Size = FrameParamBase
+    }
+    r> l
+}
+
+// VrTypeAt 在平行数组中查 VR 的 LLVM 类型（无则空串）。
+fn VrTypeAt(ids []i64, tys []string, id i64) : string
+{
+    val mut i := 0
+    for i < ids.len()
+    {
+        if ids[i] == id
+        {
+            r> tys[i]
+        }
+        i = i + 1
+    }
+    r> ""
+}
+
+// SortedKeys 返回按偏移排序的槽键（调试/快照用）。对应 Go FrameLayout.SortedKeys。
+fn SortedFrameKeys(l FrameLayout) : []string
+{
+    val mut keys := l.Names.clone()
+    // 按偏移升序做插入排序（键数量很小，稳定且无依赖）。
+    // 注意：Nsoar 没有 while，用 `for 条件` 表达。
+    val mut i := 1
+    for i < keys.len()
+    {
+        val mut cur := keys[i].clone()
+        val mut j := i - 1
+        val mut go := true
+        for j >= 0 && go
+        {
+            if l.Slots[keys[j]] > l.Slots[cur]
+            {
+                keys[j + 1] = keys[j]
+                j = j - 1
+            }
+            else
+            {
+                go = false
+            }
+        }
+        keys[j + 1] = cur
+        i = i + 1
+    }
+    r> keys
+}

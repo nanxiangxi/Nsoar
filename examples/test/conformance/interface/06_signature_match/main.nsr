@@ -1,0 +1,23 @@
+// 判定点: 实现方法与接口方法签名完全一致 → 通过
+package main
+
+import "fmt"
+
+interface Shape {
+    fn area(self) : i64
+}
+
+struct Square {
+    side i64
+}
+
+impl Square : Shape {
+    fn self area() : i64 {
+        r> self.side * self.side
+    }
+}
+
+fn main() {
+    val s := Square { side: 4 }
+    fmt.Println(s.area())
+}

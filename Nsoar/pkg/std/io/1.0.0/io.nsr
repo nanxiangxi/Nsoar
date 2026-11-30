@@ -1,0 +1,375 @@
+package io
+
+import "strlib"
+
+// ============================================================================
+// io 标准库 — 输入输出
+//
+// 设计原则：
+//   1. 编译器内置支持：所有操作直接调用运行时
+//   2. 泛型约束：Display 接口用于类型转换
+//   3. 零运行时开销：单态化生成特化代码
+// ============================================================================
+
+// 内部指令声明（由运行时实现）
+intrinsic fn __io_print(msg string)
+intrinsic fn __io_println(msg string)
+intrinsic fn __io_eprint(msg string)
+intrinsic fn __io_eprintln(msg string)
+intrinsic fn __io_read_line() : string
+intrinsic fn __io_read_int() : i64
+intrinsic fn __io_read_float() : f64
+intrinsic fn __io_read_all() : string
+
+// ============================================================================
+// 输出函数
+// ============================================================================
+
+// Print 打印字符串（不换行）
+fn Print(msg string) {
+    __io_print(msg)
+}
+
+// Println 打印字符串并换行
+fn Println(msg string) {
+    __io_println(msg)
+}
+
+// Printf 格式化打印（简化版本）
+fn Printf(msg string) {
+    __io_print(msg)
+}
+
+// Eprint 写 stderr（不换行）。诊断/进度/错误必须走这里——
+// 写 stdout 会被 `nsoar build x.nsr > out.txt` 重定向进输出文件（D314）。
+fn Eprint(msg string) {
+    __io_eprint(msg)
+}
+
+// Eprintln 写 stderr 并换行
+fn Eprintln(msg string) {
+    __io_eprintln(msg)
+}
+
+// ============================================================================
+// 输入函数
+// ============================================================================
+
+// ReadLine 读取一行输入
+fn ReadLine() : string {
+    r> __io_read_line()
+}
+
+// ReadInt 读取一个整数
+fn ReadInt() : i64 {
+    r> __io_read_int()
+}
+
+// ReadFloat 读取一个浮点数
+fn ReadFloat() : f64 {
+    r> __io_read_float()
+}
+
+// ReadAll 读取标准输入直到 EOF（脚本/管道场景）
+fn ReadAll() : string {
+    r> __io_read_all()
+}
+
+// ============================================================================
+// File：文件流（读写句柄）
+//
+// 运行时对象带引用计数；`clone()` 增加引用（跨任务传递安全），`drop`/`Close`
+// 减少引用，归零时 fclose。File 是移动类型（含 drop），不能隐式复制。
+// 打开失败时 Valid() == false（h == 0），后续操作是安全空操作。
+// ============================================================================
+intrinsic fn __file_open(path string, mode string) : i64
+intrinsic fn __file_ref(h i64) : i64
+intrinsic fn __file_unref(h i64)
+intrinsic fn __file_read(h i64, max i64) : string
+intrinsic fn __file_write(h i64, data string) : i64
+intrinsic fn __file_read_line(h i64) : string
+intrinsic fn __file_seek(h i64, off i64, whence i64) : i64
+intrinsic fn __file_tell(h i64) : i64
+intrinsic fn __file_flush(h i64) : i64
+intrinsic fn __file_eof(h i64) : i64
+intrinsic fn __file_error(h i64) : i64
+
+struct File {
+    h i64
+}
+
+impl File {
+    // Open 以只读二进制打开；失败时 Valid() == false。
+    fn Open(path string) : File {
+        r> File { h: __file_open(path, "rb") }
+    }
+
+    // Create 创建/截断并写入（"wb"）。
+    fn Create(path string) : File {
+        r> File { h: __file_open(path, "wb") }
+    }
+
+    // Append 以追加模式打开（"ab"）。
+    fn Append(path string) : File {
+        r> File { h: __file_open(path, "ab") }
+    }
+
+    // OpenMode 用显式 C 模式打开（"rb"/"wb"/"ab"/"r+b" 等）。
+    fn OpenMode(path string, mode string) : File {
+        r> File { h: __file_open(path, mode) }
+    }
+
+    fn From(h i64) : File {
+        r> File { h: __file_ref(h) }
+    }
+
+    fn self Valid() : bool {
+        r> self.h != 0
+    }
+
+    // clone = 约定名：跨任务/容器传递时复制一份引用。
+    fn self clone() : File {
+        r> File { h: __file_ref(self.h) }
+    }
+
+    // drop = 约定名：作用域结束自动释放一个引用。
+    fn self mut drop() {
+        if self.h != 0 {
+            __file_unref(self.h)
+            self.h = 0
+        }
+    }
+
+    // Close 显式关闭（释放一个引用）；重复 Close 安全。
+    fn self mut Close() {
+        if self.h != 0 {
+            __file_unref(self.h)
+            self.h = 0
+        }
+    }
+
+    // Read 读最多 max 字节；EOF/错误返回空串。max<=0 使用 64KB。
+    fn self Read(max i64) : string {
+        r> __file_read(self.h, max)
+    }
+
+    // Write 写入字符串，返回实际写入字节数。
+    fn self Write(data string) : i64 {
+        r> __file_write(self.h, data)
+    }
+
+    // ReadLine 读一行（去掉行尾 CR/LF）；EOF 返回空串。
+    fn self ReadLine() : string {
+        r> __file_read_line(self.h)
+    }
+
+    // Seek 成功返回 true；whence：0=起点 1=当前 2=末尾。
+    fn self Seek(offset i64, whence i64) : bool {
+        r> __file_seek(self.h, offset, whence) != 0
+    }
+
+    // Tell 当前偏移；失败 -1。
+    fn self Tell() : i64 {
+        r> __file_tell(self.h)
+    }
+
+    // Flush 刷新 stdio 缓冲。
+    fn self Flush() : bool {
+        r> __file_flush(self.h) != 0
+    }
+
+    fn self Eof() : bool {
+        r> __file_eof(self.h) != 0
+    }
+
+    fn self Error() : bool {
+        r> __file_error(self.h) != 0
+    }
+}
+
+// ============================================================================
+// 缓冲读写（2026-11-30）
+// ============================================================================
+
+// BufReader 带缓冲的文件读取器；构造时接管 File（内部 clone 一份）。
+struct BufReader
+{
+    f File
+    buf string
+    pos i64
+    eof bool
+}
+
+impl BufReader
+{
+    // NewReader 构造缓冲读取器。传入的 File 仍归调用方（内部 clone）。
+    fn NewReader(f File) : BufReader
+    {
+        r> BufReader { f: f.clone(), buf: "", pos: 0, eof: false }
+    }
+
+    fn self mut fill(min i64) : bool
+    {
+        for strlib.Len(self.buf) - self.pos < min && !self.eof
+        {
+            val chunk := self.f.Read(65536)
+            if chunk.len() == 0
+            {
+                self.eof = true
+            }
+            else
+            {
+                if self.pos > 0
+                {
+                    self.buf = strlib.SubStr(self.buf, self.pos, strlib.Len(self.buf) - self.pos)
+                    self.pos = 0
+                }
+                self.buf = self.buf + chunk
+            }
+        }
+        r> strlib.Len(self.buf) - self.pos >= min
+    }
+
+    // Read 最多读 n 字节（n<=0 默认 4096）；EOF 返回空串。
+    fn self mut Read(n i64) : string
+    {
+        val mut want := n
+        if want <= 0
+        {
+            want = 4096
+        }
+        if !self.fill(1)
+        {
+            r> ""
+        }
+        val avail := strlib.Len(self.buf) - self.pos
+        val mut take := want
+        if take > avail
+        {
+            take = avail
+        }
+        val out := strlib.SubStr(self.buf, self.pos, take)
+        self.pos = self.pos + take
+        r> out
+    }
+
+    // ReadLine 读一行（去掉行尾 CR/LF）；EOF 返回剩余内容或空串。
+    fn self mut ReadLine() : string
+    {
+        for true
+        {
+            val nl := strlib.IndexByte(strlib.SubStr(self.buf, self.pos, strlib.Len(self.buf) - self.pos), 10)
+            if nl >= 0
+            {
+                val line := strlib.SubStr(self.buf, self.pos, nl)
+                self.pos = self.pos + nl + 1
+                if strlib.Len(line) > 0 && strlib.ByteAt(line, strlib.Len(line) - 1) == 13
+                {
+                    r> strlib.SubStr(line, 0, strlib.Len(line) - 1)
+                }
+                r> line
+            }
+            if self.eof
+            {
+                val rest := strlib.SubStr(self.buf, self.pos, strlib.Len(self.buf) - self.pos)
+                self.pos = strlib.Len(self.buf)
+                r> rest
+            }
+            val mut made := false
+            for !made && !self.eof
+            {
+                val chunk := self.f.Read(65536)
+                if chunk.len() == 0
+                {
+                    self.eof = true
+                }
+                else
+                {
+                    made = true
+                    if self.pos > 0
+                    {
+                        self.buf = strlib.SubStr(self.buf, self.pos, strlib.Len(self.buf) - self.pos)
+                        self.pos = 0
+                    }
+                    self.buf = self.buf + chunk
+                }
+            }
+        }
+        r> ""
+    }
+
+    // ReadAll 读剩余全部内容。
+    fn self mut ReadAll() : string
+    {
+        val mut b := strlib.NewBuilder()
+        for true
+        {
+            val chunk := self.Read(65536)
+            if chunk.len() == 0
+            {
+                break
+            }
+            b.Push(chunk)
+        }
+        r> b.Build()
+    }
+
+    fn self mut drop()
+    {
+        self.f.drop()
+    }
+}
+
+// BufWriter 带缓冲的写入器；Flush 或 drop 时写出。
+struct BufWriter
+{
+    f File
+    buf string
+}
+
+impl BufWriter
+{
+    // NewWriter 构造缓冲写入器（内部 clone File）。
+    fn NewWriter(f File) : BufWriter
+    {
+        r> BufWriter { f: f.clone(), buf: "" }
+    }
+
+    // Write 追加到缓冲区，返回字符串长度。
+    fn self mut Write(data string) : i64
+    {
+        self.buf = self.buf + data
+        r> strlib.Len(data)
+    }
+
+    // Push 追加（无返回值）。
+    fn self mut Push(data string)
+    {
+        self.buf = self.buf + data
+    }
+
+    // Flush 写出缓冲区并刷新文件。
+    fn self mut Flush() : bool
+    {
+        if strlib.Len(self.buf) > 0
+        {
+            val n := self.f.Write(self.buf)
+            if n < strlib.Len(self.buf)
+            {
+                r> false
+            }
+            self.buf = ""
+        }
+        r> self.f.Flush()
+    }
+
+    fn self mut drop()
+    {
+        if strlib.Len(self.buf) > 0
+        {
+            self.f.Write(self.buf)
+            self.buf = ""
+        }
+        self.f.drop()
+    }
+}

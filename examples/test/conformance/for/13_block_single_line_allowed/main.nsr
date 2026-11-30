@@ -1,0 +1,9 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §7
+// 设计要求: struct/impl 定义强制多行；for 块允许单行写法
+// 判定点: 单行三段式 for 正常编译并执行
+package main
+import "fmt"
+
+fn main() {
+    for val mut index := 0, index < 3, index = index + 1 { fmt.Println(fmt.ToString(index)) }
+}

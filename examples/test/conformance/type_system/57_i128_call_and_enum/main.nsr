@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §2（i128），D377/D378
+// 设计要求: 超出 int64 的 128 位字面量传参 / 枚举载荷 / 数组元素都要保真
+// 判定点: 大数经函数实参、枚举载荷、数组元素往返一致
+package main
+import "fmt"
+
+enum Big
+{
+    Val(v i128)
+    Small
+}
+
+fn take(x i128) : i128
+{
+    r> x
+}
+
+fn main()
+{
+    val big i128 = 170141183460469231731687303715884105727
+    fmt.Println(fmt.ToString(take(big)))
+    val e := Big.Val(big)
+    val r := match e
+    {
+        Big.Val(v) => v
+        Big.Small => 0
+    }
+    fmt.Println(fmt.ToString(r))
+    val xs []i128 = [big]
+    fmt.Println(fmt.ToString(xs[0]))
+}

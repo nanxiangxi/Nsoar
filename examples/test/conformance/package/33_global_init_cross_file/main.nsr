@@ -1,0 +1,9 @@
+package main
+import "fmt"
+
+val mut B := 41
+
+fn main()
+{
+    fmt.Println(fmt.ToString(A))
+}

@@ -1,0 +1,111 @@
+; NIR 模块: main
+; 用户函数: 7, 全局变量: 0, 字符串: 7
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1621 = call i8* @nsoar_struct_new(8)
+    %v1561 = call i64 @nsoar_ptr_to_handle(%v1621)
+    struct.set %v1561, v : i64, 7
+    %b = val_decl Box<i64>, %v1561
+    %v1572 = val_ref %b
+    %v1573 = call string @Box_i64.show(%v1572)
+    %v1574 = call void @fmt.Println_string(%v1573)
+    %v1622 = val_ref %b
+    <nil> = call void @structdrop_9a839eca(%v1622)
+    ret void
+}
+
+define void @structdrop_9a839eca(i64 %p) {
+  bb0: [entry]
+    %v1575 = val_ref %p
+    %v1576 = icmp ne %v1575, 0
+    br %v1576, label %bb1, label %bb2
+  bb1: [body]
+    %v1577 = call i8* @nsoar_handle_to_ptr(%v1575)
+    <nil> = call void @nsoar_static_free_handle(%v1575)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @slotdrop_f60c4582(i8* %p) {
+  bb0: [entry]
+    %v1578 = val_ref %p
+    %v1579 = icmp ne %v1578, 0
+    br %v1579, label %bb1, label %bb2
+  bb1: [body]
+    %v1580 = elem_addr %v1578+0
+    %v1581 = load i8*, %v1580
+    <nil> = call void @nsoar_string_release(%v1581)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @arrdrop_5e25208d(i64 %h) {
+  bb0: [entry]
+    %v1582 = val_ref %h
+    %v1583 = call i8* @nsoar_array_data_h(%v1582)
+    %v1584 = call i64 @nsoar_array_len(%v1583)
+    %v1585 = alloca i64
+    store 0, %v1585
+    br label %bb1
+  bb1: [cond]
+    %v1586 = load i64, %v1585
+    %v1587 = icmp slt %v1586, %v1584
+    br %v1587, label %bb2, label %bb4
+  bb2: [body]
+    %v1588 = call i8* @nsoar_array_get(%v1583, %v1586, 8)
+    %v1589 = load i8*, %v1588
+    <nil> = call void @nsoar_string_release(%v1589)
+    br label %bb3
+  bb3: [next]
+    %v1590 = add %v1586, 1
+    store %v1590, %v1585
+    br label %bb1
+  bb4: [exit]
+    <nil> = call void @nsoar_array_free_storage(%v1582, 8)
+    ret void
+}
+
+define void @valdroph_392ec623(i64 %v) {
+  bb0: [entry]
+    %v1591 = val_ref %v
+    %v1592 = icmp ne %v1591, 0
+    br %v1592, label %bb1, label %bb2
+  bb1: [body]
+    %v1593 = alloca i8*
+    store %v1591, %v1593
+    %v1594 = elem_addr %v1593+0
+    %v1595 = load i64, %v1594
+    <nil> = call void @arrdrop_5e25208d(%v1595)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @slotdrop_9a839eca(i8* %p) {
+  bb0: [entry]
+    %v1596 = val_ref %p
+    %v1597 = icmp ne %v1596, 0
+    br %v1597, label %bb1, label %bb2
+  bb1: [body]
+    %v1598 = elem_addr %v1596+0
+    %v1599 = load i64, %v1598
+    <nil> = call void @structdrop_9a839eca(%v1599)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @inlinecopy_5966477f(i8* %dst, i8* %src) {
+  bb0: [entry]
+    %v1600 = val_ref %dst
+    %v1601 = val_ref %src
+    %v1602 = elem_addr %v1601+0
+    %v1603 = elem_addr %v1600+0
+    <nil> = call void @nsoar_mem_copy(%v1603, %v1602, 8)
+    ret void
+}
+

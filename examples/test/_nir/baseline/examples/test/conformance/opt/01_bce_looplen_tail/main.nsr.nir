@@ -1,0 +1,135 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 1
+
+define i64 @sumAll([]i64 %xs) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %i = val_decl mut i64, 0
+    %s = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v40 = val_ref %i
+    %v41 = val_ref %xs
+    %v42 = arr.len %v41
+    %v43 = icmp slt %v40, %v42
+    br %v43, label %bb2, label %bb4
+  bb2: [for.body]
+    %v44 = val_ref %s
+    %v45 = val_ref %xs
+    %v46 = val_ref %i
+    %v47 = arr.get %v45, %v46
+    %v48 = add %v44, %v47
+    write %s, %v48
+    %v50 = val_ref %i
+    %v51 = add %v50, 1
+    write %i, %v51
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v53 = val_ref %s
+    scope_end %fn_exit pops=0 vars=[i s]
+    ret %v53
+}
+
+define i64 @countDown(i64 %n, i64 %acc) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v54 = val_ref %n
+    %v55 = icmp eq %v54, 0
+    br %v55, label %bb1, label %bb2
+  bb1: [if.then]
+    %v56 = val_ref %acc
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v56
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v57 = val_ref %n
+    %v58 = sub %v57, 1
+    %v59 = val_ref %acc
+    %v60 = val_ref %n
+    %v61 = add %v59, %v60
+    %v62 = call i64 @countDown(%v58, %v61)
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v62
+}
+
+define i64 @growAndSum(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn
+    %v63 = arr.new i64
+    %a = val_decl mut []i64, %v63
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v64 = val_ref %i
+    %v65 = val_ref %n
+    %v66 = icmp slt %v64, %v65
+    br %v66, label %bb2, label %bb4
+  bb2: [for.body]
+    %v67 = val_ref %a
+    %v68 = val_ref %i
+    %v69 = arr.push %v67, %v68
+    %v70 = val_ref %i
+    %v71 = add %v70, 1
+    write %i, %v71
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %k = val_decl mut i64, 0
+    %s = val_decl mut i64, 0
+    br label %bb5
+  bb5: [for.cond]
+    %v73 = val_ref %k
+    %v74 = val_ref %a
+    %v75 = arr.len %v74
+    %v76 = icmp slt %v73, %v75
+    br %v76, label %bb6, label %bb8
+  bb6: [for.body]
+    %v77 = val_ref %s
+    %v78 = val_ref %a
+    %v79 = val_ref %k
+    %v80 = arr.get %v78, %v79
+    %v81 = add %v77, %v80
+    write %s, %v81
+    %v83 = val_ref %k
+    %v84 = add %v83, 1
+    write %k, %v84
+    br label %bb7
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %v86 = val_ref %s
+    scope_end %fn_exit pops=1 vars=[a i k s]
+    ret %v86
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v87 = arr.new i64
+    arr.set %v87, 0, 1
+    arr.set %v87, 1, 2
+    arr.set %v87, 2, 3
+    arr.set %v87, 3, 4
+    arr.set %v87, 4, 5
+    %v88 = call i64 @sumAll(%v87)
+    %v89 = call string @fmt.ToString_i64(%v88)
+    %v90 = call void @fmt.Println_string(%v89)
+    <nil> = call void @nsoar_string_release(%v89)
+    %v91 = call i64 @countDown(1000000, 0)
+    %v92 = call string @fmt.ToString_i64(%v91)
+    %v93 = call void @fmt.Println_string(%v92)
+    <nil> = call void @nsoar_string_release(%v92)
+    %v94 = call i64 @growAndSum(100)
+    %v95 = call string @fmt.ToString_i64(%v94)
+    %v96 = call void @fmt.Println_string(%v95)
+    <nil> = call void @nsoar_string_release(%v95)
+    %v97 = call void @fmt.Println_string(@.str.0)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    scope_end %fn_exit pops=1 vars=[]
+    ret void
+}
+

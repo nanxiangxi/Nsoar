@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.1
+// 设计要求: 处理块 `r>` 回退值的类型必须与成功返回类型一致
+// 判定点: 字符串成功类型返回整数回退值必须编译失败
+package main
+import "fmt"
+
+fn f(ok bool) : string !E
+{
+    if !ok
+    {
+        r> E::X
+    }
+    r> "ok"
+}
+
+fn main()
+{
+    val s := f(false) !> {
+        r> 123
+    }
+    fmt.Println(s)
+}

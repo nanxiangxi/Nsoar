@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/06_标准库/README.md（io 段，D314）
+// 设计要求: `io.Eprint` / `io.Eprintln` 写 stderr，与 stdout 分流——
+//           否则 `nsoar build x.nsr > out.txt` 会把诊断混进程序输出。
+// 判定点: 本用例只验证可调用且不崩；分流由 conformance 框架的 stdout 比对间接保证
+//         （stderr 内容不参与 main.expected 比对）
+
+package main
+import "io"
+
+fn main()
+{
+    io.Println("stdout-line")
+    io.Eprintln("stderr-line")
+    io.Eprint("stderr-no-newline")
+    io.Eprintln("")
+}

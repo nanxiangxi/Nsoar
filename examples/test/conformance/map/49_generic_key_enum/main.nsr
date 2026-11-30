@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §1
+// 设计要求: 枚举可作 Map 键（按 tag 比较）
+// 判定点: 三个枚举值作键，各自独立存取；未设置的枚举键返回零值
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+    Blue
+}
+
+fn main()
+{
+    val mut m map[Color]string = {}
+    m.set(Color.Red, "r")
+    m.set(Color.Blue, "b")
+    fmt.Println(fmt.ToString(m.len()))
+    fmt.Println(m.get(Color.Red))
+    fmt.Println(m.get(Color.Blue))
+    fmt.Println("[" + m.get(Color.Green) + "]")
+    fmt.Println(fmt.ToString(m.has(Color.Green)))
+}

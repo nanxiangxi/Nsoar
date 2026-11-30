@@ -1,0 +1,17 @@
+// 判定点: 多重约束 T: A + B V1 不支持 → 拒绝
+package main
+
+interface A {
+    fn a(self) : i64
+}
+
+interface B {
+    fn b(self) : i64
+}
+
+fn f<T: A + B>(x T) : i64 {
+    r> 0
+}
+
+fn main() {
+}

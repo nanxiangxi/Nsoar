@@ -1,0 +1,45 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md（函数值一等公民）
+// 设计要求: 函数值可存入 Map 与结构体字段（运行时按标识查表分发的地基）；
+//           无返回类型标注的 `fn(...)` 是 void 返回，类型编码须保留参数类型，
+//           使 `fn(string)` 与 `fn(i64)` 互不相同。
+// 判定点: 按整数标识从登记表取出函数值并调用；字段/Map 两种宿主都正确分派。
+//         历史缺陷：①`fn(i64)` 的返回类型被当成 i64（与 void 函数值不兼容）；
+//         ②函数类型编码只留参数个数，`fn(string)` 与 `fn(i64)` 混同。
+//         MAL 落地后 ptr<T> 已从用户语法移除——用 string 作为第二个参数类型
+//         验证同一「类型编码区分」规则。
+
+package main
+import "fmt"
+
+fn onInt(v i64)
+{
+    fmt.Println("int " + fmt.ToString(v))
+}
+
+fn onStr(v string)
+{
+    fmt.Println("str " + v)
+}
+
+struct Entry
+{
+    id i64
+    fnptr fn(i64)
+}
+
+fn main()
+{
+    // 结构体字段存函数值：按 id 分派
+    val mut t1 := Entry { id: 1, fnptr: onInt }
+    t1.fnptr(42)
+
+    // Map 值存函数值
+    val mut tbl map[string]fn(string) = {"k": onStr}
+    tbl["k"]("hello")
+
+    // 类型编码区分：fn(string) 与 fn(i64) 是不同类型
+    val a fn(i64) = onInt
+    a(7)
+    val b fn(string) = onStr
+    b("world")
+}

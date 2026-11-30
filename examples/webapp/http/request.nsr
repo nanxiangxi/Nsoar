@@ -1,0 +1,114 @@
+package http
+
+import "strlib"
+
+// ============================================================================
+// HTTP 请求解析
+//
+// 只承担「把字节流解析成结构化请求」这一件事：不碰 socket，不碰路由，
+// 不生成响应。这样它可以在任何有字符串的地方复用与单测。
+// ============================================================================
+
+// Request 一个已解析的 HTTP 请求（服务器需要的最小字段集）。
+struct Request {
+    method string   // GET / POST / ...
+    path string     // 已去掉查询串的路径
+    version string  // HTTP/1.1
+    query string    // 查询串（不含 '?'）；无则为空串
+}
+
+// ParseRequestLine 解析请求行 "GET /path?q=1 HTTP/1.1"。
+//
+// 容错策略：字段不足时返回 Method 为空的 Request，由调用方回 400，
+// 而不是在这里 panic——畸形请求是常态，不是程序错误。
+fn ParseRequestLine(line string) : Request {
+    val parts := strlib.Split(line, " ")
+    if parts.len() < 3
+    {
+        r> Request { method: "", path: "", version: "", query: "" }
+    }
+    val mut path := parts[1]
+    val mut query := ""
+    val q := strlib.Index(path, "?")
+    if q >= 0
+    {
+        query = strlib.SubStr(path, q + 1, path.len() - q - 1)
+        path = strlib.SubStr(path, 0, q)
+    }
+    r> Request { method: parts[0], path: path, version: parts[2], query: query }
+}
+
+// FirstLine 取文本的第一行（请求头与请求体以空行分隔，请求行是第一行）。
+fn FirstLine(s string) : string {
+    val nl := strlib.Index(s, "\r\n")
+    if nl >= 0
+    {
+        r> strlib.SubStr(s, 0, nl)
+    }
+    val nl2 := strlib.Index(s, "\n")
+    if nl2 >= 0
+    {
+        r> strlib.SubStr(s, 0, nl2)
+    }
+    r> s
+}
+
+// HeadComplete 判断已读到的数据是否包含完整的请求头（以空行为结束标志）。
+//
+// 采取「读到空行为止」而不是依赖 Content-Length：本服务器只处理简单请求，
+// 且响应始终 Connection: close，请求体长度不影响路由。
+fn HeadComplete(buf string) : bool {
+    r> strlib.Contains(buf, "\r\n\r\n") || strlib.Contains(buf, "\n\n")
+}
+
+// QueryParam 取查询串里某个 key 的值（找不到返回空串）。
+fn QueryParam(query string, key string) : string {
+    if query.len() == 0
+    {
+        r> ""
+    }
+    val pairs := strlib.Split(query, "&")
+    for pair in pairs
+    {
+        val eq := strlib.Index(pair, "=")
+        if eq >= 0
+        {
+            val k := strlib.SubStr(pair, 0, eq)
+            if k == key
+            {
+                r> strlib.SubStr(pair, eq + 1, pair.len() - eq - 1)
+            }
+        }
+        else if pair == key
+        {
+            r> ""
+        }
+    }
+    r> ""
+}
+
+// QueryInt 取查询串里的十进制整数；缺失、非数字或超出 max 时返回 fallback。
+fn QueryInt(query string, key string, fallback i64, max i64) : i64 {
+    val raw := QueryParam(query, key)
+    if raw.len() == 0
+    {
+        r> fallback
+    }
+    val mut n := 0
+    val mut i := 0
+    for i < raw.len()
+    {
+        val c := strlib.ByteAt(raw, i)
+        if c < 48 || c > 57
+        {
+            r> fallback
+        }
+        n = n * 10 + (c - 48)
+        if n > max
+        {
+            r> fallback
+        }
+        i = i + 1
+    }
+    r> n
+}

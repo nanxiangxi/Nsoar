@@ -1,0 +1,24 @@
+// 标准库路径回归：regexp.Compile/MatchString + json.Parse/Stringify 循环。
+// 曾因 http/regexp 的循环快照与只读 clone 临时值泄漏在 8MB 下 OOM。
+package main
+import "fmt"
+import "regexp"
+import "json"
+
+fn main()
+{
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 20000
+    {
+        val prog, classes, err := regexp.Compile("[a-z]+[0-9]*")
+        if err == ""
+        {
+            if regexp.MatchString(prog, classes, "abc123") { total = total + 1 }
+        }
+        val v, ok := json.Parse("{\"a\":[1,2,3],\"b\":true,\"c\":\"xy\"}")
+        if ok { total = total + json.Stringify(v).len() }
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

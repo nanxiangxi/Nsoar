@@ -1,0 +1,42 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 15
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1567 = call i1 @strlib.Equal(@.str.7, @.str.7)
+    %v1568 = call string @fmt.ToString_i1(%v1567)
+    %v1569 = call void @fmt.Println_string(%v1568)
+    <nil> = call void @nsoar_string_release(%v1568)
+    %v1570 = call i1 @strlib.Equal(@.str.7, @.str.8)
+    %v1571 = call string @fmt.ToString_i1(%v1570)
+    %v1572 = call void @fmt.Println_string(%v1571)
+    <nil> = call void @nsoar_string_release(%v1571)
+    %v1573 = call i1 @strlib.Contains(@.str.9, @.str.10)
+    %v1574 = call string @fmt.ToString_i1(%v1573)
+    %v1575 = call void @fmt.Println_string(%v1574)
+    <nil> = call void @nsoar_string_release(%v1574)
+    %v1576 = call i1 @strlib.StartsWith(@.str.9, @.str.11)
+    %v1577 = call string @fmt.ToString_i1(%v1576)
+    %v1578 = call void @fmt.Println_string(%v1577)
+    <nil> = call void @nsoar_string_release(%v1577)
+    %v1579 = call i1 @strlib.EndsWith(@.str.9, @.str.12)
+    %v1580 = call string @fmt.ToString_i1(%v1579)
+    %v1581 = call void @fmt.Println_string(%v1580)
+    <nil> = call void @nsoar_string_release(%v1580)
+    %v1584 = call i64 @strlib.Compare(@.str.13, @.str.14)
+    %v1585 = call string @fmt.ToString_i64(%v1584)
+    %v1586 = call void @fmt.Println_string(%v1585)
+    <nil> = call void @nsoar_string_release(%v1585)
+    %v1587 = call i64 @strlib.Compare(@.str.13, @.str.13)
+    %v1588 = call string @fmt.ToString_i64(%v1587)
+    %v1589 = call void @fmt.Println_string(%v1588)
+    <nil> = call void @nsoar_string_release(%v1588)
+    %v1590 = call i64 @strlib.Compare(@.str.14, @.str.13)
+    %v1591 = call string @fmt.ToString_i64(%v1590)
+    %v1592 = call void @fmt.Println_string(%v1591)
+    <nil> = call void @nsoar_string_release(%v1591)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

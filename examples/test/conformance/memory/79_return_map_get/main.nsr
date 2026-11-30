@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/09_Map（get 返回借用视图）
+// 判定点: 返回 m.get(k) 时深拷贝，Map 析构后返回值仍有效。
+package main
+import "fmt"
+
+fn build() : []i64
+{
+    val mut m map[string][]i64 = {}
+    m.set("k", [4, 5, 6])
+    r> m.get("k")
+}
+
+fn main()
+{
+    val xs := build()
+    fmt.Println(fmt.ToString(xs.len()))
+    if xs.len() > 1 { fmt.Println(fmt.ToString(xs[1])) }
+}

@@ -1,0 +1,19 @@
+// 判定点: 泛型 impl 实现接口时签名不符（返回类型错误）→ 拒绝
+package main
+
+import "fmt"
+
+struct Box<T> {
+    value T
+}
+
+impl<T> Box<T> : Display {
+    fn self toString() : i64 {
+        r> 1
+    }
+}
+
+fn main() {
+    val b := Box<i64> { value: 7 }
+    fmt.Println(b)
+}

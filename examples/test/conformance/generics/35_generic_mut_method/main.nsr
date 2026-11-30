@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: 泛型 impl 的可变方法（fn self mut）按实例类型接受参数
+// 判定点: Box<i64>.set / Box<string>.set 各自修改自身字段
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+impl<T> Box<T>
+{
+    fn self mut set(v T)
+    {
+        self.value = v
+    }
+}
+
+fn main()
+{
+    val mut a := Box<i64> { value: 1 }
+    val mut b := Box<string> { value: "x" }
+    a.set(2)
+    b.set("y")
+    fmt.Println(fmt.ToString(a.value) + b.value)
+}

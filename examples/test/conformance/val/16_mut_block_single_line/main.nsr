@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §2
+// 设计要求: 单行可变块 val mut ( ... ) 用逗号分隔，块内条目全部可变
+// 判定点: alpha、beta 都可重新赋值，且赋值生效
+
+package main
+import "fmt"
+
+fn main() {
+    val mut ( alpha := 1, beta := 2 )
+    alpha = alpha + beta
+    beta = beta + 1
+    fmt.Println(fmt.ToString(alpha))
+    fmt.Println(fmt.ToString(beta))
+}

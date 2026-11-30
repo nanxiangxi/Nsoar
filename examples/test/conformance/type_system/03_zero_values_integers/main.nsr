@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §7（用户文档 docs/语言文档/02_类型系统/README.md）
+// 设计要求: 所有整数类型未初始化时取零值 0
+// 判定点: i64/i8/i16/i32/i64/i128/u64*/u8/u8 声明后读出均为 0
+package main
+import "fmt"
+
+fn main() {
+    val a i64
+    val b i8
+    val c i16
+    val d i32
+    val e i64
+    val g i128
+    val h u64
+    val i u8
+    val j u16
+    val k u32
+    val l u64
+    val m u8
+    val n u8
+    fmt.Println(fmt.ToString(a))
+    fmt.Println(fmt.ToString(i64(b)))
+    fmt.Println(fmt.ToString(i64(c)))
+    fmt.Println(fmt.ToString(i64(d)))
+    fmt.Println(fmt.ToString(i64(e)))
+    fmt.Println(fmt.ToString(i64(g)))
+    fmt.Println(fmt.ToString(i64(h)))
+    fmt.Println(fmt.ToString(i64(i)))
+    fmt.Println(fmt.ToString(i64(j)))
+    fmt.Println(fmt.ToString(i64(k)))
+    fmt.Println(fmt.ToString(i64(l)))
+    fmt.Println(fmt.ToString(i64(m)))
+    fmt.Println(fmt.ToString(i64(n)))
+}

@@ -1,0 +1,21 @@
+// 设计来源: docs/设计/并发/ESC语法与语义.md §2.4 + MAL §9.4
+// 设计要求: 移动类型的裸 send 实参（未写 .move/.clone）按 MAL §9.4 透明
+//           深拷贝发送：接收方拿到独立副本，发送方源变量仍可继续使用。
+// 判定点: 收到长度 3；源数组 len 仍为 3，push 后为 4。
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a := [1, 2, 3]
+    val ch Chan<[]i64> = chan.new(4)
+    ch.send(a)!
+    val got := ch.recv()!
+    if got.ok
+    {
+        fmt.Println(fmt.ToString(got.value.len()))
+    }
+    fmt.Println(fmt.ToString(a.len()))
+    a.push(4)
+    fmt.Println(fmt.ToString(a.len()))
+}

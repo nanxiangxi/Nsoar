@@ -1,0 +1,253 @@
+// check_conc_call 并发句柄调用级检查的 arena 版行为测试。
+//
+// 断言：chan.new 容量必须 > 0、Task 不能 clone、Chan 不能 share、
+// 通道元素类型比对、无注解通道 recv 要求显式 Chan<T>。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+struct Ctx
+{
+    mut nodes []parser.AstNode
+    roots []i64
+    checker semantic.Checker
+    ok bool
+}
+
+fn nodesCopy(ns []parser.AstNode) : []parser.AstNode
+{
+    val mut c := ns.clone()
+    r> c
+}
+
+fn rootsCopy(rs []i64) : []i64
+{
+    val mut c := rs.clone()
+    r> c
+}
+
+fn paramsOf(mut ns []parser.AstNode, mut rs []i64) : ([]string, []string, []bool)
+{
+    val mut names []string = []
+    val mut types []string = []
+    val mut muts []bool = []
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut ps := parser.ParamsAt(ns, r)
+            val mut j := 0
+            for j < ps.len()
+            {
+                names.push(ps[j].name)
+                types.push(ps[j].typ)
+                muts.push(ps[j].isMut)
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    r> names, types, muts
+}
+
+fn mkArena(src string) : Ctx
+{
+    val mut s1 := src.clone()
+    val t1 := lexer.Tokenize(s1, "t.nsr")
+    val mut ast, pd, decls := parser.ParseArena(t1, "t.nsr")
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    semantic.CollectProgramArenaInto(c, ast)
+    val mut st := c.st.clone()
+    val mut ch := semantic.NewChecker(st, "t.nsr", "main")
+    val mut nc := nodesCopy(ast.nodes)
+    val mut rc := rootsCopy(ast.roots)
+    val mut pnames, ptypes, pmuts := paramsOf(nc, rc)
+    val mut i := 0
+    for i < pnames.len()
+    {
+        ch.defineParamForTestMut(pnames[i], ptypes[i], pmuts[i])
+        i = i + 1
+    }
+    if pd.count > 0
+    {
+        val mut en []parser.AstNode = []
+        val mut er []i64 = []
+        r> Ctx { nodes: en, roots: er, checker: ch, ok: false }
+    }
+    r> Ctx { nodes: ast.nodes, roots: ast.roots, checker: ch, ok: true }
+}
+
+// lastCall 取最后一个顶层函数体里**最靠后**的调用表达式索引。
+fn lastCall(mut ns []parser.AstNode, mut rs []i64) : i64
+{
+    val mut found := -1
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut idx := callInBlk(ns, body)
+            if idx >= 0
+            {
+                found = idx
+            }
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+fn callInBlk(mut ns []parser.AstNode, b i64) : i64
+{
+    val mut found := -1
+    if b < 0 || parser.KindAt(ns, b) != parser.Kind.BlockStmt
+    {
+        r> -1
+    }
+    val mut ss := parser.KidsAt(ns, b)
+    val mut i := 0
+    for i < ss.len()
+    {
+        val mut s := ss[i]
+        val sk := parser.KindAt(ns, s)
+        if sk == parser.Kind.ExprStmt
+        {
+            val mut ex := parser.SlotAt(ns, s, 0)
+            if parser.KindAt(ns, ex) == parser.Kind.CallExpr
+            {
+                found = ex
+            }
+            // `ch.send(x)!` / 语句位置的调用外面套 Suspend
+            if parser.KindAt(ns, ex) == parser.Kind.SuspendExpr
+            {
+                val mut inner := parser.SlotAt(ns, ex, 0)
+                if parser.KindAt(ns, inner) == parser.Kind.CallExpr
+                {
+                    found = inner
+                }
+            }
+        }
+        if sk == parser.Kind.ValStmt
+        {
+            val mut ks := parser.KidsAt(ns, s)
+            if ks.len() > 0
+            {
+                val mut k0 := ks[0]
+                if parser.KindAt(ns, k0) == parser.Kind.CallExpr
+                {
+                    found = k0
+                }
+            }
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+fn expect(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name + " (" + fmt.ToString(got) + " diags)")
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + ", want " + fmt.ToString(want))
+    r> 1
+}
+
+// expectConc 对最后一个调用跑 checkConcCallArena。
+//
+// 先跑一遍函数体里的 val 声明（checkValArena 负责把 `chan.new` 的
+// 「元素类型待定」登记进 chanElemTypes），再做并发调用检查。
+fn expectConc(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut ch := cx.checker
+    runVals(ch, ns, rs)
+    val mut base := ch.diagCount()
+    val mut e := lastCall(ns, rs)
+    if e < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到调用")
+        r> 0
+    }
+    val mut callee := parser.SlotAt(ns, e, 0)
+    val mut args := parser.KidsAt(ns, e)
+    ch.checkConcCallArena(ns, callee, args)
+    // 只统计本步新增的诊断：runVals 里的 checkValArena 也可能报同一件事。
+    r> expect(name, ch.diagCount() - base, want)
+}
+
+// runVals 对每个顶层函数体先撑开函数作用域，再逐条跑 checkValArena
+// （登记局部变量与「元素类型待定」的通道）。
+fn runVals(mut ch semantic.Checker, mut ns []parser.AstNode, mut rs []i64) {
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            ch.enterFuncScopeForTest()
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut ss := parser.KidsAt(ns, body)
+            val mut j := 0
+            for j < ss.len()
+            {
+                val mut s := ss[j]
+                if parser.KindAt(ns, s) == parser.Kind.ValStmt
+                {
+                    ch.checkValArena(ns, s)
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut P := "package main\n"
+
+    // chan.new 容量必须 > 0
+    fails = fails + expectConc("chan_new_zero", P + "fn f()\n{\n    val c := chan.new(0)\n}\n", 1)
+    fails = fails + expectConc("chan_new_ok", P + "fn f()\n{\n    val c := chan.new(4)\n}\n", 0)
+
+    // Task 不能 clone
+    fails = fails + expectConc("task_clone", P + "fn g() : i64\n{\n    r> 1\n}\nfn f(mut t Task<i64>)\n{\n    t.clone()\n}\n", 1)
+    fails = fails + expectConc("task_wait_ok", P + "fn f(mut t Task<i64>)\n{\n    t.wait()\n}\n", 0)
+
+    // Chan 不能 share
+    fails = fails + expectConc("chan_share", P + "fn f(mut c Chan<i64>)\n{\n    c.share()\n}\n", 1)
+
+    // 通道元素类型比对
+    fails = fails + expectConc("chan_send_ok", P + "fn f(mut c Chan<i64>)\n{\n    c.send(1)\n}\n", 0)
+    fails = fails + expectConc("chan_send_mismatch", P + "fn f(mut c Chan<i64>, s string)\n{\n    c.send(s)\n}\n", 1)
+
+    // 无注解通道：send 能定元素类型，recv 前必须已定
+    fails = fails + expectConc("chan_recv_pending", P + "fn f()\n{\n    val c := chan.new(4)\n    c.recv()\n}\n", 1)
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}

@@ -1,0 +1,35 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（D309）
+// 设计要求: `mut` 参数是**可变借用**——被调方可以修改，调用方保有权且能看到修改
+// 判定点: push 后调用方 len 增加；被调方整体重新赋值也写回；调用后源仍可用
+// 说明: 与普通可变参数（按移动处理，调用后源不可用）是**两种不同的契约**。
+//       ABI 上按引用传递（形参是 T**），所以写回对调用方可见。
+
+package main
+import "fmt"
+
+fn pushTwice(mut xs []i64)
+{
+    xs.push(1)
+    xs.push(2)
+}
+
+fn resetTo(mut xs []i64)
+{
+    // 整体重新赋值也要写回调用方
+    val mut fresh []i64 = []
+    fresh.push(99)
+    xs = fresh
+}
+
+fn main()
+{
+    val mut a []i64 = []
+    a.push(0)
+    pushTwice(a)
+    fmt.Println(fmt.ToString(a.len()))   // 3
+
+    resetTo(a)
+    fmt.Println(fmt.ToString(a.len()))   // 1
+    assume(a.len() > 0)
+    fmt.Println(fmt.ToString(a[0]))      // 99
+}

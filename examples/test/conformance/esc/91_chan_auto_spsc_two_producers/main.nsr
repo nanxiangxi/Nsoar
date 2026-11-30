@@ -1,0 +1,59 @@
+// 设计来源: docs/语言设计/并发/架构设计.md（编译期零成本 SPSC 判定）
+// 设计要求: chan.new 只有在能证明「单发送者 + 单接收者」时才降级为 SPSC；
+//           两个发送者必须保持通用 MPMC，否则运行期第二个身份 panic
+// 判定点: 两个 spawn 目标都只 send → 发送者计数 2 → 不降级，程序正常求和
+
+package main
+import "fmt"
+
+fn senderA(ch Chan<i64>, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        ch.send(i)!
+        i = i + 1
+    }
+}
+
+fn senderB(ch Chan<i64>, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        ch.send(i + 1000)!
+        i = i + 1
+    }
+}
+
+fn receiver(ch Chan<i64>, n i64) : i64
+{
+    val mut sum := 0
+    val mut got := 0
+    for got < n
+    {
+        val m := ch.recv()!
+        if m.ok
+        {
+            sum = sum + m.value
+        }
+        got = got + 1
+    }
+    r> sum
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(1024)
+    val mut total := 0
+    scope
+    {
+        val a := spawn senderA(ch.clone(), 100)
+        val b := spawn senderB(ch.clone(), 100)
+        val c := spawn receiver(ch.clone(), 200)
+        a.wait()!
+        b.wait()!
+        total = c.wait()!
+    }
+    fmt.Println(fmt.ToString(total))
+}

@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §4
+// 设计要求: if / for 的整块单行写法可嵌套使用
+// 判定点: 单行 if 内嵌单行 if、单行 for 都按语句顺序执行
+package main
+import "fmt"
+
+fn main()
+{
+    val mut x := 1
+    if x == 1 { if true { fmt.Println("nested") } }
+    for x < 3 { x = x + 1 }
+    fmt.Println(fmt.ToString(x))
+}

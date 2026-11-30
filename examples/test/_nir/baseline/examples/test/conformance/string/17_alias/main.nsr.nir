@@ -1,0 +1,34 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 4
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %a = val_decl string, @.str.0
+    %v40 = val_ref %a
+    %b = val_decl string, %v40
+    %v41 = val_ref %b
+    %v42 = str.concat @.str.1, %v41
+    %c = val_decl string, %v42
+    %v43 = arr.new string
+    arr.set %v43, 0, @.str.2
+    arr.set %v43, 1, @.str.3
+    %names = val_decl []string, %v43
+    %v44 = val_ref %names
+    %v45 = arr.get %v44, 0
+    %first = val_decl string, %v45
+    %v46 = val_ref %a
+    %v47 = val_ref %b
+    %v48 = str.concat %v46, %v47
+    %v49 = val_ref %c
+    %v50 = str.concat %v48, %v49
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = val_ref %first
+    <nil> = call void @nsoar_string_retain(%v52)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    scope_end %fn_exit pops=1 vars=[a b c names first]
+    ret void
+}
+

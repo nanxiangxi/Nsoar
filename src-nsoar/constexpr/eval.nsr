@@ -1,0 +1,1018 @@
+// Package constexpr —— 编译期常量表达式求值
+//
+// 对应 Go 版 src/constexpr/eval.go。
+//
+// 与 Go 的实现差异（语言能力所限，非能力缺失）：
+//   - Go 用 `math/big` 做 128 位常量的精确算术；自举用标准库 `big` 包
+//     （src 里叫 bigint，避免与 ConstValue.big 字段名冲突），语义一致。
+//   - Go 用 `parser.Expr` 接口 + 类型断言；自举用 arena 下标 + `KindAt` 分派。
+package constexpr
+
+import (
+    "fmt"
+    "nsoar/core"
+    "nsoar/parser"
+    bigint "big"
+)
+
+// ConstEnv 常量求值所需的符号环境（由语义层实现）。
+//
+// 对应 Go 的 constexpr.Env 接口。Nsoar 没有接口类型，改由调用方传入
+// 三个回调所需的**平行数组**：常量名表 + 值表 + 限定常量名表。
+// 语义层在求值前把当前作用域可见的常量摊平成这三张表。
+struct ConstEnv
+{
+    // names 可见常量名（与 values 同序）
+    names []string
+    // values 对应常量的值（与 names 同序）
+    values []ConstValue
+    // qualNames `pkg.Name` 形式的限定常量名（与 qualValues 同序）
+    qualNames []string
+    // qualValues 限定常量的值
+    qualValues []ConstValue
+    // types 可见类型名（与 typeValues 同序）——解析类型名用
+    typeNames []string
+    // typeValues 类型定义
+    typeValues []StoredType
+}
+
+// StoredType 一个已解析的类型（拼进 ConstEnv 供 ResolveType 查找）。
+struct StoredType
+{
+    // name 类型名（含包限定形式）
+    name string
+    // typ 类型
+    typ []core.DataType
+}
+
+// LookupConst 查找当前作用域可见的常量。found=false 表示不是常量。
+fn LookupConst(env ConstEnv, name string) : (ConstValue, bool) {
+    val mut i := 0
+    for i < env.names.len()
+    {
+        if env.names[i] == name
+        {
+            val mut v := env.values[i].clone()
+            r> v, true
+        }
+        i = i + 1
+    }
+    r> ConstValue { kind: Kind.KindInt, typ: [], ival: 0, big: "", fval: 0.0, bval: false, sval: "", elems: [], keys: [], vals: [], name: "", fields: [] }, false
+}
+
+// LookupQualifiedConst 查找 pkg.Name 形式的常量。
+fn LookupQualifiedConst(env ConstEnv, pkg string, name string) : (ConstValue, bool) {
+    val q := pkg + "." + name
+    val mut i := 0
+    for i < env.qualNames.len()
+    {
+        if env.qualNames[i] == q
+        {
+            val mut v := env.qualValues[i].clone()
+            r> v, true
+        }
+        i = i + 1
+    }
+    r> ConstValue { kind: Kind.KindInt, typ: [], ival: 0, big: "", fval: 0.0, bval: false, sval: "", elems: [], keys: [], vals: [], name: "", fields: [] }, false
+}
+
+// ResolveType 解析类型名（转换、复合字面量、空数组提示用）。
+fn ResolveType(env ConstEnv, name string) : []core.DataType {
+    // 内置类型优先
+    val b := core.ResolveTypeName(name)
+    if b.len() > 0
+    {
+        r> b
+    }
+    val mut i := 0
+    for i < env.typeNames.len()
+    {
+        if env.typeNames[i] == name
+        {
+            val mut t := env.typeValues[i].typ.clone()
+            r> t
+        }
+        i = i + 1
+    }
+    r> []
+}
+
+// Eval 求值一个编译期常量表达式（arena 版）。
+//
+// 返回 (值, 错误)：错误 msg 为空表示成功。
+// 对应 Go 的 `Eval(e parser.Expr, env Env)`。
+fn Eval(mut nodes []parser.AstNode, e i64, env ConstEnv) : (ConstValue, ConstErr) {
+    if e < 0 || e >= nodes.len()
+    {
+        r> EmptyValue(), Err(PosOf(nodes, e), "该表达式不是编译期常量表达式")
+    }
+    val pos := PosOf(nodes, e)
+    val k := parser.KindAt(nodes, e)
+    if k == parser.Kind.IntLit
+    {
+        // 超出 i64 的整数字面量：保留原文，供 128 位常量保真。
+        val big := parser.SvalAt(nodes, e)
+        if big != ""
+        {
+            r> ConstValue { kind: Kind.KindInt, typ: core.Prim(core.Kind.I64), big: big }, Ok()
+        }
+        r> ConstValue { kind: Kind.KindInt, typ: core.Prim(core.Kind.I64), ival: parser.IvalAt(nodes, e) }, Ok()
+    }
+    if k == parser.Kind.FloatLit
+    {
+        r> ConstValue { kind: Kind.KindFloat, typ: core.Prim(core.Kind.F64), fval: parser.FvalAt(nodes, e) }, Ok()
+    }
+    if k == parser.Kind.BoolLit
+    {
+        r> ConstValue { kind: Kind.KindBool, typ: core.Prim(core.Kind.Bool), bval: parser.BvalAt(nodes, e) }, Ok()
+    }
+    if k == parser.Kind.StringLit
+    {
+        r> ConstValue { kind: Kind.KindString, typ: core.Prim(core.Kind.String), sval: parser.SvalAt(nodes, e) }, Ok()
+    }
+    if k == parser.Kind.Identifier
+    {
+        val nm := parser.NameAt(nodes, e)
+        val cv, ok := LookupConst(env, nm)
+        if ok
+        {
+            r> cv, Ok()
+        }
+        r> EmptyValue(), Err(pos, "'" + nm + "' 不是编译期常量")
+    }
+    if k == parser.Kind.InfixExpr
+    {
+        r> evalInfix(nodes, e, env)
+    }
+    if k == parser.Kind.PrefixExpr
+    {
+        r> evalPrefix(nodes, e, env)
+    }
+    if k == parser.Kind.CastExpr
+    {
+        // CastExpr 槽位：a = value，name = target 类型名
+        val mut vn := parser.SlotAt(nodes, e, 0)
+        val cv, ce := Eval(nodes, vn, env)
+        if Failed(ce)
+        {
+            r> EmptyValue(), ce
+        }
+        val target := parser.NameAt(nodes, e)
+        val mut t := ResolveType(env, target)
+        if t.len() == 0
+        {
+            r> EmptyValue(), Err(pos, "未知的转换目标类型 '" + target + "'")
+        }
+        r> Cast(cv, t, pos)
+    }
+    if k == parser.Kind.ArrayLit
+    {
+        r> evalArray(nodes, e, env)
+    }
+    if k == parser.Kind.MapLit
+    {
+        r> evalMap(nodes, e, env)
+    }
+    if k == parser.Kind.StructLit
+    {
+        r> evalStruct(nodes, e, env)
+    }
+    r> EmptyValue(), Err(pos, "该表达式不是编译期常量表达式")
+}
+
+// evalPrefix 一元运算。
+fn evalPrefix(mut nodes []parser.AstNode, e i64, env ConstEnv) : (ConstValue, ConstErr) {
+    val pos := PosOf(nodes, e)
+    val mut rn := parser.SlotAt(nodes, e, 0)
+    val cv, ce := Eval(nodes, rn, env)
+    if Failed(ce)
+    {
+        r> EmptyValue(), ce
+    }
+    val op := parser.OpAt(nodes, e)
+    if op == "+"
+    {
+        if cv.typ.len() == 0 || !cv.typ[0].isNumeric()
+        {
+            r> EmptyValue(), Err(pos, "一元 '+' 要求数值类型，得到 '" + typeStr(cv) + "'")
+        }
+        r> cv, Ok()
+    }
+    if op == "-"
+    {
+        if cv.kind == Kind.KindInt
+        {
+            // 128 位大常量：用 bigint 精确取负（对应 Go 的 `n.Neg(n)`）。
+            if cv.big != ""
+            {
+                val n, ok := bigint.SetString(cv.big)
+                if !ok
+                {
+                    r> EmptyValue(), Err(pos, "无效的 128 位整数字面量 '" + cv.big + "'")
+                }
+                val mut nv := cv
+                nv.big = bigint.String(bigint.Neg(n))
+                r> nv, Ok()
+            }
+            val mut nv2 := cv
+            nv2.ival = 0 - cv.ival
+            r> nv2, Ok()
+        }
+        if cv.kind == Kind.KindFloat
+        {
+            val mut nv3 := cv
+            nv3.fval = 0.0 - cv.fval
+            r> nv3, Ok()
+        }
+        r> EmptyValue(), Err(pos, "一元 '-' 要求数值类型，得到 '" + typeStr(cv) + "'")
+    }
+    if op == "!"
+    {
+        if cv.kind != Kind.KindBool
+        {
+            r> EmptyValue(), Err(pos, "一元 '!' 要求 bool 类型，得到 '" + typeStr(cv) + "'")
+        }
+        r> ConstValue { kind: Kind.KindBool, typ: core.Prim(core.Kind.Bool), bval: !cv.bval }, Ok()
+    }
+    r> EmptyValue(), Err(pos, "不支持的常量一元运算 '" + op + "'")
+}
+
+// evalInfix 二元运算。
+fn evalInfix(mut nodes []parser.AstNode, e i64, env ConstEnv) : (ConstValue, ConstErr) {
+    val pos := PosOf(nodes, e)
+    val op := parser.OpAt(nodes, e)
+    val mut ln := parser.SlotAt(nodes, e, 0)
+    val mut rn := parser.SlotAt(nodes, e, 1)
+    // 包限定常量 pkg.Name
+    if op == "."
+    {
+        if parser.KindAt(nodes, ln) != parser.Kind.Identifier
+        {
+            r> EmptyValue(), Err(pos, "常量表达式中的 '.' 只支持 pkg.Name 常量引用")
+        }
+        if parser.KindAt(nodes, rn) != parser.Kind.Identifier
+        {
+            r> EmptyValue(), Err(pos, "常量表达式中的 '.' 只支持 pkg.Name 常量引用")
+        }
+        val lp := parser.NameAt(nodes, ln)
+        val rp := parser.NameAt(nodes, rn)
+        val cv, ok := LookupQualifiedConst(env, lp, rp)
+        if ok
+        {
+            r> cv, Ok()
+        }
+        r> EmptyValue(), Err(pos, "'" + lp + "." + rp + "' 不是编译期常量")
+    }
+    val lv, le := Eval(nodes, ln, env)
+    if Failed(le)
+    {
+        r> EmptyValue(), le
+    }
+    val rv, re := Eval(nodes, rn, env)
+    if Failed(re)
+    {
+        r> EmptyValue(), re
+    }
+    if op == "+"
+    {
+        if lv.kind == Kind.KindString || rv.kind == Kind.KindString
+        {
+            if lv.kind != Kind.KindString || rv.kind != Kind.KindString
+            {
+                r> EmptyValue(), Err(pos, "字符串拼接要求两侧都是 string，得到 '" + typeStr(lv) + "' 和 '" + typeStr(rv) + "'")
+            }
+            r> ConstValue { kind: Kind.KindString, typ: core.Prim(core.Kind.String), sval: lv.sval + rv.sval }, Ok()
+        }
+        r> evalArith(pos, op, lv, rv)
+    }
+    if op == "-" || op == "*" || op == "/" || op == "%"
+    {
+        r> evalArith(pos, op, lv, rv)
+    }
+    if op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">="
+    {
+        r> evalCompare(pos, op, lv, rv)
+    }
+    if op == "&&" || op == "||"
+    {
+        if lv.kind != Kind.KindBool || rv.kind != Kind.KindBool
+        {
+            r> EmptyValue(), Err(pos, "逻辑运算 '" + op + "' 要求 bool 操作数，得到 '" + typeStr(lv) + "' 和 '" + typeStr(rv) + "'")
+        }
+        if op == "&&"
+        {
+            r> ConstValue { kind: Kind.KindBool, typ: core.Prim(core.Kind.Bool), bval: lv.bval && rv.bval }, Ok()
+        }
+        r> ConstValue { kind: Kind.KindBool, typ: core.Prim(core.Kind.Bool), bval: lv.bval || rv.bval }, Ok()
+    }
+    if op == "&" || op == "|" || op == "^" || op == "&^" || op == "<<" || op == ">>"
+    {
+        r> evalBitwise(pos, op, lv, rv)
+    }
+    r> EmptyValue(), Err(pos, "不支持的常量运算 '" + op + "'")
+}
+
+// evalArith 算术运算。
+fn evalArith(pos parser.Pos, op string, lv ConstValue, rv ConstValue) : (ConstValue, ConstErr) {
+    if lv.typ.len() == 0 || !lv.typ[0].isNumeric() || rv.typ.len() == 0 || !rv.typ[0].isNumeric()
+    {
+        r> EmptyValue(), Err(pos, "运算符 '" + op + "' 要求数值操作数，得到 '" + typeStr(lv) + "' 和 '" + typeStr(rv) + "'")
+    }
+    if op == "%" && (!lv.typ[0].isInteger() || !rv.typ[0].isInteger())
+    {
+        r> EmptyValue(), Err(pos, "取模 '%' 要求整数操作数")
+    }
+    if lv.kind == Kind.KindFloat || rv.kind == Kind.KindFloat
+    {
+        val a := toFloat(lv)
+        val b := toFloat(rv)
+        if op == "%"
+        {
+            r> EmptyValue(), Err(pos, "取模 '%' 要求整数操作数")
+        }
+        if op == "+"
+        {
+            r> fval(a + b), Ok()
+        }
+        if op == "-"
+        {
+            r> fval(a - b), Ok()
+        }
+        if op == "*"
+        {
+            r> fval(a * b), Ok()
+        }
+        if op == "/"
+        {
+            r> fval(a / b), Ok()
+        }
+    }
+    val mut t := promoteInt(lv.typ[0], rv.typ[0])
+    // 128 位大常量：用 bigint 精确求值（对应 Go 的 evalBigIntBinop）。
+    // 结果能装进 i64 时回落到 ival（保持下游 int 路径），否则保留 big。
+    if lv.big != "" || rv.big != ""
+    {
+        r> evalBigIntBinop(pos, op, lv, rv, t[0])
+    }
+    val a := lv.ival
+    val b := rv.ival
+    if op == "/" || op == "%"
+    {
+        if b == 0
+        {
+            if op == "/"
+            {
+                r> EmptyValue(), Err(pos, "常量表达式除以零")
+            }
+            r> EmptyValue(), Err(pos, "常量表达式对零取模")
+        }
+    }
+    if op == "+"
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: [t], ival: a + b }, Ok()
+    }
+    if op == "-"
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: [t], ival: a - b }, Ok()
+    }
+    if op == "*"
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: [t], ival: a * b }, Ok()
+    }
+    if op == "/"
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: [t], ival: a / b }, Ok()
+    }
+    if op == "%"
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: [t], ival: a % b }, Ok()
+    }
+    r> EmptyValue(), Err(pos, "不支持的常量运算 '" + op + "'")
+}
+
+// evalCompare 比较运算。
+fn evalCompare(pos parser.Pos, op string, lv ConstValue, rv ConstValue) : (ConstValue, ConstErr) {
+    val mut res := false
+    if lv.kind == Kind.KindString || rv.kind == Kind.KindString
+    {
+        if lv.kind != Kind.KindString || rv.kind != Kind.KindString
+        {
+            r> EmptyValue(), Err(pos, "字符串比较要求两侧都是 string")
+        }
+        if op == "=="
+        {
+            res = lv.sval == rv.sval
+        }
+        else if op == "!="
+        {
+            res = lv.sval != rv.sval
+        }
+        else if op == "<"
+        {
+            res = lv.sval < rv.sval
+        }
+        else if op == ">"
+        {
+            res = lv.sval > rv.sval
+        }
+        else if op == "<="
+        {
+            res = lv.sval <= rv.sval
+        }
+        else if op == ">="
+        {
+            res = lv.sval >= rv.sval
+        }
+        r> ConstValue { kind: Kind.KindBool, typ: core.Prim(core.Kind.Bool), bval: res }, Ok()
+    }
+    if lv.kind == Kind.KindBool || rv.kind == Kind.KindBool
+    {
+        if lv.kind != Kind.KindBool || rv.kind != Kind.KindBool
+        {
+            r> EmptyValue(), Err(pos, "bool 只能与 bool 比较")
+        }
+        if op == "=="
+        {
+            res = lv.bval == rv.bval
+        }
+        else if op == "!="
+        {
+            res = lv.bval != rv.bval
+        }
+        else
+        {
+            r> EmptyValue(), Err(pos, "bool 不支持运算符 '" + op + "'")
+        }
+        r> ConstValue { kind: Kind.KindBool, typ: core.Prim(core.Kind.Bool), bval: res }, Ok()
+    }
+    if lv.typ.len() == 0 || !lv.typ[0].isNumeric() || rv.typ.len() == 0 || !rv.typ[0].isNumeric()
+    {
+        r> EmptyValue(), Err(pos, "比较要求数值、字符串或 bool 操作数")
+    }
+    // 128 位大常量的比较：用 bigint 精确比较（对应 Go 的 toBig().Cmp()）。
+    if lv.big != "" || rv.big != ""
+    {
+        val a, aok := toBigInt(lv)
+        if !aok
+        {
+            r> EmptyValue(), Err(pos, "无效的 128 位整数字面量 '" + lv.big + "'")
+        }
+        val b, bok := toBigInt(rv)
+        if !bok
+        {
+            r> EmptyValue(), Err(pos, "无效的 128 位整数字面量 '" + rv.big + "'")
+        }
+        val cmp := bigint.Cmp(a, b)
+        if op == "=="
+        {
+            res = cmp == 0
+        }
+        else if op == "!="
+        {
+            res = cmp != 0
+        }
+        else if op == "<"
+        {
+            res = cmp < 0
+        }
+        else if op == ">"
+        {
+            res = cmp > 0
+        }
+        else if op == "<="
+        {
+            res = cmp <= 0
+        }
+        else if op == ">="
+        {
+            res = cmp >= 0
+        }
+        r> ConstValue { kind: Kind.KindBool, typ: core.Prim(core.Kind.Bool), bval: res }, Ok()
+    }
+    if lv.kind == Kind.KindFloat || rv.kind == Kind.KindFloat
+    {
+        val a := toFloat(lv)
+        val b := toFloat(rv)
+        if op == "=="
+        {
+            res = a == b
+        }
+        else if op == "!="
+        {
+            res = a != b
+        }
+        else if op == "<"
+        {
+            res = a < b
+        }
+        else if op == ">"
+        {
+            res = a > b
+        }
+        else if op == "<="
+        {
+            res = a <= b
+        }
+        else if op == ">="
+        {
+            res = a >= b
+        }
+    }
+    else
+    {
+        val a := lv.ival
+        val b := rv.ival
+        if op == "=="
+        {
+            res = a == b
+        }
+        else if op == "!="
+        {
+            res = a != b
+        }
+        else if op == "<"
+        {
+            res = a < b
+        }
+        else if op == ">"
+        {
+            res = a > b
+        }
+        else if op == "<="
+        {
+            res = a <= b
+        }
+        else if op == ">="
+        {
+            res = a >= b
+        }
+    }
+    r> ConstValue { kind: Kind.KindBool, typ: core.Prim(core.Kind.Bool), bval: res }, Ok()
+}
+
+// evalBitwise 位运算。
+fn evalBitwise(pos parser.Pos, op string, lv ConstValue, rv ConstValue) : (ConstValue, ConstErr) {
+    if lv.kind != Kind.KindInt || rv.kind != Kind.KindInt
+    {
+        r> EmptyValue(), Err(pos, "位运算 '" + op + "' 要求整数操作数")
+    }
+    if op == "<<" || op == ">>"
+    {
+        val bits := intBits(lv.typ[0])
+        if rv.ival < 0 || rv.ival >= bits
+        {
+            r> EmptyValue(), Err(pos, "常量移位位数超出范围（0.." + fmtInt(bits - 1) + "）")
+        }
+        if op == "<<"
+        {
+            r> ConstValue { kind: Kind.KindInt, typ: lv.typ, ival: shl(lv.ival, rv.ival) }, Ok()
+        }
+        r> ConstValue { kind: Kind.KindInt, typ: lv.typ, ival: shr(lv.ival, rv.ival) }, Ok()
+    }
+    val mut t := promoteInt(lv.typ[0], rv.typ[0])
+    if op == "&"
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: [t], ival: lv.ival & rv.ival }, Ok()
+    }
+    if op == "|"
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: [t], ival: lv.ival | rv.ival }, Ok()
+    }
+    if op == "^"
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: [t], ival: lv.ival ^ rv.ival }, Ok()
+    }
+    if op == "&^"
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: [t], ival: lv.ival &^ rv.ival }, Ok()
+    }
+    r> EmptyValue(), Err(pos, "不支持的位运算 '" + op + "'")
+}
+
+// shl 左移（n >= 64 时结果为 0，避免依赖未定义的移位语义）。
+fn shl(v i64, n i64) : i64 {
+    if n >= 64
+    {
+        r> 0
+    }
+    r> v << n
+}
+
+// shr 算术右移（n >= 64 时按符号饱和）。
+fn shr(v i64, n i64) : i64 {
+    if n >= 64
+    {
+        if v < 0
+        {
+            r> 0 - 1
+        }
+        r> 0
+    }
+    r> v >> n
+}
+
+// evalArray 数组字面量。
+fn evalArray(mut nodes []parser.AstNode, e i64, env ConstEnv) : (ConstValue, ConstErr) {
+    val pos := PosOf(nodes, e)
+    val elems := parser.KidsAt(nodes, e)
+    if elems.len() == 0
+    {
+        // 空数组常量必须写元素类型（typeHint 存于 name 槽）
+        val hint := parser.NameAt(nodes, e)
+        if hint == ""
+        {
+            r> EmptyValue(), Err(pos, "空数组常量必须写元素类型（如 []i64{}）")
+        }
+        val et := ResolveType(env, hint)
+        if et.len() == 0
+        {
+            r> EmptyValue(), Err(pos, "未知的数组元素类型 '" + hint + "'")
+        }
+        val mut arrT := core.NewArray(et[0])
+        r> ConstValue { kind: Kind.KindArray, typ: [arrT] }, Ok()
+    }
+    val mut vals []ConstValue = []
+    val mut i := 0
+    for i < elems.len()
+    {
+        val mut ev := elems[i]
+        val cv, ce := Eval(nodes, ev, env)
+        if Failed(ce)
+        {
+            r> EmptyValue(), ce
+        }
+        vals.push(cv)
+        i = i + 1
+    }
+    val et, ue := unifyValues(vals, pos)
+    if Failed(ue)
+    {
+        r> EmptyValue(), ue
+    }
+    val mut conv []ConstValue = []
+    val mut j := 0
+    for j < vals.len()
+    {
+        val mut cv2, ce2 := Convert(vals[j], et, pos)
+        if Failed(ce2)
+        {
+            r> EmptyValue(), ce2
+        }
+        conv.push(cv2)
+        j = j + 1
+    }
+    val mut arrT2 := core.NewArray(et[0])
+    r> ConstValue { kind: Kind.KindArray, typ: [arrT2], elems: conv }, Ok()
+}
+
+// evalMap Map 字面量。
+fn evalMap(mut nodes []parser.AstNode, e i64, env ConstEnv) : (ConstValue, ConstErr) {
+    val pos := PosOf(nodes, e)
+    val ks := parser.KidsAt(nodes, e)
+    val vs := parser.Kids2At(nodes, e)
+    if ks.len() != vs.len()
+    {
+        r> EmptyValue(), Err(pos, "Map 常量键值数量不一致")
+    }
+    val mut keys []ConstValue = []
+    val mut vals []ConstValue = []
+    val mut i := 0
+    for i < ks.len()
+    {
+        val mut kn := ks[i]
+        val kv, ke := Eval(nodes, kn, env)
+        if Failed(ke)
+        {
+            r> EmptyValue(), ke
+        }
+        if kv.kind != Kind.KindString
+        {
+            r> EmptyValue(), Err(PosOf(nodes, kn), "Map 常量的键必须是 string")
+        }
+        val mut vn := vs[i]
+        val vv, ve := Eval(nodes, vn, env)
+        if Failed(ve)
+        {
+            r> EmptyValue(), ve
+        }
+        keys.push(kv)
+        vals.push(vv)
+        i = i + 1
+    }
+    val mut valType := core.Prim(core.Kind.I64)
+    if vals.len() > 0
+    {
+        val vt, ue := unifyValues(vals, pos)
+        if Failed(ue)
+        {
+            r> EmptyValue(), ue
+        }
+        valType = vt[0]
+        val mut j := 0
+        for j < vals.len()
+        {
+            val mut cv, ce2 := Convert(vals[j], [valType], pos)
+            if Failed(ce2)
+            {
+                r> EmptyValue(), ce2
+            }
+            vals[j] = cv
+            j = j + 1
+        }
+    }
+    val mut mt := core.NewMap(core.Prim(core.Kind.String), valType)
+    r> ConstValue { kind: Kind.KindMap, typ: [mt], keys: keys, vals: vals }, Ok()
+}
+
+// evalStruct 结构体字面量。
+fn evalStruct(mut nodes []parser.AstNode, e i64, env ConstEnv) : (ConstValue, ConstErr) {
+    val pos := PosOf(nodes, e)
+    val sname := parser.NameAt(nodes, e)
+    val mut ts := ResolveType(env, sname)
+    if ts.len() == 0 || ts[0].kind != core.Kind.Struct
+    {
+        r> EmptyValue(), Err(pos, "未知的结构体类型 '" + sname + "'")
+    }
+    val st := ts[0]
+    // 字面量字段名 / 字段值（flatten 里 StructLit2 的 names / kids）
+    val fnames := parser.NamesAt(nodes, e)
+    val fvals := parser.KidsAt(nodes, e)
+    val mut fields []FieldValue = []
+    val mut fi := 0
+    for fi < st.fields.len()
+    {
+        val fdef := st.fields[fi]
+        if isHandleType(fdef.typ)
+        {
+            r> EmptyValue(), Err(pos, "结构体常量不能包含句柄字段 '" + fdef.name + "'")
+        }
+        val li := indexOfStr(fnames, fdef.name)
+        if li < 0
+        {
+            // 缺省字段用零值
+            val zv, ze := ZeroValue(fdef.typ)
+            if Failed(ze)
+            {
+                r> EmptyValue(), Err(pos, "结构体字段 '" + fdef.name + "'：" + ze.msg)
+            }
+            fields.push(FieldValue { name: fdef.name, value: zv })
+        }
+        else
+        {
+            val mut le := fvals[li]
+            val lv, lee := Eval(nodes, le, env)
+            if Failed(lee)
+            {
+                r> EmptyValue(), lee
+            }
+            val mut cv, ce := Convert(lv, fdef.typ, PosOf(nodes, le))
+            if Failed(ce)
+            {
+                r> EmptyValue(), ce
+            }
+            fields.push(FieldValue { name: fdef.name, value: cv })
+        }
+        fi = fi + 1
+    }
+    // 未知字段检查
+    val mut ki := 0
+    for ki < fnames.len()
+    {
+        if !structHasField(st, fnames[ki])
+        {
+            r> EmptyValue(), Err(pos, "结构体 '" + st.name + "' 没有字段 '" + fnames[ki] + "'")
+        }
+        ki = ki + 1
+    }
+    r> ConstValue { kind: Kind.KindStruct, typ: [st], name: st.name, fields: fields }, Ok()
+}
+
+// indexOfStr 字符串数组里某个值的下标（-1 = 无）。
+fn indexOfStr(xs []string, want string) : i64 {
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i] == want
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> 0 - 1
+}
+
+// isHandleType 是否为句柄类型（通道/任务/共享）——不能作常量字段。
+fn isHandleType(t []core.DataType) : bool {
+    if t.len() == 0
+    {
+        r> false
+    }
+    val k := t[0].kind
+    r> k == core.Kind.Chan || k == core.Kind.Task || k == core.Kind.Shared
+}
+
+// structHasField 结构体是否有某字段。
+fn structHasField(t core.DataType, name string) : bool {
+    val mut i := 0
+    for i < t.fields.len()
+    {
+        if t.fields[i].name == name
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// fval 构造浮点常量（f64）。
+fn fval(v f64) : ConstValue {
+    r> ConstValue { kind: Kind.KindFloat, typ: core.Prim(core.Kind.F64), fval: v }
+}
+
+// toFloat 常量转浮点（整数走 i64→f64 转换）。
+fn toFloat(v ConstValue) : f64 {
+    if v.kind == Kind.KindFloat
+    {
+        r> v.fval
+    }
+    r> i64ToFloat(v.ival)
+}
+
+// unifyValues 把一组常量统一到同一类型（数值按提升规则，其余要求完全相等）。
+fn unifyValues(vals []ConstValue, pos parser.Pos) : ([]core.DataType, ConstErr) {
+    if vals.len() == 0
+    {
+        r> [], Err(pos, "无法确定常量类型")
+    }
+    val mut t := vals[0].typ
+    val mut i := 1
+    for i < vals.len()
+    {
+        val mut nt, ce := commonType(t, vals[i].typ)
+        if Failed(ce)
+        {
+            r> [], Err(pos, ce.msg)
+        }
+        t = nt
+        i = i + 1
+    }
+    r> t, Ok()
+}
+
+// commonType 返回两个类型统一后的类型。数值提升，其他类型必须相等。
+fn commonType(a []core.DataType, b []core.DataType) : ([]core.DataType, ConstErr) {
+    if a.len() == 0 || b.len() == 0
+    {
+        r> [], Err(parser.Pos { file: "", line: 0, column: 0 }, "无法确定常量类型")
+    }
+    if a[0].equals(b[0])
+    {
+        r> a, Ok()
+    }
+    if a[0].isNumeric() && b[0].isNumeric()
+    {
+        if a[0].isFloat() || b[0].isFloat()
+        {
+            r> [core.Prim(core.Kind.F64)], Ok()
+        }
+        r> promoteInt(a[0], b[0])
+    }
+    r> [], Err(parser.Pos { file: "", line: 0, column: 0 }, "常量类型不一致：'" + a[0].toString() + "' 与 '" + b[0].toString() + "'")
+}
+
+// promoteInt 同符号整数取较宽类型；混合符号报错。
+fn promoteInt(a core.DataType, b core.DataType) : ([]core.DataType, ConstErr) {
+    if !a.isInteger() || !b.isInteger()
+    {
+        r> [], Err(parser.Pos { file: "", line: 0, column: 0 }, "整数提升要求整数类型")
+    }
+    if a.isSigned() != b.isSigned()
+    {
+        r> [], Err(parser.Pos { file: "", line: 0, column: 0 }, "常量表达式不能混合有符号与无符号整数")
+    }
+    if intBits(a) >= intBits(b)
+    {
+        r> [a], Ok()
+    }
+    r> [b], Ok()
+}
+
+// ZeroValue 生成类型的零值常量。
+fn ZeroValue(t []core.DataType) : (ConstValue, ConstErr) {
+    val zeroPos := parser.Pos { file: "", line: 0, column: 0 }
+    if t.len() == 0
+    {
+        r> EmptyValue(), Err(zeroPos, "零值类型未知")
+    }
+    val k := t[0].kind
+    if t[0].isInteger()
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: t }, Ok()
+    }
+    if t[0].isFloat()
+    {
+        r> ConstValue { kind: Kind.KindFloat, typ: t }, Ok()
+    }
+    if k == core.Kind.Bool
+    {
+        r> ConstValue { kind: Kind.KindBool, typ: t }, Ok()
+    }
+    if k == core.Kind.String
+    {
+        r> ConstValue { kind: Kind.KindString, typ: t }, Ok()
+    }
+    if k == core.Kind.Array
+    {
+        r> ConstValue { kind: Kind.KindArray, typ: t }, Ok()
+    }
+    if k == core.Kind.Map
+    {
+        r> ConstValue { kind: Kind.KindMap, typ: t }, Ok()
+    }
+    if k == core.Kind.Struct
+    {
+        val mut fields []FieldValue = []
+        val mut i := 0
+        for i < t[0].fields.len()
+        {
+            val zv, ze := ZeroValue(t[0].fields[i].typ)
+            if Failed(ze)
+            {
+                r> EmptyValue(), ze
+            }
+            fields.push(FieldValue { name: t[0].fields[i].name, value: zv })
+            i = i + 1
+        }
+        r> ConstValue { kind: Kind.KindStruct, typ: t, name: t[0].name, fields: fields }, Ok()
+    }
+    r> EmptyValue(), Err(zeroPos, "类型 '" + t[0].toString() + "' 没有常量零值")
+}
+
+// toBigInt 常量转 bigint.Int（big 非空用原文，否则用 ival）。
+//
+// 对应 Go evalBigIntBinop 里的闭包 `toBig`。
+fn toBigInt(v ConstValue) : (bigint.Int, bool) {
+    if v.big != ""
+    {
+        val n, ok := bigint.SetString(v.big)
+        r> n, ok
+    }
+    r> bigint.NewInt(v.ival), true
+}
+
+// evalBigIntBinop 用 bigint 对含 128 位大常量的整数二元运算精确求值。
+//
+// 对应 Go 的 `evalBigIntBinop`。结果能装进 i64 时回落到 ival
+// （保持下游 int 路径），否则保留 big 十进制串（保持 128 位精度）。
+fn evalBigIntBinop(pos parser.Pos, op string, lv ConstValue, rv ConstValue, t core.DataType) : (ConstValue, ConstErr) {
+    val a, aok := toBigInt(lv)
+    if !aok
+    {
+        r> EmptyValue(), Err(pos, "无效的 128 位整数字面量 '" + lv.big + "'")
+    }
+    val b, bok := toBigInt(rv)
+    if !bok
+    {
+        r> EmptyValue(), Err(pos, "无效的 128 位整数字面量 '" + rv.big + "'")
+    }
+    val mut res := bigint.NewInt(0)
+    if op == "+"
+    {
+        res = bigint.Add(a, b)
+    }
+    else if op == "-"
+    {
+        res = bigint.Sub(a, b)
+    }
+    else if op == "*"
+    {
+        res = bigint.Mul(a, b)
+    }
+    else if op == "/"
+    {
+        if bigint.Sign(b) == 0
+        {
+            r> EmptyValue(), Err(pos, "常量表达式除以零")
+        }
+        res = bigint.Quo(a, b)
+    }
+    else if op == "%"
+    {
+        if bigint.Sign(b) == 0
+        {
+            r> EmptyValue(), Err(pos, "常量表达式对零取模")
+        }
+        res = bigint.Rem(a, b)
+    }
+    else
+    {
+        r> EmptyValue(), Err(pos, "不支持的常量运算 '" + op + "'")
+    }
+    // 能装进 i64 时回落 ival（保持下游 int 路径），否则保留 big。
+    if bigint.IsInt64(res)
+    {
+        r> ConstValue { kind: Kind.KindInt, typ: [t], ival: bigint.Int64(res) }, Ok()
+    }
+    r> ConstValue { kind: Kind.KindInt, typ: [t], big: bigint.String(res) }, Ok()
+}

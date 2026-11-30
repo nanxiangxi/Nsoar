@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §9、19_unsafe.md §8
+// 设计要求: extern val 声明只读外部全局；MAL 落地后读写无需 unsafe 标记
+//           （读写性由声明 val/mut 静态决定）
+// 判定点: 读到 C 定义的 g_ext_read == 12345
+package main
+import "fmt"
+
+extern val g_ext_read i64
+
+fn main()
+{
+    fmt.Println(fmt.ToString(g_ext_read))
+}

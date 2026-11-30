@@ -1,0 +1,79 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 1, 字符串: 3
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = global_load @g__main_nsr_CODE : map[string]i64
+    %v41 = call i8* @nsoar_clone_desc(%v40, c"msi", c"")
+    %v42 = map.get %v41, @.str.0
+    %v43 = call string @fmt.ToString_i64(%v42)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    %v45 = global_load @g__main_nsr_CODE : map[string]i64
+    %v46 = call i8* @nsoar_clone_desc(%v45, c"msi", c"")
+    %v47 = map.get %v46, @.str.1
+    %v48 = call string @fmt.ToString_i64(%v47)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    %v50 = global_load @g__main_nsr_CODE : map[string]i64
+    %v51 = call i8* @nsoar_clone_desc(%v50, c"msi", c"")
+    %v52 = map.get %v51, @.str.2
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    %v55 = global_load @g__main_nsr_CODE : map[string]i64
+    %v56 = call i8* @nsoar_clone_desc(%v55, c"msi", c"")
+    %v57 = map.len %v56
+    %v58 = call string @fmt.ToString_i64(%v57)
+    %v59 = call void @fmt.Println_string(%v58)
+    <nil> = call void @nsoar_string_release(%v58)
+    %v60 = global_load @g__main_nsr_CODE : map[string]i64
+    %v61 = call i8* @nsoar_clone_desc(%v60, c"msi", c"")
+    %v62 = map.has %v61, @.str.1
+    %v63 = call string @fmt.ToString_i64(%v62)
+    %v64 = call void @fmt.Println_string(%v63)
+    <nil> = call void @nsoar_string_release(%v63)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_file__main_nsr() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v65 = map.new string, i8*
+    %v66 = alloca i64
+    store 1, %v66
+    %v67 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v65, @.str.0, %v67, c"i", 8)
+    %v68 = alloca i64
+    store 2, %v68
+    %v69 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v65, @.str.1, %v69, c"i", 8)
+    %v70 = alloca i64
+    store 3, %v70
+    %v71 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v65, @.str.2, %v71, c"i", 8)
+    %v72 = global_load @g__main_nsr_CODE : map[string]i64
+    <nil> = call void @nsoar_drop_desc(%v72, c"msi", c"")
+    global_store @g__main_nsr_CODE = %v65 : map[string]i64
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_pkg_main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v73 = call void @nsr_init_file__main_nsr()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_globals() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v74 = call void @nsr_init_pkg_main()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

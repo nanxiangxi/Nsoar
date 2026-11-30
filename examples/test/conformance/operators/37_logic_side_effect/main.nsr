@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: && 与 || 短路时不求值右侧（右侧副作用不执行）
+// 判定点: false&&f、true||f 不调用 f；true&&f 调用一次
+
+package main
+import "fmt"
+
+val mut calls i64 = 0
+
+fn boom() : bool
+{
+    calls = calls + 1
+    r> true
+}
+
+fn main()
+{
+    val a := false && boom()
+    fmt.Println(fmt.ToString(calls))
+    val b := true || boom()
+    fmt.Println(fmt.ToString(calls))
+    val c := true && boom()
+    fmt.Println(fmt.ToString(calls))
+    fmt.Println(fmt.ToString(a))
+    fmt.Println(fmt.ToString(b))
+    fmt.Println(fmt.ToString(c))
+}

@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §1
+// 设计要求: 结构体字段可以是数组/Map；val mut 绑定的字段容器可原地修改
+// 判定点: p.xs[0] 与 p.m 的修改保持
+package main
+import "fmt"
+
+struct P
+{
+    xs []i64
+    m map[string]i64
+}
+
+fn main()
+{
+    val mut p := P { xs: [1], m: {"k": 2} }
+    assume(p.xs.len() > 0)
+    p.xs[0] = 9
+    p.m.set("k", 8)
+    assume(p.xs.len() > 0)
+    fmt.Println(fmt.ToString(p.xs[0]))
+    fmt.Println(fmt.ToString(p.m.get("k")))
+}

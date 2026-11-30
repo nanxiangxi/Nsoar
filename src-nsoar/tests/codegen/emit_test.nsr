@@ -1,0 +1,165 @@
+package main
+import "fmt"
+import "nsoar/nir"
+import "nsoar/codegen"
+
+fn eq(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got '" + got + "' want '" + want + "'")
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut cg := codegen.NewCG()
+    // vrName 单调命名
+    fails = fails + eq("vrn0", cg.vrName(1), "%tmp.0")
+    fails = fails + eq("vrn1", cg.vrName(2), "%tmp.1")
+    fails = fails + eq("vrn_same", cg.vrName(1), "%tmp.0")
+    // resolve 常量
+    fails = fails + eq("rint", cg.resolve(nir.Value.CInt(42, "")), "42")
+    fails = fails + eq("rbig", cg.resolve(nir.Value.CInt(0, "123456789012345678901")), "123456789012345678901")
+    fails = fails + eq("rbool_t", cg.resolve(nir.Value.CBool(true)), "1")
+    fails = fails + eq("rbool_f", cg.resolve(nir.Value.CBool(false)), "0")
+    fails = fails + eq("rvar", cg.resolve(nir.Value.VarR("x")), "%x")
+    fails = fails + eq("rfn", cg.resolve(nir.Value.FnR("fmt.Println")), "@fmt_Println")
+    fails = fails + eq("rfp1", cg.resolve(nir.Value.CFloat(1.0)), "0x3FF0000000000000")
+    fails = fails + eq("rfp05", cg.resolve(nir.Value.CFloat(0.5)), "0x3FE0000000000000")
+
+    // emitInstruction：算术/比较/内存/转换/终止
+    val mut cg2 := codegen.NewCG()
+    cg2.emitInstruction(nir.Inst.Add(nir.Value.VReg(1), nir.Value.CInt(3, ""), nir.Value.CInt(4, ""), "i64"))
+    cg2.emitInstruction(nir.Inst.Sub(nir.Value.VReg(2), nir.Value.VReg(1), nir.Value.CInt(1, ""), "i64"))
+    cg2.emitInstruction(nir.Inst.Mul(nir.Value.VReg(3), nir.Value.CFloat(2.0), nir.Value.CFloat(3.0), "f64"))
+    cg2.emitInstruction(nir.Inst.ICmp(nir.Value.VReg(4), "slt", nir.Value.VReg(1), nir.Value.CInt(10, ""), "i64"))
+    cg2.emitInstruction(nir.Inst.And(nir.Value.VReg(5), nir.Value.VReg(4), nir.Value.CBool(true)))
+    cg2.emitInstruction(nir.Inst.Load(nir.Value.VReg(6), "i64", nir.Value.VarR("p")))
+    cg2.emitInstruction(nir.Inst.Store(nir.Value.CInt(7, ""), nir.Value.VarR("p"), "i64"))
+    cg2.emitInstruction(nir.Inst.Bitcast(nir.Value.VReg(7), nir.Value.VReg(6), "i64", "u8"))
+    cg2.emitInstruction(nir.Inst.CondBranch(nir.Value.VReg(4), 1, 2))
+    cg2.emitInstruction(nir.Inst.Branch(3))
+    cg2.emitInstruction(nir.Inst.Return(nir.Value.VReg(1)))
+    val want := "  %tmp.0 = add i64 3, 4\n" +
+        "  %tmp.1 = sub i64 %tmp.0, 1\n" +
+        "  %tmp.2 = fmul double 0x4000000000000000, 0x4008000000000000\n" +
+        "  %tmp.3 = icmp slt i64 %tmp.0, 10\n" +
+        "  %tmp.4 = and i1 %tmp.3, 1\n" +
+        "  %tmp.5 = load i64, ptr %p\n" +
+        "  store i64 7, ptr %p\n" +
+        "  %tmp.6 = bitcast i64 %tmp.5 to i8\n" +
+        "  br i1 %tmp.3, label %bb.1, label %bb.2\n" +
+        "  br label %bb.3\n" +
+        "  ret i64 %tmp.0\n"
+    fails = fails + eq("emit_subset", cg2.Text(), want)
+
+    // EmitFunction 端到端：整函数签名 + 入口 alloca + 块 + 返回
+    val mut b0 := nir.NewBasicBlock(0, "entry")
+    b0.Instrs.push(nir.Inst.Add(nir.Value.VReg(1), nir.Value.VarR("a"), nir.Value.VarR("b"), "i64"))
+    b0.Terminator = nir.Inst.Return(nir.Value.VReg(1))
+    val fa := nir.ParamDecl { Name: "a", Type: "i64", IsMut: false }
+    val fb := nir.ParamDecl { Name: "b", Type: "i64", IsMut: false }
+    val fn1 := nir.Function {
+        Name: "add"
+        Params: [fa, fb]
+        ReturnType: "i64"
+        ErrorType: ""
+        Blocks: [b0]
+        IsExport: true
+        IsIntrinsic: false
+        LinkName: ""
+        Weak: false
+        Line: 0
+        File: ""
+        IsStateMachine: false
+        FrameSize: 0
+        MultiRetTypes: []
+    }
+    val mut cg3 := codegen.NewCG()
+    cg3.EmitFunction(fn1)
+    val wantFn := "\ndefine i64 @add(i64 %a, i64 %b) {\n" +
+        "\nbb.0:\n" +
+        "  %tmp.0 = add i64 %a, %b\n" +
+        "  ret i64 %tmp.0\n" +
+        "}\n"
+    fails = fails + eq("emit_function", cg3.Text(), wantFn)
+
+    // Call：运行时调用实参宽度归一化 + 返回值
+    val mut cg4 := codegen.NewCG()
+    val a1 []string = []
+    val d1 []nir.CancelDrop = []
+    val f1 []nir.CancelDefer = []
+    cg4.emitInstruction(nir.Inst.Call(nir.Value.VReg(1), "nsoar_add", [nir.Value.CInt(3, ""), nir.Value.CInt(4, "")], "i64", false, a1, d1, f1, false, false))
+    val a2 []string = []
+    val d2 []nir.CancelDrop = []
+    val f2 []nir.CancelDefer = []
+    cg4.emitInstruction(nir.Inst.Call(nir.Value.VNone, "fmt.Println", [nir.Value.VReg(1)], "void", false, a2, d2, f2, false, false))
+    val wantCall := "  %tmp.0 = call i64 @nsoar_add(i64 3, i64 4)\n" +
+        "  call void @fmt_Println(i64 %tmp.0)\n"
+    fails = fails + eq("emit_call", cg4.Text(), wantCall)
+
+    // StructGet：gep→bitcast→load
+    val mut cg5 := codegen.NewCG()
+    cg5.emitInstruction(nir.Inst.StructGet(nir.Value.VReg(1), nir.Value.VarR("obj"), "age", "i64", 1, 8))
+    val wantSG := "  %tmp.0.gep = getelementptr i8, i8* %obj, i64 8\n" +
+        "  %tmp.0.bc = bitcast i8* %tmp.0.gep to i64*\n" +
+        "  %tmp.0 = load i64, i64* %tmp.0.bc\n"
+    fails = fails + eq("emit_struct_get", cg5.Text(), wantSG)
+
+    // GlobalLoad/Store
+    val mut cg6 := codegen.NewCG()
+    cg6.emitInstruction(nir.Inst.GlobalLoad(nir.Value.VReg(1), "counter", "i64"))
+    cg6.emitInstruction(nir.Inst.GlobalStore("counter", "i64", nir.Value.CInt(5, "")))
+    val wantG := "  %tmp.0 = load i64, ptr @counter\n" +
+        "  store i64 5, ptr @counter\n"
+    fails = fails + eq("emit_global", cg6.Text(), wantG)
+
+    // 字符串池：addString + 发射
+    val mut cg7 := codegen.NewCG()
+    cg7.addString("hi\n")
+    cg7.emitStringPool()
+    val wantStr := "\n; 字符串常量\n" +
+        "@.str.0 = private unnamed_addr constant [4 x i8] c\"hi\\0A\\00\", align 1\n" +
+        "@.strlit.0 = private constant { i64, i64, [4 x i8] } { i64 -1, i64 3, [4 x i8] c\"hi\\0A\\00\" }, align 8\n"
+    fails = fails + eq("emit_strpool", cg7.Text(), wantStr)
+
+    // CallIndirect：间接调用
+    val mut cg8 := codegen.NewCG()
+    val at8 []string = []
+    cg8.emitInstruction(nir.Inst.CallIndirect(nir.Value.VReg(1), nir.Value.VarR("fp"), [nir.Value.CInt(2, "")], "i64", at8))
+    val wantCI := "  %tmp.0 = call i64 (i64) %fp(i64 2)\n"
+    fails = fails + eq("emit_call_indirect", cg8.Text(), wantCI)
+
+    // Atomic load / add
+    val mut cg9 := codegen.NewCG()
+    cg9.emitInstruction(nir.Inst.Atomic("load", nir.Value.VReg(1), nir.Value.VarR("p"), nir.Value.VNone, nir.Value.VNone))
+    val wantAt := "  %tmp.0 = load atomic i64, i8* %p seq_cst, align 8\n"
+    fails = fails + eq("emit_atomic_load", cg9.Text(), wantAt)
+
+    // TupleGet
+    val mut cg10 := codegen.NewCG()
+    cg10.emitInstruction(nir.Inst.TupleGet(nir.Value.VReg(1), nir.Value.VarR("buf"), 1, "i64"))
+    val wantTG := "  %tg.0 = getelementptr i8, i8* %buf, i64 8\n" +
+        "  %tmp.0 = load i64, ptr %tg.0\n"
+    fails = fails + eq("emit_tuple_get", cg10.Text(), wantTG)
+
+    // MapLen
+    val mut cg11 := codegen.NewCG()
+    cg11.emitInstruction(nir.Inst.MapLen(nir.Value.VReg(1), nir.Value.VarR("m")))
+    val wantML := "  %tmp.0 = call i64 @nsoar_map_len(i8* %m)\n"
+    fails = fails + eq("emit_map_len", cg11.Text(), wantML)
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

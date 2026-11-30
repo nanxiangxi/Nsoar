@@ -1,0 +1,30 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.6
+// 设计要求: 子任务失败经 wait()! 汇聚到 try_scope 并以 !E 传播
+// 判定点: boom 的错误被 fetch 返回，main 用 !> 处理，输出 handled/0
+
+package main
+import "fmt"
+
+fn boom() : i64 !AppError
+{
+    r> AppError::Failed
+}
+
+fn fetch() : i64 !AppError
+{
+    val r := try_scope {
+        val t := spawn boom()
+        val v := t.wait()!
+        y> v
+    }
+    r> r
+}
+
+fn main()
+{
+    val v := fetch()! !> {
+        fmt.Println("handled")
+        r> 0
+    }
+    fmt.Println(fmt.ToString(v))
+}

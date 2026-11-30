@@ -1,0 +1,23 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.1
+// 设计要求: 嵌套 scope 各自在退出时等待子任务，顺序确定
+// 判定点: 内层任务结果先输出，随后 inner-done、outer-done
+
+package main
+import "fmt"
+
+fn work(x i64) : i64
+{
+    r> x
+}
+
+fn main()
+{
+    scope {
+        scope {
+            val t := spawn work(5)
+            fmt.Println(fmt.ToString(t.wait()!))
+        }
+        fmt.Println("inner-done")
+    }
+    fmt.Println("outer-done")
+}

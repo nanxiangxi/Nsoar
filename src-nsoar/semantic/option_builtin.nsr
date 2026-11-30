@@ -1,0 +1,50 @@
+// Package semantic —— 内建 Option<T> 的使用检查
+//
+// 对应 Go 版 src/semantic/option_builtin.nsr.go。
+package semantic
+
+impl Checker {
+    // checkOptionCtorArena `Option.None` / `Option.Some` 的使用限制。
+    //
+    //   - `Option.None` 的元素类型必须由上下文提供，纯推断位置是编译错误；
+    //   - `Option.Some` 是构造器，必须调用（`Option.Some(v)`），裸写不是值。
+    fn self mut checkOptionCtorArena(mut nodes []parser.AstNode, e i64, hasContext bool) {
+        if e < 0 || parser.KindAt(nodes, e) != parser.Kind.InfixExpr
+        {
+            r>
+        }
+        if parser.OpAt(nodes, e) != "."
+        {
+            r>
+        }
+        val mut left := parser.SlotAt(nodes, e, 0)
+        if expNameOfA(nodes, left) != "Option"
+        {
+            r>
+        }
+        // Option 必须是内建（符号表里没有用户定义的 Option）。
+        if self.st.lookup("Option").len() > 0
+        {
+            r>
+        }
+        val mut right := parser.SlotAt(nodes, e, 1)
+        val mut vn := ""
+        if parser.KindAt(nodes, right) == parser.Kind.Identifier
+        {
+            vn = parser.NameAt(nodes, right)
+        }
+        if vn == "None"
+        {
+            // 有上下文提供元素类型时才合法（显式标注 / 形参类型）。
+            // 只对「纯推断位置」（`val x := Option.None`）报错。
+            if !hasContext
+            {
+                self.addDiag(self.here(), "无法推断 Option.None 的元素类型，请显式标注（如 val o Option<int> = Option.None）")
+            }
+        }
+        else if vn == "Some"
+        {
+            self.addDiag(self.here(), "Option.Some 是构造器，必须调用（Option.Some(v)）")
+        }
+    }
+}

@@ -1,0 +1,57 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 7
+
+define i64 @take(i8* %a__dp, i64 %a__ln) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = val_ref %a__dp
+    %v1562 = arr.get %v1561, 0
+    %v1563 = val_ref %a__dp
+    %v1564 = arr.get %v1563, 2
+    %v1565 = add %v1562, %v1564
+    ret %v1565
+}
+
+define i64 @takeMut([3]i64 %a) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1566 = val_ref %a
+    %__mut_param_a = val_decl mut [3]i64, %v1566
+    %v1567 = val_ref %__mut_param_a
+    arr.set %v1567, 1, 100
+    %v1568 = val_ref %__mut_param_a
+    %v1569 = arr.get %v1568, 1
+    drop %__mut_param_a : array
+    ret %v1569
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1570 = arr.new i64
+    arr.set %v1570, 0, 1
+    arr.set %v1570, 1, 2
+    arr.set %v1570, 2, 3
+    %a = val_decl [3]i64, %v1570
+    %v1577 = val_ref %a
+    %v1578 = arr.deref %v1577
+    %v1579 = arr.len %v1577
+    %v1580 = call i64 @take(%v1578, %v1579)
+    %v1581 = call string @fmt.ToString_i64(%v1580)
+    %v1582 = call void @fmt.Println_string(%v1581)
+    <nil> = call void @nsoar_string_release(%v1581)
+    %v1583 = val_ref %a
+    %v1584 = call i64 @nsoar_clone_desc_h(%v1583, desc, c"")
+    %v1585 = call i64 @takeMut(%v1584)
+    %v1586 = call string @fmt.ToString_i64(%v1585)
+    %v1587 = call void @fmt.Println_string(%v1586)
+    <nil> = call void @nsoar_string_release(%v1586)
+    %v1588 = val_ref %a
+    %v1589 = arr.get %v1588, 1
+    %v1590 = call string @fmt.ToString_i64(%v1589)
+    %v1591 = call void @fmt.Println_string(%v1590)
+    <nil> = call void @nsoar_string_release(%v1590)
+    drop %a : array
+    ret void
+}
+

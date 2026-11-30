@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §2
+// 设计要求: 多行数组字面量用换行分隔、不写逗号
+// 判定点: 多行二维字面量正确构造
+
+package main
+import "fmt"
+
+fn main()
+{
+    val matrix := [
+        [1, 2]
+        [3, 4]
+    ]
+    fmt.Println(fmt.ToString(matrix.len()))
+    assume(matrix.len() > 1)
+    assume(matrix[1].len() > 0)
+    fmt.Println(fmt.ToString(matrix[1][0]))
+}

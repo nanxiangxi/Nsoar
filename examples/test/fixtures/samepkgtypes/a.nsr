@@ -1,0 +1,24 @@
+package samepkgtypes
+
+enum Mode
+{
+    Off
+    On
+}
+
+type SharedID i64
+
+enum secret
+{
+    Hidden
+}
+
+fn GetMode() : Mode
+{
+    r> Mode.On
+}
+
+fn GetSharedID() : SharedID
+{
+    r> 3
+}

@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4.2、14_multi_return.md §7
+// 设计要求: 顶层**全局变量**（val mut）的初始化器可以是任意表达式（含函数
+//           调用），因此也应当支持多值解包：`val mut a, b := f()`（D300）
+// 判定点: 一次调用解包到两个全局变量，a=1、b=2，且只调用一次
+
+package main
+import "fmt"
+
+val mut calls i64 = 0
+
+fn pair() : (i64, i64)
+{
+    calls = calls + 1
+    r> 1, 2
+}
+
+val mut a, b := pair()
+
+fn main()
+{
+    fmt.Println(fmt.ToString(a) + " " + fmt.ToString(b) + " " + fmt.ToString(calls))
+}

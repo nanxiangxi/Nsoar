@@ -1,0 +1,53 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.1 + 05_内存管理 §6
+// 设计要求: `f() !> { ... }` 的成功值来自被调函数（可能继承 arena），
+//           存入容器前同样要晋升为堆副本。
+// 判定点: 成功/失败分支各注册一项，长度 2、内容正确（此前 ASan bad-free）
+package main
+import "fmt"
+
+struct Entry
+{
+    key string
+    weight i64
+    tags []string
+}
+
+struct Registry
+{
+    items []Entry
+}
+
+impl Registry
+{
+    fn self mut register(mut e Entry)
+    {
+        self.items.push(e)
+    }
+}
+
+fn buildEntry(k string, w i64) : Entry !BuildError
+{
+    if w <= 0
+    {
+        r> BuildError::BadWeight
+    }
+    r> Entry { key: k, weight: w, tags: []string{} }
+}
+
+fn main()
+{
+    val mut reg := Registry { items: []Entry{} }
+    val mut e1 := buildEntry("ok", 7) !> {
+        r> Entry { key: "fallback", weight: 0, tags: []string{} }
+    }
+    reg.register(e1)
+    val mut e2 := buildEntry("bad", -1) !> {
+        r> Entry { key: "fallback", weight: 0, tags: []string{} }
+    }
+    reg.register(e2)
+    fmt.Println(fmt.ToString(reg.items.len()))
+    assume(reg.items.len() > 0)
+    fmt.Println(reg.items[0].key)
+    assume(reg.items.len() > 1)
+    fmt.Println(reg.items[1].key)
+}

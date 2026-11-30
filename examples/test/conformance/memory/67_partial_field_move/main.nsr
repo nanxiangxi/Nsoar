@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.7（字段级部分移动）
+// 设计要求: `s.a.move()` 只移走字段 a，宿主 s 与其余字段仍可用
+// 判定点: 移走的字段不可再读；未移走的字段正常；全部移走后整体失效
+package main
+import "fmt"
+
+struct Pair
+{
+    a []i64
+    b []i64
+}
+
+fn main()
+{
+    val mut s := Pair { a: [1, 2], b: [3, 4] }
+    val x := s.a.move()
+    fmt.Println(fmt.ToString(x.len()))
+    fmt.Println(fmt.ToString(s.b.len()))
+    assume(s.b.len() > 0)
+    fmt.Println(fmt.ToString(s.b[0]))
+}

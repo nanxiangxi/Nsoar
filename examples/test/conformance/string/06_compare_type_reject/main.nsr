@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: 比较两侧类型必须相同
+// 判定点: string 与 i64 比较编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    val bad := "a" == 1
+    fmt.Println(fmt.ToString(bad))
+}

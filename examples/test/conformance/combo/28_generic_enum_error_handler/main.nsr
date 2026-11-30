@@ -1,0 +1,51 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4 + 16_enum.md §2.2（D381）
+// 设计要求: 泛型枚举作带错误组函数的返回类型时，函数体内 `r> Box.Wrap(x)` 及
+//           `!> { ... }` 处理块内的 `r> Box.Wrap(-1)` / `r> Box.Empty` 都能按
+//           返回类型 / 结果类型推断实例（此前被当普通函数调用生成 `call void`）
+// 判定点: 成功路径=42；失败走处理块返回回退值=-99；error 字符串可读
+package main
+import "fmt"
+
+enum Box<T>
+{
+    Empty
+    Wrap(v T)
+}
+
+fn makeBox(fail bool) : Box<i64> !MyErr
+{
+    if fail
+    {
+        r> MyErr::Bad
+    }
+    r> Box.Wrap(42)
+}
+
+fn unwrapBox(b Box<i64>) : i64
+{
+    r> match b
+    {
+        Box.Wrap(x) => x
+        Box.Empty => -1
+    }
+}
+
+fn main()
+{
+    val ok := makeBox(false) !> {
+        r> Box.Wrap(-1)
+    }
+    fmt.Println(fmt.ToString(unwrapBox(ok)))
+
+    // 失败分支：处理块内构造泛型枚举载荷 + 无载荷变体
+    val bad := makeBox(true) !> {
+        fmt.Println("caught: " + error)
+        r> Box.Wrap(-99)
+    }
+    fmt.Println(fmt.ToString(unwrapBox(bad)))
+
+    val empty := makeBox(true) !> {
+        r> Box.Empty
+    }
+    fmt.Println(fmt.ToString(unwrapBox(empty)))
+}

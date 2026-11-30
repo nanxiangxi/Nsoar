@@ -1,0 +1,900 @@
+package runtime
+
+// ============================================================================
+// net 异步读的编排（D253）
+//
+// 本文件职责：任务结果 arena 提升、任务释放、取消兜底、追踪事件、Fiber 收尾。
+// 覆盖切片：S22+
+//
+// 调度器/通道/任务代码原在单个 sched.nsr（9000+ 行）里，现按 D239–D257 的
+// 切片边界拆分。同一 package runtime，跨文件符号直接可见。
+//
+// 之前整段在 C（rt_net.inc / nsoar_net_read_iocp）。拆开看，它只做三件事：
+//   1) 无栈任务：已挂起过 → 读回结果；否则建 op、投递、arm 定时器、请求挂起；
+//   2) 有栈任务：栈上 op、投递、切出 Fiber、读回结果；
+//   3) 结果映射成字符串（空串 = EOF/超时）。
+// 全是「什么时候做什么」的编排；真正碰 Win32 的只有 op 的分配与 WSARecv
+// 投递，那两个已抽成 nsoar_plat_net_st_* / nsoar_plat_net_recv。
+//
+// op 的布局仍由 C 定义（NsoarNetOp 首成员是 OVERLAPPED，必须与内核一致）。
+// ============================================================================
+
+intrinsic fn __netop_off_buf() : i64
+intrinsic fn __netop_off_want() : i64
+intrinsic fn __netop_off_done() : i64
+intrinsic fn __netst_sizeof() : i64
+intrinsic fn __netop_sizeof() : i64
+
+extern fn nsoar_plat_net_st_new(bufsize i64) : ptr
+extern fn nsoar_plat_net_st_free(st ptr)
+extern fn nsoar_plat_net_recv(op ptr, fd i64, want i64) : i64
+extern fn nsoar_plat_sock_prepare_conn(fd i64)
+extern fn nsoar_timer_arm(ms i64, task ptr, kind i64, obj ptr) : ptr
+
+fn netOpI64(op ptr, off i64) : i64
+{
+    unsafe
+    {
+        r> i64(op.offset(off).cast<i64>().load())
+    }
+}
+
+fn setNetOpI64(op ptr, off i64, v i64)
+{
+    unsafe
+    {
+        op.offset(off).cast<i64>().store(i64(v))
+    }
+}
+
+fn netOpI32(op ptr, off i64) : i64
+{
+    unsafe
+    {
+        r> i64(op.offset(off).cast<i32>().load())
+    }
+}
+
+fn setNetOpI32(op ptr, off i64, v i64)
+{
+    unsafe
+    {
+        op.offset(off).cast<i32>().store(i32(v))
+    }
+}
+
+// netReadIocp 异步读一次（Windows IOCP）。返回堆字符串；空串 = EOF/超时。
+//
+// 无栈任务：首次进入投递并请求挂起（返回空串，由状态机丢弃）；恢复后
+// self->net_st 非空，读回结果并释放。
+// 有栈任务：栈上 op，投递后切出 Fiber，完成包唤醒后继续。
+linkname("nsoar_net_read_iocp")
+fn netReadIocp(h ptr, max0 i64) : ptr
+{
+    unsafe
+    {
+        val mut max := max0
+        if max <= 0
+        {
+            max = 65536
+        }
+        if max > 1048576
+        {
+            max = 1048576
+        }
+        val self := gCurTask
+        val tmo := netOpI64(h, __neth_off_read_timeout_ms())
+        if loadI32(self, __task_off_stateless()) != 0
+        {
+            val st := mem.loadPtr(self.offset(__task_off_net_st()))
+            if !st.isNull()
+            {
+                // ---- 恢复：读回结果 ----
+                val op := st.offset(__netst_off_op())
+                val timed := netOpI32(op, __netop_off_timed_out()) != 0
+                if tmo > 0
+                {
+                    netDropTimer(st)
+                }
+                val mut out := nilPtrValue()
+                if timed
+                {
+                    setChanI32(h, __neth_off_last_timed_out(), 1)
+                    out = chanEmptyString()
+                }
+                else
+                {
+                    out = netReadResult(op)
+                }
+                mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                if tmo > 0
+                {
+                    netStUnref(st) // 任务引用（完成/定时器引用已各自释放）
+                }
+                else
+                {
+                    nsoar_plat_net_st_free(st)
+                }
+                r> out
+            }
+            // ---- 首次：建 op、投递、挂起 ----
+            val stNew := nsoar_plat_net_st_new(max)
+            if stNew.isNull()
+            {
+                chanPanic("net.Read: 状态分配失败")
+            }
+            val op := stNew.offset(__netst_off_op())
+            setNetOpI32(stNew, 0, 1) // st->kind = 1（read）
+            mem.storePtr(op.offset(__netop_off_task()), self)
+            setNetOpI64(op, __netop_off_want(), max)
+            if tmo > 0
+            {
+                setNetOpI32(op, __netop_off_heap(), 1)
+                mem.storePtr(op.offset(__netop_off_owner()), st)
+                setNetOpI32(op, __netop_off_state(), 0)
+                setNetOpI32(op, __netop_off_refs(), 3) // 任务 + 完成线程 + 定时器
+            }
+            mem.storePtr(self.offset(__task_off_net_st()), stNew)
+            setChanI32(h, __neth_off_last_timed_out(), 0)
+            ioBeginAsync(self, op)
+            val fd := netOpI64(h, __neth_off_fd())
+            val rc := nsoar_plat_net_recv(op, fd, max)
+            if rc < 0
+            {
+                ioCancelBegin(self)
+                mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                if tmo > 0
+                {
+                    setNetOpI32(op, __netop_off_refs(), 1)
+                    netStUnref(stNew)
+                }
+                else
+                {
+                    nsoar_plat_net_st_free(stNew)
+                }
+                r> chanEmptyString()
+            }
+            if rc > 0
+            {
+                // 立即完成/失败：不会有完成包，撤销登记后按结果处理
+                ioCancelBegin(self)
+                mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                val out2 := netReadResult(op)
+                if tmo > 0
+                {
+                    setNetOpI32(op, __netop_off_refs(), 1)
+                    netStUnref(stNew)
+                }
+                else
+                {
+                    nsoar_plat_net_st_free(stNew)
+                }
+                r> out2
+            }
+            if tmo > 0
+            {
+                val tm := nsoar_timer_arm(tmo, self, 1, op)
+                mem.storePtr(op.offset(__netop_off_timer()), tm)
+
+            }
+            setTField(self, __task_off_suspend_flag(), 1)
+            r> nilPtrValue()
+        }
+        // ---- 有栈任务：栈上 op ----
+        val stSz := __netst_sizeof()
+        val st8 := mem.zeroed(stSz)
+        if st8.isNull()
+        {
+            chanPanic("net.Read: 缓冲分配失败")
+        }
+        val buf8 := mem.alloc(max)
+        mem.storePtr(st8.offset(__netst_off_buf()), buf8)
+        val op2 := st8.offset(__netst_off_op())
+        mem.storePtr(op2.offset(__netop_off_task()), self)
+        setNetOpI64(op2, __netop_off_want(), max)
+        ioBeginAsync(self, op2)
+        val fd8 := netOpI64(h, __neth_off_fd())
+        val rc8 := nsoar_plat_net_recv(op2, fd8, max)
+        if rc8 < 0
+        {
+            ioCancelBegin(self)
+            mem.free(st8)
+            r> chanEmptyString()
+        }
+        if rc8 > 0
+        {
+            val o8 := netReadResult(op2)
+            mem.free(st8)
+            r> o8
+        }
+        ioSuspend(self)
+        val out3 := netReadResult(op2)
+        mem.free(st8)
+        r> out3
+    }
+}
+
+// chanEmptyString 一个空字符串（EOF / 超时都映射成空串）。
+fn chanEmptyString() : ptr
+{
+    unsafe
+    {
+        r> nsoar_string_new(mem.dataOf(""), 0)
+    }
+}
+
+// netReadResult 从已完成的 op 读出结果字符串（空串 = EOF/错误）。
+// 抽成函数而不是内联：`op.offset(off)` 与同一变量的其它读取出现在同一
+// 表达式里时，当前 codegen 会生成未定义的临时值（`use of undefined value`）。
+fn netReadResult(op ptr) : ptr
+{
+    unsafe
+    {
+        val err := netOpI32(op, __netop_off_err())
+        if err != 0
+        {
+            r> chanEmptyString()
+        }
+        val got := netOpI64(op, __netop_off_got())
+        if got == 0
+        {
+            r> chanEmptyString()
+        }
+        val buf := mem.loadPtr(op.offset(__netop_off_buf()))
+        r> nsoar_string_new(buf, got)
+    }
+}
+
+
+// ============================================================================
+// net 异步写的编排（D253）
+//
+// 与读同构：一次 Write 可能要分多个 chunk（WSASend 不保证全写），
+// 已写字节数记在 st->total。无栈任务靠「恢复后累加 + 再投递」推进，
+// 有栈任务在 while 里直接循环。
+// ============================================================================
+
+intrinsic fn __netst_off_total() : i64
+intrinsic fn __task_off_net_wtotal() : i64
+
+extern fn nsoar_plat_net_send(op ptr, fd i64, bufoff i64, len i64) : i64
+
+// netWriteIocp 异步写完整 len 字节，返回已写字节数。
+// 空串/0 表示中途失败（与 Read 不同：Write 返回「写了多少」）。
+linkname("nsoar_net_write_iocp")
+fn netWriteIocp(h ptr, data ptr, len0 i64) : ptr
+{
+    unsafe
+    {
+        val self := gCurTask
+        val fd := netOpI64(h, __neth_off_fd())
+        val tmo := netOpI64(h, __neth_off_write_timeout_ms())
+        // 带超时的无栈写：单个 op + 定时器，恢复后累加
+        if loadI32(self, __task_off_stateless()) != 0 && tmo > 0
+        {
+            val st0 := mem.loadPtr(self.offset(__task_off_net_st()))
+            if !st0.isNull()
+            {
+                val op0 := st0.offset(__netst_off_op())
+                val timed := netOpI32(op0, __netop_off_timed_out()) != 0
+                val got0 := netOpI64(op0, __netop_off_got())
+                val err0 := netOpI32(op0, __netop_off_err())
+                netDropTimer(st0)
+                mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                netStUnref(st0) // 任务引用
+                if timed
+                {
+                    setChanI32(h, __neth_off_last_timed_out(), 1)
+                    r> mem.intToPtr(netOpI64(self, __task_off_net_wtotal()))
+                }
+                if err0 != 0 || got0 == 0
+                {
+                    r> mem.intToPtr(netOpI64(self, __task_off_net_wtotal()))
+                }
+                setNetOpI64(self, __task_off_net_wtotal(), netOpI64(self, __task_off_net_wtotal()) + got0)
+            }
+            else
+            {
+                setNetOpI64(self, __task_off_net_wtotal(), 0)
+                setChanI32(h, __neth_off_last_timed_out(), 0)
+            }
+            val wtotal := netOpI64(self, __task_off_net_wtotal())
+            if wtotal >= len0
+            {
+                r> mem.intToPtr(wtotal)
+            }
+            // 投递下一块
+            val st := nsoar_plat_net_st_new(0)
+            if st.isNull()
+            {
+                chanPanic("net.Write: 状态分配失败")
+            }
+            val op := st.offset(__netst_off_op())
+            mem.storePtr(op.offset(__netop_off_buf()), data)
+            mem.storePtr(op.offset(__netop_off_task()), self)
+            setNetOpI32(st, 0, 2) // st->kind = 2（write）
+            setNetOpI32(op, __netop_off_heap(), 1)
+            mem.storePtr(op.offset(__netop_off_owner()), st)
+            setNetOpI32(op, __netop_off_state(), 0)
+            setNetOpI32(op, __netop_off_refs(), 3)
+            mem.storePtr(self.offset(__task_off_net_st()), st)
+            ioBeginAsync(self, op)
+            val rc := nsoar_plat_net_send(op, fd, wtotal, len0 - wtotal)
+            if rc < 0
+            {
+                ioCancelBegin(self)
+                mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                setNetOpI32(op, __netop_off_refs(), 1)
+                netStUnref(st)
+                r> mem.intToPtr(wtotal)
+            }
+            if rc > 0
+            {
+                ioCancelBegin(self)
+                mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                val mut out := wtotal
+                if netOpI32(op, __netop_off_err()) == 0
+                {
+                    out = wtotal + netOpI64(op, __netop_off_got())
+                }
+                setNetOpI32(op, __netop_off_refs(), 1)
+                netStUnref(st)
+                r> mem.intToPtr(out)
+            }
+            mem.storePtr(op.offset(__netop_off_timer()), nsoar_timer_arm(tmo, self, 1, op))
+            setTField(self, __task_off_suspend_flag(), 1)
+            r> nilPtrValue()
+        }
+        // 无栈、无超时：累加分块
+        if loadI32(self, __task_off_stateless()) != 0
+        {
+            val st := mem.loadPtr(self.offset(__task_off_net_st()))
+            if !st.isNull()
+            {
+                val op := st.offset(__netst_off_op())
+                if netOpI32(op, __netop_off_err()) != 0 || netOpI64(op, __netop_off_got()) == 0
+                {
+                    val out0 := netOpI64(st, __netst_off_total())
+                    mem.free(st)
+                    mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                    r> mem.intToPtr(out0)
+                }
+                setNetOpI64(st, __netst_off_total(), netOpI64(st, __netst_off_total()) + netOpI64(op, __netop_off_got()))
+                val total0 := netOpI64(st, __netst_off_total())
+                if total0 >= len0
+                {
+                    mem.free(st)
+                    mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                    r> mem.intToPtr(total0)
+                }
+                // 投递下一块
+                val opA := st.offset(__netst_off_op())
+                mem.storePtr(opA.offset(__netop_off_buf()), data)
+                mem.storePtr(opA.offset(__netop_off_task()), self)
+                ioBeginAsync(self, opA)
+                val rcA := nsoar_plat_net_send(opA, fd, total0, len0 - total0)
+                if rcA < 0
+                {
+                    ioCancelBegin(self)
+                    mem.free(st)
+                    mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                    r> mem.intToPtr(total0)
+                }
+                if rcA > 0
+                {
+                    ioCancelBegin(self)
+                    val mut outA := total0
+                    if netOpI32(opA, __netop_off_err()) == 0
+                    {
+                        outA = total0 + netOpI64(opA, __netop_off_got())
+                    }
+                    mem.free(st)
+                    mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                    r> mem.intToPtr(outA)
+                }
+                setTField(self, __task_off_suspend_flag(), 1)
+                r> nilPtrValue()
+            }
+            val stN := mem.zeroed(__netst_sizeof())
+            if stN.isNull()
+            {
+                chanPanic("net.Write: 状态分配失败")
+            }
+            setNetOpI32(stN, 0, 2)
+            setNetOpI64(stN, __netst_off_total(), 0)
+            mem.storePtr(self.offset(__task_off_net_st()), stN)
+            val opN := stN.offset(__netst_off_op())
+            mem.storePtr(opN.offset(__netop_off_buf()), data)
+            mem.storePtr(opN.offset(__netop_off_task()), self)
+            ioBeginAsync(self, opN)
+            val rcN := nsoar_plat_net_send(opN, fd, 0, len0)
+            if rcN < 0
+            {
+                ioCancelBegin(self)
+                mem.free(stN)
+                mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                r> mem.intToPtr(0)
+            }
+            if rcN > 0
+            {
+                ioCancelBegin(self)
+                val mut outN := 0
+                if netOpI32(opN, __netop_off_err()) == 0
+                {
+                    outN = netOpI64(opN, __netop_off_got())
+                }
+                mem.free(stN)
+                mem.storePtr(self.offset(__task_off_net_st()), nilPtrValue())
+                r> mem.intToPtr(outN)
+            }
+            setTField(self, __task_off_suspend_flag(), 1)
+            r> nilPtrValue()
+        }
+        // 有栈：栈上 op，循环写完
+        val mut total := 0
+        for total < len0
+        {
+            val opS := mem.zeroed(__netop_sizeof())
+            mem.storePtr(opS.offset(__netop_off_buf()), data)
+            mem.storePtr(opS.offset(__netop_off_task()), self)
+            ioBeginAsync(self, opS)
+            val rcS := nsoar_plat_net_send(opS, fd, total, len0 - total)
+            if rcS < 0
+            {
+                ioCancelBegin(self)
+                mem.free(opS)
+                r> mem.intToPtr(total)
+            }
+            if rcS > 0
+            {
+                if netOpI32(opS, __netop_off_err()) != 0
+                {
+                    mem.free(opS)
+                    r> mem.intToPtr(total)
+                }
+                total = total + netOpI64(opS, __netop_off_got())
+                mem.free(opS)
+            }
+            else
+            {
+                ioSuspend(self)
+                if netOpI32(opS, __netop_off_err()) != 0
+                {
+                    mem.free(opS)
+                    r> mem.intToPtr(total)
+                }
+                total = total + netOpI64(opS, __netop_off_got())
+                mem.free(opS)
+            }
+        }
+        r> mem.intToPtr(total)
+    }
+}
+
+
+// ============================================================================
+// 任务生命周期追踪的事件正文（D256）
+//
+// 之前整组在 rt_sched.inc：判活、分配 id、拼行全在 C。判活与 id 其实早已
+// 搬来（traceOn / workerIdOf），只剩「按格式拼串」——那只是把整数和
+// 静态字面量写进 stderr，Nsoar 自己就能做。
+//
+// 为什么整行一次写：前缀与正文分两次写时，多 worker 的事件会交织成
+// 「[nsr] [nsr] run ...」。这里先在栈上拼好整行再单次写出——用 mem.alloc
+// 拿一块缓冲，避免分配器在热路径上（trace 关闭时不走这里，可接受）。
+// ============================================================================
+
+// worker id / 当前任务 id 由 C 导出（读 TLS，属平台层）
+extern fn nsoar_rt_worker_id() : i64
+extern fn nsoar_rt_cur_task_id() : i64
+
+// trPrint 写一行追踪：整行先拼进一块缓冲再**单次**写出。
+//
+// 为什么必须单次写：分多次 fputs 时，多个 worker 的事件会交织成
+// 「[nsr] [nsr] run id=run id=0 ...」（实测）。C 版是用 snprintf 拼好后
+// 一次 fwrite 解决的，这里用同样的思路：缓冲 + 一次 fputs。
+//
+// 缓冲用 mem.alloc 而不是栈数组：Nsoar 没有大块栈数组的便利写法，
+// 而 trace 不在热路径上（关闭时根本不进这里）。
+fn trPrint(lit1 string, v1 i64, lit2 string, v2 i64, lit3 string, v3 i64, lit4 string, v4 i64)
+{
+    unsafe
+    {
+        val buf := mem.alloc(512)
+        if buf.isNull()
+        {
+            r>
+        }
+        val mut n := 0
+        n = trPut(buf, n, mem.dataOf("[nsr] "))
+        n = trPut(buf, n, mem.dataOf(lit1))
+        n = trPutInt(buf, n, v1)
+        n = trPut(buf, n, mem.dataOf(lit2))
+        n = trPutInt(buf, n, v2)
+        n = trPut(buf, n, mem.dataOf(lit3))
+        n = trPutInt(buf, n, v3)
+        n = trPut(buf, n, mem.dataOf(lit4))
+        n = trPutInt(buf, n, v4)
+        n = trPut(buf, n, mem.dataOf("\n"))
+        buf.offset(n).cast<u8>().store(u8(0))
+        fputs(buf, nsoar_stderr())
+        mem.free(buf)
+    }
+}
+
+// trPut 把以 NUL 结尾的串追到 buf+off，返回新的写位置（上限 500，防溢出）。
+fn trPut(buf ptr, off i64, s ptr) : i64
+{
+    unsafe
+    {
+        val mut i := 0
+        val mut n := off
+        if s.isNull()
+        {
+            r> n
+        }
+        for n < 500
+        {
+            val ch := s.offset(i).cast<i8>().load()
+            if i64(ch) == 0
+            {
+                break
+            }
+            buf.offset(n).cast<u8>().store(u8(i64(ch)))
+            n = n + 1
+            i = i + 1
+        }
+        r> n
+    }
+}
+
+// trPutInt 把整数追到 buf+off（含负号），返回新的写位置。
+fn trPutInt(buf ptr, off i64, v i64) : i64
+{
+    unsafe
+    {
+        val tmp := mem.alloc(32)
+        if tmp.isNull()
+        {
+            r> off
+        }
+        val mut x := v
+        val mut neg := 0
+        if x < 0
+        {
+            neg = 1
+            x = 0 - x
+        }
+        val mut n := 0
+        if x == 0
+        {
+            tmp.offset(0).cast<u8>().store(u8(48))
+            n = 1
+        }
+        for x > 0
+        {
+            tmp.offset(n).cast<u8>().store(u8(48 + i64(x % 10)))
+            x = x / 10
+            n = n + 1
+        }
+        val mut out := off
+        if neg != 0 && out < 500
+        {
+            buf.offset(out).cast<u8>().store(u8(45))
+            out = out + 1
+        }
+        val mut i := n - 1
+        for i >= 0
+        {
+            if out >= 500
+            {
+                break
+            }
+            buf.offset(out).cast<u8>().store(tmp.offset(i).cast<u8>().load())
+            out = out + 1
+            i = i - 1
+        }
+        mem.free(tmp)
+        r> out
+    }
+}
+
+linkname("nsoar_rt_trace_scope_begin")
+fn traceScopeBegin(s ptr)
+{
+    if s.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        val pid := 0
+        val parent := mem.loadPtr(s.offset(__scope_off_parent()))
+        val mut parentId := 0
+        if !parent.isNull()
+        {
+            parentId = loadI32(parent, __scope_off_trace_id())
+        }
+        trPrint("scope begin id=", loadI32(s, __scope_off_trace_id()), " task=", nsoar_rt_cur_task_id(), " parent=", parentId, " worker=", nsoar_rt_worker_id())
+    }
+}
+
+linkname("nsoar_rt_trace_scope_end")
+fn traceScopeEnd(id i64, err i64, n i64, isTry i64, st i64)
+{
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        trPrint("scope end id=", id, " task=", nsoar_rt_cur_task_id(), " tasks=", n, " try=", isTry)
+    }
+}
+
+linkname("nsoar_rt_trace_scope_wait")
+fn traceScopeWait(selfId i64, targetId i64)
+{
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        trPrint("block id=", selfId, " worker=", nsoar_rt_worker_id(), " kind=scope-wait target=", targetId, " st=", 1)
+    }
+}
+
+linkname("nsoar_rt_trace_scope_fail")
+fn traceScopeFail(scopeId i64, taskId i64, err i64, nwake i64)
+{
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        trPrint("scope fail id=", scopeId, " task=", taskId, " err=", err, " cancel=", nwake)
+    }
+}
+
+linkname("nsoar_rt_trace_done")
+fn traceDone(id i64, err i64, aborted i64)
+{
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        trPrint("done id=", id, " worker=", nsoar_rt_worker_id(), " err=", err, " aborted=", aborted)
+    }
+}
+
+linkname("nsoar_rt_trace_abort")
+fn traceAbort(id i64, fiber i64)
+{
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        trPrint("abort id=", id, " worker=", nsoar_rt_worker_id(), " fiber=", fiber, "", 0)
+    }
+}
+
+linkname("nsoar_rt_trace_spawn")
+fn traceSpawn(id i64, ownerId i64, hasError i64)
+{
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        trPrint("spawn id=", id, " task=", nsoar_rt_cur_task_id(), " owner=", ownerId, " err=", hasError)
+    }
+}
+
+linkname("nsoar_rt_trace_run")
+fn traceRun(id i64)
+{
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        trPrint("run id=", id, " worker=", nsoar_rt_worker_id(), "", 0, "", 0)
+    }
+}
+
+linkname("nsoar_rt_trace_yield")
+fn traceYield(id i64, ms i64)
+{
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        trPrint("yield id=", id, " worker=", nsoar_rt_worker_id(), " ms=", ms, "", 0)
+    }
+}
+
+// wake 事件带一个字符串 kind（wait / io-deferred / timer / net-timeout）。
+linkname("nsoar_rt_trace_wake_kind")
+fn traceWakeKind(id i64, targetWorker i64, kind ptr)
+{
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        val buf := mem.alloc(512)
+        if buf.isNull()
+        {
+            r>
+        }
+        val mut n := 0
+        n = trPut(buf, n, mem.dataOf("[nsr] wake id="))
+        n = trPutInt(buf, n, id)
+        n = trPut(buf, n, mem.dataOf(" target_worker="))
+        n = trPutInt(buf, n, targetWorker)
+        n = trPut(buf, n, mem.dataOf(" kind="))
+        n = trPut(buf, n, kind)
+        n = trPut(buf, n, mem.dataOf("\n"))
+        buf.offset(n).cast<u8>().store(u8(0))
+        fputs(buf, nsoar_stderr())
+        mem.free(buf)
+    }
+}
+
+linkname("nsoar_rt_trace_wake")
+fn traceWake(id i64, targetWorker i64, kind ptr)
+{
+    unsafe
+    {
+        if traceOn() == 0
+        {
+            r>
+        }
+        traceWakeKind(id, targetWorker, kind)
+    }
+}
+
+
+// ============================================================================
+// scope 收尾（Fiber 后端路径，D257）
+//
+// 之前整段在 rt_sched.inc。它做的事：快照子任务 → 逐个等 done（有栈时切
+// Fiber、非任务时走 cv）→ 聚合首个未消费错误 → 摘链 → 释放快照引用 →
+// （有自由任务时）封口并等 pending 归零 → 释放 scope。
+//
+// 每一步用的原语（锁、cv、taskFree、inject_wake_all、Fiber 切换）都已经在
+// 本文件里有了；留 C 只是因为历史上整块从 C 长出来。平台相关的只有
+// nsoar_rt_fiber_switch_out —— 它本来就是 extern。
+// ============================================================================
+
+linkname("nsoar_rt_scope_finish_fib")
+fn scopeFinishFib(s ptr) : i64
+{
+    if s.isNull()
+    {
+        r> 0
+    }
+    unsafe
+    {
+        val traceId := loadI32(s, __scope_off_trace_id())
+        val isTry := loadI32(s, __scope_off_is_try())
+        // 快照当前子任务（持锁），快照期间为每个任务持一个引用
+        val mut cap := 64
+        val mut n := 0
+        val mut tasks := mem.alloc(cap * 8)
+        if tasks.isNull()
+        {
+            chanPanic("scope 收尾分配失败")
+        }
+        __lock_lock(s.offset(__scope_off_lock()))
+        val mut cur := mem.loadPtr(s.offset(__scope_off_head()))
+        for !cur.isNull()
+        {
+            if n == cap
+            {
+                cap = cap * 2
+                tasks = mem.realloc(tasks, cap * 8)
+                if tasks.isNull()
+                {
+                    chanPanic("scope 收尾分配失败")
+                }
+            }
+            setTField(cur, __task_off_refs(), loadI32(cur, __task_off_refs()) + 1)
+            mem.storePtr(tasks.offset(n * 8), cur)
+            n = n + 1
+            cur = mem.loadPtr(cur.offset(__task_off_scope_next()))
+        }
+        __lock_unlock(s.offset(__scope_off_lock()))
+
+        val mut i := 0
+        for i < n
+        {
+            val t := mem.loadPtr(tasks.offset(i * 8))
+            __lock_lock(t.offset(__task_off_lock()))
+            val mut blocked := 0
+            for tDone(t) == 0
+            {
+                if !gCurTask.isNull() && !gCurWorker.isNull()
+                {
+                    val self := gCurTask
+                    mem.storePtr(self.offset(__task_off_wait_next()), mem.loadPtr(t.offset(__task_off_fiber_waiters())))
+                    mem.storePtr(t.offset(__task_off_fiber_waiters()), self)
+                    setTField(self, __task_off_state(), 2)
+                    __lock_unlock(t.offset(__task_off_lock()))
+                    nsoar_rt_fiber_switch_out()
+                    __lock_lock(t.offset(__task_off_lock()))
+                    setTField(self, __task_off_state(), 1)
+                    continue
+                }
+                if blocked == 0
+                {
+                    nsoar_worker_block_begin()
+                    blocked = 1
+                }
+                setTField(t, __task_off_cv_waiters(), loadI32(t, __task_off_cv_waiters()) + 1)
+                nsoar_cond_wait(t.offset(__task_off_cv()), t.offset(__task_off_lock()))
+                setTField(t, __task_off_cv_waiters(), loadI32(t, __task_off_cv_waiters()) - 1)
+            }
+            if blocked != 0
+            {
+                nsoar_worker_block_end()
+            }
+            val tErr := loadI32(t, __task_off_error_code())
+            val tConsumed := loadI32(t, __task_off_error_consumed())
+
+            __lock_lock(s.offset(__scope_off_lock()))
+            if tErr != 0 && tConsumed == 0
+            {
+                val seq := loadI32(t, __task_off_error_seq())
+                val first := loadI32(s, __scope_off_first_error())
+                if first == 0 || seq < loadI32(s, __scope_off_first_error_seq())
+                {
+                    setTField(s, __scope_off_first_error(), tErr)
+                    setTField(s, __scope_off_first_error_seq(), seq)
+                }
+            }
+            unlinkTask(s, t)
+            __lock_unlock(s.offset(__scope_off_lock()))
+            nsoar_task_free(t) // 释放快照引用
+            i = i + 1
+        }
+        mem.free(tasks)
+
+        // 自由任务：封口后等 pending 归零
+        if loadI32(s, __scope_off_has_detached()) != 0
+        {
+            if loadI32(s, __scope_off_pending()) > 0
+            {
+                nsoar_inject_wake_all()
+            }
+            __lock_lock(s.offset(__scope_off_lock()))
+            setTField(s, __scope_off_sealed(), 1)
+            for loadI32(s, __scope_off_pending()) > 0
+            {
+                condWait(s.offset(__scope_off_dv_cv()), s.offset(__scope_off_lock()))
+            }
+            __lock_unlock(s.offset(__scope_off_lock()))
+        }
+
+        val firstErr := loadI32(s, __scope_off_first_error())
+        mem.free(s)
+        r> firstErr
+    }
+}
+
+// 诊断用：空函数（测量跨模块调用成本）

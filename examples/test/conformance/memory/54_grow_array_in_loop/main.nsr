@@ -1,0 +1,39 @@
+package main
+
+import "fmt"
+
+// D264：循环体内反复 push 的数组，其 arena **扩容**必须原地进行
+// （旧块被复用），否则每轮泄漏 4+8+16+…+cap 个槽。
+//
+// 回归点：arrayPushArena 原先一律「在 arena 里新分配一块 + 拷贝」，
+// 旧块留到作用域 pop 才回收。scopemem 基准 n=50000 时峰值曾达 205MB
+// 且线性增长。修复走「块尾原地 realloc」，n=50000 降到 6.7MB 平坦。
+//
+// 本用例验证扩容路径的正确性：内容完整、顺序正确、跨多次扩容不丢数据。
+
+fn build(n i64) : i64 {
+    val mut a := []i64{}
+    val mut i := 0
+    for i < n {
+        a.push(i * 3)
+        i = i + 1
+    }
+    // 校验：长度、首尾、以及一个中间点
+    val mut sum := 0
+    val mut k := 0
+    for k < a.len() {
+        sum = sum + a[k]
+        k = k + 1
+    }
+    r> sum
+}
+
+fn main() {
+    val mut total := 0
+    val mut r := 0
+    for r < 50 {
+        total = total + build(200)
+        r = r + 1
+    }
+    fmt.Println(fmt.Sprintf("total={}", total))
+}

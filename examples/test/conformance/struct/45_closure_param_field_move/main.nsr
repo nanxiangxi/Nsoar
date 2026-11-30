@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5.1、14_multi_return.md §7
+// 设计要求: 闭包形参拥有所有权（调用点 move 实参），返回其字段容器时搬移
+// 判定点: 闭包返回的数组元素完整（1 + 2 = 3）
+package main
+import "fmt"
+
+struct Box
+{
+    items []i64
+}
+
+fn main()
+{
+    val f := fn(b Box) : []i64 { r> b.items }
+    val xs := f(Box { items: [1, 2] })
+    assume(xs.len() > 0)
+    assume(xs.len() > 1)
+    fmt.Println(fmt.ToString(xs[0] + xs[1]))
+}

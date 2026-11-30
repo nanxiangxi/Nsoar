@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §2
+// 设计要求: 显式标注决定空 Map 的值类型
+// 判定点: map[string]string = {} 可 set 字符串
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[string]string = {}
+    m.set("k", "v")
+    fmt.Println(m["k"])
+    fmt.Println(fmt.ToString(m.len()))
+}

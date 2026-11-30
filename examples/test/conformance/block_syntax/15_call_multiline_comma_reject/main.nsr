@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §5.7（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: 多行调用实参不写逗号（用户文档 §6.6、§7）
+// 判定点: 多行实参 1, 2 必须被拒绝
+package main
+import "fmt"
+
+fn add(a i64, b i64) : i64
+{
+    r> a + b
+}
+
+fn main()
+{
+    val x := add(
+        1,
+        2
+    )
+    fmt.Println(fmt.ToString(x))
+}

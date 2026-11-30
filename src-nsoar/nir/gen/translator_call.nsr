@@ -1,0 +1,2021 @@
+// Package nir —— 内建调用解析
+//
+// 对应 src/nir/gen/translator_call.go：普通/方法/闭包/泛型调用、
+// 内建容器方法（.len/.cap/.push…）、调用名解析。
+package gen
+
+import (
+    "nsoar/nir"
+    "fmt"
+    "strlib"
+    "nsoar/parser"
+)
+
+// ResolveBuiltin 内建函数解析（fmt.* 等标准库 → 运行时符号）。
+//
+// **只收真正的内建**（`__print` 这类运行时原语）。`fmt.Println` /
+// `fmt.Print` / `fmt.ToString` 是标准库**源码**函数（Nsoar/pkg/std/fmt/
+// fmt.nsr，泛型 `<T: Display>`），按普通泛型函数调用处理：
+//   fn Println<T: Display>(x T) { __print(x.toString() + "\n") }
+// 旧版把 Println 硬映射成 nsoar_print（retType void）——跳过 toString 与
+// 换行，与 Go 参考 NIR（`call void @fmt.Println_string(...)`）不符。
+// 走普通路径时由 genCall 按「被调签名 / 实参类型」发调用：
+//   - fmt.ToString(x) → `fmt.ToString_<实参类型>` 返回 string；
+//   - fmt.Println(s)  → `fmt.Println_string` 接收 string；
+//   - fmt.Println(n)  → 先 `fmt.ToString_<类型>(n)` 再 `fmt.Println_string`。
+fn ResolveBuiltin(name string) : BuiltinCall
+{
+    val miss := BuiltinCall { Found: false, Sym: "", RetType: "void" }
+    r> miss
+}
+
+impl Gen {
+    // genCallArena 调用（arena 版）。
+    fn self mut genCall(fi i64, bi i64, mut nodes []parser.AstNode, callee i64, args []i64, targs []string) : nir.Value {
+        // 内建 Option 构造器（D303）：Option.Some(v) / Option.None
+        // 对应 Go translateCall 的第一段（translator_call.go:2）。
+        val mut optCtor, optOK := OptionCtorName(nodes, callee)
+        if optOK
+        {
+            r> self.translateOptionCtor(fi, bi, nodes, args, optCtor)
+        }
+        // 枚举变体构造器（D331）：Shape.Circle(3)
+        // 对应 Go translateCall 的第二段。
+        val mut ecOK, ecEnum, ecVar := self.enumCtorOf(nodes, callee)
+        if ecOK
+        {
+            r> self.translateEnumCtor(fi, bi, nodes, callee, ecEnum, ecVar)
+        }
+        val mut name := calleeName(nodes, callee)
+        if name == ""
+        {
+            r> nir.Value.CInt(0, "")
+        }
+        // 标准库 fmt 的泛型源码函数（见 ResolveBuiltin 头注释）：
+        // 必须先于「实参先行翻译」分支处理，因为它要按实参类型决定目标
+        // 符号，并在需要时插入隐式 toString。
+        if name == "fmt.ToString" || name == "fmt.Println" || name == "fmt.Print"
+        {
+            r> self.genFmtStdCall(fi, bi, nodes, name, args)
+        }
+        // mem.* 内存原语（文档 01_语法/19_unsafe.md §5）：返回类型固定，
+        // 必须先于「方法调用」分支——否则会被当成未知方法（返回 void），
+        // 导致 alloca void 的非法 IR。
+        // 对应 Go translateCall 的 memNamespaceCallNIR 段。
+        val mut memOK, memPrim, memTargs := MemNamespaceCallNIR(nodes, callee)
+        if memOK
+        {
+            val mut handled, mv := self.translateMemPrimitive(fi, bi, nodes, callee, memPrim, memTargs)
+            if handled
+            {
+                r> mv
+            }
+        }
+        // 裸指针方法（ptr<T> 的 isNull/offset/load/store/cast，文档 §4）：
+        // 接收者类型以 ptr 开头时走专用翻译，不能落到普通方法调用。
+        if callee >= 0 && parser.KindAt(nodes, callee) == parser.Kind.InfixExpr && parser.OpAt(nodes, callee) == "."
+        {
+            val mut pRecv := parser.SlotAt(nodes, callee, 0)
+            val mut pRecvType := self.inferTypeFromExprWithContext(nodes, pRecv)
+            if strlib.StartsWith(pRecvType, "ptr")
+            {
+                val mut pm := parser.SlotAt(nodes, callee, 1)
+                val mut pmName := ""
+                if parser.KindAt(nodes, pm) == parser.Kind.Identifier
+                {
+                    pmName = parser.NameAt(nodes, pm)
+                }
+                if pmName != ""
+                {
+                    val mut phOK, pv := self.translatePtrMethod(fi, bi, nodes, callee, pmName, pRecvType)
+                    if phOK
+                    {
+                        r> pv
+                    }
+                }
+            }
+        }
+        // 通道内建：`chan.new(cap)` / `chan.new_spsc` / `chan.new_unbounded`。
+        // 对应 Go 的 translator_call.go:160-195。
+        if callee >= 0 && parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+        {
+            val mut cop := parser.OpAt(nodes, callee)
+            if cop == "."
+            {
+                val mut cc := parser.SlotAt(nodes, callee, 0)
+                val mut cm := parser.SlotAt(nodes, callee, 1)
+                val mut lm := ""
+                val mut rm := ""
+                if parser.KindAt(nodes, cc) == parser.Kind.Identifier
+                {
+                    lm = parser.NameAt(nodes, cc)
+                }
+                if parser.KindAt(nodes, cm) == parser.Kind.Identifier
+                {
+                    rm = parser.NameAt(nodes, cm)
+                }
+                if lm == "chan" && (rm == "new" || rm == "new_spsc" || rm == "new_unbounded") && args.len() == 1
+                {
+                    val mut cv := self.genExpr(fi, bi, nodes, args[0])
+                    // 元素类型来自 val 注解提示（`val ch Chan<i64> = chan.new(4)`），
+                    // 缺省 int64。Go 用 t.chanElemHint，这里同。
+                    val mut elem := self.chanElemHint
+                    if elem == ""
+                    {
+                        elem = "i64"
+                    }
+                    val mut desc := self.nirTypeToDropDesc(elem)
+                    val mut ctor := "nsoar_chan_new"
+                    if rm == "new_spsc"
+                    {
+                        ctor = "nsoar_chan_new_spsc"
+                    }
+                    else if rm == "new_unbounded"
+                    {
+                        ctor = "nsoar_chan_new_unbounded"
+                    }
+                    else if rm == "new" && self.chanAutoSpsc
+                    {
+                        // 语义层已证明单发送者 + 单接收者 → 位置推进免原子 RMW，
+                        // 且免掉运行期身份认领（_auto 版本，D293）
+                        ctor = "nsoar_chan_new_spsc_auto"
+                        self.chanAutoSpsc = false // 只作用于本次构造
+                    }
+                    else if rm == "new" && self.chanRecvOnly
+                    {
+                        // 端点角色推导（§5.2.2）：本句柄只接收 → 创建时不计发送端，
+                        // 使「spawn 生产者后自己收」能自动关闭（§5.2.1）。
+                        ctor = "nsoar_chan_new_recvonly"
+                        self.chanRecvOnly = false // 只作用于本次构造
+                    }
+                    val mut avC []string = []
+                    val mut cdg []nir.CancelDrop = []
+                    val mut cfg []nir.CancelDefer = []
+                    val mut aC []nir.Value = []
+                    aC.push(cv)
+                    aC.push(nir.Value.CCStr(desc))
+                    aC.push(nir.Value.CCStr(""))
+                    val ridC := self.builder.NewVR()
+                    self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(ridC), ctor, aC, "i64", false, avC, cdg, cfg, false, false))
+                    r> nir.Value.VReg(ridC)
+                }
+            }
+        }
+        // 泛型函数调用 `identity<i64>(x)`：**类型实参拼在 callee 名字里**
+        // （parser 把 `identity<i64>` 当成一个标识符文本，见 expr.nsr:153），
+        // 所以要先把 `<...>` 拆出来。对应 Go 的 specializeFunction
+        // （translator_generic.go:341）。
+        val mut gBase := name.clone()
+        val mut gTargs := targs.clone()
+        val mut ltIdx := strlib.Index(name, "<")
+        if ltIdx > 0 && strlib.EndsWith(name, ">")
+        {
+            gBase = strlib.SubStr(name, 0, ltIdx)
+            val mut argStr := strlib.SubStr(name, ltIdx + 1, name.len() - ltIdx - 2)
+            gTargs = self.splitTopLevelCommas(argStr)
+        }
+        if self.genericFuncs.has(gBase)
+        {
+            val mut useArgs := gTargs.clone()
+            if useArgs.len() == 0
+            {
+                // 无显式类型实参：从**实参类型**推断，但**个数必须等于
+                // 形参个数**（Go 的 inferTypeArgs：typeArgs 长度 = len(TypeParams)）。
+                // 早前按「每个实参推一个」会让 `rec(x, n)` 推出 [i64,i64]
+                // → 特化名 rec_i64_i64 ≠ rec_i64，每次调用都新建一个特化
+                // 版本，无限递归直到栈溢出。
+                val mut tpsG := parser.NamesAt(nodes, self.genericFuncs[gBase])
+                val mut npG := tpsG.len()
+                val mut infer []string = []
+                val mut qa := 0
+                for qa < npG
+                {
+                    if qa < args.len()
+                    {
+                        val mut av0 := args[qa]
+                        val mut atN := self.inferTypeFromExprWithContext(nodes, av0)
+                        val mut atS := self.nirTypeToSrc(atN)
+                        infer.push(atS)
+                    }
+                    else
+                    {
+                        infer.push("i64")
+                    }
+                    qa = qa + 1
+                }
+                useArgs = infer
+            }
+            val mut specName := self.specializeGenericFn(fi, nodes, gBase, useArgs)
+            if specName != ""
+            {
+                val mut aG []nir.Value = []
+                val mut gi := 0
+                for gi < args.len()
+                {
+                    val mut one := args[gi]
+                    aG.push(self.genExpr(fi, bi, nodes, one))
+                    gi = gi + 1
+                }
+                val ciG := self.module.GetFunction(specName)
+                val mut rtG := "void"
+                if ciG >= 0
+                {
+                    rtG = self.module.Functions[ciG].ReturnType
+                }
+                val mut noneG []string = []
+                val mut cdG []nir.CancelDrop = []
+                val mut cfG []nir.CancelDefer = []
+                if rtG == "void"
+                {
+                    // 同普通调用：void 返回也建 VR（Go:1488 一致）。
+                    val mut ridVG := self.builder.NewVR()
+                    self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(ridVG), specName, aG, "void", false, noneG, cdG, cfG, false, false))
+                    r> nir.Value.VNone
+                }
+                val ridG := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(ridG), specName, aG, rtG, false, noneG, cdG, cfG, false, false))
+                r> nir.Value.VReg(ridG)
+            }
+        }
+        // 用户方法调用 `p.sum()`：callee 是 `InfixExpr(. , p, sum)`，
+        // 接收者 p 是结构体变量 → 转成 `Point.sum(self=p, ...)`。
+        // 对应 Go 的 analyzer.go:415（方法全名 `Type.method`）+ 调用点把
+        // 接收者作为首个实参。必须在普通函数查找之前处理，否则会被当成
+        // 不存在的函数 `p_sum`（实测生成 `call void @p_sum()` 丢 self）。
+        if callee >= 0 && parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+        {
+            val mut opv2 := parser.OpAt(nodes, callee)
+            if opv2 == "."
+            {
+                val mut recvN := parser.SlotAt(nodes, callee, 0)
+                val mut mnode2 := parser.SlotAt(nodes, callee, 1)
+                val mut mn := ""
+                if parser.KindAt(nodes, mnode2) == parser.Kind.Identifier
+                {
+                    mn = parser.NameAt(nodes, mnode2)
+                }
+                if mn != "" && parser.KindAt(nodes, recvN) == parser.Kind.Identifier
+                {
+                    val mut rn := parser.NameAt(nodes, recvN)
+                    val mut rnIr := self.lookupNameInnermost(rn)
+                    val mut rnUse := rn.clone()
+                    if rnIr != ""
+                    {
+                        rnUse = rnIr
+                    }
+                    if self.varStructs.has(rnUse)
+                    {
+                        val mut stn := self.varStructs[rnUse]
+                        val mut fullM := stn.clone() + "." + mn
+                        if self.fnNames.has(fullM)
+                        {
+                            // 接收者作为首个实参
+                            val mut recvVal := self.genExpr(fi, bi, nodes, recvN)
+                            val mut allArgs []nir.Value = []
+                            allArgs.push(recvVal)
+                            val mut ai := 0
+                            for ai < args.len()
+                            {
+                                val mut one2 := args[ai]
+                                allArgs.push(self.genExpr(fi, bi, nodes, one2))
+                                ai = ai + 1
+                            }
+                            val ci2 := self.module.GetFunction(fullM)
+                            val mut rt2 := "void"
+                            if ci2 >= 0
+                            {
+                                rt2 = self.module.Functions[ci2].ReturnType
+                            }
+                            val none3 []string = []
+                            val cd3 []nir.CancelDrop = []
+                            val cf3 []nir.CancelDefer = []
+                            if rt2 == "void"
+                            {
+                                val mut ridV2 := self.builder.NewVR()
+                                self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(ridV2), fullM, allArgs, "void", false, none3, cd3, cf3, false, false))
+                                r> nir.Value.VNone
+                            }
+                            val rid2 := self.builder.NewVR()
+                            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(rid2), fullM, allArgs, rt2, false, none3, cd3, cf3, false, false))
+                            r> nir.Value.VReg(rid2)
+                        }
+                    }
+                }
+            }
+        }
+        // 带载荷枚举变体构造 `Shape.Circle(3)`：生成「标签 + 载荷槽」堆结构。
+        // 对应 Go 的 translateEnumCtor（translator_enum.go:613）。
+        if callee >= 0 && parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+        {
+            val mut eop := parser.OpAt(nodes, callee)
+            if eop == "."
+            {
+                val mut el := parser.SlotAt(nodes, callee, 0)
+                val mut er := parser.SlotAt(nodes, callee, 1)
+                val mut enm := ""
+                val mut vnm := ""
+                if parser.KindAt(nodes, el) == parser.Kind.Identifier
+                {
+                    enm = parser.NameAt(nodes, el)
+                }
+                if parser.KindAt(nodes, er) == parser.Kind.Identifier
+                {
+                    vnm = parser.NameAt(nodes, er)
+                }
+                if enm != "" && vnm != "" && self.enumVariants.has(enm)
+                {
+                    val mut ev := self.genEnumCtor(fi, bi, nodes, enm, vnm, args)
+                    if ev.Ok
+                    {
+                        r> ev.value
+                    }
+                }
+            }
+        }
+        // 内建容器方法（`.len()` / `.cap()` / `.push()` / `.pop()` /
+        // `.remove()`）：不是普通函数调用，必须发专用指令。否则
+        // `numbers.len()` 会被当成不存在的函数 `numbers_len`，retType
+        // 落回 void，生成非法 IR（实测 `@nsoar_int_to_string(void 0)`）。
+        // 对应 Go 的 translator_call.go:480-560。
+        val mut mb := self.genBuiltinMethod(fi, bi, nodes, callee, name, args)
+        if mb.Found
+        {
+            r> mb.value
+        }
+        val mut a []nir.Value = []
+        val mut i := 0
+        for i < args.len()
+        {
+            val mut one := args[i]
+            a.push(self.genExpr(fi, bi, nodes, one))
+            i = i + 1
+        }
+        val mut bc := BuiltinCall{ Found: false, Sym: "", RetType: "void" }
+        val dot := strlib.Index(name, ".")
+        if dot >= 0
+        {
+            val mut nm := name
+            bc = ResolveBuiltin(nm)
+        }
+        val mut effName := name
+        val mut retType := "void"
+        if bc.Found
+        {
+            effName = bc.Sym
+            retType = bc.RetType
+        }
+        else
+        {
+            val ci := self.module.GetFunction(name)
+            if ci >= 0
+            {
+                retType = self.module.Functions[ci].ReturnType
+            }
+            else if self.varTypes.has(name)
+            {
+                // `f(x)` 里 f 是**函数值变量**：走间接调用。
+                // 闭包对象布局 `[fnptr, ...]`：先取槽 0 的 fnptr，
+                // 再 inttoptr 成函数指针，最后按「对象 + 显式实参」ABI 调用。
+                // 对应 Go 的 CallIndirectInst（translator_call.go）。
+                val mut objV := self.genIdent(fi, bi, name)
+                val mut fnpRid := self.builder.NewVR()
+                val mut om := objV.clone()
+                self.module.AddInst(fi, bi, nir.Inst.ArrGet(nir.Value.VReg(fnpRid), om, nir.Value.CInt(0, ""), "i64", true))
+                val mut fpRid := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.IntToPtr(nir.Value.VReg(fpRid), nir.Value.VReg(fnpRid), "i8**"))
+                // 实参表：闭包对象在前，再跟显式实参
+                val mut callArgs []nir.Value = []
+                callArgs.push(objV)
+                val mut ci2 := 0
+                for ci2 < a.len()
+                {
+                    callArgs.push(a[ci2])
+                    ci2 = ci2 + 1
+                }
+                val mut ats []string = []
+                ats.push("i8*")
+                val ridI := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.CallIndirect(nir.Value.VReg(ridI), nir.Value.VReg(fpRid), callArgs, "i64", ats))
+                r> nir.Value.VReg(ridI)
+            }
+        }
+        // 多返回值调用（sret）：被调函数是多返回 → 首参传 __retptr（来自
+        // pendingRetPtr 的缓冲），调用本身是 void。对应 Go translateCall 的
+        // retPtr 消费 + `call void (%retptr, ...)`。
+        val mut mts := self.fnMultiRetTypes(effName)
+        if mts.len() > 1
+        {
+            val mut mrArgs []nir.Value = []
+            if self.pendingRetPtr >= 0
+            {
+                mrArgs.push(nir.Value.VReg(self.pendingRetPtr))
+            }
+            val mut ai := 0
+            for ai < a.len()
+            {
+                mrArgs.push(a[ai])
+                ai = ai + 1
+            }
+            val mut ridM := self.builder.NewVR()
+            val mut nn []string = []
+            val mut cdd []nir.CancelDrop = []
+            val mut cff []nir.CancelDefer = []
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(ridM), effName, mrArgs, "void", false, nn, cdd, cff, false, false))
+            r> nir.Value.VNone
+        }
+        if retType == "void"
+        {
+            // Go translator_call.go:1488 总是先建一个 vr 再发 CallInst
+            //（即使返回 void）——`%vN = call void @f(...)`。照抄以对齐 NIR。
+            val mut ridV := self.builder.NewVR()
+            val none []string = []
+            val cd []nir.CancelDrop = []
+            val cf []nir.CancelDefer = []
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(ridV), effName, a, "void", false, none, cd, cf, false, false))
+            r> nir.Value.VNone
+        }
+        val rid := self.builder.NewVR()
+        val none2 []string = []
+        val cd2 []nir.CancelDrop = []
+        val cf2 []nir.CancelDefer = []
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(rid), effName, a, retType, false, none2, cd2, cf2, false, false))
+        r> nir.Value.VReg(rid)
+    }
+
+
+    // genBuiltinMethodArena 内建容器方法（`.len()` / `.cap()`）的翻译。
+    //
+    // 对应 Go 的 translator_call.go:480-525：按接收者的 NIR 类型选专用指令。
+    // 字符串长度在 [len] 槽、数组在 -16、Map 有独立布局——三者不能混用，
+    // 否则读到错误偏移（Go 注释里 D382 就是这么踩的）。
+    // 返回 found=false 表示「不是内建方法」，调用方走普通函数调用。
+    fn self mut genBuiltinMethod(fi i64, bi i64, mut nodes []parser.AstNode, callee i64, name string, args []i64) : MethodResult {
+        val miss := MethodResult { Found: false, value: nir.Value.VNone }
+        if callee < 0
+        {
+            r> miss
+        }
+        if parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+        {
+            r> miss
+        }
+        val mut opv := parser.OpAt(nodes, callee)
+        if opv != "."
+        {
+            r> miss
+        }
+        val mut recvNode := parser.SlotAt(nodes, callee, 0)
+        // 方法名在**右操作数**上：InfixExpr 节点自身的 name 字段是空的，
+        // NameAt(callee) 取不到 "len"。必须从 kids[1] 这个 Identifier 取。
+        val mut mnode := parser.SlotAt(nodes, callee, 1)
+        val mut mname := ""
+        if parser.KindAt(nodes, mnode) == parser.Kind.Identifier
+        {
+            mname = parser.NameAt(nodes, mnode)
+        }
+        val mut recvType := self.inferTypeFromExprWithContext(nodes, recvNode)
+        // ── Task<T> 内建方法：wait() / cancel()（Go translator_call.go 的 Task 段）──
+        //
+        // 运行时任务句柄（i64）。wait 按结果类型还原：
+        //   - 错误元组 task___tuple_T_i16 → nsoar_task_wait_ex / _or_panic
+        //   - 128 位 → nsoar_task_wait_wide（双字槽拼回 i128）
+        //   - 指针型 → inttoptr；浮点/布尔/窄整数 → taskResultUnpack
+        if strlib.StartsWith(recvType, "task_") && args.len() == 0
+        {
+            if mname == "wait"
+            {
+                val mut handle := self.genExpr(fi, bi, nodes, recvNode)
+                val mut elemType := strlib.SubStr(recvType, 5, recvType.len() - 5)
+                val mut tag := strlib.Index(elemType, "__tuple_")
+                if tag == 0
+                {
+                    val mut innerType := TupleValueTypeName(elemType)
+                    val mut vrID := self.builder.NewVR()
+                    val mut callResID := vrID
+                    val mut retTy := innerType
+                    val mut conv := ""
+                    val mut isPtr := nirTypeIsPointer(innerType)
+                    if isPtr
+                    {
+                        callResID = self.builder.NewVR()
+                        retTy = "i64"
+                    }
+                    else
+                    {
+                        conv = TaskResultConv(innerType)
+                        if conv != ""
+                        {
+                            callResID = self.builder.NewVR()
+                            retTy = "i64"
+                        }
+                    }
+                    if self.fnHasErrorType() != ""
+                    {
+                        val mut slot := self.ensureTaskErrSlot(fi, bi)
+                        val mut avW []string = []
+                        val mut cdW []nir.CancelDrop = []
+                        val mut cfW []nir.CancelDefer = []
+                        val mut argsW []nir.Value = []
+                        argsW.push(handle)
+                        argsW.push(nir.Value.VReg(slot))
+                        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(callResID), "nsoar_task_wait_ex", argsW, retTy, false, avW, cdW, cfW, false, false))
+                        self.stampLastCall(fi, bi)
+                    }
+                    else
+                    {
+                        val mut avW2 []string = []
+                        val mut cdW2 []nir.CancelDrop = []
+                        val mut cfW2 []nir.CancelDefer = []
+                        val mut argsW2 []nir.Value = []
+                        argsW2.push(handle)
+                        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(callResID), "nsoar_task_wait_or_panic", argsW2, retTy, false, avW2, cdW2, cfW2, false, false))
+                        self.stampLastCall(fi, bi)
+                    }
+                    if callResID != vrID
+                    {
+                        if isPtr
+                        {
+                            self.module.AddInst(fi, bi, nir.Inst.IntToPtr(nir.Value.VReg(vrID), nir.Value.VReg(callResID), innerType))
+                            r> MethodResult { Found: true, value: nir.Value.VReg(vrID) }
+                        }
+                        r> MethodResult { Found: true, value: self.taskResultUnpack(fi, bi, nir.Value.VReg(callResID), conv) }
+                    }
+                    r> MethodResult { Found: true, value: nir.Value.VReg(vrID) }
+                }
+                val mut vrID2 := self.builder.NewVR()
+                if nir.IsWideSlot(elemType)
+                {
+                    // 128 位结果（D378）：等待侧取回低 64 位 + 高 64 位，拼回 i128。
+                    val mut hiSlot := self.builder.NewVR()
+                    self.module.AddInst(fi, bi, nir.Inst.Alloca(nir.Value.VReg(hiSlot), "i64"))
+                    val mut lo := self.builder.NewVR()
+                    val mut avH []string = []
+                    val mut cdH []nir.CancelDrop = []
+                    val mut cfH []nir.CancelDefer = []
+                    val mut argsH []nir.Value = []
+                    argsH.push(handle)
+                    argsH.push(nir.Value.VReg(hiSlot))
+                    self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(lo), "nsoar_task_wait_wide", argsH, "i64", false, avH, cdH, cfH, false, false))
+                    self.stampLastCall(fi, bi)
+                    val mut hi := self.builder.NewVR()
+                    self.module.AddInst(fi, bi, nir.Inst.Load(nir.Value.VReg(hi), "i64", nir.Value.VReg(hiSlot)))
+                    val mut loWide := self.builder.NewVR()
+                    self.module.AddInst(fi, bi, nir.Inst.ZExt(nir.Value.VReg(loWide), nir.Value.VReg(lo), "i128"))
+                    val mut hiWide := self.builder.NewVR()
+                    self.module.AddInst(fi, bi, nir.Inst.ZExt(nir.Value.VReg(hiWide), nir.Value.VReg(hi), "i128"))
+                    val mut hiShift := self.builder.NewVR()
+                    self.module.AddInst(fi, bi, nir.Inst.Shl(nir.Value.VReg(hiShift), nir.Value.VReg(hiWide), nir.Value.CInt(64, ""), "i128"))
+                    self.module.AddInst(fi, bi, nir.Inst.BitOr(nir.Value.VReg(vrID2), nir.Value.VReg(loWide), nir.Value.VReg(hiShift), "i128"))
+                    r> MethodResult { Found: true, value: nir.Value.VReg(vrID2) }
+                }
+                if nirTypeIsPointer(elemType)
+                {
+                    val mut raw := self.builder.NewVR()
+                    val mut avP []string = []
+                    val mut cdP []nir.CancelDrop = []
+                    val mut cfP []nir.CancelDefer = []
+                    val mut argsP []nir.Value = []
+                    argsP.push(handle)
+                    self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(raw), "nsoar_task_wait", argsP, "i64", false, avP, cdP, cfP, false, false))
+                    self.stampLastCall(fi, bi)
+                    self.module.AddInst(fi, bi, nir.Inst.IntToPtr(nir.Value.VReg(vrID2), nir.Value.VReg(raw), elemType))
+                    r> MethodResult { Found: true, value: nir.Value.VReg(vrID2) }
+                }
+                val mut conv2 := TaskResultConv(elemType)
+                val mut rawID := vrID2
+                val mut retTy2 := elemType
+                if conv2 != ""
+                {
+                    rawID = self.builder.NewVR()
+                    retTy2 = "i64"
+                }
+                val mut avT []string = []
+                val mut cdT []nir.CancelDrop = []
+                val mut cfT []nir.CancelDefer = []
+                val mut argsT []nir.Value = []
+                argsT.push(handle)
+                self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(rawID), "nsoar_task_wait", argsT, retTy2, false, avT, cdT, cfT, false, false))
+                self.stampLastCall(fi, bi)
+                if conv2 != ""
+                {
+                    r> MethodResult { Found: true, value: self.taskResultUnpack(fi, bi, nir.Value.VReg(rawID), conv2) }
+                }
+                r> MethodResult { Found: true, value: nir.Value.VReg(rawID) }
+            }
+            if mname == "cancel"
+            {
+                val mut handle2 := self.genExpr(fi, bi, nodes, recvNode)
+                val mut avC []string = []
+                val mut cdC []nir.CancelDrop = []
+                val mut cfC []nir.CancelDefer = []
+                val mut argsC []nir.Value = []
+                argsC.push(handle2)
+                self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_task_cancel", argsC, "void", false, avC, cdC, cfC, false, false))
+                self.stampLastCall(fi, bi)
+                r> MethodResult { Found: true, value: nir.Value.VNone }
+            }
+        }
+        if mname == "len"
+        {
+            val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+            val rid := self.builder.NewVR()
+            if recvType == "string"
+            {
+                self.module.AddInst(fi, bi, nir.Inst.StrLen(nir.Value.VReg(rid), recv))
+            }
+            else if strlib.StartsWith(recvType, "[]")
+            {
+                self.module.AddInst(fi, bi, nir.Inst.ArrLen(nir.Value.VReg(rid), recv))
+            }
+            else if strlib.StartsWith(recvType, "map")
+            {
+                self.module.AddInst(fi, bi, nir.Inst.MapLen(nir.Value.VReg(rid), recv))
+            }
+            else
+            {
+                // 未知接收者按数组处理（与 Go 的 default 分支一致）
+                self.module.AddInst(fi, bi, nir.Inst.ArrLen(nir.Value.VReg(rid), recv))
+            }
+            r> MethodResult { Found: true, value: nir.Value.VReg(rid) }
+        }
+        if mname == "cap"
+        {
+            val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+            val rid := self.builder.NewVR()
+            val mut a1 []nir.Value = []
+            a1.push(recv)
+            val none []string = []
+            val cd []nir.CancelDrop = []
+            val cf []nir.CancelDefer = []
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(rid), "nsoar_array_cap", a1, "i64", false, none, cd, cf, false, false))
+            r> MethodResult { Found: true, value: nir.Value.VReg(rid) }
+        }
+        // 元素类型：`[]T` → `T`（数组元素槽统一 8 字节）。
+        val mut elemType := "i64"
+        if strlib.StartsWith(recvType, "[]")
+        {
+            elemType = strlib.SubStr(recvType, 2, recvType.len() - 2)
+        }
+        if mname == "push" && args.len() == 1
+        {
+            val mut recv := self.translateRootForMutation(fi, bi, nodes, recvNode)
+            val mut av := args[0]
+            val mut v := self.genExpr(fi, bi, nodes, av)
+            val pushRid := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ArrPush(nir.Value.VReg(pushRid), recv, v, elemType, true))
+            // 全局容器 push 后必须写回（ArrPush 可能 realloc → 新指针；
+            // Go translator_call.go:791 wbKind==5 GlobalStore）。
+            self.writeBackReceiver(fi, bi, nodes, recvNode, nir.Value.VReg(pushRid))
+            r> MethodResult { Found: true, value: nir.Value.VNone }
+        }
+        if mname == "pop" && args.len() == 0
+        {
+            val mut recv := self.translateRootForMutation(fi, bi, nodes, recvNode)
+            val rid := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ArrPop(nir.Value.VReg(rid), recv, elemType))
+            r> MethodResult { Found: true, value: nir.Value.VReg(rid) }
+        }
+        if mname == "remove" && args.len() == 1
+        {
+            val mut recv := self.translateRootForMutation(fi, bi, nodes, recvNode)
+            val mut iv := args[0]
+            val mut idx := self.genExpr(fi, bi, nodes, iv)
+            val rid := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ArrRemove(nir.Value.VReg(rid), recv, idx, elemType))
+            // remove 也返回新指针：全局容器要写回（Go:820）。
+            self.writeBackReceiver(fi, bi, nodes, recvNode, nir.Value.VReg(rid))
+            r> MethodResult { Found: true, value: nir.Value.VNone }
+        }
+        // ── Chan 方法：`.send(v)` / `.recv()` / `.close()` / `.clone()`。
+        // 对应 Go 的 translator_call.go:200-245。
+        if mname == "reserve" && args.len() == 1
+        {
+            // .reserve(n)：预分配容量，不改 len（Go translator_call.go:568）。
+            // 与 push 一样可能 realloc，结果写回接收者原位。
+            val mut nv := self.genExpr(fi, bi, nodes, args[0])
+            val mut recv := self.translateRootForMutation(fi, bi, nodes, recvNode)
+            val mut rrv := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ArrReserve(nir.Value.VReg(rrv), recv, nv, elemType, true))
+            self.writeBackReceiver(fi, bi, nodes, recvNode, nir.Value.VReg(rrv))
+            r> MethodResult { Found: true, value: nir.Value.VNone }
+        }
+        if strlib.StartsWith(recvType, "chan") || strlib.StartsWith(recvType, "Chan")
+        {
+            val mut chAv []string = []
+            val mut chCd []nir.CancelDrop = []
+            val mut chCf []nir.CancelDefer = []
+            if mname == "send" && args.len() == 1
+            {
+                val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+                val mut ev := self.genExpr(fi, bi, nodes, args[0])
+                val mut aS []nir.Value = []
+                aS.push(recv)
+                aS.push(ev)
+                aS.push(nir.Value.CCStr("i8"))
+                aS.push(nir.Value.CCStr(""))
+                self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_chan_send", aS, "void", false, chAv, chCd, chCf, false, false))
+                r> MethodResult { Found: true, value: nir.Value.VNone }
+            }
+            if mname == "close" && args.len() == 0
+            {
+                val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+                val mut aC2 []nir.Value = []
+                aC2.push(recv)
+                self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_chan_close", aC2, "void", false, chAv, chCd, chCf, false, false))
+                r> MethodResult { Found: true, value: nir.Value.VNone }
+            }
+            if mname == "clone" && args.len() == 0
+            {
+                val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+                val mut aC3 []nir.Value = []
+                aC3.push(recv)
+                val rid3 := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(rid3), "nsoar_chan_clone", aC3, "i64", false, chAv, chCd, chCf, false, false))
+                r> MethodResult { Found: true, value: nir.Value.VReg(rid3) }
+            }
+            if mname == "recv" && args.len() == 0
+            {
+                // recv 返回 Option<T>：运行时把值写进 16 字节缓冲，
+                // 有值返回缓冲指针、无值返回空指针。
+                val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+                val mut bufRid := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.Alloca(nir.Value.VReg(bufRid), "i128"))
+                val mut aR []nir.Value = []
+                aR.push(recv)
+                aR.push(nir.Value.VReg(bufRid))
+                val rid4 := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(rid4), "nsoar_chan_recv_into", aR, "i8*", false, chAv, chCd, chCf, false, false))
+                r> MethodResult { Found: true, value: nir.Value.VReg(rid4) }
+            }
+        }
+        // ── Map 方法：`.set()` / `.get()` / `.has()` / `.del()` / `.keys()` /
+        // `.values()`。按值类型选 MapEntrySuffix 的运行时变体（对应 Go
+        // translator_call.go 的 map 分支）。接收者类型形如 `map[string]i64`。
+        if strlib.StartsWith(recvType, "map")
+        {
+            val mut mKeyType := "string"
+            val mut mValType := "i64"
+            val mut rb := strlib.Index(recvType, "]")
+            if rb > 4
+            {
+                mKeyType = strlib.SubStr(recvType, 4, rb - 4)
+                if rb + 1 < recvType.len()
+                {
+                    mValType = strlib.SubStr(recvType, rb + 1, recvType.len() - rb - 1)
+                }
+            }
+            if mname == "set" && args.len() == 2
+            {
+                val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+                val mut k0 := args[0]
+                val mut kk := self.genExpr(fi, bi, nodes, k0)
+                val mut v0 := args[1]
+                val mut vv := self.genExpr(fi, bi, nodes, v0)
+                self.module.AddInst(fi, bi, nir.Inst.MapSet(recv, kk, vv, mKeyType, mValType))
+                r> MethodResult { Found: true, value: nir.Value.VNone }
+            }
+            if mname == "get" && args.len() == 1
+            {
+                val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+                val mut k0 := args[0]
+                val mut kk := self.genExpr(fi, bi, nodes, k0)
+                val rid := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.MapGet(nir.Value.VReg(rid), recv, kk, mKeyType, mValType))
+                r> MethodResult { Found: true, value: nir.Value.VReg(rid) }
+            }
+            if mname == "has" && args.len() == 1
+            {
+                val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+                val mut k0 := args[0]
+                val mut kk := self.genExpr(fi, bi, nodes, k0)
+                val rid := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.MapHas(nir.Value.VReg(rid), recv, kk, mKeyType, mValType))
+                r> MethodResult { Found: true, value: nir.Value.VReg(rid) }
+            }
+            if mname == "del" && args.len() == 1
+            {
+                val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+                val mut k0 := args[0]
+                val mut kk := self.genExpr(fi, bi, nodes, k0)
+                self.module.AddInst(fi, bi, nir.Inst.MapDel(recv, kk, mKeyType, mValType, ""))
+                r> MethodResult { Found: true, value: nir.Value.VNone }
+            }
+            if mname == "keys" && args.len() == 0
+            {
+                val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+                val rid := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.MapKeys(nir.Value.VReg(rid), recv, mValType))
+                r> MethodResult { Found: true, value: nir.Value.VReg(rid) }
+            }
+            if mname == "values" && args.len() == 0
+            {
+                val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+                val rid := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.MapValues(nir.Value.VReg(rid), recv, mValType))
+                r> MethodResult { Found: true, value: nir.Value.VReg(rid) }
+            }
+        }
+        r> miss
+    }
+}
+
+// calleeNameArena 取调用名（裸标识符 → "f"，点号链 → "pkg.Func"）。
+fn calleeName(mut nodes []parser.AstNode, callee i64) : string {
+    if callee < 0
+    {
+        r> ""
+    }
+    val k := parser.KindAt(nodes, callee)
+    if k == parser.Kind.Identifier
+    {
+        r> parser.NameAt(nodes, callee)
+    }
+    if k == parser.Kind.InfixExpr
+    {
+        val mut opv := parser.OpAt(nodes, callee)
+        if opv == "."
+        {
+            val l := parser.SlotAt(nodes, callee, 0)
+            val r := parser.SlotAt(nodes, callee, 1)
+            val mut ln := ""
+            val mut rn := ""
+            if parser.KindAt(nodes, l) == parser.Kind.Identifier
+            {
+                ln = parser.NameAt(nodes, l)
+            }
+            if parser.KindAt(nodes, r) == parser.Kind.Identifier
+            {
+                rn = parser.NameAt(nodes, r)
+            }
+            if ln != "" && rn != ""
+            {
+                r> ln + "." + rn
+            }
+        }
+    }
+    r> ""
+}
+
+impl Gen {
+    // isScalarFmtType 该 NIR 类型是否走内建数字/布尔转字符串
+    // （生成的函数名后缀同 Go 泛型单态化：`i64` → `_i64`、`i1` → `_i1`）。
+    fn self mut isScalarFmtType(typ string) : bool {
+        if typ == "i8" || typ == "i16" || typ == "i32" || typ == "i64" || typ == "i128"
+        {
+            r> true
+        }
+        if typ == "u8" || typ == "u16" || typ == "u32" || typ == "u64" || typ == "u128"
+        {
+            r> true
+        }
+        if typ == "f32" || typ == "f64" || typ == "i1"
+        {
+            r> true
+        }
+        r> false
+    }
+
+    // genFmtStdCall 翻译标准库 fmt 的三个泛型源码函数。
+    //
+    // 语义层按「包函数 + Display 约束」解析它们，NIR 层按被调签名发出调用
+    // （自举尚无跨包函数体翻译；Go 侧真正实例化的是同名的单态化函数，
+    // 调用点符号一致）：
+    //   fmt.ToString(x) → `fmt.ToString_<T>(x)`，返回 string
+    //   fmt.Println(x)  → x 是 string：`fmt.Println_string(x)`；
+    //                     x 是标量：    先 ToString 再 `Println_string`
+    //   fmt.Print(x)    → 同 Println，但符号在 `nsoar_print` 语义下仍走
+    //                     `fmt.Print_string` / ToString + `Println_string`
+    //                     （Print 不换行，自举暂无独立运行时入口 →
+    //                      与 Go 的 `fmt.Print_string` 对齐）
+    fn self mut genFmtStdCall(fi i64, bi i64, mut nodes []parser.AstNode, name string, args []i64) : nir.Value {
+        val mut retStr := "string"
+        if name == "fmt.Println" || name == "fmt.Print"
+        {
+            retStr = "void"
+        }
+        if args.len() == 0
+        {
+            r> nir.Value.VNone
+        }
+        val mut a0 := args[0]
+        val mut aT := self.inferTypeFromExprWithContext(nodes, a0)
+        val mut v := self.genExpr(fi, bi, nodes, a0)
+        // 字符串实参：被调（fmt.Println_string 等）只**借用**它（函数体内
+        // `x.toString()+"\n"` 不夺走所有权）→ 调用点不 retain、不 release。
+        // 标量实参：先 ToString 出临时串（我们拥有）→ 调用后释放。
+        val mut isScalarPath := false
+        if aT != "string" && self.isScalarFmtType(aT)
+        {
+            val mut tsSym := "fmt.ToString_" + aT
+            val mut nn []string = []
+            val mut cd []nir.CancelDrop = []
+            val mut cf []nir.CancelDefer = []
+            val mut cargs []nir.Value = []
+            cargs.push(v)
+            val trid := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(trid), tsSym, cargs, "string", false, nn, cd, cf, false, false))
+            v = nir.Value.VReg(trid)
+            isScalarPath = true
+            aT = "string"
+        }
+        if name == "fmt.ToString"
+        {
+            val mut vr := v.clone()
+            r> vr
+        }
+        // Println / Print：`fmt.<Name>_string`
+        val mut sym := name + "_" + aT
+        val mut av2 []string = []
+        val mut cd2 []nir.CancelDrop = []
+        val mut cf2 []nir.CancelDefer = []
+        val mut cargs2 []nir.Value = []
+        // 释放规则（对照 Go）：实参是**我们拥有的临时串**才释放——
+        // 标量先 ToString 出的临时串，或 fresh 字符串实参（ToString 调用/
+        // 拼接/字面量）；别名字符串（局部/字段/下标）只是借用，不释放。
+        val mut doRel := isScalarPath
+        if !doRel
+        {
+            if self.isStringFreshExpr(nodes, a0)
+            {
+                doRel = true
+            }
+        }
+        val mut relV := nir.Value.VNone
+        if doRel
+        {
+            val mut relC := v.clone()
+            relV = relC
+        }
+        cargs2.push(v)
+        val rid := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(rid), sym, cargs2, retStr, false, av2, cd2, cf2, false, false))
+        if doRel
+        {
+            self.emitRelease(fi, bi, relV)
+        }
+        r> nir.Value.VNone
+    }
+}
+
+impl Gen {
+    // writeBackReceiver push/pop/remove 后把新指针写回接收者原位置。
+    // 对应 Go translateCall 的 wbKind 0..5（translator_call.go:781-798）：
+    //   0 标识符(local→write / global→global_store)
+    //   1 数组元素 arr[i]→arr_set / 2 Map 值 m[k]→map_set
+    //   3 结构体字段 obj.f→struct_set
+    // 只处理 push/remove（pop 不改变容器本体）。
+    fn self mut writeBackReceiver(fi i64, bi i64, mut nodes []parser.AstNode, recvNode i64, newPtr nir.Value) {
+        if recvNode < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, recvNode)
+        if k == parser.Kind.Identifier
+        {
+            val mut nm := parser.NameAt(nodes, recvNode)
+            // local（含 mut 参数/作用域内部名）
+            if self.varTypes.has(nm)
+            {
+                val mut wn := nm.clone()
+                val mut inner := self.lookupNameInnermost(nm)
+                if inner != ""
+                {
+                    wn = inner
+                }
+                val mut pv := newPtr.clone()
+                self.module.AddInst(fi, bi, nir.Inst.Write(wn, pv))
+                r>
+            }
+            // 全局
+            if self.globalNames.has(nm)
+            {
+                val mut nirName := nm.clone()
+                if self.globalNIRNames.has(nm)
+                {
+                    nirName = self.globalNIRNames[nm]
+                }
+                val mut gtyp := self.globalTypeString(nm)
+                val mut pv2 := newPtr.clone()
+                self.module.AddInst(fi, bi, nir.Inst.GlobalStore(nirName, gtyp, pv2))
+            }
+            r>
+        }
+        // 数组元素 / 字段 / Map 值：重译根对象并写回
+        if k == parser.Kind.IndexExpr
+        {
+            val mut base := parser.SlotAt(nodes, recvNode, 0)
+            val mut idx := parser.SlotAt(nodes, recvNode, 1)
+            val mut bt := self.inferTypeFromExprWithContext(nodes, base)
+            if strlib.StartsWith(bt, "map")
+            {
+                val mut m := self.translateRootForMutation(fi, bi, nodes, base)
+                val mut key := self.genExpr(fi, bi, nodes, idx)
+                val mut mk, mv := splitMapNIRType(bt)
+                val mut pv3 := newPtr.clone()
+                self.module.AddInst(fi, bi, nir.Inst.MapSet(m, key, pv3, mk, mv))
+                r>
+            }
+            val mut arr := self.translateRootForMutation(fi, bi, nodes, base)
+            val mut iv := self.genExpr(fi, bi, nodes, idx)
+            val mut et := self.exprArrayElemType(nodes, base)
+            val mut pv4 := newPtr.clone()
+            self.module.AddInst(fi, bi, nir.Inst.ArrSet(arr, iv, pv4, et, false))
+            r>
+        }
+        r>
+    }
+}
+impl Gen {
+    // inferMethodCallName 解析方法调用的 NIR 函数名
+    // （Go: inferCallReturnType 的 `infix.Operator == "."` 分支，translator_builtins.go）。
+    //
+    // 分三段，逐条对照 Go：
+    //   A. 内置数组/Map/字符串/指针方法的返回类型（按**接收者类型**判定）
+    //   B. 链式接收者（self.count.FetchAdd(...)）→ 用推断类型解析方法名
+    //   C. 普通变量接收者 → varTypes 里的类型 + "." + 方法名
+    //
+    // 返回空串表示「不是方法调用或解析失败」，由调用方落默认 void。
+    fn self mut inferMethodCallName(mut nodes []parser.AstNode, callee i64, ignored string) : string
+    {
+        val mut rightName := ""
+        val mut rnode := parser.SlotAt(nodes, callee, 1)
+        if parser.KindAt(nodes, rnode) == parser.Kind.Identifier
+        {
+            rightName = parser.NameAt(nodes, rnode)
+        }
+        val mut lnode := parser.SlotAt(nodes, callee, 0)
+
+        // A) 内置容器/指针方法：按接收者类型判定，否则用户结构体上同名方法
+        //    （get/set/len…）会被误当成内置方法（实测 `Point.get() : int`
+        //    被推断成 i8*）。
+        val mut recvType := self.inferTypeFromExprWithContext(nodes, lnode)
+        val mut isArr := isArrayNIRType(recvType) || recvType == "array"
+        val mut isMap := strlib.StartsWith(recvType, "map")
+        val mut isStr := recvType == "string"
+        // 裸指针方法（文档 01_语法/19_unsafe.md §4）：ptr<T> 的 NIR 类型是
+        // "ptr_<T>"，指针本身恒为一个机器字（i8*），元素类型只决定 load/store。
+        val mut isPtr := strlib.StartsWith(recvType, "ptr")
+        // ptr.cast<T>()：目标元素类型来自显式类型实参。解析器把 `<T>` 并入
+        // 方法名，语义层通常已拆回 TypeArgs——但**包体另行解析**时这里可能
+        // 仍是合并形态，必须兜底自行拆分，否则推断落到 void → alloca void
+        // 非法 IR（D217）。
+        val mut castBase := rightName
+        val mut castArgs []string = []
+        val mut cgOK, cgBase, cgArgs := ParseGenericName(rightName)
+        if cgOK && cgArgs.len() > 0
+        {
+            castBase = cgBase
+            castArgs = cgArgs
+        }
+        if castBase == "cast" && isPtr
+        {
+            if castArgs.len() == 1
+            {
+                r> "ptr_" + self.nirTypeOfSource(castArgs[0])
+            }
+            r> "ptr"
+        }
+        // 接收者的真实元素类型：cast<T>() 是恒等转换，但其**返回类型**是
+        // ptr_T，因此链式调用的元素类型必须从 cast 的目标类型取。
+        val mut castElemType := recvType
+        if castBase == "cast" && isPtr && castArgs.len() == 1
+        {
+            castElemType = "ptr_" + self.nirTypeOfSource(castArgs[0])
+        }
+        if rightName == "isNull" && isPtr
+        {
+            r> "bool"
+        }
+        if rightName == "load" && isPtr
+        {
+            // cast<T>() 链：`p.cast<uint8>().load()` 的接收者表达式类型是
+            // ptr_uint8，而不是外层的 ptr（否则变量声明成 i64，与按 i8
+            // 读取的指令冲突 → 非法 IR）。
+            r> PtrNIRElem(castElemType)
+        }
+        if rightName == "store" && isPtr
+        {
+            r> "void"
+        }
+        if rightName == "offset" && isPtr
+        {
+            r> recvType
+        }
+        // Shared<string>.len()：句柄自动解引用后取字符串长度
+        val mut isSharedStr := false
+        if strlib.StartsWith(recvType, "shared_")
+        {
+            if strlib.SubStr(recvType, 7, recvType.len() - 7) == "string"
+            {
+                isSharedStr = true
+            }
+        }
+        if rightName == "len" && (isArr || isMap || isStr || isSharedStr)
+        {
+            r> "i64"
+        }
+        if rightName == "push" && isArr
+        {
+            r> "void"
+        }
+        if rightName == "pop" && isArr
+        {
+            // 元素类型：[]T → T（数组元素槽统一 8 字节）
+            val mut elem := self.arrayElemTypeOf(nodes, lnode)
+            if elem != ""
+            {
+                r> elem
+            }
+            r> "i8*"
+        }
+        if rightName == "cap" && isArr
+        {
+            r> "i64"
+        }
+        if rightName == "remove" && isArr
+        {
+            r> "void"
+        }
+        if rightName == "set" && isMap
+        {
+            r> "void"
+        }
+        if rightName == "get" && isMap
+        {
+            // map[string]V → V；整数值经 PtrToInt 由调用处解释
+            val mut rb := strlib.Index(recvType, "]")
+            if rb >= 0 && rb + 1 < recvType.len()
+            {
+                val mut vt := strlib.SubStr(recvType, rb + 1, recvType.len() - rb - 1)
+                r> vt
+            }
+            r> "i8*"
+        }
+        if rightName == "del" && isMap
+        {
+            r> "void"
+        }
+        if rightName == "has" && isMap
+        {
+            // MapHasInst 产出 i1（运行时 i64 已归一化比较）
+            r> "bool"
+        }
+        if rightName == "keys" && isMap
+        {
+            r> "[]string"
+        }
+        if rightName == "values" && isMap
+        {
+            // map[K]V → []V（此前固定 []int，字符串值数组按 i64 读 → 悬垂指针）
+            val mut rb2 := strlib.Index(recvType, "]")
+            if rb2 >= 0 && rb2 + 1 < recvType.len()
+            {
+                r> "[]" + strlib.SubStr(recvType, rb2 + 1, recvType.len() - rb2 - 1)
+            }
+            r> "[]i64"
+        }
+
+        // B) 解析左侧名称
+        val mut leftName := ""
+        if parser.KindAt(nodes, lnode) == parser.Kind.Identifier
+        {
+            leftName = parser.NameAt(nodes, lnode)
+        }
+        else if parser.KindAt(nodes, lnode) == parser.Kind.InfixExpr && parser.OpAt(nodes, lnode) == "."
+        {
+            leftName = resolveInfixName(nodes, lnode)
+        }
+        // 链式接收者（self.count.FetchAdd(...) / self.sem.Release()）：
+        // 左侧不是简单变量 → 用推断出的接收者类型解析方法名。
+        // 缺这一步时返回类型退化为 void（字段/临时变量被推断成 void 类型）。
+        if !self.varTypes.has(leftName)
+        {
+            val mut rt := self.inferTypeFromExprWithContext(nodes, lnode)
+            if rt != ""
+            {
+                if strlib.StartsWith(rt, "shared_")
+                {
+                    rt = strlib.SubStr(rt, 7, rt.len() - 7)
+                }
+                val mut chainRecvType := ""
+                // 枚举也支持 impl 方法（`impl Dir { fn self mut isUp() }`），
+                // 它的变体表登记在 structFieldIndices 而不是 structFields，
+                // 因此这里必须同时认枚举（否则返回类型退化成 void）。
+                // 带载荷枚举的 NIR 类型是 `Xxx_tagged`，需还原成源码枚举名。
+                val mut en := self.enumNameFromNIRType(rt)
+                if en != ""
+                {
+                    chainRecvType = en
+                }
+                else
+                {
+                    val mut k := self.resolveStructKey(rt)
+                    if k != ""
+                    {
+                        // 泛型实例的名字写法可能与登记键不同（D377），用归一后的键
+                        chainRecvType = k
+                    }
+                }
+                if chainRecvType != ""
+                {
+                    r> self.fnReturnTypeOf(self.resolveQualifiedFunc(chainRecvType + "." + rightName))
+                }
+            }
+        }
+
+        // C) 方法调用：从变量类型推断函数名
+        if self.varTypes.has(leftName)
+        {
+            val mut varType := self.varTypes[leftName]
+            // 枚举变量：NIR 类型是 i64/_tagged，方法名必须用源码枚举名解析
+            val mut en2 := self.enumNameOfVar(leftName)
+            if en2 != ""
+            {
+                varType = en2
+            }
+            val mut fname := varType + "." + rightName
+            // 检查是否是泛型类型的方法调用
+            val mut bgOK, bgBase, bgArgs := ParseGenericName(varType)
+            if bgOK && bgArgs.len() > 0
+            {
+                // 构建特化函数名
+                val mut specializedName := bgBase + "_" + self.genericInstanceSuffix(bgArgs)
+                fname = specializedName + "." + rightName
+                // 确保特化函数存在
+                if self.module.GetFunction(fname) < 0
+                {
+                    self.specializeStruct(bgBase, bgArgs)
+                    self.specializeGenericImplMethod(bgBase, bgArgs, rightName)
+                }
+            }
+            // 如果简单名称不存在，尝试包限定名称
+            if self.module.GetFunction(fname) < 0
+            {
+                val mut keys := self.loadedPkgKeys()
+                val mut ki := 0
+                for ki < keys.len()
+                {
+                    val mut pkgName := keys[ki]
+                    val mut si := LastSlashIndex(pkgName)
+                    if si >= 0
+                    {
+                        pkgName = strlib.SubStr(pkgName, si + 1, pkgName.len() - si - 1)
+                    }
+                    val mut candidate := pkgName + "." + fname
+                    if self.module.GetFunction(candidate) >= 0
+                    {
+                        fname = candidate
+                        ki = keys.len()
+                    }
+                    else
+                    {
+                        ki = ki + 1
+                    }
+                }
+            }
+            r> fname
+        }
+        // 检查是否是泛型类型的静态方法调用
+        val mut lgOK, lgBase, lgArgs := ParseGenericName(leftName)
+        if lgOK && lgArgs.len() > 0
+        {
+            val mut specializedName2 := lgBase + "_" + self.genericInstanceSuffix(lgArgs)
+            val mut fname2 := specializedName2 + "." + rightName
+            if self.module.GetFunction(fname2) < 0
+            {
+                self.specializeStruct(lgBase, lgArgs)
+                self.specializeGenericImplMethod(lgBase, lgArgs, rightName)
+            }
+            r> fname2
+        }
+        val mut fullName := resolveInfixName(nodes, callee)
+        r> self.resolveQualifiedFunc(fullName)
+    }
+}
+
+// MemNamespaceCallNIR 判断调用是否为 mem.* 内存原语
+// （Go: memNamespaceCallNIR，translator_unsafe.go）。
+//
+// 返回 (是否 mem.*, 原语名, 显式类型实参)。
+// `mem.call<int>(...)`：显式类型实参被解析器并入标识符名，拆回基础原语名。
+fn MemNamespaceCallNIR(mut nodes []parser.AstNode, e i64) : (bool, string, []string)
+{
+    val mut empty []string = []
+    if e < 0 || parser.KindAt(nodes, e) != parser.Kind.CallExpr
+    {
+        r> false, "", empty
+    }
+    val mut callee := parser.SlotAt(nodes, e, 0)
+    if parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+    {
+        r> false, "", empty
+    }
+    if parser.OpAt(nodes, callee) != "."
+    {
+        r> false, "", empty
+    }
+    val mut lnode := parser.SlotAt(nodes, callee, 0)
+    if parser.KindAt(nodes, lnode) != parser.Kind.Identifier
+    {
+        r> false, "", empty
+    }
+    if parser.NameAt(nodes, lnode) != "mem"
+    {
+        r> false, "", empty
+    }
+    val mut rnode := parser.SlotAt(nodes, callee, 1)
+    if parser.KindAt(nodes, rnode) != parser.Kind.Identifier
+    {
+        r> false, "", empty
+    }
+    val mut name := parser.NameAt(nodes, rnode)
+    val mut targs := parser.NamesAt(nodes, e)
+    val mut gOK, gBase, gArgs := ParseGenericName(name)
+    if gOK && gArgs.len() > 0
+    {
+        if targs.len() == 0
+        {
+            targs = gArgs
+        }
+        name = gBase
+    }
+    r> true, name, targs
+}
+impl Gen {
+    // inferCallReturnType 推断函数调用的返回类型
+    // （Go: inferCallReturnType，translator_builtins.go）。
+    //
+    // **逐条对照 Go**，分支顺序完全一致：
+    //   1. 枚举变体构造器 → 标签结构体类型
+    //   2. 类型别名 / byte、char 转换 → 目标底层 NIR 类型
+    //   3. mem.* 内存原语 → 固定返回类型
+    //   4. chan.new / Task.wait / Chan.recv / Shared.get / 跨边界修饰符
+    //   5. 一等函数值调用 → 从 fn 类型串取返回类型
+    //   6. 具名函数（函数指针 / 闭包 / 泛型 / 包限定 / extern）
+    //   7. 方法调用（内置容器方法 + 用户方法 + 链式接收者）
+    //   8. 泛型函数特化
+    //   9. 默认 void
+    fn self mut inferCallReturnType(mut nodes []parser.AstNode, e i64) : string
+    {
+        if e < 0
+        {
+            r> "void"
+        }
+        if parser.KindAt(nodes, e) != parser.Kind.CallExpr
+        {
+            r> "void"
+        }
+        val mut callee := parser.SlotAt(nodes, e, 0)
+        val mut args := parser.KidsAt(nodes, e)
+        val mut targs := parser.NamesAt(nodes, e)
+
+        // 1) 枚举变体构造器（D331）：Shape.Circle(3) → 标签结构体类型
+        val mut ecOK, ecEnum, ecVar := self.enumCtorOf(nodes, e)
+        if ecOK
+        {
+            r> self.enumTaggedTypeName(ecEnum)
+        }
+
+        // 2) 类型别名 / byte、char 转换：返回目标底层 NIR 类型
+        if args.len() == 1
+        {
+            if parser.KindAt(nodes, callee) == parser.Kind.Identifier
+            {
+                val mut fname := parser.NameAt(nodes, callee)
+                val mut acOK, acDst := self.aliasCastTarget(fname)
+                if acOK
+                {
+                    r> acDst
+                }
+            }
+            else if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+            {
+                val mut dpName, dpOK := dottedPureName(nodes, callee)
+                if dpOK
+                {
+                    val mut acOK2, acDst2 := self.aliasCastTarget(dpName)
+                    if acOK2
+                    {
+                        r> acDst2
+                    }
+                }
+            }
+        }
+
+        // 3) mem.* 内存原语（文档 01_语法/19_unsafe.md §5）：返回类型固定，
+        //    且必须在这里返回——否则会落到下面的「方法调用」分支被当成
+        //    未知方法（返回 void），导致 alloca void 的非法 IR。
+        val mut memOK, memPrim, memTargs := MemNamespaceCallNIR(nodes, e)
+        if memOK
+        {
+            if memPrim == "alloc" || memPrim == "zeroed" || memPrim == "realloc"
+            {
+                r> "ptr"
+            }
+            if memPrim == "sizeOf"
+            {
+                r> "i64"
+            }
+            if memPrim == "addressOf"
+            {
+                if args.len() == 1
+                {
+                    val mut at := self.inferTypeFromExprWithContext(nodes, args[0])
+                    if at != ""
+                    {
+                        r> "ptr_" + at
+                    }
+                }
+                r> "ptr"
+            }
+            if memPrim == "dataOf"
+            {
+                r> "ptr"
+            }
+            if memPrim == "stringFrom"
+            {
+                r> "string"
+            }
+            if memPrim == "loadPtr"
+            {
+                r> "ptr"
+            }
+            if memPrim == "intToPtr"
+            {
+                r> "ptr"
+            }
+            if memPrim == "ptrToInt"
+            {
+                r> "i64"
+            }
+            if memPrim == "atomicLoad" || memPrim == "atomicAdd" || memPrim == "atomicSub" || memPrim == "atomicCas"
+            {
+                r> "i64"
+            }
+            if memPrim == "atomicStore" || memPrim == "atomicFence"
+            {
+                r> "void"
+            }
+            if memPrim == "call"
+            {
+                // mem.call<R>(...)：返回类型就是显式类型实参 R（文档 §5.6）
+                if memTargs.len() == 1
+                {
+                    r> self.nirTypeOfSource(memTargs[0])
+                }
+                r> "void"
+            }
+            // free / copy / move / zero
+            r> "void"
+        }
+
+        // 4a) 通道构造：元素类型来自当前 val 注解提示，缺省 int64
+        if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+        {
+            if parser.OpAt(nodes, callee) == "."
+            {
+                val mut chL := parser.SlotAt(nodes, callee, 0)
+                val mut chR := parser.SlotAt(nodes, callee, 1)
+                if parser.KindAt(nodes, chL) == parser.Kind.Identifier
+                {
+                    val mut lv := parser.NameAt(nodes, chL)
+                    if lv == "chan" && parser.KindAt(nodes, chR) == parser.Kind.Identifier
+                    {
+                        val mut rv := parser.NameAt(nodes, chR)
+                        if rv == "new" || rv == "new_spsc" || rv == "new_unbounded"
+                        {
+                            val mut elem := self.chanElemHint
+                            if elem == ""
+                            {
+                                elem = "i64"
+                            }
+                            r> "chan_" + elem
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4b) Task<T> wait()/cancel()、Chan.recv/clone/send/close、
+        //     Shared<T>.get()、跨边界修饰符
+        if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr && parser.OpAt(nodes, callee) == "." && args.len() == 0
+        {
+            val mut mr := parser.SlotAt(nodes, callee, 1)
+            if parser.KindAt(nodes, mr) == parser.Kind.Identifier
+            {
+                val mut mname := parser.NameAt(nodes, mr)
+                val mut ml := parser.SlotAt(nodes, callee, 0)
+                val mut recvType := self.inferTypeFromExprWithContext(nodes, ml)
+                if strlib.StartsWith(recvType, "task_")
+                {
+                    if mname == "wait"
+                    {
+                        r> TupleValueTypeName(strlib.SubStr(recvType, 5, recvType.len() - 5))
+                    }
+                    if mname == "cancel"
+                    {
+                        r> "void"
+                    }
+                }
+                if strlib.StartsWith(recvType, "chan_")
+                {
+                    val mut elem2 := strlib.SubStr(recvType, 5, recvType.len() - 5)
+                    if mname == "recv"
+                    {
+                        r> self.ensureOptionType(elem2)
+                    }
+                    if mname == "clone"
+                    {
+                        r> recvType
+                    }
+                    if mname == "send" || mname == "close"
+                    {
+                        r> "void"
+                    }
+                }
+                // Shared<T>.get()：返回负载的源码类型
+                if strlib.StartsWith(recvType, "shared_") && mname == "get"
+                {
+                    r> strlib.SubStr(recvType, 7, recvType.len() - 7)
+                }
+                // 跨边界修饰符
+                if mname == "move" || mname == "clone"
+                {
+                    if recvType != ""
+                    {
+                        r> recvType
+                    }
+                }
+                if mname == "share"
+                {
+                    if recvType != ""
+                    {
+                        if strlib.StartsWith(recvType, "shared_")
+                        {
+                            r> recvType
+                        }
+                        r> "shared_" + recvType
+                    }
+                }
+            }
+        }
+
+        // 5) 一等函数值调用：返回类型来自元素/字段的 fn 类型
+        val mut fv := self.fnValueType(nodes, callee)
+        if fv != ""
+        {
+            r> FnReturnType(fv)
+        }
+
+        // 6~7) 解析函数名并查模块
+        val mut funcName := ""
+        if parser.KindAt(nodes, callee) == parser.Kind.Identifier
+        {
+            val mut idv := parser.NameAt(nodes, callee)
+            // 函数指针调用（编译时内联）
+            if self.funcPtrMapping.has(idv)
+            {
+                val mut af := self.funcPtrMapping[idv]
+                val mut afi := self.module.GetFunction(af)
+                if afi >= 0
+                {
+                    r> self.module.Functions[afi].ReturnType
+                }
+                r> "i64"
+            }
+            // 闭包调用
+            if self.closureFuncs.has(idv)
+            {
+                val mut cf := self.closureFuncs[idv]
+                val mut cfi := self.module.GetFunction(cf)
+                if cfi >= 0
+                {
+                    r> self.module.Functions[cfi].ReturnType
+                }
+                r> "i64"
+            }
+            // 函数指针参数调用
+            if self.funcPtrRetTypes.has(idv)
+            {
+                r> self.funcPtrRetTypes[idv]
+            }
+            funcName = idv
+            // 显式类型实参：把 identity<int> 归一化为 identity（规范 §3.4）
+            val mut pgOK, pgBase, pgArgs := ParseGenericName(funcName)
+            if pgOK && pgArgs.len() > 0
+            {
+                val mut qualifiedBase := pgBase
+                if self.currentPkg != ""
+                {
+                    qualifiedBase = self.qualifySourceFuncName(pgBase)
+                }
+                if self.genericFuncs.has(qualifiedBase)
+                {
+                    funcName = pgBase
+                    if targs.len() == 0
+                    {
+                        targs = pgArgs
+                    }
+                }
+            }
+            if self.currentPkg != ""
+            {
+                // extern 例外：符号名即声明名，不能被包限定（否则链接不到）
+                if !self.externFuncs.has(funcName)
+                {
+                    funcName = self.qualifySourceFuncName(funcName)
+                }
+            }
+        }
+        else if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr && parser.OpAt(nodes, callee) == "."
+        {
+            funcName = self.inferMethodCallName(nodes, callee, funcName)
+        }
+
+        // 8) 从 NIR 模块查找函数返回类型
+        if funcName != ""
+        {
+            val mut fi2 := self.module.GetFunction(funcName)
+            if fi2 >= 0
+            {
+                r> self.module.Functions[fi2].ReturnType
+            }
+            // 别名导入的泛型函数（g.Make）：归一化为规范名后才能命中 genericFuncs
+            val mut mapped := self.mapPackageAlias(funcName)
+            if mapped != funcName
+            {
+                if self.genericFuncs.has(mapped)
+                {
+                    funcName = mapped
+                }
+            }
+            // 包限定 + 显式类型实参 `lib.Wrap<i64>(...)`：funcName 可能仍带
+            // `<...>`，登记名是 `lib.Wrap`。剥掉后查泛型定义，并把实参并入
+            // targs（D380）。
+            val mut bi := strlib.Index(funcName, "<")
+            if bi >= 0
+            {
+                val mut base := strlib.SubStr(funcName, 0, bi)
+                if self.genericFuncs.has(base)
+                {
+                    if targs.len() == 0
+                    {
+                        val mut g2OK, g2Base, g2Args := ParseGenericName(funcName)
+                        if g2OK && g2Args.len() > 0
+                        {
+                            targs = g2Args
+                        }
+                    }
+                    funcName = base
+                }
+            }
+            // 泛型函数：定位精确的特化版本（泛型函数本身不注册到模块）
+            if self.genericFuncs.has(funcName)
+            {
+                val mut genericDef := self.genericFuncs[funcName]
+                val mut typeArgs []string = []
+                val mut tps := parser.NamesAt(nodes, genericDef)
+                if targs.len() > 0 && targs.len() == tps.len()
+                {
+                    val mut ti := 0
+                    for ti < targs.len()
+                    {
+                        typeArgs.push(self.nirTypeOfSource(self.genericSourceArg(targs[ti])))
+                        ti = ti + 1
+                    }
+                }
+                else
+                {
+                    typeArgs = self.inferTypeArgs(genericDef, nodes, e)
+                }
+                val mut specializedName := parser.NameAt(nodes, genericDef)
+                val mut ai := 0
+                for ai < typeArgs.len()
+                {
+                    specializedName = specializedName + "_" + typeArgs[ai]
+                    ai = ai + 1
+                }
+                val mut sfi := self.module.GetFunction(specializedName)
+                if sfi >= 0
+                {
+                    r> self.module.Functions[sfi].ReturnType
+                }
+                // 特化函数尚未生成（本调用稍后才触发单态化）：按类型实参
+                // 确定性替换返回类型。不能回退到「任意同名前缀的特化版本」——
+                // map 迭代顺序会让 identity<T> 在 string 实例中被推断成
+                // i64 版本的返回类型（变量栈槽类型错误，链接失败/堆损坏）。
+                val mut rts := parser.Names2At(nodes, genericDef)
+                if rts.len() > 0
+                {
+                    val mut srcMap map[string]string = {}
+                    val mut tpi := 0
+                    for tpi < tps.len()
+                    {
+                        if tpi < typeArgs.len()
+                        {
+                            srcMap[tps[tpi]] = self.sourceTypeName(typeArgs[tpi])
+                        }
+                        tpi = tpi + 1
+                    }
+                    val mut sub := substTypeParamsStr(rts[0], srcMap)
+                    if sub != ""
+                    {
+                        r> self.nirTypeOfSource(sub)
+                    }
+                }
+            }
+        }
+        // 默认返回 void
+        r> "void"
+    }
+}
+
+impl Gen {
+    // isNamedFunctionValue 名称是否指向一个具名函数（Go: isNamedFunctionValue）。
+    fn self mut isNamedFunctionValue(name string) : bool
+    {
+        val mut nfOK, nfP, nfR := self.namedFunctionValue(name)
+        if !nfOK
+        {
+            r> false
+        }
+        if self.module.GetFunction(name) >= 0
+        {
+            if self.module.Functions[self.module.GetFunction(name)].Name == "main"
+            {
+                r> false
+            }
+        }
+        r> true
+    }
+
+    // fnValueType 表达式的函数值类型串（Go: fnValueType，translator_call.go）。
+    //
+    // 只识别「变量里存的函数值」与「下标/字段/调用结果里的函数值」；
+    // 具名函数（静态调用）与实例方法（接收者 ABI）都不算函数值调用。
+    fn self mut fnValueType(mut nodes []parser.AstNode, e i64) : string
+    {
+        if e < 0
+        {
+            r> ""
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.Identifier
+        {
+            val mut idv := parser.NameAt(nodes, e)
+            // 变量里存的函数值（含 match 绑定 `Op.F(f) => f(21)` 的 f）。
+            // 具名函数走静态调用路径，不能当函数值。
+            val mut nfOK, nfP, nfR := self.namedFunctionValue(idv)
+            if nfOK
+            {
+                r> ""
+            }
+            if self.varTypes.has(idv)
+            {
+                val mut typ := self.varTypes[idv]
+                if strlib.StartsWith(typ, "fn_")
+                {
+                    r> typ
+                }
+            }
+        }
+        if k == parser.Kind.IndexExpr || k == parser.Kind.InfixExpr || k == parser.Kind.CallExpr
+        {
+            if k == parser.Kind.InfixExpr
+            {
+                // 具名函数（静态方法 P.split / 包函数 pkg.Func）作为调用目标时
+                // 走普通调用路径，不能误判为「字段里的函数值」。
+                val mut dnOK, dn := DottedFunctionName(nodes, e)
+                if dnOK && self.isNamedFunctionValue(dn)
+                {
+                    r> ""
+                }
+                // 实例方法调用 obj.method(...) 有接收者 ABI，不是函数值调用。
+                val mut mvOK, mvP, mvB, mvR := self.methodValueTarget(nodes, e)
+                if mvOK
+                {
+                    r> ""
+                }
+            }
+            val mut typ2 := self.inferTypeFromExprWithContext(nodes, e)
+            if strlib.StartsWith(typ2, "fn_")
+            {
+                r> typ2
+            }
+        }
+        r> ""
+    }
+
+    // qualifySourceFuncName 把源码函数名加包限定
+    // （Go: qualifySourceFuncName，translator_builtins.go）。
+    fn self mut qualifySourceFuncName(name string) : string
+    {
+        if self.currentPkg == ""
+        {
+            r> name
+        }
+        if self.currentFile != ""
+        {
+            if core.IsFilePrivateName(name)
+            {
+                val mut cand := core.FilePrivateQualifiedName(self.currentPkg, self.currentFile, name)
+                if self.module.GetFunction(cand) >= 0
+                {
+                    r> cand
+                }
+                if self.genericFuncs.has(cand)
+                {
+                    r> cand
+                }
+            }
+        }
+        r> self.currentPkg + "." + name
+    }
+}
+
+// DottedFunctionName 把点号链解析为完整名，且要求至少两段
+// （Go: dottedFunctionName，translator_closure.go）。
+//
+// 与 dottedPureName 的区别：这里要求 parts >= 2，且自右向左收集。
+fn DottedFunctionName(mut nodes []parser.AstNode, e i64) : (bool, string)
+{
+    if e < 0 || parser.KindAt(nodes, e) != parser.Kind.InfixExpr
+    {
+        r> false, ""
+    }
+    if parser.OpAt(nodes, e) != "."
+    {
+        r> false, ""
+    }
+    val mut parts []string = []
+    val mut cur := e
+    val mut going := true
+    for going
+    {
+        if parser.KindAt(nodes, cur) != parser.Kind.InfixExpr || parser.OpAt(nodes, cur) != "."
+        {
+            going = false
+        }
+        else
+        {
+            val mut rn := parser.SlotAt(nodes, cur, 1)
+            if parser.KindAt(nodes, rn) != parser.Kind.Identifier
+            {
+                r> false, ""
+            }
+            // parts 前插（Go: append([]string{right.Value}, parts...)）
+            val mut np []string = []
+            np.push(parser.NameAt(nodes, rn))
+            val mut pi := 0
+            for pi < parts.len()
+            {
+                np.push(parts[pi])
+                pi = pi + 1
+            }
+            parts = np
+            cur = parser.SlotAt(nodes, cur, 0)
+        }
+    }
+    if parser.KindAt(nodes, cur) != parser.Kind.Identifier
+    {
+        r> false, ""
+    }
+    val mut np2 []string = []
+    np2.push(parser.NameAt(nodes, cur))
+    val mut pj := 0
+    for pj < parts.len()
+    {
+        np2.push(parts[pj])
+        pj = pj + 1
+    }
+    parts = np2
+    if parts.len() < 2
+    {
+        r> false, ""
+    }
+    r> true, JoinDot(parts)
+}
+
+// JoinDot 用 "." 连接（Go 的 strings.Join(xs, ".")）。
+fn JoinDot(xs []string) : string
+{
+    val mut b := ""
+    val mut i := 0
+    for i < xs.len()
+    {
+        if i > 0
+        {
+            b = b + "."
+        }
+        b = b + xs[i]
+        i = i + 1
+    }
+    r> b
+}
+
+impl Gen {
+    // fnHasErrorType 当前函数是否声明了错误组（`!E`）
+    // （对应语义层 Checker.hasErrorType / Go 的 fn.ErrorType != ""）。
+    fn self mut fnHasErrorType() : string
+    {
+        if self.curFn < 0 || self.curFn >= self.module.Functions.len()
+        {
+            r> ""
+        }
+        r> self.module.Functions[self.curFn].ErrorType
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 taskresult.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— 任务结果打包/解包与错误槽
+//
+// 对应 src/nir/gen/translator_fn.go 的：
+//   taskResultConv / taskResultUnpack / ensureTaskErrSlot
+//
+// 背景：任务结果经 i64 传递（任务对象的结果槽是 8 字节，128 位结果占两字）。
+// int / void / 错误元组 / 指针型值（string/容器/结构体）直接搬运；
+// 浮点 / 布尔 / 窄整数由闭包打包为 i64、等待侧对称还原。
+
+
+// TaskResultConv 任务结果的打包方式（Go: taskResultConv）。
+//
+// 返回 ""表示按 i64 直接搬运（无需转换）；否则返回需要还原的目标类型。
+fn TaskResultConv(typ string) : string
+{
+    if typ == "f64"
+    {
+        r> "f64"
+    }
+    if typ == "f32"
+    {
+        r> "f32"
+    }
+    if typ == "bool" || typ == "i1"
+    {
+        r> "i1"
+    }
+    val mut kOK, k := parseNirNumeric(typ)
+    if kOK && !k.IsFloat && k.Bits < 64
+    {
+        if k.Bits == 8
+        {
+            r> "i8"
+        }
+        if k.Bits == 16
+        {
+            r> "i16"
+        }
+        if k.Bits == 32
+        {
+            r> "i32"
+        }
+    }
+    r> ""
+}
+
+impl Gen {
+    // taskResultUnpack 把任务结果的 i64 按打包方式还原（Go: taskResultUnpack）。
+    fn self mut taskResultUnpack(fi i64, bi i64, raw nir.Value, conv string) : nir.Value
+    {
+        if conv == "f64"
+        {
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Bitcast(nir.Value.VReg(vr), raw, "i64", "f64"))
+            r> nir.Value.VReg(vr)
+        }
+        if conv == "f32"
+        {
+            val v32 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Trunc(nir.Value.VReg(v32), raw, "i32"))
+            val vr2 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Bitcast(nir.Value.VReg(vr2), nir.Value.VReg(v32), "i32", "f32"))
+            r> nir.Value.VReg(vr2)
+        }
+        val vr3 := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.Trunc(nir.Value.VReg(vr3), raw, conv))
+        r> nir.Value.VReg(vr3)
+    }
+
+    // ensureTaskErrSlot 惰性创建「带错误类型任务」的错误槽（i16 alloca + 清零）。
+    // 返回 VR id（Go 返回 *nir.VirtualRegister；自举用 id，-1 表示未创建）。
+    fn self mut ensureTaskErrSlot(fi i64, bi i64) : i64
+    {
+        if self.taskErrSlot >= 0
+        {
+            r> self.taskErrSlot
+        }
+        val vrID := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.Alloca(nir.Value.VReg(vrID), "i16"))
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut args []nir.Value = []
+        args.push(nir.Value.VReg(vrID))
+        args.push(nir.Value.CInt(2, ""))
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_memzero", args, "void", false, av, cd, cf, false, false))
+        self.taskErrSlot = vrID
+        r> vrID
+    }
+}

@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: 同一方法名不能出现在多个泛型 impl 中，重复定义必须报错
+// 判定点: 两个全参数 impl 都声明 firstVal，编译报错（重复定义）
+
+package main
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+impl<A, B> Pair<A, B>
+{
+    fn self firstVal() : A
+    {
+        r> self.first
+    }
+}
+
+impl<X, Y> Pair<X, Y>
+{
+    fn self firstVal() : X
+    {
+        r> self.first
+    }
+}
+
+fn main()
+{
+}

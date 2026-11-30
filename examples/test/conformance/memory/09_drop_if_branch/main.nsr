@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: if 分支结束即释放该分支的局部变量
+// 判定点: after if 之前出现 drop b
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn main()
+{
+    if true {
+        val b := Res{ name: "b" }
+    }
+    fmt.Println("after if")
+}

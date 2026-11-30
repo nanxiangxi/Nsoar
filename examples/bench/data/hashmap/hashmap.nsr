@@ -1,0 +1,48 @@
+package main
+import "fmt"
+import "os"
+import "strlib"
+
+// HashMap 插入 / 查找 / 删除基准。
+// 考察：哈希表扩容、链式冲突、键比较、删除路径。
+//
+// 与 Go/Rust 版逐操作对齐：N 次插入 → N 次查找 → N 次删除，
+// 键用整数 `(i*2654435761) & 0xFFFF`（故意制造冲突）。
+
+fn main()
+{
+    val n := strlib.ToInt(os.Arg(1))
+    val mask := 65535
+
+    val mut m map[i64]i64 = {}
+    val mut total := 0
+
+    // 插入
+    val mut i := 0
+    for i < n
+    {
+        val k := (i * 2654435761) & mask
+        m[k] = i
+        i = i + 1
+    }
+
+    // 查找
+    val mut j := 0
+    for j < n
+    {
+        val k := (j * 2654435761) & mask
+        total = total + m[k]
+        j = j + 1
+    }
+
+    // 删除
+    val mut d := 0
+    for d < n
+    {
+        val k := (d * 2654435761) & mask
+        m.del(k)
+        d = d + 1
+    }
+
+    fmt.Println(fmt.Sprintf3("len={} total={} x={}", m.len(), total, 0))
+}

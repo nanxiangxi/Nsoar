@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §3、§5
+// 设计要求: get 缺键返回空引用；空数组 len 为 0
+// 判定点: m.get("y").len() == 0
+
+package main
+import "fmt"
+
+fn main()
+{
+    val m := {"x": [1, 2]}
+    val v := m.get("y")
+    fmt.Println(fmt.ToString(v.len()))
+}

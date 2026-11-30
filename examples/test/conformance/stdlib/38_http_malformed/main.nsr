@@ -1,0 +1,93 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §http
+// 判定点: 非法状态行、非法 Content-Length、正文短于声明、畸形 chunked 都返回错误
+//           而不是静默产出错误 Response。
+package main
+
+import (
+    "fmt"
+    "http"
+    "net"
+    "strlib"
+)
+
+fn responseFor(path string) : string
+{
+    if strlib.Contains(path, "badstatus")
+    {
+        r> "HTTP/1.1 ABC OK\r\nContent-Length: 0\r\n\r\n"
+    }
+    if strlib.Contains(path, "badcl")
+    {
+        r> "HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\nabc"
+    }
+    if strlib.Contains(path, "shortcl")
+    {
+        r> "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nx"
+    }
+    if strlib.Contains(path, "badchunk")
+    {
+        r> "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"
+    }
+    r> "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+}
+
+fn handle(c net.Conn)
+{
+    val req := c.Read(65536)!
+    val firstLine := strlib.SplitN(req, "\r\n", 2)
+    val mut path := ""
+    if firstLine.len() > 0
+    {
+        val parts := strlib.SplitN(firstLine[0], " ", 3)
+        if parts.len() >= 2
+        {
+            path = parts[1]
+        }
+    }
+    c.Write(responseFor(path))!
+    c.Close()
+}
+
+fn serve(l net.Listener, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            r>
+        }
+        spawn handle(c.clone())
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val l := net.Listen(0)
+    val port := l.Port()
+    if port <= 0
+    {
+        fmt.Println("listen-failed")
+        r>
+    }
+    val base := "http://127.0.0.1:" + fmt.ToString(port)
+    scope
+    {
+        spawn serve(l.clone(), 5)
+        val r, e := http.Get(base + "/ok")!
+        fmt.Println("ok=" + fmt.ToString(e == ""))
+        fmt.Println(r.Status())
+        fmt.Println(r.Body())
+
+        val d1, e1 := http.Get(base + "/badstatus")!
+        val d2, e2 := http.Get(base + "/badcl")!
+        val d3, e3 := http.Get(base + "/shortcl")!
+        val d4, e4 := http.Get(base + "/badchunk")!
+        fmt.Println("badstatus=" + fmt.ToString(e1 != ""))
+        fmt.Println("badcl=" + fmt.ToString(e2 != ""))
+        fmt.Println("shortcl=" + fmt.ToString(e3 != ""))
+        fmt.Println("badchunk=" + fmt.ToString(e4 != ""))
+    }
+}

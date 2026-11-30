@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 比较运算符与 bool/字符串比较
+// 判定点: == != < >= 返回 bool；字符串按字节序
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(1 == 1))
+    fmt.Println(fmt.ToString(1 != 2))
+    fmt.Println(fmt.ToString(1 < 2))
+    fmt.Println(fmt.ToString(2 >= 2))
+    fmt.Println(fmt.ToString(true == false))
+    fmt.Println(fmt.ToString("abc" < "abd"))
+}

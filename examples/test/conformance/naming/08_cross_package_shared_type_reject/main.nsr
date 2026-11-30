@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §1、§4
+// 设计要求: 跨包不能使用「本包共享」类型（camelCase）
+// 判定点: 参数类型 ok.packageType 必须编译失败
+package main
+import "nsoartest/test/fixtures/naming/ok"
+
+fn take(value ok.packageType) : i64
+{
+    r> 0
+}
+
+fn main()
+{
+}

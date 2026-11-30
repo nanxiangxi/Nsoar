@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §1、§2
+// 设计要求: if/else 可作纯控制流；块必须换行（{ 后换行，} 独占一行）
+// 判定点: 无 y> 的 if/else 只执行分支，不产出值
+package main
+import "fmt"
+
+fn main() {
+    val value := 5
+    if value > 0
+    {
+        fmt.Println("positive")
+    }
+    else
+    {
+        fmt.Println("non-positive")
+    }
+}

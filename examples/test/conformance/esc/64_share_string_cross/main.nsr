@@ -1,0 +1,20 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.4、§三.4
+// 设计要求: .share() 可把字符串包装为 Shared<string> 跨任务传递；
+//           源变量所有权转移给 Shared，任务结束时按引用计数释放
+// 判定点: spawn worker(s.share()) 正常执行并输出 worker（不崩溃/不双释放）
+
+package main
+import "fmt"
+
+fn worker(s Shared<string>)
+{
+    fmt.Println("worker")
+}
+
+fn main()
+{
+    val s := "hello"
+    scope {
+        spawn worker(s.share())
+    }
+}

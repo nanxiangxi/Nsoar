@@ -1,0 +1,164 @@
+// Package nirgen —— 内建 Option<T> 构造器
+//
+// 对应 src/nir/gen/translator_option.go。
+//
+// 语法（语义层已定）：Option.Some(v) / Option.None。
+// 运行时表示：16 字节块 {ok @0, value @8}，由 nsoar_option_alloc 从 Option 池
+// 分配（与 chan.recv 的池化释放配套）。
+//
+// 元素类型来源：
+//   - Option.Some(v)：实参 v 的类型
+//   - Option.None   ：上下文提示 optionElemHint（val 注解 / 函数返回类型 / 形参类型）
+//     拿不到就退化成 i64——语义层已对 `val x := Option.None` 报过「无法推断」
+package gen
+
+import (
+    "strlib"
+    "nsoar/nir"
+    "nsoar/parser"
+)
+
+// OptionCtorName 若 expr 是 `Option.Some` / `Option.None` 形式，返回构造器名
+// （Go: optionCtorName，translator_option.go）。
+fn OptionCtorName(mut nodes []parser.AstNode, e i64) : (string, bool)
+{
+    if e < 0 || parser.KindAt(nodes, e) != parser.Kind.InfixExpr
+    {
+        r> "", false
+    }
+    if parser.OpAt(nodes, e) != "."
+    {
+        r> "", false
+    }
+    val mut l := parser.SlotAt(nodes, e, 0)
+    if parser.KindAt(nodes, l) != parser.Kind.Identifier
+    {
+        r> "", false
+    }
+    if parser.NameAt(nodes, l) != "Option"
+    {
+        r> "", false
+    }
+    val mut rn := parser.SlotAt(nodes, e, 1)
+    if parser.KindAt(nodes, rn) != parser.Kind.Identifier
+    {
+        r> "", false
+    }
+    val mut rv := parser.NameAt(nodes, rn)
+    if rv != "Some" && rv != "None"
+    {
+        r> "", false
+    }
+    r> rv, true
+}
+
+// OptionElemNIRType 把 `Option_xxx` 的元素后缀映射成 NIR 类型串
+// （Go: optionElemNIRType）。
+//
+// 返回的是 **NIR 类型名**（i64/f64/i1/i8*），不是 LLVM 名——调用方会继续
+// 当 NIR 类型串传给 coerceNumeric / StructSet。
+// （与 builtinStructLayout 的「源码类型名」口径不同，别混用。）
+fn OptionElemNIRType(optionTypeName string) : string
+{
+    val mut suffix := strlib.SubStr(optionTypeName, 7, optionTypeName.len() - 7)
+    if suffix == "i64"
+    {
+        r> "i64"
+    }
+    if suffix == "f64"
+    {
+        r> "f64"
+    }
+    if suffix == "i1"
+    {
+        r> "i1"
+    }
+    if suffix == "string"
+    {
+        r> "i8*"
+    }
+    if suffix == "never"
+    {
+        r> "" // 占位：元素类型待定
+    }
+    r> "i8*"
+}
+
+impl Gen {
+    // translateOptionCtor 翻译 `Option.Some(v)` / `Option.None`
+    // （Go: translateOptionCtor，translator_option.go）。
+    fn self mut translateOptionCtor(fi i64, bi i64, mut nodes []parser.AstNode, args []i64, ctor string) : nir.Value
+    {
+        val mut bodyID := self.builder.NewVR()
+        val mut avO []string = []
+        val mut cdO []nir.CancelDrop = []
+        val mut cfO []nir.CancelDefer = []
+        val mut emptyArgs []nir.Value = []
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(bodyID), "nsoar_option_alloc", emptyArgs, "i8*", false, avO, cdO, cfO, false, false))
+        val mut cur := bi
+        val mut elemNir := self.optionElemHint
+        if ctor == "Some" && args.len() == 1
+        {
+            // Option.Some 实参位置的泛型枚举上下文推断（D381）：元素类型是泛型
+            // 枚举（如 Option<Box<i64>>）时，实参 `Box.Wrap(9)` 需 hint 才能识别
+            // 为构造而不是普通函数调用。用源码名 optionElemSrcHint（i8* 无实参信息）。
+            // 无标注（如数组元素 `Option.Some(Box.Wrap(5))`）时，从变体载荷反解。
+            val mut srcHint := self.optionElemSrcHint
+            if srcHint == ""
+            {
+                val mut ctOK, ct := self.enumCtorConcreteNIRType(nodes, args[0])
+                if ctOK
+                {
+                    srcHint = ct
+                }
+            }
+            val mut savedOptHint := self.enumInstanceHint
+            if srcHint != ""
+            {
+                val mut hOK, hBase, hArgs := EnumGenericHintFor(srcHint)
+                if hOK
+                {
+                    if self.genericEnums.has(self.resolveGenericEnumBase(hBase))
+                    {
+                        self.enumInstanceHint = srcHint
+                    }
+                }
+            }
+            val mut value := self.genExpr(fi, cur, nodes, args[0])
+            self.enumInstanceHint = savedOptHint
+            cur = self.consumeMergeBlock(cur)
+            val mut from := self.inferTypeFromExprWithContext(nodes, args[0])
+            if elemNir == ""
+            {
+                if from != "" && from != "void"
+                {
+                    elemNir = from
+                }
+                else if srcHint != ""
+                {
+                    elemNir = srcHint
+                }
+            }
+            // Option<i128>/Option<u128>：Option 块固定 16 字节，装不下 128 位 →
+            // 编译期拒绝（无注解时也得拦，否则生成 alloca void 等内部错误）。
+            if nir.IsWideSlot(elemNir)
+            {
+                self.addError("Option元素类型不能是 128 位整数（Option 块固定 16 字节，装不下；直接 i128 运算或用错误元组）")
+            }
+            value = self.coerceNumeric(fi, cur, value, from, elemNir)
+            // Option 块固定布局：[ok @0][value @8]（16 字节）。显式给 FieldOffset，
+            // codegen 只认 FieldOffset（不再用 FieldIndex×8）。
+            self.module.AddInst(fi, cur, nir.Inst.StructSet(nir.Value.VReg(bodyID), "value", value, elemNir, 1, 8))
+            self.module.AddInst(fi, cur, nir.Inst.StructSet(nir.Value.VReg(bodyID), "ok", nir.Value.CInt(1, ""), "i1", 0, 0))
+            r> nir.Value.VReg(bodyID)
+        }
+        // Option.None：value 必须显式写 0（池块复用可能带着上一轮的残值）
+        if elemNir == ""
+        {
+            elemNir = "i64"
+        }
+        self.module.AddInst(fi, cur, nir.Inst.StructSet(nir.Value.VReg(bodyID), "value", nir.Value.CInt(0, ""), elemNir, 1, 8))
+        self.module.AddInst(fi, cur, nir.Inst.StructSet(nir.Value.VReg(bodyID), "ok", nir.Value.CInt(0, ""), "i1", 0, 0))
+        r> nir.Value.VReg(bodyID)
+    }
+}

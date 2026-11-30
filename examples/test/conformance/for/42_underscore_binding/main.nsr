@@ -1,0 +1,41 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5 / 08_array.md §7（D335）
+// 设计要求: for-in 的绑定变量支持 `_` 忽略占位（与 val 声明一致）；
+//           此前 `_` 是独立 token，落到三段式分支导致**编译器 panic**
+// 判定点: `for _, v in xs` 与 `for _ in xs` 都可编译且行为正确
+
+package main
+
+import "fmt"
+
+struct Item
+{
+    tag string
+    n i64
+}
+
+fn main()
+{
+    // 双变量：忽略下标
+    val xs := [10, 20, 30]
+    val mut sum := 0
+    for _, v in xs
+    {
+        sum = sum + v
+    }
+    fmt.Println(fmt.ToString(sum))
+
+    // 单变量：`_` 忽略元素
+    val mut count := 0
+    for _ in xs
+    {
+        count = count + 1
+    }
+    fmt.Println(fmt.ToString(count))
+
+    // 结构体数组 + 忽略下标
+    val items := [Item { tag: "a", n: 1 }, Item { tag: "b", n: 2 }]
+    for _, it in items
+    {
+        fmt.Println(it.tag + "=" + fmt.ToString(it.n))
+    }
+}

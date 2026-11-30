@@ -1,0 +1,21 @@
+// 判定点: 跨包泛型函数（含闭包参数）可实例化，返回类型参数 U 正确推断
+package main
+
+import "fmt"
+import "genericdemo/lib"
+
+fn main() {
+    val nums := []i64{1, 2, 3}
+    val doubled := lib.Map(nums, fn(x i64) : i64 { r> x * 2 })
+    assume(doubled.len() > 1)
+    fmt.Println(doubled[1])
+
+    val words := []string{"a", "bb", "ccc"}
+    val lens := lib.Map(words, fn(s string) : i64 { r> s.len() })
+    assume(lens.len() > 2)
+    fmt.Println(lens[2])
+    fmt.Println(lib.Total(lens, fn(n i64) : i64 { r> n }))
+
+    val long := lib.Filter(words, fn(s string) : bool { r> s.len() > 1 })
+    fmt.Println(long.len())
+}

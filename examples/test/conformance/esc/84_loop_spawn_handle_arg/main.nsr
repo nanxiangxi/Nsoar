@@ -1,0 +1,27 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.2、§2.3
+// 设计要求: 循环内多次 spawn 且每个被调函数都会挂起，共享句柄在各任务中均有效
+// 判定点: 4 个任务各 Add 一次，主任务读到 4（D178 回归）
+
+package main
+import "fmt"
+import "sync"
+import "time"
+
+fn bump(a sync.Atomic, id i64)
+{
+    time.Sleep(1)!
+    a.Add(1)
+}
+
+fn main()
+{
+    val a := sync.Atomic.New(0)
+    scope {
+        val mut i := 0
+        for i < 4 {
+            i = i + 1
+            spawn bump(a.clone(), i)
+        }
+    }
+    fmt.Println(fmt.ToString(a.Load()))
+}

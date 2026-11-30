@@ -1,0 +1,684 @@
+// Package nirinject —— last-use 提前收割（作用域缩短）—— 内存峰值治理
+//
+// 对应 src/nir/inject/liveness.go。
+//
+// 问题：帧级长命 arena 对象（如 BinaryTrees 的 stretch 树）在首次使用后即死亡，
+// 但词法作用域要到 fn_exit 才回滚 → 死对象与后续分配同时存活，峰值翻倍。
+//
+// 方案：entry 块直线代码中，当帧级 arena 变量（AllocRef，区域继承返回值）
+// 全部到达最后使用点后，插入 nsoar_arena_rewind()（= pop+push 单调用）：
+// 立即回滚 fn 水位、释放其上整块，然后重建 fn mark，后续分配继续正常进行。
+//
+// v1 保守规则（sound，宁可不收割不可误收割）：
+//   1. 跳过区域继承函数（无 fn push/pop，rewind 会弹掉调用方 mark）
+//   2. 候选 = entry 块声明 + AllocRef + 未 move + 未捕获 + 非 mut
+//   3. 函数 entry 块存在 AllocRegion 声明 → 放弃
+//   4. 存在已 move 或被闭包捕获的 AllocRef 变量 → 放弃
+//   5. 候选变量在非 entry 块被按名引用 → 放弃
+//   6. 继承调用的结果 SSA 被 ValDeclInst 之外的指令消费 → 放弃
+//   7. 候选 val_ref 的 SSA 传递闭包跨块使用 → 放弃
+//   8. 收割点前 scope 深度必须恰为 1（仅 fn 层）
+package inject
+
+import (
+    "nsoar/nir"
+    "nsoar/semantic"
+)
+
+// UseSite 指令在函数中的位置（Go: useSite）：块索引 + 块内指令索引。
+struct UseSite
+{
+    blockIdx i64
+    idx i64
+    inst nir.Inst
+}
+
+impl Injector
+{
+    // tryInsertLastUseHarvest 对单个函数尝试插入 last-use 收割
+    // （Go: injector.tryInsertLastUseHarvest）。
+    //
+    // declared：本函数声明的变量名集合（injectFunction 已计算）
+    fn self mut tryInsertLastUseHarvest(fi i64, mut declared map[string]bool)
+    {
+        // 规则1：区域继承函数不 push/pop 自己的 mark → 不收割
+        if self.isInherited(self.module.Functions[fi].Name)
+        {
+            r>
+        }
+        if self.module.Functions[fi].Blocks.len() == 0
+        {
+            r>
+        }
+        val mut entry := i64(0)
+        // entry 块声明的变量（帧级）：只有这些才可能是「帧级 arena 变量」
+        val mut entryNames map[string]bool = {}
+        val mut ii0 := 0
+        for ii0 < self.module.Functions[fi].Blocks[entry].Instrs.len()
+        {
+            val mut inst := self.module.Functions[fi].Blocks[entry].Instrs[ii0]
+            match inst
+            {
+                nir.Inst.ValDecl(name, typ, init, isMut, line) => { entryNames[name] = true }
+                _ => { }
+            }
+            ii0 = ii0 + 1
+        }
+        val mut allocRegionVars map[string]bool = {} // AllocRegion / 逃逸 AllocRef（sticky）
+        val mut candidates map[string]bool = {}      // 帧级 arena 候选（entry 块 AllocRef）
+        // 遍历主表 + 附加表
+        self.classifyMarkers(fi, declared, entryNames, allocRegionVars, candidates)
+        if candidates.len() == 0
+        {
+            r>
+        }
+        // 规则3 + mut sticky：扫描 entry 块声明形态
+        val mut ii1 := 0
+        for ii1 < self.module.Functions[fi].Blocks[entry].Instrs.len()
+        {
+            val mut inst2 := self.module.Functions[fi].Blocks[entry].Instrs[ii1]
+            val mut isDecl := false
+            val mut dn := ""
+            val mut dMut := false
+            match inst2
+            {
+                nir.Inst.ValDecl(name2, typ2, init2, isMut2, line2) =>
+                {
+                    isDecl = true
+                    dn = name2
+                    dMut = isMut2
+                }
+                _ => { }
+            }
+            if isDecl
+            {
+                if allocRegionVars.has(dn)
+                {
+                    r> // fn 顶层 arena 数组/Map 或逃逸 AllocRef：放弃
+                }
+                if candidates.has(dn) && dMut
+                {
+                    // mut 候选：可能被重新武装
+                    candidates[dn] = false
+                    // 标记为不可用（Nsoar map 无删除操作）
+                }
+            }
+            ii1 = ii1 + 1
+        }
+        if candidates.len() == 0
+        {
+            r>
+        }
+        // 全函数 def-use：SSA 值 → 消费指令列表。
+        // 自举用「平行数组」表示 map[nir.Value][]UseSite（Value 是带载荷枚举，
+        // 不能做 map 键）。
+        val mut consumerVals []nir.Value = []
+        val mut consumerSites [][]UseSite = []
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst3 := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                val mut us := nir.InstUses(inst3)
+                val mut ui := 0
+                for ui < us.len()
+                {
+                    if !nir.IsNone(us[ui])
+                    {
+                        ConsumerAdd(consumerVals, consumerSites, us[ui], UseSite { blockIdx: bi, idx: ii, inst: inst3.clone() })
+                    }
+                    ui = ui + 1
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        // 规则5：候选变量在非 entry 块被按名引用 → 放弃
+        val mut bj := 0
+        for bj < self.module.Functions[fi].Blocks.len()
+        {
+            if bj != 0
+            {
+                val mut ij := 0
+                for ij < self.module.Functions[fi].Blocks[bj].Instrs.len()
+                {
+                    val mut inst4 := self.module.Functions[fi].Blocks[bj].Instrs[ij]
+                    val mut bail5 := false
+                    match inst4
+                    {
+                        nir.Inst.ValRef(res, name3, typ3) =>
+                        {
+                            if candidates.has(name3)
+                            {
+                                bail5 = true
+                            }
+                        }
+                        nir.Inst.Drop(v, varName, kind, desc, table, dropperFn, pooledFree) =>
+                        {
+                            if candidates.has(varName)
+                            {
+                                bail5 = true
+                            }
+                        }
+                        nir.Inst.Write(name4, v2) =>
+                        {
+                            if candidates.has(name4)
+                            {
+                                bail5 = true
+                            }
+                        }
+                        _ => { }
+                    }
+                    if bail5
+                    {
+                        r>
+                    }
+                    ij = ij + 1
+                }
+            }
+            bj = bj + 1
+        }
+        // 规则6：继承调用的结果 SSA 被 ValDeclInst 之外的指令消费 → 放弃
+        val mut bk := 0
+        for bk < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ik := 0
+            for ik < self.module.Functions[fi].Blocks[bk].Instrs.len()
+            {
+                val mut inst5 := self.module.Functions[fi].Blocks[bk].Instrs[ik]
+                val mut isCall := false
+                val mut callRes := nir.Value.VNone
+                val mut callFunc := ""
+                match inst5
+                {
+                    nir.Inst.Call(res2, fname, args, retType, suspend, av, cd, cf, bp, tail) =>
+                    {
+                        isCall = true
+                        callRes = res2
+                        callFunc = fname
+                    }
+                    _ => { }
+                }
+                if isCall && !nir.IsNone(callRes) && self.isInherited(callFunc)
+                {
+                    val mut sites := ConsumerGet(consumerVals, consumerSites, callRes)
+                    val mut si := 0
+                    for si < sites.len()
+                    {
+                        val mut cInst := sites[si].inst
+                        val mut isDecl2 := false
+                        match cInst
+                        {
+                            nir.Inst.ValDecl(_, _, _, _, _) => { isDecl2 = true }
+                            _ => { }
+                        }
+                        if !isDecl2
+                        {
+                            r>
+                        }
+                        si = si + 1
+                    }
+                }
+                ik = ik + 1
+            }
+            bk = bk + 1
+        }
+        // 规则7：计算每个候选在 entry 块的最后使用位置
+        val mut lastUse map[string]i64 = {}
+        val mut candidateNames := MapKeys(candidates)
+        val mut ci := 0
+        for ci < candidateNames.len()
+        {
+            val mut cname := candidateNames[ci]
+            if candidates[cname]
+            {
+                // 找该候选的所有 ValRef，做 SSA 传递闭包
+                val mut ii2 := 0
+                for ii2 < self.module.Functions[fi].Blocks[entry].Instrs.len()
+                {
+                    val mut inst6 := self.module.Functions[fi].Blocks[entry].Instrs[ii2]
+                    val mut isVR := false
+                    val mut vrName := ""
+                    val mut vrRes := nir.Value.VNone
+                    match inst6
+                    {
+                        nir.Inst.ValRef(res3, name5, typ5) =>
+                        {
+                            isVR = true
+                            vrName = name5
+                            vrRes = res3
+                        }
+                        _ => { }
+                    }
+                    if isVR && vrName == cname
+                    {
+                        val mut pos := ii2
+                        val mut queue []nir.Value = []
+                        queue.push(vrRes.clone())
+                        val mut visitedVals []nir.Value = []
+                        visitedVals.push(vrRes)
+                        val mut bail := false
+                        val mut qi := 0
+                        for qi < queue.len() && !bail
+                        {
+                            val mut v := queue[qi]
+                            val mut sites2 := ConsumerGet(consumerVals, consumerSites, v)
+                            val mut si2 := 0
+                            for si2 < sites2.len() && !bail
+                            {
+                                if sites2[si2].blockIdx != 0
+                                {
+                                    r> // 候选的值流跨块使用 → 放弃整个函数
+                                }
+                                val mut cInst2 := sites2[si2].inst
+                                // 白名单：只有可证明不搬运藏指针的消费形态才允许。
+                                val mut allowed := false
+                                match cInst2
+                                {
+                                    nir.Inst.Call(res4, fname2, args2, retType2, suspend2, av2, cd2, cf2, bp2, tail2) =>
+                                    {
+                                        // 非标量返回可能别名 arena 内存 → 放弃
+                                        if ScalarRet(retType2)
+                                        {
+                                            allowed = true
+                                        }
+                                    }
+                                    nir.Inst.Write(name6, v3) =>
+                                    {
+                                        // 写入可证明为标量的变量是安全的
+                                        if self.scalarTargetOf(fi, entry, name6)
+                                        {
+                                            allowed = true
+                                        }
+                                    }
+                                    nir.Inst.Add(_, _, _, _) => { allowed = true }
+                                    nir.Inst.Sub(_, _, _, _) => { allowed = true }
+                                    nir.Inst.Mul(_, _, _, _) => { allowed = true }
+                                    nir.Inst.Div(_, _, _, _) => { allowed = true }
+                                    nir.Inst.Mod(_, _, _, _) => { allowed = true }
+                                    nir.Inst.ICmp(_, _, _, _, _) => { allowed = true }
+                                    nir.Inst.FCmp(_, _, _, _, _) => { allowed = true }
+                                    nir.Inst.And(_, _, _) => { allowed = true }
+                                    nir.Inst.Or(_, _, _) => { allowed = true }
+                                    nir.Inst.Not(_, _) => { allowed = true }
+                                    nir.Inst.BitAnd(_, _, _, _) => { allowed = true }
+                                    nir.Inst.BitOr(_, _, _, _) => { allowed = true }
+                                    nir.Inst.BitXor(_, _, _, _) => { allowed = true }
+                                    nir.Inst.BitNot(_, _, _) => { allowed = true }
+                                    nir.Inst.Shl(_, _, _, _) => { allowed = true }
+                                    nir.Inst.Shr(_, _, _, _) => { allowed = true }
+                                    nir.Inst.PtrToInt(_, _, _) => { allowed = true }
+                                    nir.Inst.SitToFp(_, _, _, _) => { allowed = true }
+                                    nir.Inst.FPToSi(_, _, _, _) => { allowed = true }
+                                    nir.Inst.SExt(_, _, _) => { allowed = true }
+                                    nir.Inst.ZExt(_, _, _) => { allowed = true }
+                                    nir.Inst.FPExt(_, _, _) => { allowed = true }
+                                    nir.Inst.FPTrunc(_, _, _) => { allowed = true }
+                                    _ => { }
+                                }
+                                if !allowed
+                                {
+                                    bail = true
+                                }
+                                if bail
+                                {
+                                    si2 = sites2.len()
+                                }
+                                else
+                                {
+                                    if sites2[si2].idx > pos
+                                    {
+                                        pos = sites2[si2].idx
+                                    }
+                                    val mut defs := nir.InstDefs(cInst2)
+                                    val mut di := 0
+                                    for di < defs.len()
+                                    {
+                                        if !nir.IsNone(defs[di])
+                                        {
+                                            if !ContainsVal(visitedVals, defs[di])
+                                            {
+                                                visitedVals.push(defs[di])
+                                                queue.push(defs[di])
+                                            }
+                                        }
+                                        di = di + 1
+                                    }
+                                    si2 = si2 + 1
+                                }
+                            }
+                            qi = qi + 1
+                        }
+                        if bail
+                        {
+                            r>
+                        }
+                        if !lastUse.has(cname) || pos > lastUse[cname]
+                        {
+                            lastUse[cname] = pos
+                        }
+                    }
+                    ii2 = ii2 + 1
+                }
+            }
+            ci = ci + 1
+        }
+        // 从未被读取的候选（只声明未使用）：最后使用 = 声明位置
+        val mut cn2 := MapKeys(candidates)
+        val mut cj := 0
+        for cj < cn2.len()
+        {
+            val mut name7 := cn2[cj]
+            if candidates[name7] && !lastUse.has(name7)
+            {
+                val mut ii3 := 0
+                for ii3 < self.module.Functions[fi].Blocks[entry].Instrs.len()
+                {
+                    val mut inst7 := self.module.Functions[fi].Blocks[entry].Instrs[ii3]
+                    val mut isD := false
+                    val mut dname := ""
+                    match inst7
+                    {
+                        nir.Inst.ValDecl(n2, t2, i2, m2, l2) =>
+                        {
+                            isD = true
+                            dname = n2
+                        }
+                        _ => { }
+                    }
+                    if isD && dname == name7
+                    {
+                        lastUse[name7] = ii3
+                        ii3 = self.module.Functions[fi].Blocks[entry].Instrs.len()
+                    }
+                    else
+                    {
+                        ii3 = ii3 + 1
+                    }
+                }
+            }
+            cj = cj + 1
+        }
+        // 收割点 = 所有候选最后使用的最大位置之后
+        val mut harvestIdx := i64(-1)
+        val mut luKeys := MapKeysI64(lastUse)
+        val mut lk := 0
+        for lk < luKeys.len()
+        {
+            if lastUse[luKeys[lk]] > harvestIdx
+            {
+                harvestIdx = lastUse[luKeys[lk]]
+            }
+            lk = lk + 1
+        }
+        if harvestIdx < 0
+        {
+            r>
+        }
+        harvestIdx = harvestIdx + 1 // 插入在最后使用之后
+        // 规则8：收割点前 scope 深度必须恰为 1（仅 fn 层）
+        val mut depth := i64(0)
+        val mut ii4 := 0
+        for ii4 < harvestIdx && ii4 < self.module.Functions[fi].Blocks[entry].Instrs.len()
+        {
+            val mut inst8 := self.module.Functions[fi].Blocks[entry].Instrs[ii4]
+            match inst8
+            {
+                nir.Inst.ScopeBegin(l, a) => { depth = depth + 1 }
+                nir.Inst.ScopeEnd(l2, v4, p4) => { depth = depth - 1 }
+                _ => { }
+            }
+            ii4 = ii4 + 1
+        }
+        if depth != 1
+        {
+            r>
+        }
+        // 插入 nsoar_arena_rewind()（普通 CallInst，codegen 自动 declare）
+        val mut avR []string = []
+        val mut cdR []nir.CancelDrop = []
+        val mut cfR []nir.CancelDefer = []
+        val mut argsR []nir.Value = []
+        val mut rewind := nir.Inst.Call(nir.Value.VNone, "nsoar_arena_rewind", argsR, "void", false, avR, cdR, cfR, false, false)
+        val mut newInstrs []nir.Inst = []
+        val mut ni := 0
+        for ni < harvestIdx
+        {
+            newInstrs.push(self.module.Functions[fi].Blocks[entry].Instrs[ni])
+            ni = ni + 1
+        }
+        newInstrs.push(rewind)
+        val mut nj := harvestIdx
+        for nj < self.module.Functions[fi].Blocks[entry].Instrs.len()
+        {
+            newInstrs.push(self.module.Functions[fi].Blocks[entry].Instrs[nj])
+            nj = nj + 1
+        }
+        val mut blk := self.module.Functions[fi].Blocks[entry]
+        blk.Instrs = newInstrs
+        self.module.Functions[fi].Blocks[entry] = blk
+    }
+
+    // classifyMarkers 分类 marker（Go: tryInsertLastUseHarvest 的 forEachMarker 回调）。
+    fn self classifyMarkers(fi i64, mut declared map[string]bool, mut entryNames map[string]bool, mut allocRegionVars map[string]bool, mut candidates map[string]bool)
+    {
+        val mut mi := 0
+        for mi < self.markers.markers.len()
+        {
+            self.classifyOne(self.markers.markers[mi], fi, declared, entryNames, allocRegionVars, candidates)
+            mi = mi + 1
+        }
+        val mut ei := 0
+        for ei < self.extra.len()
+        {
+            val mut mj := 0
+            for mj < self.extra[ei].markers.len()
+            {
+                self.classifyOne(self.extra[ei].markers[mj], fi, declared, entryNames, allocRegionVars, candidates)
+                mj = mj + 1
+            }
+            ei = ei + 1
+        }
+    }
+
+    // classifyOne 单个 marker 分类。
+    fn self classifyOne(marker semantic.NodeMarker, fi i64, mut declared map[string]bool, mut entryNames map[string]bool, mut allocRegionVars map[string]bool, mut candidates map[string]bool)
+    {
+        if marker.VarName == ""
+        {
+            r>
+        }
+        if !declared.has(marker.VarName)
+        {
+            r>
+        }
+        if !FuncMatches(marker.FuncName, self.module.Functions[fi].Name)
+        {
+            r>
+        }
+        if marker.AllocRef
+        {
+            // 规则4：已 move / 被捕获的 AllocRef → 内存所有权可能在函数之外
+            if marker.IsMoved || marker.Captured
+            {
+                allocRegionVars[marker.VarName] = true
+                r>
+            }
+            if entryNames.has(marker.VarName)
+            {
+                candidates[marker.VarName] = true
+            }
+            r>
+        }
+        if marker.AllocKind == semantic.AllocRegion && entryNames.has(marker.VarName)
+        {
+            allocRegionVars[marker.VarName] = true
+        }
+    }
+
+    // scalarTargetOf 写入目标可证明为标量：目标变量的声明初始化是常量
+    // （Go: tryInsertLastUseHarvest 的 scalarTarget 闭包）。
+    fn self scalarTargetOf(fi i64, entry i64, name string) : bool
+    {
+        val mut ii := 0
+        for ii < self.module.Functions[fi].Blocks[entry].Instrs.len()
+        {
+            val mut inst := self.module.Functions[fi].Blocks[entry].Instrs[ii]
+            val mut isDecl := false
+            val mut dn := ""
+            val mut dInit := nir.Value.VNone
+            match inst
+            {
+                nir.Inst.ValDecl(n, t, i, m, l) =>
+                {
+                    isDecl = true
+                    dn = n
+                    dInit = i
+                }
+                _ => { }
+            }
+            if isDecl && dn == name
+            {
+                val mut isConst := false
+                match dInit
+                {
+                    nir.Value.CInt(_, _) => { isConst = true }
+                    nir.Value.CFloat(_) => { isConst = true }
+                    nir.Value.CBool(_) => { isConst = true }
+                    _ => { }
+                }
+                r> isConst
+            }
+            ii = ii + 1
+        }
+        r> false
+    }
+}
+
+// ScalarRet 返回类型是否标量（Go: tryInsertLastUseHarvest 的 scalarRet 闭包）。
+fn ScalarRet(ret string) : bool
+{
+    if ret == "i64" || ret == "i1" || ret == "f64" || ret == "bool" || ret == "void"
+    {
+        r> true
+    }
+    r> false
+}
+
+// ConsumerAdd 把 (值 → 消费点) 加入平行数组（替代 map[nir.Value][]UseSite）。
+fn ConsumerAdd(mut vals []nir.Value, mut sites [][]UseSite, v nir.Value, s UseSite)
+{
+    val mut i := 0
+    for i < vals.len()
+    {
+        if ValEq(vals[i], v)
+        {
+            sites[i].push(s.clone())
+            r>
+        }
+        i = i + 1
+    }
+    vals.push(v)
+    val mut one []UseSite = []
+    one.push(s)
+    sites.push(one)
+}
+
+// ConsumerGet 取某值的消费点列表（无则空）。
+fn ConsumerGet(vals []nir.Value, sites [][]UseSite, v nir.Value) : []UseSite
+{
+    val mut i := 0
+    for i < vals.len()
+    {
+        if ValEq(vals[i], v)
+        {
+            r> sites[i]
+        }
+        i = i + 1
+    }
+    val mut empty []UseSite = []
+    r> empty
+}
+
+// ValEq 两个 NIR 值是否相等（只比较 VReg 的 id 与常量值；够用即可）。
+fn ValEq(a nir.Value, b nir.Value) : bool
+{
+    r> match a
+    {
+        nir.Value.VReg(id) =>
+        {
+            y> match b
+            {
+                nir.Value.VReg(id2) => id == id2
+                _ => false
+            }
+        }
+        nir.Value.CInt(iv, bv) =>
+        {
+            y> match b
+            {
+                nir.Value.CInt(iv2, bv2) => iv == iv2 && bv == bv2
+                _ => false
+            }
+        }
+        nir.Value.VarR(n) =>
+        {
+            y> match b
+            {
+                nir.Value.VarR(n2) => n == n2
+                _ => false
+            }
+        }
+        nir.Value.FnR(n3) =>
+        {
+            y> match b
+            {
+                nir.Value.FnR(n4) => n3 == n4
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+// ContainsVal 列表里是否有该值。
+fn ContainsVal(xs []nir.Value, v nir.Value) : bool
+{
+    val mut i := 0
+    for i < xs.len()
+    {
+        if ValEq(xs[i], v)
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// MapKeys 收集 map[string]bool 的键（Nsoar map 不能枚举键）。
+//
+// 自举的 map 无键枚举能力，这里返回空表——调用方需按「已知名集合」
+// 遍历。inject 侧的实际筛选走 declared / entryNames 等有序来源。
+fn MapKeys(m map[string]bool) : []string
+{
+    val mut out []string = []
+    for k in m
+    {
+        out.push(k)
+    }
+    r> out
+}
+
+// MapKeysI64 收集 map[string]i64 的键。
+fn MapKeysI64(m map[string]i64) : []string
+{
+    val mut out []string = []
+    for k in m
+    {
+        out.push(k)
+    }
+    r> out
+}

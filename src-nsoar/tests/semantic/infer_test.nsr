@@ -1,0 +1,124 @@
+// 表达式类型推断测试。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+import "nsoar/core"
+
+fn check(name string, got bool, want bool) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " want " + fmt.ToString(want))
+    r> 1
+}
+
+// kindName 类型种类名（诊断用）
+fn kindName(t []core.DataType) : string
+{
+    if t.len() == 0
+    {
+        r> "<none>"
+    }
+    r> t[0].toString()
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // 建一个含结构体与全局变量的符号表
+    val src := "package main\nstruct P\n{\n    x i64\n    name string\n}\nval g := 1\nval s := \"hi\"\n"
+    val toks := lexer.Tokenize(src, "t.nsr")
+    val prog, diags, decls := parser.ParseWithDecls(toks, "t.nsr")
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    c.setDeclPositions(decls)
+    val mut stmts := semantic.StmtsOf(prog)
+    semantic.CollectProgramInto(c, stmts)
+
+    fails = fails + check("parse ok", diags.len() == 0, true)
+    fails = fails + check("collect ok", c.diags.len() == 0, true)
+
+    val mut inf := semantic.NewInferrer("t.nsr", "main")
+    val mut ist := c.st.clone()
+
+    // 字面量
+    fails = fails + check("i64 literal", kindName(inf.inferExpr(ist, parser.Node.IntLit(1, ""))) == "i64", true)
+    fails = fails + check("f64 literal", kindName(inf.inferExpr(ist, parser.Node.FloatLit(1.0))) == "f64", true)
+    fails = fails + check("string literal", kindName(inf.inferExpr(ist, parser.Node.StrLit("x"))) == "string", true)
+    fails = fails + check("bool literal", kindName(inf.inferExpr(ist, parser.Node.BoolLit(true))) == "bool", true)
+
+    // 标识符（全局变量）
+    fails = fails + check("ident g", kindName(inf.inferExpr(ist, parser.NewIdent("g"))) == "i64", true)
+    fails = fails + check("ident s", kindName(inf.inferExpr(ist, parser.NewIdent("s"))) == "string", true)
+    fails = fails + check("unknown ident", inf.inferExpr(ist, parser.NewIdent("nope")).len() == 0, true)
+
+    // 比较运算 → bool
+    val cmp := parser.Node.Infix(
+        parser.Node.IntLit(1, "")
+        "=="
+        parser.Node.IntLit(2, "")
+    )
+    fails = fails + check("cmp is bool", kindName(inf.inferExpr(ist, cmp)) == "bool", true)
+
+    // 逻辑运算 → bool
+    val logic := parser.Node.Infix(
+        parser.Node.BoolLit(true)
+        "&&"
+        parser.Node.BoolLit(false)
+    )
+    fails = fails + check("logic is bool", kindName(inf.inferExpr(ist, logic)) == "bool", true)
+
+    // 字符串拼接 → string
+    val concat := parser.Node.Infix(
+        parser.NewIdent("s")
+        "+"
+        parser.NewIdent("s")
+    )
+    fails = fails + check("string concat", kindName(inf.inferExpr(ist, concat)) == "string", true)
+
+    // 算术 → 数值
+    val arith := parser.Node.Infix(
+        parser.Node.IntLit(1, "")
+        "+"
+        parser.Node.IntLit(2, "")
+    )
+    fails = fails + check("arith is i64", kindName(inf.inferExpr(ist, arith)) == "i64", true)
+
+    // 一元非 → bool
+    val notE := parser.Node.Prefix("!", parser.Node.BoolLit(true))
+    fails = fails + check("not is bool", kindName(inf.inferExpr(ist, notE)) == "bool", true)
+
+    // 结构体字面量
+    val mut noNames []string = []
+    val mut noVals []parser.Node = []
+    val lit := parser.Node.StructLit2("P", noNames, noVals)
+    fails = fails + check("struct lit", kindName(inf.inferExpr(ist, lit)) == "struct P", true)
+
+    // 未知结构体
+    val mut noNames2 []string = []
+    val mut noVals2 []parser.Node = []
+    val badLit := parser.Node.StructLit2("Nope", noNames2, noVals2)
+    fails = fails + check("unknown struct", inf.inferExpr(ist, badLit).len() == 0, true)
+
+    // 数组字面量
+    val mut elems []parser.Node = []
+    elems.push(parser.Node.IntLit(1, ""))
+    val arrLit := parser.Node.Array(elems, "")
+    fails = fails + check("array lit", kindName(inf.inferExpr(ist, arrLit)) == "[]i64", true)
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

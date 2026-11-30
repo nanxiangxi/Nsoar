@@ -1,0 +1,70 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 7
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = struct.new Maybe<i64>_tagged
+    struct.set %v1561, tag : i64, 1
+    struct.set %v1561, v1f0 : i64, 42
+    %a = val_decl Maybe<i64>, %v1561
+    %v1573 = val_ref %a
+    %v1574 = call Maybe<i64> @idm_i64(%v1573)
+    %b = val_decl Maybe<i64>, %v1574
+    %__match_result_1581 = val_decl mut i64, 0
+    %v1582 = val_ref %b
+    %v1583 = struct.get %v1582, tag
+    %v1584 = icmp eq %v1583, 1
+    br %v1584, label %bb2, label %bb4
+  bb1: [match.merge]
+    %v1589 = val_ref %__match_result_1581
+    %v1590 = call string @fmt.ToString_i64(%v1589)
+    %v1591 = call void @fmt.Println_string(%v1590)
+    <nil> = call void @nsoar_string_release(%v1590)
+    drop %b : struct
+    drop %a : struct
+    ret void
+  bb2: [match.case.0]
+    %v1586 = struct.get %v1582, v1f0
+    %__pat_1587 = val_decl i64, %v1586
+    %v1588 = val_ref %__pat_1587
+    write %__match_result_1581, %v1588
+    br label %bb1
+  bb3: [match.case.1]
+    write %__match_result_1581, 0
+    br label %bb1
+  bb4: [match.cmp.1]
+    %v1585 = icmp eq %v1583, 0
+    br %v1585, label %bb3, label %bb1
+}
+
+define Maybe<i64> @idm_i64(Maybe<i64> %m) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %__match_result_1562 = val_decl mut Maybe<i64>_tagged
+    %v1563 = val_ref %m
+    %v1564 = struct.get %v1563, tag
+    %v1565 = icmp eq %v1564, 1
+    br %v1565, label %bb2, label %bb4
+  bb1: [match.merge]
+    %v1572 = val_ref %__match_result_1562
+    ret %v1572
+  bb2: [match.case.0]
+    %v1567 = struct.get %v1563, v1f0
+    %__pat_1568 = val_decl i64, %v1567
+    %v1569 = val_ref %__pat_1568
+    %v1570 = struct.new Maybe<i64>_tagged
+    struct.set %v1570, tag : i64, 1
+    struct.set %v1570, v1f0 : i64, %v1569
+    write %__match_result_1562, %v1570
+    br label %bb1
+  bb3: [match.case.1]
+    %v1571 = struct.new Maybe<i64>_tagged
+    struct.set %v1571, tag : i64, 0
+    write %__match_result_1562, %v1571
+    br label %bb1
+  bb4: [match.cmp.1]
+    %v1566 = icmp eq %v1564, 0
+    br %v1566, label %bb3, label %bb1
+}
+

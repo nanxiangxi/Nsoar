@@ -1,0 +1,16 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §五
+// 设计要求: maySuspend 沿调用链传播，调用可挂起函数时调用点需 !
+// 判定点: 函数体内 recv! 使其 maySuspend，调用处漏 ! 报错
+
+package main
+
+fn take(ch Chan<i64>)
+{
+    val m := ch.recv()!
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(4)
+    take(ch)
+}

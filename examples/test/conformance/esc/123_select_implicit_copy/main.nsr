@@ -1,0 +1,23 @@
+// 设计来源: docs/设计/并发/ESC语法与语义.md §2.5.1 + MAL §9.4
+// 设计要求: select 的 send 分支对裸移动类型实参同样透明深拷贝；
+//           分支未命中时源变量不受影响，命中后源仍可用。
+// 判定点: 打印 sent；收到长度 3；源数组 len 仍为 3。
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a := [1, 2, 3]
+    val ch Chan<[]i64> = chan.new(4)
+    select {
+    case ch.send(a): {
+        fmt.Println("sent")
+    }
+    }
+    val got := ch.recv()!
+    if got.ok
+    {
+        fmt.Println(fmt.ToString(got.value.len()))
+    }
+    fmt.Println(fmt.ToString(a.len()))
+}

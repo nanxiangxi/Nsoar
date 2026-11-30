@@ -1,0 +1,38 @@
+; NIR 模块: order
+; 用户函数: 4, 全局变量: 1, 字符串: 1
+
+define i64 @Ping() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call void @fmt.Println_string(@.str.0)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    scope_end %fn_exit pops=0 vars=[]
+    ret 5
+}
+
+define void @nsr_init_file__order_nsr() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v41 = call i64 @Ping()
+    %v42 = global_load @g__order_nsr_Value : i64
+    global_store @g__order_nsr_Value = %v41 : i64
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_pkg_order() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v43 = call void @nsr_init_file__order_nsr()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_globals() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v44 = call void @nsr_init_pkg_order()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

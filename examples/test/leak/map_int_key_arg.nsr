@@ -1,0 +1,19 @@
+package main
+import "fmt"
+
+fn takeMap(m map[i8]i8) : i8
+{
+    r> m.get(2)
+}
+
+fn main()
+{
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 1000000
+    {
+        total = total + i64(takeMap({1 + 1: 7 + 8}))
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

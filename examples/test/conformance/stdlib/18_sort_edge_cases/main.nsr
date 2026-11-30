@@ -1,0 +1,36 @@
+// 设计来源: Nsoar/pkg/std/sort/1.0.0/sort.nsr
+// 设计要求: sort.Ints / Floats / Strings / By 在空、单元素、重复、已排序、
+//           逆序五种输入上都正确（这些是排序实现最容易出错的地方）
+// 判定点: 依次输出 0 / 5 / 1,3 / 1 / 1.5 / a / 3
+
+package main
+import "fmt"
+import "sort"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(sort.Ints([]).len()))        // 空
+    // S5：先绑定 std 调用结果，再以契约声明长度。
+    val one := sort.Ints([5])
+    assume(one.len() > 0)
+    fmt.Println(fmt.ToString(one[0]))                     // 单元素
+    val sd := sort.Ints([3, 1, 3, 1, 2])                  // 重复
+    assume(sd.len() > 0)
+    assume(sd.len() > 4)
+    fmt.Println(fmt.ToString(sd[0]) + "," + fmt.ToString(sd[4]))
+    val sorted := sort.Ints([1, 2, 3])                    // 已排序
+    assume(sorted.len() > 0)
+    fmt.Println(fmt.ToString(sorted[0]))
+    val rev := sort.Ints([5, 4, 3, 2, 1])                 // 逆序
+    assume(rev.len() > 0)
+    fmt.Println(fmt.ToString(rev[0]))
+    val fl := sort.Floats([2.5, 1.5, 3.5])
+    assume(fl.len() > 0)
+    fmt.Println(fmt.ToString(fl[0]))
+    val st := sort.Strings(["b", "a", "c"])
+    assume(st.len() > 0)
+    fmt.Println(st[0])
+    val by := sort.By([3, 1, 2], fn(a i64, b i64) : bool { r> a > b })
+    assume(by.len() > 0)
+    fmt.Println(fmt.ToString(by[0]))
+}

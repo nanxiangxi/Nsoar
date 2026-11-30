@@ -1,0 +1,357 @@
+// Package token 定义词法单元类型、源码位置与关键字表。
+package lexer
+
+// Pos 源码位置（lexer 包的 token 位置；parser 的 token 导航依赖它）。
+struct Pos
+{
+    file string
+    line i64
+    column i64
+}
+
+// 零值必须是第一个变体，所以 ILLEGAL 在前。
+enum TokenType
+{
+// 特殊
+	ILLEGAL    // 非法/无法识别的词法单元
+	EOF        // 输入结束（End Of File）
+
+	// 字面量
+	IDENT      // 标识符
+	INT_LIT    // 整数字面量
+	FLOAT_LIT  // 浮点数字面量
+	STRING_LIT // 字符串字面量
+	CHAR_LIT   // 字符字面量 'a'（值为 uint8）
+
+	// 关键字
+	PACKAGE         // package
+	IMPORT          // import
+	TYPE            // type
+	STRUCT          // struct
+	ENUM            // enum
+	INTERFACE       // interface
+	IMPL            // impl
+	FN              // fn
+	INTRINSIC       // intrinsic
+	LINKNAME        // linkname
+	EXTERN          // extern
+	EMBED           // embed —— 编译期文件嵌入（21_embed.md）
+	VAL             // val
+	MUT             // mut
+	THREAD_LOCAL    // thread_local
+	THREAD_LOCAL_AS // thread_local_as
+	IF              // if
+	ELSE            // else
+	SWITCH          // switch
+	SELECT          // select
+	CASE            // case
+	DEFAULT         // default
+	FOR             // for
+	BREAK           // break
+	CONTINUE        // continue
+	IN              // in
+	MATCH           // match
+	RETURN          // r>
+	YIELD           // y>
+	DEFER           // defer
+	SPAWN           // spawn
+	SCOPE           // scope
+	TRY_SCOPE       // try_scope
+	UNSAFE          // unsafe
+
+	// 类型关键字（也作为内置类型名识别；D358 起每个类型只有一个写法）
+	KW_INT8         //i8
+	KW_INT16        //i16
+	KW_INT32        //i32
+ 	KW_INT64        //i64
+	KW_INT128       //i128
+	KW_UINT8        //u8
+	KW_UINT16       //u16
+	KW_UINT32       //u32
+	KW_UINT64       //u64
+	KW_UINT128      //u128
+	KW_FLOAT32      //f32
+	KW_FLOAT64      //f64
+	KW_BOOL         //dool
+	KW_STRING       //string
+	KW_NIL          //nil
+	KW_TRUE         //true
+	KW_FALSE        //false
+
+	// 操作符
+	ASSIGN       // =
+	COLON_EQ     // :=
+	COLON        // :
+	DOUBLE_COLON // ::
+	SEMICOLON    // ;
+	ARROW        // ->
+
+	// 算术
+	PLUS  // +
+	MINUS // -
+	STAR  // *
+	SLASH // /
+	MOD   // %
+
+	// 比较
+	EQ     // ==
+	NOT_EQ // !=
+	LT     // <
+	GT     // >
+	LTE    // <=
+	GTE    // >=
+
+	// 逻辑
+	AND        // &&
+	OR         // ||
+	NOT        // !
+	BANG_ARROW // !> (错误处理覆盖)
+
+	// 位运算
+	BIT_AND     // &
+	BIT_OR      // |
+	BIT_XOR     // ^
+	BIT_CLEAR   // &^
+	LEFT_SHIFT  // <<
+	RIGHT_SHIFT // >>
+
+	// 括号和分隔符
+	LPAREN   // (
+	RPAREN   // )
+	LBRACE   // {
+	RBRACE   // }
+	LBRACKET // [
+	RBRACKET // ]
+	COMMA    // ,
+	DOT      // .
+
+	// 特殊标识
+	UNDERSCORE // _
+}
+
+//关键字对应类型枚举
+val mut gKeywordTable map[string]TokenType = {
+    // 关键字
+    "package": TokenType.PACKAGE
+    "import": TokenType.IMPORT
+    "type": TokenType.TYPE
+    "struct": TokenType.STRUCT
+    "enum": TokenType.ENUM
+    "interface": TokenType.INTERFACE
+    "impl": TokenType.IMPL
+    "fn": TokenType.FN
+    "intrinsic": TokenType.INTRINSIC
+    "linkname": TokenType.LINKNAME
+    "extern": TokenType.EXTERN
+    "embed": TokenType.EMBED
+    "val": TokenType.VAL
+    "mut": TokenType.MUT
+    "thread_local": TokenType.THREAD_LOCAL
+    "thread_local_as": TokenType.THREAD_LOCAL_AS
+    "if": TokenType.IF
+    "else": TokenType.ELSE
+    "switch": TokenType.SWITCH
+    "select": TokenType.SELECT
+    "case": TokenType.CASE
+    "default": TokenType.DEFAULT
+    "for": TokenType.FOR
+    "break": TokenType.BREAK
+    "continue": TokenType.CONTINUE
+    "in": TokenType.IN
+    "match": TokenType.MATCH
+    "r>": TokenType.RETURN
+    "y>": TokenType.YIELD
+    "defer": TokenType.DEFER
+    "spawn": TokenType.SPAWN
+    "scope": TokenType.SCOPE
+    "try_scope": TokenType.TRY_SCOPE
+    "unsafe": TokenType.UNSAFE
+
+    // 类型关键字（也作为内置类型名识别；D358 起每个类型只有一个写法）
+    "i8": TokenType.KW_INT8
+    "i16": TokenType.KW_INT16
+    "i32": TokenType.KW_INT32
+    "i64": TokenType.KW_INT64
+    "i128": TokenType.KW_INT128
+    "u8": TokenType.KW_UINT8
+    "u16": TokenType.KW_UINT16
+    "u32": TokenType.KW_UINT32
+    "u64": TokenType.KW_UINT64
+    "u128": TokenType.KW_UINT128
+    "f32": TokenType.KW_FLOAT32
+    "f64": TokenType.KW_FLOAT64
+    "bool": TokenType.KW_BOOL
+    "string": TokenType.KW_STRING
+    "nil": TokenType.KW_NIL
+    "true": TokenType.KW_TRUE
+    "false": TokenType.KW_FALSE
+
+    // 特殊标识
+    "_": TokenType.UNDERSCORE
+}
+
+//token词法单元
+struct Token {
+    typ TokenType      //类型
+    literal string     //原始内容
+    pos Pos            //位置
+    newlineAfter bool  //末尾是否换行
+}
+
+//词法构造函数
+fn New(typ TokenType, literal string, pos Pos, newlineAfter bool) : Token {
+    r> Token
+    {
+       typ: typ
+       literal: literal
+       pos: pos
+       newlineAfter: newlineAfter
+    }
+}
+
+// 必须先 has() 再取：enum 零值是 ILLEGAL，直接取会把普通标识符变成 ILLEGAL。
+// 直接访问全局 map 本体，避免 `keywordTable()` 返回 map 时的深拷贝。
+// LookupKeyword 查找关键字，如果不是关键字返回 IDENT
+fn LookupKeyword(word string) : TokenType {
+    if !gKeywordTable.has(word)
+    {
+        r> TokenType.IDENT
+    }
+    r> gKeywordTable[word]
+}
+
+// Nsoar 禁止枚举转 i64，所以用 match 而不是 Go 的区间比较。
+impl TokenType
+{
+    fn self IsTypeKeyword() : bool {
+        r> match self
+        {
+            TokenType.KW_INT8 => true
+            TokenType.KW_INT16 => true
+            TokenType.KW_INT32 => true
+            TokenType.KW_INT64 => true
+            TokenType.KW_INT128 => true
+            TokenType.KW_UINT8 => true
+            TokenType.KW_UINT16 => true
+            TokenType.KW_UINT32 => true
+            TokenType.KW_UINT64 => true
+            TokenType.KW_UINT128 => true
+            TokenType.KW_FLOAT32 => true
+            TokenType.KW_FLOAT64 => true
+            TokenType.KW_BOOL => true
+            TokenType.KW_STRING => true
+            TokenType.KW_NIL => true
+            _ => false
+        }
+    }
+}
+
+fn TokenTypeName(t TokenType) : string {
+    r> match t
+    {
+        TokenType.ILLEGAL => "ILLEGAL"
+        TokenType.EOF => "EOF"
+
+        TokenType.IDENT => "IDENT"
+        TokenType.INT_LIT => "INT_LIT"
+        TokenType.FLOAT_LIT => "FLOAT_LIT"
+        TokenType.STRING_LIT => "STRING_LIT"
+        TokenType.CHAR_LIT => "CHAR_LIT"
+
+        TokenType.PACKAGE => "package"
+        TokenType.IMPORT => "import"
+        TokenType.TYPE => "type"
+        TokenType.STRUCT => "struct"
+        TokenType.ENUM => "enum"
+        TokenType.INTERFACE => "interface"
+        TokenType.IMPL => "impl"
+        TokenType.FN => "fn"
+        TokenType.INTRINSIC => "intrinsic"
+        TokenType.LINKNAME => "linkname"
+        TokenType.EXTERN => "extern"
+        TokenType.EMBED => "embed"
+        TokenType.VAL => "val"
+        TokenType.MUT => "mut"
+        TokenType.THREAD_LOCAL => "thread_local"
+        TokenType.THREAD_LOCAL_AS => "thread_local_as"
+        TokenType.IF => "if"
+        TokenType.ELSE => "else"
+        TokenType.SWITCH => "switch"
+        TokenType.SELECT => "select"
+        TokenType.CASE => "case"
+        TokenType.DEFAULT => "default"
+        TokenType.FOR => "for"
+        TokenType.BREAK => "break"
+        TokenType.CONTINUE => "continue"
+        TokenType.IN => "in"
+        TokenType.MATCH => "match"
+        TokenType.RETURN => "r>"
+        TokenType.YIELD => "y>"
+        TokenType.DEFER => "defer"
+        TokenType.SPAWN => "spawn"
+        TokenType.SCOPE => "scope"
+        TokenType.TRY_SCOPE => "try_scope"
+        TokenType.UNSAFE => "unsafe"
+
+        TokenType.KW_INT8 => "i8"
+        TokenType.KW_INT16 => "i16"
+        TokenType.KW_INT32 => "i32"
+        TokenType.KW_INT64 => "i64"
+        TokenType.KW_INT128 => "i128"
+        TokenType.KW_UINT8 => "u8"
+        TokenType.KW_UINT16 => "u16"
+        TokenType.KW_UINT32 => "u32"
+        TokenType.KW_UINT64 => "u64"
+        TokenType.KW_UINT128 => "u128"
+        TokenType.KW_FLOAT32 => "f32"
+        TokenType.KW_FLOAT64 => "f64"
+        TokenType.KW_BOOL => "bool"
+        TokenType.KW_STRING => "string"
+        TokenType.KW_NIL => "nil"
+        TokenType.KW_TRUE => "true"
+        TokenType.KW_FALSE => "false"
+
+        TokenType.ASSIGN => "="
+        TokenType.COLON_EQ => ":="
+        TokenType.COLON => ":"
+        TokenType.DOUBLE_COLON => "::"
+        TokenType.SEMICOLON => ";"
+        TokenType.ARROW => "->"
+
+        TokenType.PLUS => "+"
+        TokenType.MINUS => "-"
+        TokenType.STAR => "*"
+        TokenType.SLASH => "/"
+        TokenType.MOD => "%"
+
+        TokenType.EQ => "=="
+        TokenType.NOT_EQ => "!="
+        TokenType.LT => "<"
+        TokenType.GT => ">"
+        TokenType.LTE => "<="
+        TokenType.GTE => ">="
+
+        TokenType.AND => "&&"
+        TokenType.OR => "||"
+        TokenType.NOT => "!"
+        TokenType.BANG_ARROW => "!>"
+
+        TokenType.BIT_AND => "&"
+        TokenType.BIT_OR => "|"
+        TokenType.BIT_XOR => "^"
+        TokenType.BIT_CLEAR => "&^"
+        TokenType.LEFT_SHIFT => "<<"
+        TokenType.RIGHT_SHIFT => ">>"
+
+        TokenType.LPAREN => "("
+        TokenType.RPAREN => ")"
+        TokenType.LBRACE => "{"
+        TokenType.RBRACE => "}"
+        TokenType.LBRACKET => "["
+        TokenType.RBRACKET => "]"
+        TokenType.COMMA => ","
+        TokenType.DOT => "."
+
+        TokenType.UNDERSCORE => "_"
+    }
+}

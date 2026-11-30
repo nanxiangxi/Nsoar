@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1（D331）
+// 设计要求: match 绑定的实参个数必须与变体的载荷字段数一致；
+//           不带载荷的变体不能写绑定实参
+// 判定点: 绑定数量不符拒绝并指出实际数量
+
+package main
+
+enum Shape
+{
+    Circle(radius i64)
+}
+
+fn main()
+{
+    val a := Shape.Circle(1)
+    match a
+    {
+        Shape.Circle(x, y) => { }
+    }
+}

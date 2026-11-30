@@ -1,0 +1,110 @@
+// 参数效果分析单元测试：只读 / 逃逸 / mut / 传递闭包。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+fn check(name string, got bool, want bool) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " want " + fmt.ToString(want))
+    r> 1
+}
+
+// analyzeOf 解析并做效果分析。
+//
+// analyze 从 D393/D391 起需要符号表（参数效果表要按符号登记）：
+// 先跑一遍 Collector 建表，再交给 EffectAnalyzer。
+fn analyzeOf(src string) : semantic.EffectTable
+{
+    val toks := lexer.Tokenize(src, "t.nsr")
+    val prog, pd, decls := parser.ParseWithDecls(toks, "t.nsr")
+    val mut stmts := semantic.StmtsOf(prog)
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    val mut s := stmts.clone()
+    val mut st := c.st
+    c.collect(s)
+    val mut st2 := c.st
+    val mut ea := semantic.NewEffectAnalyzer()
+    r> ea.analyze(st2, s)
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // ── 只读：函数体只读参数 ────────────────────────────────────────
+    val src1 := "package main\nfn peek(xs []i64) : i64\n{\n    r> xs.len()\n}\n"
+    val mut t1 := analyzeOf(src1)
+    fails = fails + check("readonly param", t1.isReadOnly("peek", 0), true)
+
+    // ── 变更：函数体 push 参数 ──────────────────────────────────────
+    val src2 := "package main\nfn grow(xs []i64)\n{\n    xs.push(1)\n}\n"
+    val mut t2 := analyzeOf(src2)
+    fails = fails + check("mutate param escapes", t2.isReadOnly("grow", 0), false)
+
+    // ── 逃逸：整体返回参数 ──────────────────────────────────────────
+    val src3 := "package main\nfn give(xs []i64) : []i64\n{\n    r> xs\n}\n"
+    val mut t3 := analyzeOf(src3)
+    fails = fails + check("return param escapes", t3.isReadOnly("give", 0), false)
+
+    // ── 逃逸：存入数组 ──────────────────────────────────────────────
+    val src4 := "package main\nfn store(xs []i64) : [][]i64\n{\n    r> [xs]\n}\n"
+    val mut t4 := analyzeOf(src4)
+    fails = fails + check("store in array escapes", t4.isReadOnly("store", 0), false)
+
+    // ── 逃逸：整体别名 ──────────────────────────────────────────────
+    val src5 := "package main\nfn alias(xs []i64) : i64\n{\n    val y := xs\n    r> y.len()\n}\n"
+    val mut t5 := analyzeOf(src5)
+    fails = fails + check("alias escapes", t5.isReadOnly("alias", 0), false)
+
+    // ── mut 参数永远是只读（哪怕函数体改了它）──────────────────────
+    val src6 := "package main\nfn fill(mut xs []i64)\n{\n    xs.push(1)\n}\n"
+    val mut t6 := analyzeOf(src6)
+    fails = fails + check("mut param is readonly", t6.isReadOnly("fill", 0), true)
+    fails = fails + check("mut flag recorded", t6.isMutParam("fill", 0), true)
+
+    // ── 传递闭包：调用了会逃逸的函数 ────────────────────────────────
+    val src7 := "package main\nfn inner(xs []i64)\n{\n    xs.push(1)\n}\nfn outer(xs []i64)\n{\n    inner(xs)\n}\n"
+    val mut t7 := analyzeOf(src7)
+    fails = fails + check("inner escapes", t7.isReadOnly("inner", 0), false)
+    fails = fails + check("outer propagates", t7.isReadOnly("outer", 0), false)
+
+    // ── 传递闭包：调用只读函数不算逃逸 ──────────────────────────────
+    val src8 := "package main\nfn peek(xs []i64) : i64\n{\n    r> xs.len()\n}\nfn relay(xs []i64) : i64\n{\n    r> peek(xs)\n}\n"
+    val mut t8 := analyzeOf(src8)
+    fails = fails + check("relay stays readonly", t8.isReadOnly("relay", 0), true)
+
+    // ── 未知函数：保守按逃逸 ────────────────────────────────────────
+    val src9 := "package main\nfn callUnknown(xs []i64)\n{\n    mystery(xs)\n}\n"
+    val mut t9 := analyzeOf(src9)
+    fails = fails + check("unknown callee escapes", t9.isReadOnly("callUnknown", 0), false)
+
+    // ── 多参数：只有被改的那个逃逸 ──────────────────────────────────
+    val src10 := "package main\nfn mixed(a []i64, b []i64) : i64\n{\n    a.push(1)\n    r> b.len()\n}\n"
+    val mut t10 := analyzeOf(src10)
+    fails = fails + check("first param escapes", t10.isReadOnly("mixed", 0), false)
+    fails = fails + check("second stays readonly", t10.isReadOnly("mixed", 1), true)
+
+    // ── 方法：impl 方法登记为 Type.method ───────────────────────────
+    val src11 := "package main\nstruct Box\n{\n    n i64\n}\nimpl Box {\n    fn self read(o []i64) : i64\n    {\n        r> o.len()\n    }\n}\n"
+    val mut t11 := analyzeOf(src11)
+    fails = fails + check("method registered", t11.has("Box.read"), true)
+    fails = fails + check("method param readonly", t11.isReadOnly("Box.read", 0), true)
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

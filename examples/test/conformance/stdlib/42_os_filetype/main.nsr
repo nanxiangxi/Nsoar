@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §os
+// 判定点: IsFile 只对普通文件为真；目录 IsDir=true/IsFile=false；缺失路径均为 false。
+package main
+
+import (
+    "fmt"
+    "os"
+)
+
+fn main()
+{
+    val p := os.CreateTemp("nsoar_filetype")
+    os.WriteFile(p, "x")
+    fmt.Println("file=" + fmt.ToString(os.IsFile(p)) + "," + fmt.ToString(os.IsDir(p)))
+    val d := p + "_d"
+    os.Mkdir(d)
+    fmt.Println("dir=" + fmt.ToString(os.IsFile(d)) + "," + fmt.ToString(os.IsDir(d)))
+    fmt.Println("missing=" + fmt.ToString(os.IsFile(d + "x")) + "," + fmt.ToString(os.IsDir(d + "x")))
+    os.RemoveFile(p)
+    os.RemoveDir(d)
+}

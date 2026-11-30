@@ -1,0 +1,33 @@
+package lib
+
+struct Item {
+    n i64
+}
+
+struct Maker {
+    i i64
+}
+
+impl Maker {
+    // 方法返回结构体字面量 → 区域继承函数。
+    // 调用点写法是 `m.next()`（接收者变量名），而登记名是 `Maker.next`
+    // （类型名）——两者前缀不同，后缀匹配必须退化到「只比方法名」。
+    fn self mut next() : Item {
+        self.i = self.i + 1
+        r> Item { n: self.i }
+    }
+}
+
+// 在循环里调用继承方法并把结果 push 进数组。
+fn Collect(count i64) : []Item {
+    val mut m := Maker { i: 0 }
+    val mut out []Item = []
+    val mut i := 0
+    for i < count
+    {
+        val t := m.next()
+        out.push(t.clone())
+        i = i + 1
+    }
+    r> out
+}

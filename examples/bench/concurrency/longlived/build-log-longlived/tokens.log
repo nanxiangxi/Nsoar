@@ -1,0 +1,323 @@
+; Token 列表: 321 个
+
+  0: Type=package         Literal="package"            Pos=longlived.nsr 1:2
+  1: Type=IDENT           Literal="main"               Pos=longlived.nsr 1:10
+  2: Type=import          Literal="import"             Pos=longlived.nsr 2:1
+  3: Type=STRING_LIT      Literal="fmt"                Pos=longlived.nsr 2:8
+  4: Type=import          Literal="import"             Pos=longlived.nsr 3:1
+  5: Type=STRING_LIT      Literal="os"                 Pos=longlived.nsr 3:8
+  6: Type=import          Literal="import"             Pos=longlived.nsr 4:1
+  7: Type=STRING_LIT      Literal="strlib"             Pos=longlived.nsr 4:8
+  8: Type=import          Literal="import"             Pos=longlived.nsr 5:1
+  9: Type=STRING_LIT      Literal="time"               Pos=longlived.nsr 5:8
+ 10: Type=fn              Literal="fn"                 Pos=longlived.nsr 11:1
+ 11: Type=IDENT           Literal="worker"             Pos=longlived.nsr 11:4
+ 12: Type=(               Literal="("                  Pos=longlived.nsr 11:10
+ 13: Type=IDENT           Literal="res"                Pos=longlived.nsr 11:11
+ 14: Type=IDENT           Literal="Chan"               Pos=longlived.nsr 11:15
+ 15: Type=<               Literal="<"                  Pos=longlived.nsr 11:19
+ 16: Type=i64             Literal="i64"                Pos=longlived.nsr 11:20
+ 17: Type=>               Literal=">"                  Pos=longlived.nsr 11:23
+ 18: Type=,               Literal=","                  Pos=longlived.nsr 11:24
+ 19: Type=IDENT           Literal="id"                 Pos=longlived.nsr 11:26
+ 20: Type=i64             Literal="i64"                Pos=longlived.nsr 11:29
+ 21: Type=,               Literal=","                  Pos=longlived.nsr 11:32
+ 22: Type=IDENT           Literal="iters"              Pos=longlived.nsr 11:34
+ 23: Type=i64             Literal="i64"                Pos=longlived.nsr 11:40
+ 24: Type=,               Literal=","                  Pos=longlived.nsr 11:43
+ 25: Type=IDENT           Literal="L"                  Pos=longlived.nsr 11:45
+ 26: Type=i64             Literal="i64"                Pos=longlived.nsr 11:47
+ 27: Type=)               Literal=")"                  Pos=longlived.nsr 11:50
+ 28: Type={               Literal="{"                  Pos=longlived.nsr 11:52
+ 29: Type=val             Literal="val"                Pos=longlived.nsr 12:5
+ 30: Type=mut             Literal="mut"                Pos=longlived.nsr 12:9
+ 31: Type=IDENT           Literal="acc"                Pos=longlived.nsr 12:13
+ 32: Type=:=              Literal=":="                 Pos=longlived.nsr 12:17
+ 33: Type=INT_LIT         Literal="0"                  Pos=longlived.nsr 12:20
+ 34: Type=val             Literal="val"                Pos=longlived.nsr 13:5
+ 35: Type=mut             Literal="mut"                Pos=longlived.nsr 13:9
+ 36: Type=IDENT           Literal="i"                  Pos=longlived.nsr 13:13
+ 37: Type=:=              Literal=":="                 Pos=longlived.nsr 13:15
+ 38: Type=INT_LIT         Literal="0"                  Pos=longlived.nsr 13:18
+ 39: Type=for             Literal="for"                Pos=longlived.nsr 14:5
+ 40: Type=IDENT           Literal="i"                  Pos=longlived.nsr 14:9
+ 41: Type=<               Literal="<"                  Pos=longlived.nsr 14:11
+ 42: Type=IDENT           Literal="iters"              Pos=longlived.nsr 14:13
+ 43: Type={               Literal="{"                  Pos=longlived.nsr 14:19
+ 44: Type=val             Literal="val"                Pos=longlived.nsr 15:9
+ 45: Type=mut             Literal="mut"                Pos=longlived.nsr 15:13
+ 46: Type=IDENT           Literal="a"                  Pos=longlived.nsr 15:17
+ 47: Type=:=              Literal=":="                 Pos=longlived.nsr 15:19
+ 48: Type=[               Literal="["                  Pos=longlived.nsr 15:22
+ 49: Type=]               Literal="]"                  Pos=longlived.nsr 15:23
+ 50: Type=i64             Literal="i64"                Pos=longlived.nsr 15:24
+ 51: Type={               Literal="{"                  Pos=longlived.nsr 15:27
+ 52: Type=}               Literal="}"                  Pos=longlived.nsr 15:28
+ 53: Type=val             Literal="val"                Pos=longlived.nsr 16:9
+ 54: Type=mut             Literal="mut"                Pos=longlived.nsr 16:13
+ 55: Type=IDENT           Literal="j"                  Pos=longlived.nsr 16:17
+ 56: Type=:=              Literal=":="                 Pos=longlived.nsr 16:19
+ 57: Type=INT_LIT         Literal="0"                  Pos=longlived.nsr 16:22
+ 58: Type=for             Literal="for"                Pos=longlived.nsr 17:9
+ 59: Type=IDENT           Literal="j"                  Pos=longlived.nsr 17:13
+ 60: Type=<               Literal="<"                  Pos=longlived.nsr 17:15
+ 61: Type=IDENT           Literal="L"                  Pos=longlived.nsr 17:17
+ 62: Type={               Literal="{"                  Pos=longlived.nsr 17:19
+ 63: Type=IDENT           Literal="a"                  Pos=longlived.nsr 18:13
+ 64: Type=.               Literal="."                  Pos=longlived.nsr 18:14
+ 65: Type=IDENT           Literal="push"               Pos=longlived.nsr 18:15
+ 66: Type=(               Literal="("                  Pos=longlived.nsr 18:19
+ 67: Type=IDENT           Literal="j"                  Pos=longlived.nsr 18:20
+ 68: Type=+               Literal="+"                  Pos=longlived.nsr 18:22
+ 69: Type=IDENT           Literal="id"                 Pos=longlived.nsr 18:24
+ 70: Type=)               Literal=")"                  Pos=longlived.nsr 18:26
+ 71: Type=IDENT           Literal="j"                  Pos=longlived.nsr 19:13
+ 72: Type==               Literal="="                  Pos=longlived.nsr 19:15
+ 73: Type=IDENT           Literal="j"                  Pos=longlived.nsr 19:17
+ 74: Type=+               Literal="+"                  Pos=longlived.nsr 19:19
+ 75: Type=INT_LIT         Literal="1"                  Pos=longlived.nsr 19:21
+ 76: Type=}               Literal="}"                  Pos=longlived.nsr 20:9
+ 77: Type=val             Literal="val"                Pos=longlived.nsr 21:9
+ 78: Type=mut             Literal="mut"                Pos=longlived.nsr 21:13
+ 79: Type=IDENT           Literal="s"                  Pos=longlived.nsr 21:17
+ 80: Type=:=              Literal=":="                 Pos=longlived.nsr 21:19
+ 81: Type=INT_LIT         Literal="0"                  Pos=longlived.nsr 21:22
+ 82: Type=val             Literal="val"                Pos=longlived.nsr 22:9
+ 83: Type=mut             Literal="mut"                Pos=longlived.nsr 22:13
+ 84: Type=IDENT           Literal="k"                  Pos=longlived.nsr 22:17
+ 85: Type=:=              Literal=":="                 Pos=longlived.nsr 22:19
+ 86: Type=INT_LIT         Literal="0"                  Pos=longlived.nsr 22:22
+ 87: Type=for             Literal="for"                Pos=longlived.nsr 23:9
+ 88: Type=IDENT           Literal="k"                  Pos=longlived.nsr 23:13
+ 89: Type=<               Literal="<"                  Pos=longlived.nsr 23:15
+ 90: Type=IDENT           Literal="L"                  Pos=longlived.nsr 23:17
+ 91: Type={               Literal="{"                  Pos=longlived.nsr 23:19
+ 92: Type=IDENT           Literal="s"                  Pos=longlived.nsr 24:13
+ 93: Type==               Literal="="                  Pos=longlived.nsr 24:15
+ 94: Type=IDENT           Literal="s"                  Pos=longlived.nsr 24:17
+ 95: Type=+               Literal="+"                  Pos=longlived.nsr 24:19
+ 96: Type=IDENT           Literal="a"                  Pos=longlived.nsr 24:21
+ 97: Type=[               Literal="["                  Pos=longlived.nsr 24:22
+ 98: Type=IDENT           Literal="k"                  Pos=longlived.nsr 24:23
+ 99: Type=]               Literal="]"                  Pos=longlived.nsr 24:24
+100: Type=IDENT           Literal="k"                  Pos=longlived.nsr 25:13
+101: Type==               Literal="="                  Pos=longlived.nsr 25:15
+102: Type=IDENT           Literal="k"                  Pos=longlived.nsr 25:17
+103: Type=+               Literal="+"                  Pos=longlived.nsr 25:19
+104: Type=INT_LIT         Literal="1"                  Pos=longlived.nsr 25:21
+105: Type=}               Literal="}"                  Pos=longlived.nsr 26:9
+106: Type=IDENT           Literal="acc"                Pos=longlived.nsr 27:9
+107: Type==               Literal="="                  Pos=longlived.nsr 27:13
+108: Type=IDENT           Literal="acc"                Pos=longlived.nsr 27:15
+109: Type=+               Literal="+"                  Pos=longlived.nsr 27:19
+110: Type=IDENT           Literal="s"                  Pos=longlived.nsr 27:21
+111: Type=IDENT           Literal="i"                  Pos=longlived.nsr 28:9
+112: Type==               Literal="="                  Pos=longlived.nsr 28:11
+113: Type=IDENT           Literal="i"                  Pos=longlived.nsr 28:13
+114: Type=+               Literal="+"                  Pos=longlived.nsr 28:15
+115: Type=INT_LIT         Literal="1"                  Pos=longlived.nsr 28:17
+116: Type=}               Literal="}"                  Pos=longlived.nsr 29:5
+117: Type=IDENT           Literal="res"                Pos=longlived.nsr 30:5
+118: Type=.               Literal="."                  Pos=longlived.nsr 30:8
+119: Type=IDENT           Literal="send"               Pos=longlived.nsr 30:9
+120: Type=(               Literal="("                  Pos=longlived.nsr 30:13
+121: Type=IDENT           Literal="acc"                Pos=longlived.nsr 30:14
+122: Type=)               Literal=")"                  Pos=longlived.nsr 30:17
+123: Type=!               Literal="!"                  Pos=longlived.nsr 30:18
+124: Type=}               Literal="}"                  Pos=longlived.nsr 31:1
+125: Type=fn              Literal="fn"                 Pos=longlived.nsr 33:1
+126: Type=IDENT           Literal="main"               Pos=longlived.nsr 33:4
+127: Type=(               Literal="("                  Pos=longlived.nsr 33:8
+128: Type=)               Literal=")"                  Pos=longlived.nsr 33:9
+129: Type={               Literal="{"                  Pos=longlived.nsr 33:11
+130: Type=val             Literal="val"                Pos=longlived.nsr 34:5
+131: Type=IDENT           Literal="K"                  Pos=longlived.nsr 34:9
+132: Type=:=              Literal=":="                 Pos=longlived.nsr 34:11
+133: Type=IDENT           Literal="strlib"             Pos=longlived.nsr 34:14
+134: Type=.               Literal="."                  Pos=longlived.nsr 34:20
+135: Type=IDENT           Literal="ToInt"              Pos=longlived.nsr 34:21
+136: Type=(               Literal="("                  Pos=longlived.nsr 34:26
+137: Type=IDENT           Literal="os"                 Pos=longlived.nsr 34:27
+138: Type=.               Literal="."                  Pos=longlived.nsr 34:29
+139: Type=IDENT           Literal="Arg"                Pos=longlived.nsr 34:30
+140: Type=(               Literal="("                  Pos=longlived.nsr 34:33
+141: Type=INT_LIT         Literal="1"                  Pos=longlived.nsr 34:34
+142: Type=)               Literal=")"                  Pos=longlived.nsr 34:35
+143: Type=)               Literal=")"                  Pos=longlived.nsr 34:36
+144: Type=val             Literal="val"                Pos=longlived.nsr 35:5
+145: Type=IDENT           Literal="M"                  Pos=longlived.nsr 35:9
+146: Type=:=              Literal=":="                 Pos=longlived.nsr 35:11
+147: Type=IDENT           Literal="strlib"             Pos=longlived.nsr 35:14
+148: Type=.               Literal="."                  Pos=longlived.nsr 35:20
+149: Type=IDENT           Literal="ToInt"              Pos=longlived.nsr 35:21
+150: Type=(               Literal="("                  Pos=longlived.nsr 35:26
+151: Type=IDENT           Literal="os"                 Pos=longlived.nsr 35:27
+152: Type=.               Literal="."                  Pos=longlived.nsr 35:29
+153: Type=IDENT           Literal="Arg"                Pos=longlived.nsr 35:30
+154: Type=(               Literal="("                  Pos=longlived.nsr 35:33
+155: Type=INT_LIT         Literal="2"                  Pos=longlived.nsr 35:34
+156: Type=)               Literal=")"                  Pos=longlived.nsr 35:35
+157: Type=)               Literal=")"                  Pos=longlived.nsr 35:36
+158: Type=val             Literal="val"                Pos=longlived.nsr 36:5
+159: Type=IDENT           Literal="L"                  Pos=longlived.nsr 36:9
+160: Type=:=              Literal=":="                 Pos=longlived.nsr 36:11
+161: Type=IDENT           Literal="strlib"             Pos=longlived.nsr 36:14
+162: Type=.               Literal="."                  Pos=longlived.nsr 36:20
+163: Type=IDENT           Literal="ToInt"              Pos=longlived.nsr 36:21
+164: Type=(               Literal="("                  Pos=longlived.nsr 36:26
+165: Type=IDENT           Literal="os"                 Pos=longlived.nsr 36:27
+166: Type=.               Literal="."                  Pos=longlived.nsr 36:29
+167: Type=IDENT           Literal="Arg"                Pos=longlived.nsr 36:30
+168: Type=(               Literal="("                  Pos=longlived.nsr 36:33
+169: Type=INT_LIT         Literal="3"                  Pos=longlived.nsr 36:34
+170: Type=)               Literal=")"                  Pos=longlived.nsr 36:35
+171: Type=)               Literal=")"                  Pos=longlived.nsr 36:36
+172: Type=val             Literal="val"                Pos=longlived.nsr 37:5
+173: Type=IDENT           Literal="res"                Pos=longlived.nsr 37:9
+174: Type=IDENT           Literal="Chan"               Pos=longlived.nsr 37:13
+175: Type=<               Literal="<"                  Pos=longlived.nsr 37:17
+176: Type=i64             Literal="i64"                Pos=longlived.nsr 37:18
+177: Type=>               Literal=">"                  Pos=longlived.nsr 37:21
+178: Type==               Literal="="                  Pos=longlived.nsr 37:23
+179: Type=IDENT           Literal="chan"               Pos=longlived.nsr 37:25
+180: Type=.               Literal="."                  Pos=longlived.nsr 37:29
+181: Type=IDENT           Literal="new"                Pos=longlived.nsr 37:30
+182: Type=(               Literal="("                  Pos=longlived.nsr 37:33
+183: Type=INT_LIT         Literal="1024"               Pos=longlived.nsr 37:34
+184: Type=)               Literal=")"                  Pos=longlived.nsr 37:38
+185: Type=val             Literal="val"                Pos=longlived.nsr 38:5
+186: Type=IDENT           Literal="begin"              Pos=longlived.nsr 38:9
+187: Type=:=              Literal=":="                 Pos=longlived.nsr 38:15
+188: Type=IDENT           Literal="time"               Pos=longlived.nsr 38:18
+189: Type=.               Literal="."                  Pos=longlived.nsr 38:22
+190: Type=IDENT           Literal="NowUs"              Pos=longlived.nsr 38:23
+191: Type=(               Literal="("                  Pos=longlived.nsr 38:28
+192: Type=)               Literal=")"                  Pos=longlived.nsr 38:29
+193: Type=val             Literal="val"                Pos=longlived.nsr 39:5
+194: Type=mut             Literal="mut"                Pos=longlived.nsr 39:9
+195: Type=IDENT           Literal="total"              Pos=longlived.nsr 39:13
+196: Type=:=              Literal=":="                 Pos=longlived.nsr 39:19
+197: Type=INT_LIT         Literal="0"                  Pos=longlived.nsr 39:22
+198: Type=scope           Literal="scope"              Pos=longlived.nsr 40:5
+199: Type={               Literal="{"                  Pos=longlived.nsr 40:11
+200: Type=val             Literal="val"                Pos=longlived.nsr 41:9
+201: Type=mut             Literal="mut"                Pos=longlived.nsr 41:13
+202: Type=IDENT           Literal="t"                  Pos=longlived.nsr 41:17
+203: Type=:=              Literal=":="                 Pos=longlived.nsr 41:19
+204: Type=INT_LIT         Literal="0"                  Pos=longlived.nsr 41:22
+205: Type=for             Literal="for"                Pos=longlived.nsr 42:9
+206: Type=IDENT           Literal="t"                  Pos=longlived.nsr 42:13
+207: Type=<               Literal="<"                  Pos=longlived.nsr 42:15
+208: Type=IDENT           Literal="K"                  Pos=longlived.nsr 42:17
+209: Type={               Literal="{"                  Pos=longlived.nsr 42:19
+210: Type=spawn           Literal="spawn"              Pos=longlived.nsr 43:13
+211: Type=IDENT           Literal="worker"             Pos=longlived.nsr 43:19
+212: Type=(               Literal="("                  Pos=longlived.nsr 43:25
+213: Type=IDENT           Literal="res"                Pos=longlived.nsr 43:26
+214: Type=.               Literal="."                  Pos=longlived.nsr 43:29
+215: Type=IDENT           Literal="clone"              Pos=longlived.nsr 43:30
+216: Type=(               Literal="("                  Pos=longlived.nsr 43:35
+217: Type=)               Literal=")"                  Pos=longlived.nsr 43:36
+218: Type=,               Literal=","                  Pos=longlived.nsr 43:37
+219: Type=IDENT           Literal="t"                  Pos=longlived.nsr 43:39
+220: Type=,               Literal=","                  Pos=longlived.nsr 43:40
+221: Type=IDENT           Literal="M"                  Pos=longlived.nsr 43:42
+222: Type=,               Literal=","                  Pos=longlived.nsr 43:43
+223: Type=IDENT           Literal="L"                  Pos=longlived.nsr 43:45
+224: Type=)               Literal=")"                  Pos=longlived.nsr 43:46
+225: Type=IDENT           Literal="t"                  Pos=longlived.nsr 44:13
+226: Type==               Literal="="                  Pos=longlived.nsr 44:15
+227: Type=IDENT           Literal="t"                  Pos=longlived.nsr 44:17
+228: Type=+               Literal="+"                  Pos=longlived.nsr 44:19
+229: Type=INT_LIT         Literal="1"                  Pos=longlived.nsr 44:21
+230: Type=}               Literal="}"                  Pos=longlived.nsr 45:9
+231: Type=val             Literal="val"                Pos=longlived.nsr 46:9
+232: Type=mut             Literal="mut"                Pos=longlived.nsr 46:13
+233: Type=IDENT           Literal="r"                  Pos=longlived.nsr 46:17
+234: Type=:=              Literal=":="                 Pos=longlived.nsr 46:19
+235: Type=INT_LIT         Literal="0"                  Pos=longlived.nsr 46:22
+236: Type=for             Literal="for"                Pos=longlived.nsr 47:9
+237: Type=IDENT           Literal="r"                  Pos=longlived.nsr 47:13
+238: Type=<               Literal="<"                  Pos=longlived.nsr 47:15
+239: Type=IDENT           Literal="K"                  Pos=longlived.nsr 47:17
+240: Type={               Literal="{"                  Pos=longlived.nsr 47:19
+241: Type=val             Literal="val"                Pos=longlived.nsr 48:13
+242: Type=IDENT           Literal="msg"                Pos=longlived.nsr 48:17
+243: Type=:=              Literal=":="                 Pos=longlived.nsr 48:21
+244: Type=IDENT           Literal="res"                Pos=longlived.nsr 48:24
+245: Type=.               Literal="."                  Pos=longlived.nsr 48:27
+246: Type=IDENT           Literal="recv"               Pos=longlived.nsr 48:28
+247: Type=(               Literal="("                  Pos=longlived.nsr 48:32
+248: Type=)               Literal=")"                  Pos=longlived.nsr 48:33
+249: Type=!               Literal="!"                  Pos=longlived.nsr 48:34
+250: Type=if              Literal="if"                 Pos=longlived.nsr 49:13
+251: Type=IDENT           Literal="msg"                Pos=longlived.nsr 49:16
+252: Type=.               Literal="."                  Pos=longlived.nsr 49:19
+253: Type=IDENT           Literal="ok"                 Pos=longlived.nsr 49:20
+254: Type={               Literal="{"                  Pos=longlived.nsr 49:23
+255: Type=IDENT           Literal="total"              Pos=longlived.nsr 49:25
+256: Type==               Literal="="                  Pos=longlived.nsr 49:31
+257: Type=IDENT           Literal="total"              Pos=longlived.nsr 49:33
+258: Type=+               Literal="+"                  Pos=longlived.nsr 49:39
+259: Type=IDENT           Literal="msg"                Pos=longlived.nsr 49:41
+260: Type=.               Literal="."                  Pos=longlived.nsr 49:44
+261: Type=IDENT           Literal="value"              Pos=longlived.nsr 49:45
+262: Type=}               Literal="}"                  Pos=longlived.nsr 49:51
+263: Type=IDENT           Literal="r"                  Pos=longlived.nsr 50:13
+264: Type==               Literal="="                  Pos=longlived.nsr 50:15
+265: Type=IDENT           Literal="r"                  Pos=longlived.nsr 50:17
+266: Type=+               Literal="+"                  Pos=longlived.nsr 50:19
+267: Type=INT_LIT         Literal="1"                  Pos=longlived.nsr 50:21
+268: Type=}               Literal="}"                  Pos=longlived.nsr 51:9
+269: Type=}               Literal="}"                  Pos=longlived.nsr 52:5
+270: Type=IDENT           Literal="fmt"                Pos=longlived.nsr 53:5
+271: Type=.               Literal="."                  Pos=longlived.nsr 53:8
+272: Type=IDENT           Literal="Println"            Pos=longlived.nsr 53:9
+273: Type=(               Literal="("                  Pos=longlived.nsr 53:16
+274: Type=IDENT           Literal="fmt"                Pos=longlived.nsr 53:17
+275: Type=.               Literal="."                  Pos=longlived.nsr 53:20
+276: Type=IDENT           Literal="Sprintf3"           Pos=longlived.nsr 53:21
+277: Type=(               Literal="("                  Pos=longlived.nsr 53:29
+278: Type=STRING_LIT      Literal="K={} M={} L={}"     Pos=longlived.nsr 53:30
+279: Type=,               Literal=","                  Pos=longlived.nsr 53:46
+280: Type=IDENT           Literal="K"                  Pos=longlived.nsr 53:48
+281: Type=,               Literal=","                  Pos=longlived.nsr 53:49
+282: Type=IDENT           Literal="M"                  Pos=longlived.nsr 53:51
+283: Type=,               Literal=","                  Pos=longlived.nsr 53:52
+284: Type=IDENT           Literal="L"                  Pos=longlived.nsr 53:54
+285: Type=)               Literal=")"                  Pos=longlived.nsr 53:55
+286: Type=)               Literal=")"                  Pos=longlived.nsr 53:56
+287: Type=IDENT           Literal="fmt"                Pos=longlived.nsr 54:5
+288: Type=.               Literal="."                  Pos=longlived.nsr 54:8
+289: Type=IDENT           Literal="Println"            Pos=longlived.nsr 54:9
+290: Type=(               Literal="("                  Pos=longlived.nsr 54:16
+291: Type=IDENT           Literal="fmt"                Pos=longlived.nsr 54:17
+292: Type=.               Literal="."                  Pos=longlived.nsr 54:20
+293: Type=IDENT           Literal="Sprintf"            Pos=longlived.nsr 54:21
+294: Type=(               Literal="("                  Pos=longlived.nsr 54:28
+295: Type=STRING_LIT      Literal="us={}"              Pos=longlived.nsr 54:29
+296: Type=,               Literal=","                  Pos=longlived.nsr 54:36
+297: Type=IDENT           Literal="time"               Pos=longlived.nsr 54:38
+298: Type=.               Literal="."                  Pos=longlived.nsr 54:42
+299: Type=IDENT           Literal="NowUs"              Pos=longlived.nsr 54:43
+300: Type=(               Literal="("                  Pos=longlived.nsr 54:48
+301: Type=)               Literal=")"                  Pos=longlived.nsr 54:49
+302: Type=-               Literal="-"                  Pos=longlived.nsr 54:51
+303: Type=IDENT           Literal="begin"              Pos=longlived.nsr 54:53
+304: Type=)               Literal=")"                  Pos=longlived.nsr 54:58
+305: Type=)               Literal=")"                  Pos=longlived.nsr 54:59
+306: Type=IDENT           Literal="fmt"                Pos=longlived.nsr 55:5
+307: Type=.               Literal="."                  Pos=longlived.nsr 55:8
+308: Type=IDENT           Literal="Println"            Pos=longlived.nsr 55:9
+309: Type=(               Literal="("                  Pos=longlived.nsr 55:16
+310: Type=IDENT           Literal="fmt"                Pos=longlived.nsr 55:17
+311: Type=.               Literal="."                  Pos=longlived.nsr 55:20
+312: Type=IDENT           Literal="Sprintf"            Pos=longlived.nsr 55:21
+313: Type=(               Literal="("                  Pos=longlived.nsr 55:28
+314: Type=STRING_LIT      Literal="result={}"          Pos=longlived.nsr 55:29
+315: Type=,               Literal=","                  Pos=longlived.nsr 55:40
+316: Type=IDENT           Literal="total"              Pos=longlived.nsr 55:42
+317: Type=)               Literal=")"                  Pos=longlived.nsr 55:47
+318: Type=)               Literal=")"                  Pos=longlived.nsr 55:48
+319: Type=}               Literal="}"                  Pos=longlived.nsr 56:1
+320: Type=EOF             Literal=""                   Pos=longlived.nsr 56:2

@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: strlib 变换类函数
+// 判定点: Trim / ToUpper / ToLower / Replace / ReplaceFirst
+
+package main
+import "fmt"
+import "strlib"
+
+fn main()
+{
+    fmt.Println("[" + strlib.Trim("  hi  ") + "]")
+    fmt.Println(strlib.ToUpper("aBc"))
+    fmt.Println(strlib.ToLower("aBc"))
+    fmt.Println(strlib.Replace("a-b-a", "a", "x"))
+    fmt.Println(strlib.ReplaceFirst("a-b-a", "a", "x"))
+}

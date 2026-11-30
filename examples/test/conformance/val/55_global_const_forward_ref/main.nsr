@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局常量可引用后声明的常量（前向引用）
+// 判定点: A := B + 1 在 B 之后声明仍可求值
+
+package main
+import "fmt"
+
+val A := B + 1
+val B := 2
+
+fn main()
+{
+    fmt.Println(fmt.ToString(A))
+}

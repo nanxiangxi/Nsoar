@@ -1,0 +1,94 @@
+package main
+
+import "fmt"
+import "time"
+
+// Binary Trees 基准（Nsoar 版，CLBG 经典内存压力测试）
+//
+// 为什么用「扁平下标」而不是指针二叉树：
+//   Nsoar 是**值语义 + 无裸指针**（`unsafe` 之外）。自引用结构体
+//   `struct Node { left Node }` 在值语义下是无限大小，无法表达。
+//   因此三方统一改用**扁平下标表示**：所有节点存在一个数组里，
+//   left/right 存子节点下标（-1 = 空）。工作量、节点数、访问模式
+//   与指针版完全一致，只是把「指针跳转」换成「数组索引」——
+//   对 Go/Rust 而言等价（同样是一次内存加载），对 Nsoar 则是唯一可行写法。
+//
+// 与 trees.go / trees.rs 逐运算对齐，三方打印相同 result=。
+
+struct Node
+{
+    left i64
+    right i64
+    item i64
+}
+
+// 构建深度 d 的满二叉树，节点追加到 arena，返回根下标。
+// 分配顺序与递归版一致（先 left 子树、再 right 子树、最后自身）。
+fn build(mut nodes []Node, depth i64) : i64
+{
+    if depth == 0
+    {
+        val idx := nodes.len()
+        nodes.push(Node { left: -1, right: -1, item: 1 })
+        r> idx
+    }
+    val l := build(nodes, depth - 1)
+    val r := build(nodes, depth - 1)
+    val idx := nodes.len()
+    nodes.push(Node { left: l, right: r, item: depth })
+    r> idx
+}
+
+fn total(nodes []Node, node i64, depth i64) : i64
+{
+    // S5 静态边界：下标必须可证在界内。调用方保证 0 <= node < nodes.len()，
+    // 这里用显式守卫让编译器证明（守卫失败时代码不变，仍返回 0）。
+    if node >= 0
+    {
+        if node < nodes.len()
+        {
+            if depth == 0
+            {
+                r> nodes[node].item
+            }
+            val n := nodes[node]
+            r> total(nodes, n.left, depth - 1) + total(nodes, n.right, depth - 1)
+        }
+    }
+    r> 0
+}
+
+fn bench(minDepth i64, maxDepth i64) : i64
+{
+    val mut sum := 0
+
+    val stretchDepth := maxDepth + 1
+    val mut stretchNodes []Node = []
+    val stretchRoot := build(stretchNodes, stretchDepth)
+    sum = sum + total(stretchNodes, stretchRoot, stretchDepth)
+
+    val mut d := minDepth
+    for d <= maxDepth
+    {
+        val iterations := 1 << (maxDepth - d + 1)
+        val mut j := 0
+        for j < iterations
+        {
+            val mut nodes []Node = []
+            val root := build(nodes, d)
+            sum = sum + total(nodes, root, d)
+            j = j + 1
+        }
+        d = d + 1
+    }
+    r> sum
+}
+
+fn main()
+{
+    val t0 := time.NowMs()
+    val r := bench(4, 20)
+    val t1 := time.NowMs()
+    fmt.Println("result=" + fmt.ToString(r))
+    fmt.Println("time_ms=" + fmt.ToString(t1 - t0))
+}

@@ -1,0 +1,37 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §1/§4、16_enum.md §3
+// 设计要求: 不同包可以导出同名枚举/别名；短名不能跨包，
+//           限定名 pkg.Type / pkg.Type.Variant 必须解析到各自包的定义
+// 判定点: typea.Color 变体顺序 Red/Green/Blue、typeb.Color 为 Blue/Red/Green，
+//         同一程序中按限定名各自匹配；同名别名目标分别为 Color 与 i64
+
+package main
+import "fmt"
+import "nsoartest/test/fixtures/naming/typea"
+import "nsoartest/test/fixtures/naming/typeb"
+
+fn main()
+{
+    val a typea.Color = typea.Get()
+    match a
+    {
+        typea.Color.Red => { fmt.Println("a red") }
+        typea.Color.Green => { fmt.Println("a green") }
+        typea.Color.Blue => { fmt.Println("a blue") }
+    }
+    val b typeb.Color = typeb.Get()
+    match b
+    {
+        typeb.Color.Blue => { fmt.Println("b blue") }
+        typeb.Color.Red => { fmt.Println("b red") }
+        typeb.Color.Green => { fmt.Println("b green") }
+    }
+    val x typea.Alias = typea.GetAlias()
+    match x
+    {
+        typea.Color.Red => { fmt.Println("alias red") }
+        typea.Color.Green => { fmt.Println("alias green") }
+        typea.Color.Blue => { fmt.Println("alias blue") }
+    }
+    val y typeb.Alias = typeb.GetAlias()
+    fmt.Println(fmt.ToString(i64(y)))
+}

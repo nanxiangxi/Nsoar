@@ -1,0 +1,21 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.1、§2.2
+// 设计要求: scope 块表达式内 spawn 派生任务，wait()! 挂起取回结果
+// 判定点: spawn + wait 取值成功，输出 2
+
+package main
+import "fmt"
+
+fn work(x i64) : i64
+{
+    r> x + 1
+}
+
+fn main()
+{
+    val mut total := 0
+    scope {
+        val t := spawn work(1)
+        total = t.wait()!
+    }
+    fmt.Println(fmt.ToString(total))
+}

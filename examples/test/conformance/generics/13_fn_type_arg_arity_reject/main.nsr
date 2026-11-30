@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9
+// 设计要求: 泛型函数调用显式指定的类型实参数量必须与声明一致
+// 判定点: 单类型参数函数 identity 显式指定两个类型实参，编译报错
+
+package main
+
+fn identity<T>(x T) : T
+{
+    r> x
+}
+
+fn main()
+{
+    val a := identity<i64, string>(42)
+}

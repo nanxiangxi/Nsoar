@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md、08_array.md §11
+// 设计要求: 定长数组可作为 !E 函数的成功返回值；处理块 r> 回退值按目标类型推断
+// 判定点: 成功分支读到 [7,8]；失败分支使用回退值 [0,0]
+
+package main
+import "fmt"
+
+fn maybe(ok bool) : [2]i64 !E
+{
+    if ok
+    {
+        r> [7, 8]
+    }
+    r> E::Bad
+}
+
+fn main()
+{
+    val v := maybe(true) !> {
+        r> [0, 0]
+    }
+    fmt.Println(fmt.ToString(v[0]))
+    val w := maybe(false) !> {
+        r> [1, 1]
+    }
+    fmt.Println(fmt.ToString(w[0]))
+}

@@ -1,0 +1,55 @@
+// 设计来源: MAL §3.6/§9 —— 静态 region 按对象所有权回收
+// 判定点: 反复创建/删除/克隆 Map 与数组后仍可正常读写（ASan 下无双重
+//         释放/越界；静态存储由 drop 回收而不是只增不减）。
+package main
+import "fmt"
+
+fn buildMap(n i64) : map[i64]i64
+{
+    val mut m map[i64]i64 = {}
+    val mut i := i64(0)
+    for i < n
+    {
+        m.set(i, i * 2)
+        i = i + 1
+    }
+    r> m
+}
+
+fn main()
+{
+    val mut sum := i64(0)
+    val mut j := i64(0)
+    for j < 200
+    {
+        val m := buildMap(500)
+        val mut cp := m.clone()
+        val mut k := i64(0)
+        for k < 500
+        {
+            if k % 2 == 0 { cp.del(k) }
+            k = k + 1
+        }
+        sum = sum + m.len()
+        j = j + 1
+    }
+    fmt.Println(fmt.ToString(sum))
+
+    val mut arrTotal := i64(0)
+    val mut r := i64(0)
+    for r < 200
+    {
+        val mut m2 map[i64]i64 = {}
+        m2.set(0, 0)
+        val mut a := m2.values()
+        val mut i := i64(0)
+        for i < 1000
+        {
+            a.push(i)
+            i = i + 1
+        }
+        arrTotal = arrTotal + a.len()
+        r = r + 1
+    }
+    fmt.Println(fmt.ToString(arrTotal))
+}

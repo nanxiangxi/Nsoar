@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §3（S5：越界是编译错误）
+// 设计要求: 常量下标可证越界 → 编译错误（MAL §3.9），不存在运行时 panic
+// 判定点: a[5]（字面量长度 2）必须编译失败
+package main
+import "fmt"
+
+fn main()
+{
+    val a := [1, 2]
+    fmt.Println(fmt.ToString(a[5]))
+}

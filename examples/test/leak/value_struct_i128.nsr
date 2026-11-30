@@ -1,0 +1,25 @@
+package main
+import "fmt"
+
+struct Wrap
+{
+    v i128
+}
+
+fn describe(x Wrap) : string
+{
+    r> fmt.ToString(i64(x.v))
+}
+
+fn main()
+{
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 1000000
+    {
+        val w := Wrap { v: i128(i) }
+        total = total + i64(describe(w).len())
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

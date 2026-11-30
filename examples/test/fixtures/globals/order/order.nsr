@@ -1,0 +1,10 @@
+package order
+import "fmt"
+
+fn Ping() : i64
+{
+    fmt.Println("order")
+    r> 5
+}
+
+val mut Value := Ping()

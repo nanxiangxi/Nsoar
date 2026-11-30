@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §2（用户文档 docs/语言文档/02_类型系统/README.md）
+// 设计要求: 窄整数按声明位宽运算，溢出按补码回绕（不自动提升为 i64）
+// 判定点: i8 100+100 得 -56；u8/u8 200+100 得 44
+package main
+import "fmt"
+
+fn main() {
+    val a i8 = 100
+    val b i8 = 100
+    val s i8 = a + b
+    fmt.Println(fmt.ToString(i64(s)))
+
+    val u u8 = 200
+    val v u8 = 100
+    val w u8 = u + v
+    fmt.Println(fmt.ToString(i64(w)))
+
+    val c u8 = 200
+    val d u8 = 100
+    val e u8 = c + d
+    fmt.Println(fmt.ToString(i64(e)))
+}

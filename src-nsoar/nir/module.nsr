@@ -1,0 +1,558 @@
+// Package nir —— 模块骨架（BasicBlock / ParamDecl / Function / Module）
+//
+// 对应 src/nir/module.go。字段名与 Go **逐字符一致**（PascalCase 导出），
+// 方法名也照 Go（AddFunction/GetFunction/NewBlock/AddInst/SetTerminator…）。
+//
+// 结构差异只有一处：Go 的 `Functions []*Function` 是指针切片，自举是值切片
+// `[]Function` + 下标寻址；Go 的 `Module.Lines map[Instruction]int` 因 Inst 是
+// 带载荷枚举无法作 map 键，改为 4 组平行数组（LineFn/LineBlk/LineIdx/LineVal）。
+package nir
+
+import (
+    "fmt"
+    "strlib"
+)
+
+// ParamDecl 函数形参（Go: type ParamDecl）。
+struct ParamDecl
+{
+    Name string
+    Type string
+    // IsMut 可变借用参数（D309）：**按引用传递**——LLVM 里类型变成 `T**`
+    // （指向调用方槽的指针），函数入口把它 alloca 到本地槽并 store 进去。
+    IsMut bool
+}
+
+// BasicBlock 基本块（Go: type BasicBlock）。
+struct BasicBlock
+{
+    ID i64
+    Label string
+    Instrs []Inst
+    Terminator Inst
+}
+
+// Function 一个函数（Go: type Function）。
+//
+// 对照 src/nir/module.go 的 Function：字段一一对应（Go 的指针换成值）。
+// 自举无 `map[Instruction]int`（指令是带载荷枚举，不能做 map 键），
+// Module.Lines 用「块下标+指令下标」的平行数组代替。
+struct Function
+{
+    Name string
+    Params []ParamDecl
+    ReturnType string
+    ErrorType string
+    Blocks []BasicBlock
+    IsExport bool
+    // 以下供 codegen 发射：intrinsic/linkname/weak 链接属性、调试行列、状态机标记。
+    IsIntrinsic bool
+    LinkName string
+    Weak bool
+    Line i64
+    File string
+    // TaskEntry 标记由 spawn 合成出来的任务入口闭包（运行时从这里启动任务）。
+    TaskEntry bool
+    IsStateMachine bool
+    FrameSize i64
+    MultiRetTypes []string
+    // FrameSpill 需要经帧槽传递的虚拟寄存器 ID（跨基本块存活 / 被恢复块重复定义）。
+    // Go 是 map[int]bool；自举用「只存 true 的集合」规避 map[string]bool 读 false
+    // 出 true 的编译器缺陷（见记忆 nsoar_bool_map_and_shadow_bugs）。
+    FrameSpill map[string]bool
+}
+
+fn NewBasicBlock(id i64, label string) : BasicBlock
+{
+    r> BasicBlock { ID: id, Label: label, Instrs: [], Terminator: Inst.None }
+}
+
+// RenderBlock 渲染一个基本块的 LLVM 文本：`bb{ID}:` + 逐条缩进 + 终结。
+fn RenderBlock(b BasicBlock) : string
+{
+    val mut s := "bb" + fmt.ToString(b.ID) + ":\n"
+    val mut i := 0
+    for i < b.Instrs.len()
+    {
+        s = s + "  " + RenderInst(b.Instrs[i]) + "\n"
+        i = i + 1
+    }
+    if !IsNoneInst(b.Terminator)
+    {
+        s = s + "  " + RenderInst(b.Terminator) + "\n"
+    }
+    r> s
+}
+
+// RenderFunction 渲染函数体（块序列拼接；签名头由 codegen 另行发射）。
+fn RenderFunction(f Function) : string
+{
+    val mut s := ""
+    val mut i := 0
+    for i < f.Blocks.len()
+    {
+        s = s + RenderBlock(f.Blocks[i])
+        i = i + 1
+    }
+    r> s
+}
+
+// GlobalVar 全局变量（Go: type GlobalVar）。
+struct GlobalVar
+{
+    Name string
+    Type string
+    // Init 初值（Value；VNone = nil，与 Go 的 interface{} nil 同义）。
+    Init Value
+    IsConst bool
+    // IsThreadLocal 线程局部存储（thread_local，规范 01_语法/19_unsafe.md §5.5）。
+    IsThreadLocal bool
+    // IsExternal 只发 `@g = external global <type>`（不定义）。
+    IsExternal bool
+}
+
+// StringConst 字符串常量（Go: type StringConst）。
+struct StringConst
+{
+    ID i64
+    Value string
+}
+
+// Module 一个编译单元（Go: type Module）。
+//
+// FnIndex 的「名字→下标」缓存与 Go 同义：GetFunction 是类型推断的热路径
+// （每个调用点一次），线性扫描会 O(N·F)。
+struct Module
+{
+    Name string
+    File string
+    Functions []Function
+    Globals []GlobalVar
+    Strings []StringConst
+    // PrecompiledFiles 预编译的 .ll 文件路径（已编译的包目标）。
+    PrecompiledFiles []string
+    DebugInfo bool
+    // Lines 指令 → 源码行号（语句级）。Go 用 map[Instruction]int；
+    // 自举的 Inst 是带载荷枚举，不能当 map 键，改用平行数组：
+    // LineFn/LineBlk/LineIdx/LineVal 四组同长，按 (fn, blk, idx) 定位。
+    LineFn []i64
+    LineBlk []i64
+    LineIdx []i64
+    LineVal []i64
+    // FnIndex 函数名 → 下标缓存（增量维护，len 变化即视为失效）。
+    FnIndex map[string]i64
+    FnIndexLen i64
+}
+
+// NewModule 创建新模块（Go: NewModule）。
+fn NewModule(name string) : Module
+{
+    r> Module { Name: name, File: "", Functions: [], Globals: [], Strings: [], PrecompiledFiles: [], DebugInfo: false, LineFn: [], LineBlk: [], LineIdx: [], LineVal: [], FnIndex: {}, FnIndexLen: 0 }
+}
+
+// NewFunction 创建新函数（Go: NewFunction）。
+fn NewFunction(name string, retType string) : Function
+{
+    r> Function {
+        Name: name
+        Params: []
+        ReturnType: retType
+        ErrorType: ""
+        Blocks: []
+        IsExport: false
+        IsIntrinsic: false
+        LinkName: ""
+        Weak: false
+        Line: 0
+        File: ""
+        TaskEntry: false
+        IsStateMachine: false
+        FrameSize: 0
+        MultiRetTypes: []
+        FrameSpill: {}
+    }
+}
+
+impl Module
+{
+    // AddFunction 追加函数（对应 Go AddFunction）。
+    //
+    // 索引增量维护：同名函数允许存在（LinkName 用 RemoveFunction 替换），
+    // 索引只记第一个，与 Go 的线性扫描语义一致。
+    fn self mut AddFunction(f Function)
+    {
+        val fnName := f.Name.clone()
+        self.Functions.push(f)
+        if !self.FnIndex.has(fnName)
+        {
+            self.FnIndex[fnName] = self.Functions.len() - 1
+        }
+        self.FnIndexLen = self.Functions.len()
+    }
+
+    // GetFunction 按名查函数，返回下标（-1=无）。
+    //
+    // 对应 Go GetFunction：走名字索引，索引失效（函数数变化）时重建一次；
+    // 若索引与数组不同步（函数被改名或整体替换）则退回线性扫描并重建。
+    fn self GetFunction(name string) : i64
+    {
+        // 只读线性扫描：与 Go 的 GetFunction 一致，避免只读调用方需要 mut 接收者。
+        val mut j := 0
+        for j < self.Functions.len()
+        {
+            if self.Functions[j].Name == name
+            {
+                r> j
+            }
+            j = j + 1
+        }
+        r> -1
+    }
+
+    // RemoveFunction 删同名函数（保持顺序）。对应 Go RemoveFunction。
+    // Go 删完把 FnIndex 置 nil 强制重建；自举把 FnIndexLen 置 -1 达到同样效果。
+    fn self mut RemoveFunction(name string)
+    {
+        val idx := self.GetFunction(name)
+        if idx < 0
+        {
+            r>
+        }
+        val mut out []Function = []
+        val mut i := 0
+        for i < self.Functions.len()
+        {
+            if i != idx
+            {
+                out.push(self.Functions[i])
+            }
+            i = i + 1
+        }
+        self.Functions = out
+        self.FnIndex = {}
+        self.FnIndexLen = -1
+    }
+
+    // AddGlobal 添加全局变量（对应 Go AddGlobal）。
+    fn self mut AddGlobal(name string, typ string, init Value, isConst bool)
+    {
+        self.Globals.push(GlobalVar { Name: name, Type: typ, Init: init, IsConst: isConst, IsThreadLocal: false, IsExternal: false })
+    }
+
+    // DeclareExternalGlobal 只声明一个外部全局（定义在别处）。
+    fn self mut DeclareExternalGlobal(name string, typ string)
+    {
+        self.Globals.push(GlobalVar { Name: name, Type: typ, Init: Value.VNone, IsConst: false, IsThreadLocal: false, IsExternal: true })
+    }
+
+    // AddThreadLocalGlobalWithABI 带显式链接符号名的线程局部全局。
+    fn self mut AddThreadLocalGlobalWithABI(name string, abiName string, typ string)
+    {
+        self.Globals.push(GlobalVar { Name: abiName, Type: typ, Init: Value.VNone, IsConst: false, IsThreadLocal: true, IsExternal: false })
+    }
+
+    // AddThreadLocalGlobal 线程局部全局（thread_local，规范 §5.5）。
+    fn self mut AddThreadLocalGlobal(name string, typ string)
+    {
+        self.Globals.push(GlobalVar { Name: name, Type: typ, Init: Value.VNone, IsConst: false, IsThreadLocal: true, IsExternal: false })
+    }
+
+    // HasGlobal 是否已声明某全局名。
+    fn self HasGlobal(name string) : bool
+    {
+        val mut i := 0
+        for i < self.Globals.len()
+        {
+            if self.Globals[i].Name == name
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // AddString 添加字符串常量（对应 Go AddString，同值去重）。
+    fn self mut AddString(value string) : i64
+    {
+        val mut i := 0
+        for i < self.Strings.len()
+        {
+            if self.Strings[i].Value == value
+            {
+                r> self.Strings[i].ID
+            }
+            i = i + 1
+        }
+        val id := self.Strings.len()
+        self.Strings.push(StringConst { ID: id, Value: value })
+        r> id
+    }
+
+    // SetLine 记录指令的源码行号（已记录则保留更早的：内层语句优先）。
+    // 对应 Go SetLine。参数是 (函数下标, 块下标, 指令下标)，line<=0 直接忽略。
+    fn self mut SetLine(fi i64, bi i64, ii i64, line i64)
+    {
+        if line <= 0
+        {
+            r>
+        }
+        val mut k := 0
+        for k < self.LineFn.len()
+        {
+            if self.LineFn[k] == fi && self.LineBlk[k] == bi && self.LineIdx[k] == ii
+            {
+                r>
+            }
+            k = k + 1
+        }
+        self.LineFn.push(fi)
+        self.LineBlk.push(bi)
+        self.LineIdx.push(ii)
+        self.LineVal.push(line)
+    }
+
+    // GetLine 取指令的源码行号（0=未知）。对应 Go GetLine。
+    fn self GetLine(fi i64, bi i64, ii i64) : i64
+    {
+        val mut k := 0
+        for k < self.LineFn.len()
+        {
+            if self.LineFn[k] == fi && self.LineBlk[k] == bi && self.LineIdx[k] == ii
+            {
+                r> self.LineVal[k]
+            }
+            k = k + 1
+        }
+        r> 0
+    }
+
+    // ForceLine 强制覆盖指令行号（用于降级传播等场景）。对应 Go ForceLine。
+    fn self mut ForceLine(fi i64, bi i64, ii i64, line i64)
+    {
+        if line <= 0
+        {
+            r>
+        }
+        val mut k := 0
+        for k < self.LineFn.len()
+        {
+            if self.LineFn[k] == fi && self.LineBlk[k] == bi && self.LineIdx[k] == ii
+            {
+                self.LineVal[k] = line
+                r>
+            }
+            k = k + 1
+        }
+        self.LineFn.push(fi)
+        self.LineBlk.push(bi)
+        self.LineIdx.push(ii)
+        self.LineVal.push(line)
+    }
+
+    // AddInst 追加一条指令到「函数 fi 的块 bi」（对应 Go BasicBlock.AddInst）。
+    //
+    // **必须取出→修改→写回**：Nsoar 是值语义，`Blocks[bi]` 取到的是 BasicBlock
+    // 的深拷贝，直接 `Blocks[bi].Instrs.push(x)` 只改副本，原容器里的指令不会
+    // 增加（Go 版是指针 *BasicBlock，天然共享）。漏写回会让「块永远没有指令、
+    // Terminator 永远为空」——上层 Terminated 判定恒假，语句循环不推进，编译器
+    // 无限打转。
+    fn self mut AddInst(fi i64, bi i64, inst Inst)
+    {
+        val mut f := self.Functions[fi]
+        val mut bs := f.Blocks
+        val mut blk := bs[bi]
+        blk.Instrs.push(inst)
+        bs[bi] = blk
+        f.Blocks = bs
+        self.Functions[fi] = f
+    }
+
+    // UnshiftInst 把指令插到基本块**最前面**（ScopeBegin 必须先于体内指令）。
+    fn self mut UnshiftInst(fi i64, bi i64, inst Inst)
+    {
+        val mut f := self.Functions[fi]
+        val mut bs := f.Blocks
+        val mut blk := bs[bi]
+        val mut old := blk.Instrs.clone()
+        val mut nb []Inst = []
+        nb.push(inst)
+        val mut i := 0
+        for i < old.len()
+        {
+            val mut one := old[i].clone()
+            nb.push(one)
+            i = i + 1
+        }
+        blk.Instrs = nb
+        bs[bi] = blk
+        f.Blocks = bs
+        self.Functions[fi] = f
+    }
+
+    // SetTerminator 设置终结指令（对应 Go BasicBlock.SetTerminator）。
+    fn self mut SetTerminator(fi i64, bi i64, inst Inst)
+    {
+        val mut f := self.Functions[fi]
+        val mut bs := f.Blocks
+        val mut blk := bs[bi]
+        blk.Terminator = inst
+        bs[bi] = blk
+        f.Blocks = bs
+        self.Functions[fi] = f
+    }
+
+    // BlockTerminatorNone 该块是否尚无终结指令。
+    fn self BlockTerminatorNone(fi i64, bi i64) : bool
+    {
+        r> IsNoneInst(self.Functions[fi].Blocks[bi].Terminator)
+    }
+
+    // NewBlockIn 追加一个基本块到「函数 fi」，返回其下标
+    // （对应 Go Function.NewBlock；Go 返回 *BasicBlock，自举返回下标）。
+    fn self mut NewBlockIn(fi i64, label string) : i64
+    {
+        val mut f := self.Functions[fi]
+        val mut bs := f.Blocks
+        val id := bs.len()
+        bs.push(NewBasicBlock(id, label))
+        f.Blocks = bs
+        self.Functions[fi] = f
+        r> id
+    }
+}
+
+impl Function
+{
+    // AddParam 添加参数（对应 Go AddParam）。
+    fn self mut AddParam(name string, typ string)
+    {
+        self.Params.push(ParamDecl { Name: name, Type: typ, IsMut: false })
+    }
+
+    // AddMutParam 追加可变借用参数（D309）：按引用传递。
+    fn self mut AddMutParam(name string, typ string)
+    {
+        self.Params.push(ParamDecl { Name: name, Type: typ, IsMut: true })
+    }
+
+    // SetFrameSpill 登记一个需要经帧槽传递的虚拟寄存器 ID。
+    fn self mut SetFrameSpill(vrId i64)
+    {
+        self.FrameSpill[fmt.ToString(vrId)] = true
+    }
+
+    // HasFrameSpill 该虚拟寄存器是否需经帧槽传递。
+    fn self HasFrameSpill(vrId i64) : bool
+    {
+        r> self.FrameSpill.has(fmt.ToString(vrId))
+    }
+}
+
+// RenderFunctionSig 渲染函数签名头 + 体：`define <ret> @<name>(<params>) {` + 块 + `}`。
+// 类型串直接用 NIR 的 LLVM 类型名（i64/void/i8* 等），不在此做源码类型映射。
+fn RenderFunctionSig(f Function) : string
+{
+    val mut ps := ""
+    val mut i := 0
+    for i < f.Params.len()
+    {
+        if i > 0
+        {
+            ps = ps + ", "
+        }
+        ps = ps + f.Params[i].Type + " %" + f.Params[i].Name
+        i = i + 1
+    }
+    val mut s := "define " + f.ReturnType + " @" + f.Name + "(" + ps + ") {\n"
+    s = s + RenderFunction(f)
+    r> s + "}\n"
+}
+
+// RenderModule 渲染模块内全部函数（字符串池/全局的发射暂略，聚焦函数体闭环）。
+fn RenderModule(m Module) : string
+{
+    val mut s := ""
+    val mut i := 0
+    for i < m.Functions.len()
+    {
+        s = s + RenderFunctionSig(m.Functions[i])
+        i = i + 1
+    }
+    r> s
+}
+
+// RenderNIRLog 渲染 NIR 日志文本，与 Go 版 writeNIRLog
+// （src/cmd/build/build.go:1505）**逐字符同格式**：
+//
+//   ; NIR 模块: <name>
+//   ; 用户函数: <n>, 全局变量: <g>, 字符串: <s>
+//
+//   define <ret> @<name>(<params>) {
+//     bb0: [entry]
+//       <inst>
+//       ...
+//   }
+//
+// 只输出用户函数（函数名不含 `.`），标准库函数跳过——与 Go 一致。
+// 注意：这不是 LLVM 发射路径（codegen 另行处理），只服务于 NIR 比对。
+fn RenderNIRLog(m Module) : string
+{
+    val mut sb := "; NIR 模块: " + m.Name + "\n"
+    val mut userCnt := 0
+    val mut fi := 0
+    for fi < m.Functions.len()
+    {
+        if !strlib.Contains(m.Functions[fi].Name, ".")
+        {
+            userCnt = userCnt + 1
+        }
+        fi = fi + 1
+    }
+    sb = sb + "; 用户函数: " + fmt.ToString(userCnt) + ", 全局变量: " + fmt.ToString(m.Globals.len()) + ", 字符串: " + fmt.ToString(m.Strings.len()) + "\n\n"
+    fi = 0
+    for fi < m.Functions.len()
+    {
+        val f := m.Functions[fi]
+        if !strlib.Contains(f.Name, ".")
+        {
+            val mut ps := ""
+            val mut pi := 0
+            for pi < f.Params.len()
+            {
+                if pi > 0
+                {
+                    ps = ps + ", "
+                }
+                ps = ps + f.Params[pi].Type + " %" + f.Params[pi].Name
+                pi = pi + 1
+            }
+            sb = sb + "define " + f.ReturnType + " @" + f.Name + "(" + ps + ") {\n"
+            val mut bi := 0
+            for bi < f.Blocks.len()
+            {
+                val b := f.Blocks[bi]
+                sb = sb + "  bb" + fmt.ToString(b.ID) + ":"
+                if b.Label != ""
+                {
+                    sb = sb + " [" + b.Label + "]"
+                }
+                sb = sb + "\n"
+                val mut ii := 0
+                for ii < b.Instrs.len()
+                {
+                    sb = sb + "    " + RenderInst(b.Instrs[ii]) + "\n"
+                    ii = ii + 1
+                }
+                if !IsNoneInst(b.Terminator)
+                {
+                    sb = sb + "    " + RenderInst(b.Terminator) + "\n"
+                }
+                bi = bi + 1
+            }
+            sb = sb + "}\n\n"
+        }
+        fi = fi + 1
+    }
+    r> sb
+}

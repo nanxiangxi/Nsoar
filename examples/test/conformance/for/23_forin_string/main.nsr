@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5（D312）
+// 设计要求: 字符串可以 for-in，产出**字节值**（0–255 的 i64），与 strlib.ByteAt 一致
+// 判定点: "abc" 遍历出 97/98/99；双变量形式给 (下标, 字节值)；空串零次
+
+package main
+import "fmt"
+
+fn main()
+{
+    for c in "abc"
+    {
+        fmt.Println(fmt.ToString(c))
+    }
+    for i, c in "ab"
+    {
+        fmt.Println(fmt.ToString(i) + ":" + fmt.ToString(c))
+    }
+    val e := ""
+    val mut n := 0
+    for c in e
+    {
+        n = n + 1
+    }
+    fmt.Println("empty=" + fmt.ToString(n))
+}

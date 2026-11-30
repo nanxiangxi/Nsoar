@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §7
+// 设计要求: Map 赋值转移所有权
+// 判定点: 移动后的新绑定可正常使用
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := {"x": 1}
+    val b := a
+    fmt.Println(fmt.ToString(b.len()))
+    fmt.Println(fmt.ToString(b["x"]))
+}

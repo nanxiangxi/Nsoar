@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §4（用户文档 docs/语言文档/01_语法/14_multi_return.md）
+// 设计要求: 用 `_` 忽略不需要的返回值，且 `_` 可在同一解包中重复出现
+// 判定点: 忽略首个返回值、重复忽略多个位置的返回值均合法
+package main
+import "fmt"
+
+fn divide(a i64, b i64) : (i64, string)
+{
+    if b == 0
+    {
+        r> 0, "division by zero"
+    }
+    r> a / b, "ok"
+}
+
+fn pair(n i64) : (string, string, i64)
+{
+    r> "left", "right", n
+}
+
+fn main()
+{
+    val _, err := divide(10, 0)
+    fmt.Println(err)
+
+    val _, _, n := pair(9)
+    fmt.Println(fmt.ToString(n))
+
+    val a, _, m := pair(4)
+    fmt.Println(a + " " + fmt.ToString(m))
+}

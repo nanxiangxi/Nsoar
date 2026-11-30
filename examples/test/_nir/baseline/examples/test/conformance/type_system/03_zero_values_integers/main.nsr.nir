@@ -1,0 +1,84 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %a = val_decl i64
+    %b = val_decl i8
+    %c = val_decl i16
+    %d = val_decl i32
+    %e = val_decl i64
+    %g = val_decl i128
+    %h = val_decl u64
+    %i = val_decl u8
+    %j = val_decl u16
+    %k = val_decl u32
+    %l = val_decl u64
+    %m = val_decl u8
+    %n = val_decl u8
+    %v40 = val_ref %a
+    %v41 = call string @fmt.ToString_i64(%v40)
+    %v42 = call void @fmt.Println_string(%v41)
+    <nil> = call void @nsoar_string_release(%v41)
+    %v43 = val_ref %b
+    %v44 = sext %v43
+    %v45 = call string @fmt.ToString_i64(%v44)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    %v47 = val_ref %c
+    %v48 = sext %v47
+    %v49 = call string @fmt.ToString_i64(%v48)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    %v51 = val_ref %d
+    %v52 = sext %v51
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    %v55 = val_ref %e
+    %v57 = call string @fmt.ToString_i64(%v55)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    %v59 = val_ref %g
+    %v60 = trunc %v59
+    %v61 = call string @fmt.ToString_i64(%v60)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    %v63 = val_ref %h
+    %v65 = call string @fmt.ToString_i64(%v63)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    %v67 = val_ref %i
+    %v68 = zext %v67
+    %v69 = call string @fmt.ToString_i64(%v68)
+    %v70 = call void @fmt.Println_string(%v69)
+    <nil> = call void @nsoar_string_release(%v69)
+    %v71 = val_ref %j
+    %v72 = zext %v71
+    %v73 = call string @fmt.ToString_i64(%v72)
+    %v74 = call void @fmt.Println_string(%v73)
+    <nil> = call void @nsoar_string_release(%v73)
+    %v75 = val_ref %k
+    %v76 = zext %v75
+    %v77 = call string @fmt.ToString_i64(%v76)
+    %v78 = call void @fmt.Println_string(%v77)
+    <nil> = call void @nsoar_string_release(%v77)
+    %v79 = val_ref %l
+    %v81 = call string @fmt.ToString_i64(%v79)
+    %v82 = call void @fmt.Println_string(%v81)
+    <nil> = call void @nsoar_string_release(%v81)
+    %v83 = val_ref %m
+    %v84 = zext %v83
+    %v85 = call string @fmt.ToString_i64(%v84)
+    %v86 = call void @fmt.Println_string(%v85)
+    <nil> = call void @nsoar_string_release(%v85)
+    %v87 = val_ref %n
+    %v88 = zext %v87
+    %v89 = call string @fmt.ToString_i64(%v88)
+    %v90 = call void @fmt.Println_string(%v89)
+    <nil> = call void @nsoar_string_release(%v89)
+    scope_end %fn_exit pops=0 vars=[a b c d e g h i j k l m n]
+    ret void
+}
+

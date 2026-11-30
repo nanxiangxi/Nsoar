@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/02_类型系统（浮点字面量精度）
+// 设计要求: 浮点常量按位精确发射，小数量级（1e-7）与大量级（1e6）都不得截断
+// 判定点: 1e-7*1e7=1；1e6+1=1e+06；0.5*4=2；1e-3*1000=1
+package main
+import "fmt"
+
+fn main()
+{
+    val a := 1.0e-7
+    val m := 10000000.0
+    fmt.Println(fmt.ToString(a * m))
+    fmt.Println(fmt.ToString(1.0e6 + 1.0))
+    fmt.Println(fmt.ToString(0.5 * 4.0))
+    fmt.Println(fmt.ToString(1.0e-3 * 1000.0))
+}

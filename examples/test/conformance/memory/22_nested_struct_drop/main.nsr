@@ -1,0 +1,35 @@
+// 设计来源: docs/开发流程/内存管理/设计-析构段.md（S2-B2 嵌套结构体）
+// 设计要求: 结构体字段为结构体（本体指针）时，析构经生成的 structdrop 递归；
+//           数组元素为复杂结构体时，循环内调用 structdrop；不得进 desc 解释器
+// 判定点: 50 轮构造/释放嵌套结构体与 []Pair，字符串长度累加正确
+
+package main
+import "fmt"
+
+struct Box
+{
+    label string
+}
+
+struct Pair
+{
+    a Box
+    b Box
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut r := 0
+    for r < 50
+    {
+        val p := Pair{ a: Box{ label: fmt.ToString(r % 10) }, b: Box{ label: fmt.ToString(r % 10) } }
+        total = total + p.a.label.len() + p.b.label.len()
+        val mut xs := []Pair{}
+        xs.push(p)
+        assume(xs.len() > 0)
+        total = total + xs[0].a.label.len() + xs[0].b.label.len()
+        r = r + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

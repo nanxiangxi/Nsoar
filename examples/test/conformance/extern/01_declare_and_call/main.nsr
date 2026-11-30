@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §2、§3、19_unsafe.md §8
+// 设计要求: extern fn 声明 C 符号（无函数体，声明名即链接符号名）。MAL 落地后
+//           调用点是**声明式契约**：无需 unsafe 块，string 可直接作为实参
+//           （编译器自动 pin 成 C 可见 char*），用户看不到裸地址。
+// 判定点: abs / atoi 调用结果正确
+package main
+import "fmt"
+
+extern fn abs(x i64) : i64
+
+extern fn atoi(s string) : i64
+
+fn main()
+{
+    fmt.Println(fmt.ToString(abs(-42)))
+    // string 直接交给 C：bytes 段本身 NUL 终止，就是 char*
+    fmt.Println(fmt.ToString(atoi("123")))
+}

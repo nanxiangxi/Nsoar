@@ -1,0 +1,87 @@
+package main
+
+import (
+    "fmt"
+    "net"
+    "os"
+    "strlib"
+    "sync"
+    "time"
+)
+
+// ============================================================================
+// echoserver — 用 ESC 结构化并发写的 TCP 回声服务器
+//
+//   nsoar build                 → main.exe
+//   ./main.exe                  监听 8080
+//   ./main.exe 9000             监听 9000
+//   ./main.exe 0 100            内核分配端口，受理 100 条连接后优雅收尾
+//
+// 并发模型（本 demo 想展示的核心）：
+//   · 一个**长生命期 scope** 承载全部连接任务：accept 循环每接受一条连接就
+//     `spawn handle(...)` —— 任务不逃逸出 scope，收尾时 scope 统一等待，
+//     **不存在悬空任务**（对比 Go 裸 `go handle()` 需要自己数 WaitGroup）。
+//   · 每条连接的处理是普通顺序代码；`Read`/`Write` 是挂起点：阻塞时任务挂起
+//     Fiber，worker 去跑其他连接（阻塞系统调用交给运行时 I/O 线程池）。
+//   · 连接句柄 `conn.clone()` 跨任务传递（引用计数），任务结束自动关闭。
+//   · 计数用 `sync.Atomic`（跨任务共享，无需锁）。
+//
+// 收尾：受理到上限后退出 accept 循环 → scope 等待所有在飞连接处理完 →
+// 打印总计。Ctrl-C 直接终止进程（不等待在飞连接）。
+// ============================================================================
+
+fn handle(c net.Conn, id i64, conns sync.Atomic, bytes sync.Atomic) : i64 {
+    val mut got := 0
+    val mut open := true
+    for open {
+        val data := c.Read(4096)!
+        if data.len() == 0 {
+            open = false /* 对端关闭（EOF） */
+        } else {
+            val n := c.Write(data)!
+            if n != data.len() {
+                open = false /* 对端已断：停止写 */
+            } else {
+                got = got + n
+            }
+        }
+    }
+    c.Close()
+    conns.Add(1)
+    bytes.Add(got)
+    r> got
+}
+
+fn main() {
+    val mut port := 8080
+    val mut limit := 0 /* 0 = 不限 */
+    if os.ArgCount() > 1 {
+        port = strlib.ToInt(os.Arg(1))
+    }
+    if os.ArgCount() > 2 {
+        limit = strlib.ToInt(os.Arg(2))
+    }
+
+    val l := net.Listen(port)
+    val conns := sync.Atomic.New(0)
+    val bytes := sync.Atomic.New(0)
+    fmt.Println(fmt.Sprintf("echoserver listening on 127.0.0.1:{}", l.Port()))
+    val begin := time.NowMs()
+
+    scope {
+        val mut accepted := 0
+        for {
+            if limit > 0 && accepted >= limit {
+                l.Close() /* 达标：停止监听，让在飞连接收尾 */
+                break
+            }
+            val c := l.Accept()!
+            if !c.Valid() { break }
+            accepted = accepted + 1
+            spawn handle(c.clone(), accepted, conns.clone(), bytes.clone())
+        }
+    }
+
+    val ms := time.NowMs() - begin
+    fmt.Println(fmt.Sprintf3("server done: conns={} bytes={} ms={}", conns.Load(), bytes.Load(), ms))
+}

@@ -1,0 +1,50 @@
+// 设计来源: docs/开发流程/内存管理/设计-析构段.md（S2-D2 递归类型 @N 成环）
+// 设计要求: 递归枚举的析构按 tag 分派并自递归释放载荷，不得进 desc 解释器
+// 判定点: 30 轮深度 4 的完全二叉树（每轮 15 个节点、名字长度合计 30）
+package main
+import "fmt"
+
+enum Tree
+{
+    Node(name string, l Tree, r Tree)
+    Leaf(v i64)
+}
+
+struct Wrap
+{
+    t Tree
+}
+
+fn build(d i64) : Tree
+{
+    if d == 0
+    {
+        r> Tree.Leaf(0)
+    }
+    r> Tree.Node("n" + fmt.ToString(d), build(d - 1), build(d - 1))
+}
+
+fn count(t Tree) : i64
+{
+    r> match t
+    {
+        Tree.Node(n, l, r) => n.len() + count(l) + count(r)
+        Tree.Leaf(v) => 0
+    }
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut i := 0
+    for i < 30
+    {
+        // build 是区域继承函数（返回值本体在调用方 arena 帧）：存进拥有型
+        // 宿主 Wrap 时必须显式 .clone()（MAL §9.2 strict 持久化门禁；
+        // 自动晋升只允许在区间包含证明成立时）。
+        val w := Wrap{ t: build(4).clone() }
+        total = total + count(w.t)
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §6.1
+// 设计要求: linkname 只能由标准库使用——否则用户可劫持运行时/编译器 ABI 符号
+// 判定点: 主程序写 linkname 报错
+
+package main
+
+linkname("nsoar_map_get")
+fn hijack(m ptr, key string) : ptr
+{
+    r> m
+}
+
+fn main()
+{
+    val x := 1
+}

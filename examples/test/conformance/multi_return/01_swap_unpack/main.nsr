@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §1/§2（用户文档 docs/语言文档/01_语法/14_multi_return.md）
+// 设计要求: 返回类型用括号包裹、逗号分隔；r> 按顺序返回多个值
+// 判定点: (i64, i64) 两个返回值被 val 解包后顺序正确
+package main
+import "fmt"
+
+fn swap(a i64, b i64) : (i64, i64)
+{
+    r> b, a
+}
+
+fn main()
+{
+    val x, y := swap(1, 2)
+    fmt.Println(fmt.ToString(x) + " " + fmt.ToString(y))
+}

@@ -1,0 +1,20 @@
+// 设计来源: docs/开发流程/类型系统/设计-线性核心与隐式借用.md
+// 设计要求: 嵌套宿主视图在根集合被 set 后保持绑定时的值（自动副本）。
+// 判定点: m.set 后 x.xs 仍为长度 1。
+
+package main
+import "fmt"
+
+struct Inner
+{
+    xs []i64
+}
+
+fn main()
+{
+    val mut m := {"k": [Inner { xs: [7] }]}
+    assume(m["k"].len() > 0)
+    val x := m["k"][0]
+    m.set("k", [])
+    fmt.Println(fmt.ToString(x.xs.len()))
+}

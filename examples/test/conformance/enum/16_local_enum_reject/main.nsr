@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2
+// 设计要求: enum 只能定义在包级作用域
+// 判定点: 函数体内 enum 必须编译失败
+
+package main
+
+fn main()
+{
+    enum Color
+    {
+        Red
+    }
+}

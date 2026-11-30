@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5
+// 设计要求: 普通结构体的 `.clone()` 固定为内置深拷贝，不允许自定义
+// 判定点: 普通结构体定义 fn self clone() 必须编译失败
+package main
+
+struct P
+{
+    x i64
+}
+
+impl P
+{
+    fn self clone() : P
+    {
+        r> P { x: 99 }
+    }
+}
+
+fn main()
+{
+}

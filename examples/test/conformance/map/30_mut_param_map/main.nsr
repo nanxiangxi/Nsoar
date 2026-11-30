@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §4
+// 设计要求: 函数参数是可变局部绑定，可 set/del；调用方 Map 被移动
+// 判定点: 参数内修改生效
+
+package main
+import "fmt"
+
+fn put(m map[string]i64) : i64
+{
+    m.set("b", 2)
+    m.del("a")
+    r> m.len()
+}
+
+fn main()
+{
+    val mut m := {"a": 1}
+    fmt.Println(fmt.ToString(put(m)))
+}

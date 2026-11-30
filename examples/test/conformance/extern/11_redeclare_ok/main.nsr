@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §2
+// 设计要求: 同一个 C 符号在多个包里以**相同签名**重复声明应被接受
+//           （链接符号本来就是全局的）
+// 判定点: 两个包各自声明 abs，构建通过且两边结果正确
+package main
+import "fmt"
+import "redecl/pa"
+import "redecl/pb"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(pa.AbsA(-5)))
+    fmt.Println(fmt.ToString(pb.AbsB(-5)))
+}

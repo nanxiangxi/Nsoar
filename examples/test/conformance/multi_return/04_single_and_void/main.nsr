@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §3（用户文档 docs/语言文档/01_语法/14_multi_return.md）
+// 设计要求: (T1, T2) 返回两个值；T 返回单个值；无返回类型表示无返回值
+// 判定点: 单返回值与无返回值函数与多返回值语法共存，调用形式各自成立
+package main
+import "fmt"
+
+fn one() : i64
+{
+    r> 7
+}
+
+fn nothing()
+{
+}
+
+fn two() : (i64, i64)
+{
+    r> 1, 2
+}
+
+fn main()
+{
+    val v := one()
+    fmt.Println(fmt.ToString(v))
+    nothing()
+    val a, b := two()
+    fmt.Println(fmt.ToString(a + b))
+}

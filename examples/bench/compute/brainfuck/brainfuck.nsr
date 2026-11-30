@@ -1,0 +1,121 @@
+package main
+import "fmt"
+import "os"
+import "strlib"
+
+// 指令分派基准（Brainfuck 解释器的核心开销）：
+// 对固定程序反复执行「取指令 → 分派 → 改数据指针/字节」，
+// 不含括号匹配（那部分在 Go/Rust 版里也只占极小的比例）。
+//
+// 程序与 Go/Rust 完全一致：一条固定的 16 指令序列，循环 N 次。
+// 输出对齐：steps + data[0] 的校验和。
+
+fn main()
+{
+    val iters := strlib.ToInt(os.Arg(1))
+
+    // 指令：62='>' 60='<' 43='+' 45='-'
+    val mut prog := []i64{}
+    prog.push(62)
+    prog.push(43)
+    prog.push(62)
+    prog.push(43)
+    prog.push(62)
+    prog.push(43)
+    prog.push(62)
+    prog.push(43)
+    prog.push(60)
+    prog.push(60)
+    prog.push(60)
+    prog.push(60)
+    prog.push(43)
+    prog.push(45)
+    prog.push(43)
+    prog.push(45)
+
+    val plen := prog.len()
+    val dlen := 16
+
+    val mut totalSteps := 0
+    val mut check := 0
+
+    // tape 在循环外分配一次，每轮清零复用（与 Go/Rust 版一致：
+    // 那里也是复用同一块）。
+    val mut tape := []i64{}
+    tape.reserve(dlen)
+    val mut q := 0
+    for q < dlen
+    {
+        tape.push(0)
+        q = q + 1
+    }
+
+    val mut it := 0
+    for it < iters
+    {
+        val mut zz := 0
+        for zz < dlen
+        {
+            tape[zz] = 0
+            zz = zz + 1
+        }
+
+        val mut pc := 0
+        val mut dp := 0
+        val mut steps := 0
+        for pc < prog.len()
+        {
+            val c := prog[pc]
+            if c == 62
+            {
+                dp = dp + 1
+                if dp >= dlen
+                {
+                    dp = 0
+                }
+            }
+            else if c == 60
+            {
+                dp = dp - 1
+                if dp < 0
+                {
+                    dp = dlen - 1
+                }
+            }
+            else if c == 43
+            {
+                // S5：dp 是循环内被改写的变量，守卫落在稳定副本 td 上。
+                val td := dp
+                if td >= 0
+                {
+                    if td < tape.len()
+                    {
+                        tape[td] = (tape[td] + 1) & 0xFF
+                    }
+                }
+            }
+            else if c == 45
+            {
+                val td := dp
+                if td >= 0
+                {
+                    if td < tape.len()
+                    {
+                        tape[td] = (tape[td] - 1) & 0xFF
+                    }
+                }
+            }
+            pc = pc + 1
+            steps = steps + 1
+        }
+        totalSteps = totalSteps + steps
+        // S5：常量下标用长度守卫证明（len >= 4 时 0..3 均在界内）。
+        if tape.len() > 3
+        {
+            check = check + tape[0] + tape[1] + tape[2] + tape[3]
+        }
+        it = it + 1
+    }
+
+    fmt.Println(fmt.Sprintf3("steps={} check={} x={}", totalSteps, check, 0))
+}

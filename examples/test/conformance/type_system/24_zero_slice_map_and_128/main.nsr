@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §7
+// 设计要求: 未初始化的切片与 Map 长度为 0；i128/u128 零值为 0
+// 判定点: 零值切片 len 为 0、零值 Map len 为 0、128 位整数零值可参与输出
+package main
+import "fmt"
+
+fn main()
+{
+    val xs []i64
+    val m map[string]i64
+    fmt.Println(fmt.ToString(xs.len()) + " " + fmt.ToString(m.len()))
+    val zu u128
+    val zi i128
+    fmt.Println(fmt.ToString(i64(zu)) + " " + fmt.ToString(i64(zi)))
+    val big i128 = 123456789
+    fmt.Println(fmt.ToString(i64(big)))
+}

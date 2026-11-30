@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3.3 / §8
+// 设计要求: 数组元素为带自定义析构的结构体时，容器释放对每个元素调用 drop
+// 判定点: 数组长度 2；作用域结束时按元素顺序输出 drop a、drop b
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn main()
+{
+    val xs []Res = [Res{ name: "a" }, Res{ name: "b" }]
+    fmt.Println(fmt.ToString(xs.len()))
+    fmt.Println("end")
+}

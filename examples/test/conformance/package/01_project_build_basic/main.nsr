@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/07_包与模块/README.md
+// 设计要求: 含 nsoar.mod 的目录可用 nsoar build 直接构建
+// 判定点: 项目模式识别与单文件 main 构建成功
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(2 + 3))
+}

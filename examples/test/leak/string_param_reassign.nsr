@@ -1,0 +1,26 @@
+// S8 字符串 L1 回归：按值字符串形参被重新赋值并返回。
+//
+// 翻译器会为被赋值的字符串形参建 __mut_param_ 槽。槽的初值是调用方的
+// 借用引用；旧实现既不 retain 入口值、也不释放槽内最终值，调用方只释放
+// 返回值的副本 → 每次调用泄漏一份 concat 引用（5M 轮 240MB）。
+// 现在：入口 retain、赋值释放旧值、出口释放当前值（move 除外）。
+package main
+import "fmt"
+
+fn shout(s string) : string
+{
+    s = s + "!"
+    r> s
+}
+
+fn main()
+{
+    val mut i := 0
+    val mut last := ""
+    for i < 2000000
+    {
+        last = shout("hi")
+        i = i + 1
+    }
+    fmt.Println(last)
+}

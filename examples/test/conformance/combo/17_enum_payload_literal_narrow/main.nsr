@@ -1,0 +1,23 @@
+// 设计来源: 组合交叉验证（D378）—— 枚举载荷字面量窄化（多字段，非首位 i128）
+// 设计要求: 枚举载荷里的无注解整数字面量按载荷字段类型窄化（与 val 初始化/
+//            数组元素/if-switch-match 分支统一）
+// 判定点: E.Big(大数, 111) 解构得大数-111
+package main
+import "fmt"
+
+enum E
+{
+    Big(v i128, w i128)
+    Small
+}
+
+fn main()
+{
+    val e := E.Big(170141183460469231731687303715884105727, 111)
+    val r := match e
+    {
+        E.Big(x, y) => x - y
+        E.Small => 0
+    }
+    fmt.Println(fmt.ToString(r))
+}

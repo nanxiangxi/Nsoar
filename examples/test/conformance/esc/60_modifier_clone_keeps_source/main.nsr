@@ -1,0 +1,19 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.4
+// 设计要求: .clone() 跨任务边界后源变量仍可用
+// 判定点: spawn w(arr.clone()) 后读取 arr.len() == 2
+
+package main
+import "fmt"
+
+fn w(a []i64)
+{
+}
+
+fn main()
+{
+    val arr := []i64{1, 2}
+    scope {
+        spawn w(arr.clone())
+    }
+    fmt.Println(fmt.ToString(arr.len()))
+}

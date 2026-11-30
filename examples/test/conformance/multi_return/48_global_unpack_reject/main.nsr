@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4（全局声明单名字）、14_multi_return.md §7
+// 设计要求: 顶层 `val` 是**编译期常量**，初始化器不能是函数调用，
+//           因此顶层 `val a, b := f()` 无法成立（D300 起 `val mut` 才支持解包）
+// 判定点: 编译失败，诊断为「编译期常量」而不是含糊的「暂不支持」
+package main
+
+fn swap(a i64, b i64) : (i64, i64) { r> b, a }
+
+val gx, gy := swap(1, 2)
+
+fn main()
+{
+    val _, _ := swap(gx, gy)
+}

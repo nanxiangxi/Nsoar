@@ -1,0 +1,24 @@
+package main
+import "fmt"
+import "nsoar/core"
+fn elemOf(t core.DataType) : []core.DataType
+{
+    val mut out []core.DataType = []
+    val mut i := 0
+    for i < t.elem.len()
+    {
+        out.push(t.elem[i])
+        i = i + 1
+    }
+    r> out
+}
+fn mk() : core.DataType
+{
+    r> core.NewArray(core.Prim(core.Kind.I64))
+}
+fn main()
+{
+    val d := mk()
+    val e := elemOf(d)
+    fmt.Println(fmt.ToString(e.len()) + ":" + e[0].toString())
+}

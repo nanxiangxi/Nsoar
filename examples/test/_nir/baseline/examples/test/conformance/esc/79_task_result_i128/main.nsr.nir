@@ -1,0 +1,18 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define i128 @big() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = sub -1, 42
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v40
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

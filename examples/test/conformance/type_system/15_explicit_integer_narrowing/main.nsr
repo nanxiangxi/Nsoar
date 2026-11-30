@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §6
+// 设计要求: 显式收窄转换截断高位，按目标位宽取补码值
+// 判定点: i64→i32、i64→i8、i64→u8 均截断；u8→i64 可显式转回
+package main
+import "fmt"
+
+fn main()
+{
+    val big i64 = 4294967297
+    val t i32 = i32(big)
+    val n i8 = i8(200)
+    val u u8 = u8(300)
+    val back i64 = i64(u)
+    fmt.Println(fmt.ToString(i64(t)))
+    fmt.Println(fmt.ToString(i64(n)))
+    fmt.Println(fmt.ToString(i64(u)))
+    fmt.Println(fmt.ToString(back))
+}

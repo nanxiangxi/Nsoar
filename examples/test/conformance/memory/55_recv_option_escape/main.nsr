@@ -1,0 +1,34 @@
+package main
+
+import "fmt"
+
+// D266：chan.recv 的 Option 本体在任务帧内（无分配路径），结果一旦读成
+// 标量就与帧无关。本用例验证三条常见路径都正确：
+//   1. 直接解构 value
+//   2. 存进容器（值已拷出）
+//   3. 关闭后 ok=false
+
+fn main() {
+    val ch Chan<i64> = chan.new(8)
+
+    // 1) 普通解构
+    ch.send(10)!
+    val a := ch.recv()!
+    fmt.Println(fmt.Sprintf("a_val={}", a.value))
+
+    // 2) 存进容器
+    val mut opts := []i64{}
+    ch.send(30)!
+    val c := ch.recv()!
+    opts.push(c.value)
+    fmt.Println(fmt.Sprintf("stored={}", opts[0]))
+
+    // 3) 关闭后 ok=false
+    ch.close()
+    val d := ch.recv()!
+    val mut r := 0
+    if d.ok {
+        r = 1
+    }
+    fmt.Println(fmt.Sprintf("closed_ok={}", r))
+}

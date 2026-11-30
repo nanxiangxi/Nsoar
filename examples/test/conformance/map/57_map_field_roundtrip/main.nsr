@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §1、05_内存管理
+// 设计要求: Map 句柄可以整体保存/重置/恢复；函数返回 Map 后调用方可用
+// 判定点: 曾经段错误的「struct 的 map 字段保存→重置→恢复」「map.clone」
+//         「fn 返回 map 一经使用」三条路径全部正常
+package main
+import "fmt"
+
+struct Holder
+{
+    m map[string]string
+}
+
+fn makeMap() : map[string]string
+{
+    val mut m map[string]string = {}
+    m["k"] = "returned"
+    r> m
+}
+
+fn main()
+{
+    val mut h := Holder { m: {} }
+    h.m["k"] = "vvvv"
+    val mut saved := h.m
+    h.m = {}
+    h.m = saved
+    fmt.Println(h.m["k"])
+
+    val cp := h.m.clone()
+    fmt.Println(cp["k"])
+
+    val r := makeMap()
+    fmt.Println(r["k"])
+}

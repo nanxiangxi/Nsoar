@@ -1,0 +1,65 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §6 + 16_enum.md §2.1（D333）
+// 设计要求: 闭包可以捕获外部枚举变量，并在体内用 match / switch / if 表达式
+// 判定点: 闭包体里的 match 引用外部枚举时不能生成「未定义值 %x」
+
+package main
+
+import "fmt"
+
+enum Op
+{
+    Add(n i64)
+    Mul(n i64)
+}
+
+impl Op
+{
+    fn self apply(x i64) : i64
+    {
+        r> match self
+        {
+            Op.Add(n) => x + n
+            Op.Mul(n) => x * n
+        }
+    }
+}
+
+fn main()
+{
+    val op := Op.Add(5)
+    // 闭包捕获枚举，体内用 match 分派
+    val f := fn(x i64) : i64
+    {
+        r> match op
+        {
+            Op.Add(n) => x + n
+            Op.Mul(n) => x * n
+        }
+    }
+    fmt.Println(fmt.ToString(f(10)))
+
+    // 闭包捕获枚举 + switch
+    val mode := 1
+    val g := fn() : string
+    {
+        switch mode
+        {
+            case 1:
+            {
+                r> "one"
+            }
+            default:
+            {
+                r> "other"
+            }
+        }
+    }
+    fmt.Println(g())
+
+    // 闭包捕获枚举 + 方法调用
+    val h := fn(x i64) : i64
+    {
+        r> op.apply(x)
+    }
+    fmt.Println(fmt.ToString(h(7)))
+}

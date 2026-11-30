@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5
+// 设计要求: 嵌套字段路径 o.inner.nums 同样按源所有权处理（借用 → 深拷贝）
+// 判定点: 返回值与原嵌套字段同时可用（xs[1] + o.inner.nums[0] = 15）
+package main
+import "fmt"
+
+struct Inner
+{
+    nums []i64
+}
+
+struct Outer
+{
+    inner Inner
+}
+
+fn pick(o Outer) : []i64
+{
+    r> o.inner.nums
+}
+
+fn main()
+{
+    val o := Outer { inner: Inner { nums: [7, 8] } }
+    val xs := pick(o)
+    assume(xs.len() > 1)
+    assume(o.inner.nums.len() > 0)
+    fmt.Println(fmt.ToString(xs[1] + o.inner.nums[0]))
+}

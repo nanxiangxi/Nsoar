@@ -1,0 +1,350 @@
+// Package toolchain —— 随附工具链打包
+//
+// 对应 Go 版 src/toolchain/bundle.go。
+//
+// 与 Go 版的实现差异：Go 用 archive/zip；自举侧用系统 `tar -a`（按扩展名
+// 自动选格式）生成 zip。
+package toolchain
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+)
+
+// BundleOptions 描述一次"打包随附工具链"操作。
+struct BundleOptions
+{
+    from string
+    to string
+    force bool
+    archive string
+}
+
+// BundleResult 描述打包产物。
+struct BundleResult
+{
+    files []string
+    version string
+}
+
+// Bundle 把 From 指向的 LLVM 工具链（clang、llvm-ar 及 Windows 下同目录 DLL）
+// 复制到 To，并写入 VERSION 清单，形成与发布版一致的随附目录布局。
+//
+// 要求 From 下的 clang 可执行（能报告版本），以保证随附的是一套可用工具链。
+fn Bundle(opts BundleOptions) : (BundleResult, string) {
+    val clang, ar, ok := ClangInRoot(opts.from)
+    if !ok
+    {
+        r> BundleResult { files: [], version: "" }, "invalid llvm source root: " + opts.from
+    }
+    if opts.to == ""
+    {
+        r> BundleResult { files: [], version: "" }, "未指定目标目录"
+    }
+    if !opts.force
+    {
+        val empty := dirEmpty(opts.to)
+        if !empty
+        {
+            r> BundleResult { files: [], version: "" }, "target directory not empty: " + opts.to + "（使用 --force 覆盖）"
+        }
+    }
+    val version := ProbeVersion(clang)
+    if version == ""
+    {
+        r> BundleResult { files: [], version: "" }, "llvm toolchain not runnable: 无法执行 " + clang + " --version"
+    }
+
+    val mut res := BundleResult { files: [], version: version }
+    if isSysrootTree(opts.from)
+    {
+        val res2, rerr2 := bundleSysrootTree(opts.from, opts.to, res)
+        res = res2
+        val rerr := rerr2
+        if rerr != ""
+        {
+            r> res, rerr
+        }
+    }
+    else
+    {
+        val binDir := os.JoinPath(opts.to, "bin")
+        if !os.MkdirAll(binDir)
+        {
+            r> res, "无法创建目录 " + binDir
+        }
+        val files := bundleFlatFiles(clang, ar)
+        val mut fi := 0
+        for fi < files.len()
+        {
+            val src := files[fi]
+            val base := os.PathBase(src)
+            val dst := os.JoinPath(binDir, base)
+            if !os.CopyFile(src, dst)
+            {
+                r> res, "复制失败 " + src + " → " + dst
+            }
+            res.files.push("bin/" + base)
+            fi = fi + 1
+        }
+    }
+
+    if !os.WriteFile(os.JoinPath(opts.to, "VERSION"), version + "\n")
+    {
+        r> res, "无法写入 VERSION"
+    }
+    res.files.push("VERSION")
+
+    if opts.archive != ""
+    {
+        val aerr := zipDir(opts.to, opts.archive)
+        if aerr != ""
+        {
+            r> res, aerr
+        }
+    }
+    r> res, ""
+}
+
+// dirEmpty 目录是否为空（不存在视为空）。
+fn dirEmpty(dir string) : bool {
+    if !os.IsDir(dir)
+    {
+        r> true
+    }
+    r> os.ListDir(dir).len() == 0
+}
+
+// bundleFlatFiles 扁平布局要复制的文件：clang + llvm-ar + Windows 同目录 DLL。
+fn bundleFlatFiles(clang string, ar string) : []string {
+    val mut plan []string = [clang]
+    if ar != "" && ar != "llvm-ar" && os.FileExists(ar)
+    {
+        plan.push(ar)
+    }
+    // Windows 发布版 clang 依赖同目录 DLL（libclang-cpp、LLVM-C 等）。
+    if os.IsWindows()
+    {
+        val dir := os.PathDir(clang)
+        val entries := os.ListDir(dir)
+        val mut i := 0
+        for i < entries.len()
+        {
+            val p := os.JoinPath(dir, entries[i])
+            if !os.IsDir(p) && strlib.ToLower(os.PathExt(entries[i])) == ".dll"
+            {
+                plan.push(p)
+            }
+            i = i + 1
+        }
+    }
+    r> plan
+}
+
+// isSysrootTree 判断 root 是否随附系统根布局（mingw 或 musl）。
+fn isSysrootTree(root string) : bool {
+    r> MingwSysroot(root) != "" || MuslSysroot(root) != ""
+}
+
+// mingwSkipDll 列出随附时可省略的 DLL（调试器/Python/OpenMP 等）。
+// 例外：ASan 动态运行库要保留。
+fn mingwSkipDll(lower string) : bool {
+    if strlib.StartsWith(lower, "libclang_rt.asan_dynamic") && strlib.EndsWith(lower, ".dll")
+    {
+        r> false
+    }
+    val prefixes := ["liblldb", "libpython", "libffi", "libomp", "libclang_rt."]
+    val mut i := 0
+    for i < prefixes.len()
+    {
+        if strlib.StartsWith(lower, prefixes[i])
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// bundleSysrootTree 按「随附系统根」布局打包。
+fn bundleSysrootTree(root string, to string, res0 BundleResult) : (BundleResult, string) {
+    val mut res := res0
+    val binSrc := os.JoinPath(root, "bin")
+    val binDst := os.JoinPath(to, "bin")
+    if !os.MkdirAll(binDst)
+    {
+        r> res, "无法创建目录 " + binDst
+    }
+    val keepExe := [
+        "clang.exe"
+        "clang++.exe"
+        "ld.lld.exe"
+        "lld.exe"
+        "lld-link.exe"
+        "llvm-ar.exe"
+        "llvm-ranlib.exe"
+        "llvm-objdump.exe"
+        "clang"
+        "clang++"
+        "ld.lld"
+        "lld"
+        "lld-link"
+        "llvm-ar"
+        "llvm-ranlib"
+        "llvm-objdump"
+    ]
+    val entries := os.ListDir(binSrc)
+    val mut i := 0
+    for i < entries.len()
+    {
+        val name := entries[i]
+        val p := os.JoinPath(binSrc, name)
+        if !os.IsDir(p)
+        {
+            val lower := strlib.ToLower(name)
+            val mut keep := false
+            if strlib.EndsWith(lower, ".cfg")
+            {
+                keep = true
+            }
+            else if strListHas(keepExe, name)
+            {
+                keep = true
+            }
+            else if strlib.StartsWith(lower, "clang-") && strlib.EndsWith(lower, ".exe")
+            {
+                keep = true
+            }
+            else if strlib.StartsWith(lower, "clang-") && !strlib.Contains(lower, ".")
+            {
+                keep = true
+            }
+            else if strlib.EndsWith(lower, ".dll") && !mingwSkipDll(lower)
+            {
+                keep = true
+            }
+            if keep
+            {
+                if !os.CopyFile(p, os.JoinPath(binDst, name))
+                {
+                    r> res, "复制失败 " + p
+                }
+            }
+        }
+        i = i + 1
+    }
+
+    val mut sysroot := MingwSysroot(root)
+    if sysroot == ""
+    {
+        sysroot = MuslSysroot(root)
+    }
+    val tripleDir := os.PathBase(sysroot)
+    val e1 := copyTree(sysroot, os.JoinPath(to, tripleDir))
+    if e1 != ""
+    {
+        r> res, e1
+    }
+    if os.IsDir(os.JoinPath(root, "include"))
+    {
+        val e2 := copyTree(os.JoinPath(root, "include"), os.JoinPath(to, "include"))
+        if e2 != ""
+        {
+            r> res, e2
+        }
+    }
+    // clang 资源：lib/clang/<ver>/include 与 lib/windows
+    val clangLib := os.JoinPath(root, "lib/clang")
+    val vers := os.ListDir(clangLib)
+    val mut vi := 0
+    for vi < vers.len()
+    {
+        val vp := os.JoinPath(clangLib, vers[vi])
+        if os.IsDir(vp)
+        {
+            val src := vp
+            val dst := os.JoinPath(to, "lib/clang/" + vers[vi])
+            if os.IsDir(os.JoinPath(src, "include"))
+            {
+                copyTree(os.JoinPath(src, "include"), os.JoinPath(dst, "include"))
+            }
+            val winLib := os.JoinPath(src, "lib/windows")
+            if os.IsDir(winLib)
+            {
+                copyTree(winLib, os.JoinPath(dst, "lib/windows"))
+            }
+        }
+        vi = vi + 1
+    }
+
+    res.files.push("bin/")
+    res.files.push(tripleDir + "/")
+    res.files.push("include/")
+    res.files.push("lib/clang/")
+    r> res, ""
+}
+
+// copyTree 递归复制目录。
+fn copyTree(src string, dst string) : string {
+    if !os.MkdirAll(dst)
+    {
+        r> "无法创建目录 " + dst
+    }
+    val entries := os.ListDir(src)
+    val mut i := 0
+    for i < entries.len()
+    {
+        val name := entries[i]
+        val sp := os.JoinPath(src, name)
+        val dp := os.JoinPath(dst, name)
+        if os.IsDir(sp)
+        {
+            val e := copyTree(sp, dp)
+            if e != ""
+            {
+                r> e
+            }
+        }
+        else
+        {
+            if !os.CopyFile(sp, dp)
+            {
+                r> "复制失败 " + sp
+            }
+        }
+        i = i + 1
+    }
+    r> ""
+}
+
+// zipDir 把 dir 下所有文件打成 zip（tar -a 按 .zip 后缀自动选格式）。
+fn zipDir(dir string, archive string) : string {
+    if !os.MkdirAll(os.PathDir(archive))
+    {
+        r> "无法创建归档目录"
+    }
+    os.RemoveFile(archive)
+    // tar -a -c -f <archive> -C <dir> .：在 dir 内以相对路径打包全部内容
+    val cmd := quoteCmd("tar") + " -a -c -f " + quoteCmd(archive) + " -C " + quoteCmd(dir) + " ."
+    val rc := os.Exec(cmd)
+    if rc != 0
+    {
+        r> "归档失败（tar 退出码 " + fmt.ToString(rc) + "）: " + archive
+    }
+    r> ""
+}
+
+// strListHas 判断字符串数组是否包含某值。
+fn strListHas(xs []string, v string) : bool {
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i] == v
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}

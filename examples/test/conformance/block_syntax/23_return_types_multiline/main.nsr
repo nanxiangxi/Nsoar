@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §5.8（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: 多行返回类型列表用换行分隔（用户文档 §6.5）
+// 判定点: fn pair() : ( i64 换行 i64 ) 可解包，输出 3
+package main
+import "fmt"
+
+fn pair() : (
+    i64
+    i64
+)
+{
+    r> 1, 2
+}
+
+fn main()
+{
+    val a, b := pair()
+    fmt.Println(fmt.ToString(a + b))
+}

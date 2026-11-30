@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1
+// 设计要求: 全局变量零值声明
+// 判定点: 标量与复合类型均取零值
+
+package main
+import "fmt"
+
+val mut Z i64
+val mut S string
+val mut A []i64
+val mut M map[string]i64
+
+fn main()
+{
+    fmt.Println(fmt.ToString(Z))
+    fmt.Println(fmt.ToString(S.len()))
+    fmt.Println(fmt.ToString(A.len()))
+    fmt.Println(fmt.ToString(M.len()))
+}

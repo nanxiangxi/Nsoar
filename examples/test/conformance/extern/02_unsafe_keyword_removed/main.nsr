@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/19_unsafe.md §1（用户语法无 unsafe）
+// 设计要求: unsafe 关键字已从用户语法移除——写 unsafe { } 是编译错误，
+//           底层能力由编译器自动生成（FFI 走声明式契约，见 20_extern.md §3）
+// 判定点: 用户代码中出现 unsafe 块 → 编译失败
+package main
+import "fmt"
+
+extern fn abs(x i64) : i64
+
+fn main()
+{
+    unsafe
+    {
+        fmt.Println(fmt.ToString(abs(-42)))
+    }
+}

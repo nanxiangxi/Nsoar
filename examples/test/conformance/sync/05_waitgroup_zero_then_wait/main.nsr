@@ -1,0 +1,47 @@
+// 设计来源: Nsoar/pkg/std/sync/1.0.0/sync.nsr（WaitGroup.Wait 的循环 + 许可）
+// 设计要求: 「先归零后 Wait」不丢唤醒；Add/Done 跨任务配对正确
+// 判定点: 计数已归零时 Wait 立即返回；10 个任务各 Done 一次后计数为 10
+
+package main
+import "fmt"
+import "sync"
+
+fn wgWorker(wg sync.WaitGroup, n sync.Atomic)
+{
+    n.Add(1)
+    wg.Done()
+}
+
+fn main()
+{
+    // ① 先归零后 Wait
+    val mut wg0 := sync.WaitGroup.New()
+    wg0.Add(1)
+    wg0.Done()
+    wg0.Wait()!
+    fmt.Println("zero-then-wait ok")
+    wg0.Free()
+
+    // ② 10 个任务
+    val mut wg := sync.WaitGroup.New()
+    val mut n := sync.Atomic.New(0)
+    val mut i := 0
+    for i < 10
+    {
+        wg.Add(1)
+        i = i + 1
+    }
+    scope
+    {
+        val mut j := 0
+        for j < 10
+        {
+            spawn wgWorker(wg.clone(), n.clone())
+            j = j + 1
+        }
+    }
+    wg.Wait()!
+    fmt.Println(fmt.ToString(n.Load()))
+    wg.Free()
+    n.Free()
+}

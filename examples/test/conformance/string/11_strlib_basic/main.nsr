@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: strlib Len / At / SubStr / Index
+// 判定点: 按字节取字符与子串；Index 未找到返回 -1
+
+package main
+import "fmt"
+import "strlib"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(strlib.Len("hello")))
+    fmt.Println(strlib.At("hello", 1))
+    fmt.Println(strlib.SubStr("hello", 1, 3))
+    fmt.Println(fmt.ToString(strlib.Index("hello", "ll")))
+    fmt.Println(fmt.ToString(strlib.Index("hello", "zz")))
+}

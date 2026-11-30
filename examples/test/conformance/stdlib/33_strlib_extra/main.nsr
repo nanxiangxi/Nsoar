@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §strlib
+// 判定点: TrimSpace/TrimLeft/TrimRight/ContainsAny/SplitAfter(N)/ReplaceAll。
+package main
+
+import (
+    "fmt"
+    "strlib"
+)
+
+fn main()
+{
+    fmt.Println("space=[" + strlib.TrimSpace("  a b  ") + "]")
+    fmt.Println("left=[" + strlib.TrimLeft("xxabcx", "x") + "]")
+    fmt.Println("right=[" + strlib.TrimRight("xxabcx", "x") + "]")
+    fmt.Println("both=[" + strlib.TrimLeft(strlib.TrimRight("xxabcx", "x"), "x") + "]")
+    fmt.Println("any1=" + fmt.ToString(strlib.ContainsAny("hello", "xyzl")))
+    fmt.Println("any2=" + fmt.ToString(strlib.ContainsAny("hello", "xyz")))
+    fmt.Println("any3=" + fmt.ToString(strlib.ContainsAny("hello", "")))
+
+    val parts := strlib.SplitAfter("a,b,c", ",")
+    assume(parts.len() >= 3)
+    fmt.Println("after=" + strlib.Join(parts, "|"))
+    val raw := strlib.SplitAfter("abc", "")
+    assume(raw.len() >= 3)
+    fmt.Println("after0=" + strlib.Join(raw, "|"))
+    val lim := strlib.SplitAfterN("a,b,c", ",", 2)
+    assume(lim.len() >= 2)
+    fmt.Println("aftern=" + strlib.Join(lim, "|"))
+    fmt.Println("replace=" + strlib.ReplaceAll("a-b-c", "-", "/"))
+}

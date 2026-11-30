@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: 函数内局部变量在函数返回时调用自定义析构
+// 判定点: mid 之后、main 的 end 之前出现 drop a
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn work()
+{
+    val a := Res{ name: "a" }
+    fmt.Println("mid")
+}
+
+fn main()
+{
+    work()
+    fmt.Println("end")
+}

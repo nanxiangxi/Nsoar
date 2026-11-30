@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §4
+// 设计要求: 同一包内多个文件声明同名「本包共享/全局导出」符号是编译错误
+// 判定点: dup 包的 a.nsr/b.nsr 都声明 sharedName/ExportedName，导入即报错
+
+package main
+import "nsoartest/test/fixtures/naming/dup"
+
+fn main()
+{
+}

@@ -1,0 +1,30 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 2
+
+define string @fetch_data(string %url) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %url
+    %v41 = str.concat @.str.0, %v40
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v41
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v42 = call string @fetch_data(@.str.1)
+    %body = val_decl string, %v42
+    %status = val_decl i64
+    %v43 = val_ref %body
+    <nil> = call void @nsoar_string_retain(%v43)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    %v45 = val_ref %status
+    %v46 = call string @fmt.ToString_i64(%v45)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    scope_end %fn_exit pops=0 vars=[body status]
+    ret void
+}
+

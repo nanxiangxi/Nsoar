@@ -1,0 +1,589 @@
+package json
+
+// ============================================================================
+// json 标准库 — JSON 解析与序列化（纯 Nsoar）
+//
+//   val v, ok := json.Parse("{\"a\": [1, 2], \"b\": true}")
+//   if ok { fmt.Println(json.Stringify(v)) }
+//
+// Value 是递归枚举；对象用 map[string]Value，数组用 []Value。
+// 数字统一 f64（JSON 只有一种 number 类型），序列化保留整数/小数形态。
+// ============================================================================
+import "fmt"
+import "strlib"
+
+enum Value
+{
+    Null
+    Bool(b bool)
+    Num(n f64)
+    Str(s string)
+    Arr(items []Value)
+    Obj(fields map[string]Value)
+}
+
+// hexVal 十六进制字符转数值；非法返回 -1。
+fn hexVal(c i64) : i64
+{
+    if c >= 48 && c <= 57
+    {
+        r> c - 48
+    }
+    if c >= 97 && c <= 102
+    {
+        r> c - 97 + 10
+    }
+    if c >= 65 && c <= 70
+    {
+        r> c - 65 + 10
+    }
+    r> 0 - 1
+}
+
+struct Parser
+{
+    src string
+    pos i64
+    bad bool
+    depth i64
+}
+
+impl Parser
+{
+    fn self mut peek() : i64
+    {
+        if self.pos >= self.src.len()
+        {
+            r> 0 - 1
+        }
+        r> strlib.ByteAt(self.src, self.pos)
+    }
+
+    fn self mut skipWs()
+    {
+        for true
+        {
+            val c := self.peek()
+            if c == 32 || c == 9 || c == 10 || c == 13
+            {
+                self.pos = self.pos + 1
+            }
+            else
+            {
+                r>
+            }
+        }
+    }
+
+    fn self mut fail() : Value
+    {
+        self.bad = true
+        r> Value.Null
+    }
+
+    fn self mut parseHex4() : i64
+    {
+        val mut v := 0
+        val mut k := 0
+        for k < 4
+        {
+            val d := hexVal(self.peek())
+            if d < 0
+            {
+                r> 0 - 1
+            }
+            v = v * 16 + d
+            self.pos = self.pos + 1
+            k = k + 1
+        }
+        r> v
+    }
+
+    fn self mut parseString() : Value
+    {
+        if self.peek() != 34
+        {
+            r> self.fail()
+        }
+        self.pos = self.pos + 1
+        val mut b := strlib.NewBuilder()
+        for true
+        {
+            val c := self.peek()
+            if c < 0
+            {
+                r> self.fail()
+            }
+            if c == 34
+            {
+                self.pos = self.pos + 1
+                r> Value.Str(b.Build())
+            }
+            if c == 92
+            {
+                self.pos = self.pos + 1
+                val e := self.peek()
+                self.pos = self.pos + 1
+                if e == 34
+                {
+                    b.Push("\"")
+                }
+                else if e == 92
+                {
+                    b.Push("\\")
+                }
+                else if e == 47
+                {
+                    b.Push("/")
+                }
+                else if e == 110
+                {
+                    b.Push("\n")
+                }
+                else if e == 116
+                {
+                    b.Push("\t")
+                }
+                else if e == 114
+                {
+                    b.Push("\r")
+                }
+                else if e == 98
+                {
+                    b.Push(strlib.FromRune(8))
+                }
+                else if e == 102
+                {
+                    b.Push(strlib.FromRune(12))
+                }
+                else if e == 117
+                {
+                    val u := self.parseHex4()
+                    if u < 0
+                    {
+                        r> self.fail()
+                    }
+                    val mut cp := u
+                    if u >= 55296 && u <= 56319
+                    {
+                        if self.peek() != 92
+                        {
+                            r> self.fail()
+                        }
+                        self.pos = self.pos + 1
+                        if self.peek() != 117
+                        {
+                            r> self.fail()
+                        }
+                        self.pos = self.pos + 1
+                        val lo := self.parseHex4()
+                        if lo < 56320 || lo > 57343
+                        {
+                            r> self.fail()
+                        }
+                        cp = 65536 + (u - 55296) * 1024 + (lo - 56320)
+                    }
+                    b.Push(strlib.FromRune(cp))
+                }
+                else
+                {
+                    r> self.fail()
+                }
+            }
+            else
+            {
+                b.Push(strlib.At(self.src, self.pos))
+                self.pos = self.pos + 1
+            }
+        }
+        r> Value.Null
+    }
+
+    fn self mut parseNumber() : Value
+    {
+        val start := self.pos
+        val mut c := self.peek()
+        if c == 45
+        {
+            self.pos = self.pos + 1
+            c = self.peek()
+        }
+        val mut digits := 0
+        for c >= 48 && c <= 57
+        {
+            self.pos = self.pos + 1
+            digits = digits + 1
+            c = self.peek()
+        }
+        if digits == 0
+        {
+            r> self.fail()
+        }
+        if c == 46
+        {
+            self.pos = self.pos + 1
+            c = self.peek()
+            val mut fd := 0
+            for c >= 48 && c <= 57
+            {
+                self.pos = self.pos + 1
+                fd = fd + 1
+                c = self.peek()
+            }
+            if fd == 0
+            {
+                r> self.fail()
+            }
+        }
+        if c == 101 || c == 69
+        {
+            self.pos = self.pos + 1
+            c = self.peek()
+            if c == 43 || c == 45
+            {
+                self.pos = self.pos + 1
+                c = self.peek()
+            }
+            val mut ed := 0
+            for c >= 48 && c <= 57
+            {
+                self.pos = self.pos + 1
+                ed = ed + 1
+                c = self.peek()
+            }
+            if ed == 0
+            {
+                r> self.fail()
+            }
+        }
+        val text := strlib.SubStr(self.src, start, self.pos - start)
+        r> Value.Num(strlib.ToFloat(text))
+    }
+
+    // parseArray 进入数组并限制嵌套深度（防深递归栈溢出）。
+    fn self mut parseArray() : Value
+    {
+        self.depth = self.depth + 1
+        if self.depth > 512
+        {
+            self.bad = true
+            self.depth = self.depth - 1
+            r> Value.Null
+        }
+        val v := self.parseArrayInner()
+        self.depth = self.depth - 1
+        r> v
+    }
+
+    fn self mut parseArrayInner() : Value
+    {
+        self.pos = self.pos + 1
+        val mut out []Value = []
+        self.skipWs()
+        if self.peek() == 93
+        {
+            self.pos = self.pos + 1
+            r> Value.Arr(out)
+        }
+        for true
+        {
+            val v := self.parseValue()
+            if self.bad
+            {
+                r> Value.Null
+            }
+            out.push(v.clone())
+            self.skipWs()
+            val c := self.peek()
+            if c == 44
+            {
+                self.pos = self.pos + 1
+            }
+            else if c == 93
+            {
+                self.pos = self.pos + 1
+                r> Value.Arr(out)
+            }
+            else
+            {
+                r> self.fail()
+            }
+        }
+        r> Value.Null
+    }
+
+    // parseObject 进入对象并限制嵌套深度。
+    fn self mut parseObject() : Value
+    {
+        self.depth = self.depth + 1
+        if self.depth > 512
+        {
+            self.bad = true
+            self.depth = self.depth - 1
+            r> Value.Null
+        }
+        val v := self.parseObjectInner()
+        self.depth = self.depth - 1
+        r> v
+    }
+
+    fn self mut parseObjectInner() : Value
+    {
+        self.pos = self.pos + 1
+        val mut out map[string]Value = {}
+        self.skipWs()
+        if self.peek() == 125
+        {
+            self.pos = self.pos + 1
+            r> Value.Obj(out)
+        }
+        for true
+        {
+            self.skipWs()
+            val keyv := self.parseString()
+            if self.bad
+            {
+                r> Value.Null
+            }
+            val key := match keyv
+            {
+                Value.Str(s) => s
+                _ => ""
+            }
+            self.skipWs()
+            if self.peek() != 58
+            {
+                r> self.fail()
+            }
+            self.pos = self.pos + 1
+            val v := self.parseValue()
+            if self.bad
+            {
+                r> Value.Null
+            }
+            out.set(key, v.clone())
+            self.skipWs()
+            val c := self.peek()
+            if c == 44
+            {
+                self.pos = self.pos + 1
+            }
+            else if c == 125
+            {
+                self.pos = self.pos + 1
+                r> Value.Obj(out)
+            }
+            else
+            {
+                r> self.fail()
+            }
+        }
+        r> Value.Null
+    }
+
+    fn self mut parseValue() : Value
+    {
+        self.skipWs()
+        val c := self.peek()
+        if c == 123
+        {
+            r> self.parseObject()
+        }
+        if c == 91
+        {
+            r> self.parseArray()
+        }
+        if c == 34
+        {
+            r> self.parseString()
+        }
+        if c == 116
+        {
+            if strlib.SubStr(self.src, self.pos, 4) == "true"
+            {
+                self.pos = self.pos + 4
+                r> Value.Bool(true)
+            }
+            r> self.fail()
+        }
+        if c == 102
+        {
+            if strlib.SubStr(self.src, self.pos, 5) == "false"
+            {
+                self.pos = self.pos + 5
+                r> Value.Bool(false)
+            }
+            r> self.fail()
+        }
+        if c == 110
+        {
+            if strlib.SubStr(self.src, self.pos, 4) == "null"
+            {
+                self.pos = self.pos + 4
+                r> Value.Null
+            }
+            r> self.fail()
+        }
+        r> self.parseNumber()
+    }
+}
+
+// Parse 解析 JSON 文本；失败返回 (Null, false)。
+fn Parse(text string) : (Value, bool)
+{
+    val mut p := Parser { src: text, pos: 0, bad: false, depth: 0 }
+    val v := p.parseValue()
+    p.skipWs()
+    if p.bad || p.pos != text.len()
+    {
+        r> Value.Null, false
+    }
+    r> v, true
+}
+
+fn escapeString(s string) : string
+{
+    val mut b := strlib.NewBuilder()
+    b.Push("\"")
+    val mut i := 0
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if c == 34
+        {
+            b.Push("\\\"")
+        }
+        else if c == 92
+        {
+            b.Push("\\\\")
+        }
+        else if c == 10
+        {
+            b.Push("\\n")
+        }
+        else if c == 13
+        {
+            b.Push("\\r")
+        }
+        else if c == 9
+        {
+            b.Push("\\t")
+        }
+        else if c < 32
+        {
+            b.Push("\\u00" + fmt.ToHexPad(c, 2))
+        }
+        else
+        {
+            b.Push(strlib.At(s, i))
+        }
+        i = i + 1
+    }
+    b.Push("\"")
+    r> b.Build()
+}
+
+fn boolText(b bool) : string
+{
+    if b
+    {
+        r> "true"
+    }
+    r> "false"
+}
+
+// numText 数字序列化：安全整数范围内按整数输出，避免 %g 的 6 位有效数字
+// 把 123456789 写成 1.23457e+08（丢精度）。其余走 fmt.ToString。
+fn numText(n f64) : string
+{
+    // NaN / ±Inf 不是合法 JSON 数字。
+    if n != n
+    {
+        r> "null"
+    }
+    if n > 1.7976931348623157e308 || n < -1.7976931348623157e308
+    {
+        r> "null"
+    }
+    if n >= -9007199254740992.0
+    {
+        if n <= 9007199254740992.0
+        {
+            val t := i64(n)
+            if f64(t) == n
+            {
+                r> fmt.ToString(t)
+            }
+        }
+    }
+    // 最短往返：从 1 位有效数字开始，找到第一个能被 ToFloat 精确读回的表示。
+    val mut p := i64(1)
+    for p <= 17
+    {
+        val s := fmt.ToStringPrec(n, p)
+        if strlib.ToFloat(s) == n
+        {
+            r> s
+        }
+        p = p + 1
+    }
+    r> fmt.ToStringPrec(n, 17)
+}
+
+// Stringify 把 Value 序列化为紧凑 JSON（对象键顺序不保证）。
+// 嵌套超过 1024 层时输出 "null"（防止手工构造的递归值栈溢出）。
+fn Stringify(v Value) : string
+{
+    r> stringifyD(v, 0)
+}
+
+fn stringifyD(v Value, depth i64) : string
+{
+    if depth > 1024
+    {
+        r> "null"
+    }
+    r> match v
+    {
+        Value.Null => { y> "null" }
+        Value.Bool(b) => { y> boolText(b) }
+        Value.Num(n) => { y> numText(n) }
+        Value.Str(s) => { y> escapeString(s) }
+        Value.Arr(items) =>
+        {
+            val mut b := strlib.NewBuilder()
+            b.Push("[")
+            val mut i := 0
+            for i < items.len()
+            {
+                if i > 0
+                {
+                    b.Push(",")
+                }
+                b.Push(stringifyD(items[i], depth + 1))
+                i = i + 1
+            }
+            b.Push("]")
+            y> b.Build()
+        }
+        Value.Obj(fields) =>
+        {
+            val mut b := strlib.NewBuilder()
+            b.Push("{")
+            val mut first := true
+            for k, fv in fields
+            {
+                if !first
+                {
+                    b.Push(",")
+                }
+                first = false
+                b.Push(escapeString(k))
+                b.Push(":")
+                b.Push(stringifyD(fv, depth + 1))
+            }
+            b.Push("}")
+            y> b.Build()
+        }
+    }
+}

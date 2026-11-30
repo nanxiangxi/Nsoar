@@ -1,0 +1,309 @@
+// Package nir —— 状态机帧 spill 集合计算
+//
+// 对应 src/nir/frameliveness.go。
+//
+// v1 曾是「所有值经帧槽往返」。这里把范围收窄到真正需要的值：
+//
+//	spill = ∪ liveIn[b]              // 跨基本块存活（含恢复块重放调用的实参）
+//	      ∪ Alloca/StackAlloc 结果    // 其定义点不产生 SSA 值，必须走槽
+//	      ∪ 挂起调用的结果 VR         // B 与恢复块 R 各定义一次（文本重复）
+//
+// 其余 VR 只在**单个基本块内**使用，继续以 SSA 值参与计算。
+//
+// 为什么跨块一律 spill（而不是只 spill 跨挂起点的值）：
+// 状态机切分会把续块 C 追加到函数块列表末尾，函数文本顺序不再保证
+// 「定义先于使用」；若允许 SSA 跨块，LLVM 会因 dominance/文本顺序报错。
+//
+// **实现说明**：Go 用 map[int]bool 表示集合、[]map[int]bool 表示每块集合。
+// Nsoar 的 map 键只支持 string，且 map 值传递是深拷贝（每层循环都要拷一份，
+// 慢且易错），因此这里统一用「I64List 集合」：一段 i64 数组 + 线性查找。
+// 集合规模是「函数内 VR 数」，几百级，线性可接受；语义与 Go 完全一致。
+package nir
+
+// I64Set 一个整数集合（只增不改），提供 has/add/len 三个操作。
+// 用结构体包一层是为了在函数间传引用语义（Nsoar 的 struct 是值语义，
+// 但 `mut` 参数可以按引用改）。
+struct I64Set
+{
+    Items []i64
+}
+
+// NewI64Set 建空集合。
+fn NewI64Set() : I64Set
+{
+    r> I64Set { Items: [] }
+}
+
+impl I64Set
+{
+    // has 是否含某元素（线性查找）。
+    fn self has(x i64) : bool
+    {
+        val mut i := 0
+        for i < self.Items.len()
+        {
+            if self.Items[i] == x
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // add 加入元素（已存在则不动）。
+    fn self mut add(x i64)
+    {
+        if self.has(x)
+        {
+            r>
+        }
+        self.Items.push(x)
+    }
+
+    // len 元素个数。
+    fn self len() : i64
+    {
+        r> self.Items.len()
+    }
+}
+
+// I64SetEqual 两集合是否相等（Go 的 sameSet）。
+fn I64SetEqual(a I64Set, b I64Set) : bool
+{
+    if a.len() != b.len()
+    {
+        r> false
+    }
+    val mut i := 0
+    for i < a.Items.len()
+    {
+        if !b.has(a.Items[i])
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// ComputeSpillSet 返回需要落槽的虚拟寄存器 ID 集合。
+fn ComputeSpillSet(f Function) : I64Set
+{
+    val mut spill := NewI64Set()
+    // 1) 跨块存活：所有基本块的 live-in 并集
+    val liveIn := BlockLiveness(f)
+    val mut bi := 0
+    for bi < liveIn.len()
+    {
+        val mut k := 0
+        for k < liveIn[bi].Items.len()
+        {
+            spill.add(liveIn[bi].Items[k])
+            k = k + 1
+        }
+        bi = bi + 1
+    }
+    // 2) 无 SSA 定义点的分配指令 → 必须由入口块写槽
+    val mut bj := 0
+    for bj < f.Blocks.len()
+    {
+        val mut ii := 0
+        for ii < f.Blocks[bj].Instrs.len()
+        {
+            match f.Blocks[bj].Instrs[ii]
+            {
+                Inst.Alloca(res, typ) =>
+                {
+                    val ridA := RegIdOf(res)
+                    if ridA >= 0
+                    {
+                        spill.add(ridA)
+                    }
+                }
+                Inst.StackAlloc(res, size) =>
+                {
+                    val ridS := RegIdOf(res)
+                    if ridS >= 0
+                    {
+                        spill.add(ridS)
+                    }
+                }
+                Inst.StateCall(res, status, fname, args, retType, argTypes, frame, frameSize) =>
+                {
+                    // 调用在 B 与恢复块 R 各出现一次，共享同一 VR ID
+                    val ridC := RegIdOf(res)
+                    if ridC >= 0
+                    {
+                        spill.add(ridC)
+                    }
+                }
+                _ => { }
+            }
+            ii = ii + 1
+        }
+        bj = bj + 1
+    }
+    r> spill
+}
+
+// BlockLiveness 标准块级活跃性分析（use/def，迭代到不动点）。
+// 返回每块的 live-in 集合（与 f.Blocks 同序的平行数组）。
+fn BlockLiveness(f Function) : []I64Set
+{
+    val n := f.Blocks.len()
+    val mut uses []I64Set = []
+    val mut defs []I64Set = []
+    // succ 每块的后继块下标列表（平行数组 of 数组）
+    val mut succ [][]i64 = []
+    val mut i := 0
+    for i < n
+    {
+        val mut us := NewI64Set()
+        val mut ds := NewI64Set()
+        val mut sc []i64 = []
+        val mut ii := 0
+        for ii < f.Blocks[i].Instrs.len()
+        {
+            val inst := f.Blocks[i].Instrs[ii]
+            // uses：该指令读取的 VR（若本块尚未定义）
+            val iu := InstUses(inst)
+            val mut ui := 0
+            for ui < iu.len()
+            {
+                val ridU := RegIdOf(iu[ui])
+                if ridU >= 0 && !ds.has(ridU)
+                {
+                    us.add(ridU)
+                }
+                ui = ui + 1
+            }
+            // defs：该指令定义的 VR
+            val idf := InstDefs(inst)
+            val mut di := 0
+            for di < idf.len()
+            {
+                val ridD := RegIdOf(idf[di])
+                if ridD >= 0
+                {
+                    ds.add(ridD)
+                }
+                di = di + 1
+            }
+            ii = ii + 1
+        }
+        // 终结指令的 uses 也算（Go: b.Terminator.Uses()）
+        val term := f.Blocks[i].Terminator
+        if !IsNoneInst(term)
+        {
+            val tu := InstUses(term)
+            val mut ti := 0
+            for ti < tu.len()
+            {
+                val ridT := RegIdOf(tu[ti])
+                if ridT >= 0 && !ds.has(ridT)
+                {
+                    us.add(ridT)
+                }
+                ti = ti + 1
+            }
+            // 后继块：br / condbr
+            match term
+            {
+                Inst.Branch(targetId) =>
+                {
+                    sc.push(targetId)
+                }
+                Inst.CondBranch(cond, thenId, elseId) =>
+                {
+                    sc.push(thenId)
+                    sc.push(elseId)
+                }
+                _ => { }
+            }
+            // 派发块是函数入口：CFG 上连到 start 与所有恢复块
+            match term
+            {
+                Inst.StateDispatch(startId, resumeIds, cancelKeys, cancelTargets) =>
+                {
+                    sc.push(startId)
+                    val mut ri := 0
+                    for ri < resumeIds.len()
+                    {
+                        sc.push(resumeIds[ri])
+                        ri = ri + 1
+                    }
+                }
+                _ => { }
+            }
+        }
+        uses.push(us)
+        defs.push(ds)
+        succ.push(sc)
+        i = i + 1
+    }
+    // 初始化 liveOut / liveIn 为空
+    val mut liveOut []I64Set = []
+    val mut liveIn []I64Set = []
+    val mut z := 0
+    for z < n
+    {
+        liveOut.push(NewI64Set())
+        liveIn.push(NewI64Set())
+        z = z + 1
+    }
+    // 迭代到不动点（Go: for changed { for i := n-1; i >= 0; i-- { ... } }）
+    val mut changed := true
+    for changed
+    {
+        changed = false
+        val mut ri2 := n - 1
+        for ri2 >= 0
+        {
+            // out = ∪ liveIn[succ]
+            val mut out := NewI64Set()
+            val mut si := 0
+            for si < succ[ri2].len()
+            {
+                val sj := succ[ri2][si]
+                val mut lj := 0
+                for lj < liveIn[sj].Items.len()
+                {
+                    out.add(liveIn[sj].Items[lj])
+                    lj = lj + 1
+                }
+                si = si + 1
+            }
+            // in = use ∪ (out - def)
+            val mut inn := NewI64Set()
+            val mut uj := 0
+            for uj < uses[ri2].Items.len()
+            {
+                inn.add(uses[ri2].Items[uj])
+                uj = uj + 1
+            }
+            val mut oj := 0
+            for oj < out.Items.len()
+            {
+                val id := out.Items[oj]
+                if !defs[ri2].has(id)
+                {
+                    inn.add(id)
+                }
+                oj = oj + 1
+            }
+            if !I64SetEqual(out, liveOut[ri2])
+            {
+                liveOut[ri2] = out
+                changed = true
+            }
+            if !I64SetEqual(inn, liveIn[ri2])
+            {
+                liveIn[ri2] = inn
+                changed = true
+            }
+            ri2 = ri2 - 1
+        }
+    }
+    r> liveIn
+}

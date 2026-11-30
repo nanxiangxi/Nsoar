@@ -1,0 +1,22 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.4、§三.4
+// 设计要求: Shared<T> 标量通过 .get() 只读读取（字符串按 ARC 引用返回），
+//           Shared<string>.len() 取负载长度
+// 判定点: 子任务内读取 Shared<string>，输出 hello / 5 / hello!
+
+package main
+import "fmt"
+
+fn worker(s Shared<string>)
+{
+    fmt.Println(s.get())
+    fmt.Println(fmt.ToString(s.len()))
+    fmt.Println(s.get() + "!")
+}
+
+fn main()
+{
+    val s := "hello"
+    scope {
+        spawn worker(s.share())
+    }
+}

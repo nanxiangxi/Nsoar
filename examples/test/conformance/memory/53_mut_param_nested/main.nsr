@@ -1,0 +1,32 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（D309）
+// 设计要求: mut 参数可以继续往下传（转发借用），最内层的修改一路写回
+// 判定点: 三层转发后，源数组长度 3、末元素 30
+
+package main
+import "fmt"
+
+fn inner(mut xs []i64, v i64)
+{
+    xs.push(v)
+}
+
+fn middle(mut xs []i64, v i64)
+{
+    inner(xs, v)
+}
+
+fn outer(mut xs []i64, v i64)
+{
+    middle(xs, v)
+}
+
+fn main()
+{
+    val mut a []i64 = []
+    outer(a, 10)
+    outer(a, 20)
+    outer(a, 30)
+    fmt.Println(fmt.ToString(a.len()))
+    assume(a.len() > 2)
+    fmt.Println(fmt.ToString(a[2]))
+}

@@ -1,0 +1,18 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %__switch_result_40 = val_decl mut i64, 0
+    %r = val_decl i64, %v41
+    br label %bb2
+  bb1: [switch.merge]
+    %v41 = val_ref %__switch_result_40
+    scope_end %fn_exit pops=0 vars=[r]
+    ret void
+  bb2: [switch.default]
+    write %__switch_result_40, 5
+    br label %bb1
+}
+

@@ -1,0 +1,79 @@
+// 设计来源: docs/开发流程/内存管理/设计-批量追加.md
+// 设计要求: `for i < N { arr.push(E(i)) }` 变换为
+//           prepare → 循环内直接写元素 → commit，语义与逐次 push 完全一致
+// 判定点: 符号上界、常量上界、循环前已有元素、嵌套循环、追加后继续 push
+
+package main
+import "fmt"
+
+fn main()
+{
+    // 符号上界 + 值随归纳变量变化
+    val n := 6
+    val mut a := []i64{}
+    a.reserve(n)
+    val mut i := 0
+    for i < n
+    {
+        a.push(i * 10 + 1)
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(a.len()))
+    fmt.Println(fmt.ToString(i))
+    assume(a.len() > 0)
+    fmt.Println(fmt.ToString(a[0]))
+    assume(a.len() > 5)
+    fmt.Println(fmt.ToString(a[5]))
+
+    // 追加后长度继续增长，元素正确
+    a.push(99)
+    fmt.Println(fmt.ToString(a.len()))
+    assume(a.len() > 6)
+    fmt.Println(fmt.ToString(a[6]))
+
+    // 循环前已有元素：最终 len = 旧长度 + 次数（长度事实只承诺下界）
+    val mut b := []i64{}
+    b.push(7)
+    b.push(8)
+    val mut j := 0
+    for j < 4
+    {
+        b.push(j + 1)
+        j = j + 1
+    }
+    fmt.Println(fmt.ToString(b.len()))
+    assume(b.len() > 5)
+    fmt.Println(fmt.ToString(b[5]))
+
+    // 常量上界
+    val mut c := []i64{}
+    val mut k := 0
+    for k < 3
+    {
+        c.push(k * 2)
+        k = k + 1
+    }
+    fmt.Println(fmt.ToString(c.len()))
+    assume(c.len() > 2)
+    fmt.Println(fmt.ToString(c[2]))
+
+    // 嵌套：每轮重新建数组
+    val mut total := 0
+    val mut r := 0
+    for r < 2
+    {
+        val mut d := []i64{}
+        val mut m := 0
+        for m < 3
+        {
+            d.push(m)
+            m = m + 1
+        }
+        assume(d.len() > 0)
+        assume(d.len() > 1)
+        assume(d.len() > 2)
+        total = total + d[0] + d[1] + d[2]
+        r = r + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

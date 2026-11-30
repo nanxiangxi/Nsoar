@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §3
+// 设计要求: if 表达式可作为函数实参
+// 判定点: 实参位置按命中分支的 y> 取值
+
+package main
+import "fmt"
+
+fn show(s string)
+{
+    fmt.Println(s)
+}
+
+fn main()
+{
+    val f := false
+    show(if f
+    {
+        y> "no"
+    }
+    else
+    {
+        y> "yes"
+    })
+}

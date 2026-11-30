@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局字符串赋值使用 ARC，读取是别名
+// 判定点: 先取局部副本再修改全局，副本保持原值
+
+package main
+import "fmt"
+
+val mut S string = "a"
+
+fn main()
+{
+    S = S + "b"
+    val copy := S
+    S = "c"
+    fmt.Println(copy)
+    fmt.Println(S)
+}

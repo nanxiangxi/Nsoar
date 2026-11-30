@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/18_defer.md §3
+// 设计要求: 循环体内嵌套块的 defer 按「内层先」每轮执行
+// 判定点: body/B/A/body/B/A
+package main
+import "fmt"
+
+fn main()
+{
+    for val mut i := 0, i < 2, i = i + 1
+    {
+        defer fmt.Println("A")
+        if true
+        {
+            defer fmt.Println("B")
+            fmt.Println("body")
+        }
+    }
+}

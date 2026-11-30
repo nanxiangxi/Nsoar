@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9、08_array.md §11
+// 设计要求: 形参类型 [N]T 中的 T 可从实参元素类型推断
+// 判定点: sumAll([1,2,3]) 推断 T=i64 并正确求和
+
+package main
+import "fmt"
+
+fn sumAll<T>(a [3]T) : T
+{
+    r> a[0] + a[1] + a[2]
+}
+
+fn main()
+{
+    val a [3]i64 = [1, 2, 3]
+    fmt.Println(fmt.ToString(sumAll(a)))
+}

@@ -1,0 +1,17 @@
+// 设计来源: 自举实验 D324
+// 设计要求: 方法调用返回的 arena 值 push 进容器时必须各自独立
+// 判定点: 三个元素分别是 1/2/3（此前全部是最后一轮的值 3）
+package main
+import "fmt"
+import "methodinherit/lib"
+
+fn main()
+{
+    val arr := lib.Collect(3)
+    val mut i := 0
+    for i < arr.len()
+    {
+        fmt.Println(fmt.ToString(arr[i].n))
+        i = i + 1
+    }
+}

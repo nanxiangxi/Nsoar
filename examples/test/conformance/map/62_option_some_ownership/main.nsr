@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/04_并发 §5（Option<T> 载荷所有权）
+// 判定点: Option.Some(a) 转移 a 的所有权，作用域结束不得再释放 a（无双重释放）。
+package main
+import "fmt"
+
+fn main()
+{
+    val a []i64 = [1, 2, 3]
+    val o Option<[]i64> = Option.Some(a)
+    fmt.Println(fmt.ToString(o.ok))
+    fmt.Println(fmt.ToString(o.value.len()))
+}

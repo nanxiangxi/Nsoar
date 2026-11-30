@@ -1,0 +1,51 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %a = val_decl i128, 5
+    %b = val_decl i128, 7
+    %v40 = val_ref %a
+    %v41 = val_ref %b
+    %v42 = mul %v40, %v41
+    %v43 = add %v42, 1
+    %p = val_decl i128, %v43
+    %big = val_decl i128, 123456789
+    %u = val_decl u128, 5
+    %v = val_decl u128, 3
+    %v44 = val_ref %u
+    %v45 = val_ref %v
+    %v46 = mul %v44, %v45
+    %w = val_decl u128, %v46
+    %zi = val_decl i128
+    %zu = val_decl u128
+    %v47 = val_ref %p
+    %v48 = trunc %v47
+    %v49 = call string @fmt.ToString_i64(%v48)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    %v51 = val_ref %big
+    %v52 = trunc %v51
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    %v55 = val_ref %w
+    %v56 = trunc %v55
+    %v57 = call string @fmt.ToString_i64(%v56)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    %v59 = val_ref %zi
+    %v60 = trunc %v59
+    %v61 = call string @fmt.ToString_i64(%v60)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    %v63 = val_ref %zu
+    %v64 = trunc %v63
+    %v65 = call string @fmt.ToString_i64(%v64)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    scope_end %fn_exit pops=0 vars=[a b p big u v w zi zu]
+    ret void
+}
+

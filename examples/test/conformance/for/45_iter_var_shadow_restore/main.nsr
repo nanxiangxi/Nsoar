@@ -1,0 +1,39 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: for-in 迭代变量是循环体作用域的局部绑定
+// 判定点: 循环结束后不得残留迭代变量别名；之后同名 val 必须读自己的槽；
+//         内层循环同名声明不能读到外层上一轮的残留值
+// 注意: Map 遍历顺序未指定，本用例排序后再打印，只验证作用域/别名语义。
+package main
+import "fmt"
+import "sort"
+
+fn main()
+{
+    val mut keys []string = []
+    val mut src map[string]i64 = {"a": 1, "b": 2, "c": 3}
+    for k in src
+    {
+        keys.push(k)
+    }
+    val sorted := sort.Strings(keys)
+
+    val mut i := 0
+    for i < sorted.len()
+    {
+        val k := sorted[i]
+        fmt.Println(k)
+        i = i + 1
+    }
+
+    val k := "outer"
+    val mut keys2 []string = []
+    for k in src
+    {
+        keys2.push(k)
+    }
+    for k in sort.Strings(keys2)
+    {
+        fmt.Println(k)
+    }
+    fmt.Println(k)
+}

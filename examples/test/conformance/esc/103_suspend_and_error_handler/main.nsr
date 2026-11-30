@@ -1,0 +1,54 @@
+// 设计来源: docs/语言文档/04_并发/README.md §4 + docs/语言文档/03_错误处理/README.md §3
+// 设计要求: 一个函数**既可能挂起**（通道收发）**又返回错误**（签名带 !E）时，
+//           调用处必须能同时写挂起标记 `!` 与错误处理 `!>`：`f()! !> { ... }`
+// 判定点: 成功与失败两条路径都走通，处理块给出回退值 -1
+// 说明: 这是 D295 的核心用例——此前这种组合**无法调用**（写 `!` 会断开 `!>`，
+//       写 `!>` 又要求 `!`），并发与错误处理最自然的结合点写不出来
+
+package main
+import "fmt"
+
+fn compute(ch Chan<i64>) : i64 !ValueError
+{
+    val m := ch.recv()!
+    if m.value < 0
+    {
+        r> ValueError::Negative
+    }
+    r> m.value * 2
+}
+
+fn worker(ch Chan<i64>, out Chan<i64>)
+{
+    val a := compute(ch)! !>
+    {
+        r> -1
+    }
+    out.send(a)!
+    val b := compute(ch)! !>
+    {
+        r> -1
+    }
+    out.send(b)!
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(2)
+    val out Chan<i64> = chan.new(2)
+    val mut total := 0
+    scope
+    {
+        spawn worker(ch.clone(), out.clone())
+        ch.send(5)!
+        ch.send(-1)!
+        val mut i := 0
+        for i < 2
+        {
+            val m := out.recv()!
+            total = total + m.value
+            i = i + 1
+        }
+    }
+    fmt.Println(fmt.ToString(total))
+}

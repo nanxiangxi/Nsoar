@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §2
+// 设计要求: 字段类型支持前向引用（B 声明在 A 之后）
+// 判定点: A.b 的类型必须是 B，而不是静默退化为 i64
+package main
+import "fmt"
+
+struct A
+{
+    b B
+}
+
+struct B
+{
+    x i64
+}
+
+fn main()
+{
+    val a := A { b: B { x: 2 } }
+    val n := a.b.x
+    fmt.Println(fmt.ToString(n))
+}

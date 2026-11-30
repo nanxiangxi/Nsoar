@@ -1,0 +1,33 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §6（闭包捕获）
+// 设计要求: 闭包体内的 for-in 循环同样捕获迭代源；for 之后的语句属于
+//           闭包体（不能泄漏到外层函数），闭包的 r> 正常返回
+// 判定点: for-in 累加 = 6；三段式捕获初值/条件/更新步长，循环后返回 42
+package main
+import "fmt"
+
+fn main()
+{
+    val xs := []i64{1, 2, 3}
+    val f := fn () : i64 {
+        val mut k := 0
+        for x in xs
+        {
+            k = k + x
+        }
+        r> k
+    }
+    fmt.Println(fmt.ToString(f()))
+
+    val start := 0
+    val limit := 3
+    val step := 1
+    val g := fn () : i64 {
+        val mut total := 0
+        for val mut i := start, i < limit, i = i + step
+        {
+            total = total + 14
+        }
+        r> total
+    }
+    fmt.Println(fmt.ToString(g()))
+}

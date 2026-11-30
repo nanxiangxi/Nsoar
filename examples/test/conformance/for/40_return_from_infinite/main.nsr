@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §3
+// 设计要求: 无限循环可通过 r> 退出
+// 判定点: 计数到 4 时返回
+
+package main
+import "fmt"
+
+fn pick() : i64
+{
+    val mut i := 0
+    for
+    {
+        i = i + 1
+        if i == 4
+        {
+            r> i
+        }
+    }
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(pick()))
+}

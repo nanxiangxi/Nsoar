@@ -1,0 +1,68 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 7
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_205 = val_decl i64
+    scope_begin %fn region=1
+    %v1561 = arr.new []i64
+    %v1562 = arr.new i64
+    arr.set %v1562, 0, 1
+    arr.set %v1562, 1, 2
+    arr.set %v1561, 0, %v1562
+    %v1563 = arr.new i64
+    arr.set %v1563, 0, 3
+    arr.set %v1563, 1, 4
+    arr.set %v1561, 1, %v1563
+    %outer = val_decl mut [][]i64, %v1561
+    %v1564 = val_ref %outer
+    %v1565 = arr.get %v1564, 0
+    %v1566 = call i64 @nsoar_clone_desc_h(%v1565, desc, c"")
+    %x = val_decl []i64, %v1566
+    %v1567 = val_ref %x
+    %y = val_decl mut []i64, %v1567
+    %v1568 = val_ref %y
+    %v1569 = arr.push %v1568, 9
+    write %y, %v1569
+    %v1576 = val_ref %outer
+    %v1577 = arr.get %v1576, 0
+    %v1578 = arr.len %v1577
+    %v1579 = call string @fmt.ToString_i64(%v1578)
+    %v1580 = call void @fmt.Println_string(%v1579)
+    <nil> = call void @nsoar_string_release(%v1579)
+    %v1581 = val_ref %y
+    %v1582 = arr.len %v1581
+    %v1583 = call string @fmt.ToString_i64(%v1582)
+    %v1584 = call void @fmt.Println_string(%v1583)
+    <nil> = call void @nsoar_string_release(%v1583)
+    %v1585 = val_ref %outer
+    %v1586 = arr.get %v1585, 1
+    %v1587 = call i64 @nsoar_clone_desc_h(%v1586, desc, c"")
+    %z = val_decl mut []i64, %v1587
+    %v1588 = val_ref %z
+    %v1589 = val_ref %y
+    <nil> = call void @nsoar_drop_desc_h(%v1589, desc, c"")
+    write %y, %v1588
+    %v1590 = val_ref %y
+    %v1591 = arr.push %v1590, 8
+    write %y, %v1591
+    %v1592 = val_ref %outer
+    %v1593 = arr.get %v1592, 1
+    %v1594 = arr.len %v1593
+    %v1595 = call string @fmt.ToString_i64(%v1594)
+    %v1596 = call void @fmt.Println_string(%v1595)
+    <nil> = call void @nsoar_string_release(%v1595)
+    %v1597 = val_ref %y
+    %v1598 = arr.len %v1597
+    %v1599 = call string @fmt.ToString_i64(%v1598)
+    %v1600 = call void @fmt.Println_string(%v1599)
+    <nil> = call void @nsoar_string_release(%v1599)
+    drop %z : array
+    drop %y : array
+    drop %x : array
+    drop %outer : stack
+    %v1601 = val_ref %__nsoar_rmark_205
+    <nil> = call void @nsoar_region_release(%v1601)
+    ret void
+}
+

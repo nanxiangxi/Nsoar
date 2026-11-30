@@ -1,0 +1,285 @@
+// Package test —— 运行回归测试（.nsr + .expected/.stdin/.expect_error）
+//
+// 对应 Go 版 src/cmd/test/test.go。
+//
+// 与 Go 版的实现差异：Go 每次 fork 自身（`selfExe build ...`）再运行产物；
+// 自举侧直接在同进程调用 build.RunBuild（省去进程开销），再用
+// os.ExecCapture 运行产物并捕获输出。
+package test
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+    "nsoar/cli"
+    buildCmd "nsoar/cmd/build"
+)
+
+// TestCase 一个测试用例。
+struct TestCase
+{
+    kind string
+    dir string
+    src string
+    expected string
+    stdin string
+    expectErr string
+    expectPanic string
+    expectStderr string
+}
+
+// RunTest 命令入口。返回错误消息（空串 = 全部通过）。
+fn RunTest(args []string) : string {
+    val mut keep := false
+    val mut verbose := false
+    val mut asan := false
+    val mut dir := ""
+    val mut i := 0
+    for i < args.len()
+    {
+        if args[i] == "--keep"
+        {
+            keep = true
+        }
+        else if args[i] == "--verbose"
+        {
+            verbose = true
+        }
+        else if args[i] == "--asan"
+        {
+            asan = true
+        }
+        else if !strlib.StartsWith(args[i], "-")
+        {
+            dir = args[i]
+        }
+        i = i + 1
+    }
+    if dir == ""
+    {
+        dir = "."
+    }
+
+    val cases := collectCases(dir)
+    cli.PrintInfo("=== Nsoar 回归测试 (" + dir + ") ===")
+    val mut passed := 0
+    val mut failed := 0
+    val mut failNames []string = []
+    val mut ci := 0
+    for ci < cases.len()
+    {
+        val c := cases[ci]
+        val ok, detail := runCase(c, verbose, asan, keep)
+        if ok
+        {
+            passed = passed + 1
+            if verbose
+            {
+                cli.PrintInfo("PASS " + c.dir)
+            }
+        }
+        else
+        {
+            failed = failed + 1
+            cli.PrintError("FAIL " + c.dir)
+            cli.PrintError("  " + detail)
+            failNames.push(c.dir)
+        }
+        ci = ci + 1
+    }
+    cli.PrintInfo("---")
+    cli.PrintInfo(fmt.ToString(passed) + "/" + fmt.ToString(passed + failed) + " 通过, " + fmt.ToString(failed) + " 失败")
+    if failed > 0
+    {
+        r> "回归测试失败"
+    }
+    r> ""
+}
+
+// runCase 执行单个用例，返回 (是否通过, 失败详情)。
+fn runCase(c TestCase, verbose bool, asan bool, keep bool) : (bool, string) {
+    // ① 编译
+    val mut o := buildCmd.NewBuildOptions()
+    if asan
+    {
+        o.sanitize = "address"
+    }
+    val res, cerr := buildCmd.CompileWith(c.src, o)
+
+    // 期望编译失败的用例
+    if c.expectErr != ""
+    {
+        if cerr == ""
+        {
+            r> false, "期望编译失败，但编译成功了"
+        }
+        val want := os.ReadFile(c.expectErr)
+        val lines := strlib.Split(want, "\n")
+        val mut li := 0
+        for li < lines.len()
+        {
+            val line := strlib.Trim(lines[li])
+            if line != "" && !strlib.StartsWith(line, "#")
+            {
+                if !strlib.Contains(cerr, line)
+                {
+                    r> false, "编译失败但缺少期望的错误信息: \"" + line + "\"（实际: " + cerr + "）"
+                }
+            }
+            li = li + 1
+        }
+        r> true, ""
+    }
+
+    // 正常用例：编译必须成功
+    if cerr != ""
+    {
+        r> false, "编译失败: " + cerr
+    }
+
+    // ② 运行产物并捕获输出
+    val runCmd := quoteArg(res.exePath)
+    val out, code := os.ExecCapture(runCmd)
+
+    // panic 用例：运行必须失败（非零退出）
+    if c.expectPanic != ""
+    {
+        if code == 0
+        {
+            r> false, "期望运行时 panic，但程序正常退出"
+        }
+        val want := os.ReadFile(c.expectPanic)
+        val lines := strlib.Split(want, "\n")
+        val mut li := 0
+        for li < lines.len()
+        {
+            val line := strlib.Trim(lines[li])
+            if line != "" && !strlib.StartsWith(line, "#")
+            {
+                if !strlib.Contains(out, line)
+                {
+                    r> false, "运行失败但缺少期望的 panic 信息: \"" + line + "\""
+                }
+            }
+            li = li + 1
+        }
+        r> true, ""
+    }
+
+    // 普通用例：退出码必须为 0
+    if code != 0
+    {
+        r> false, "运行失败: 退出码 " + fmt.ToString(code) + "\n" + out
+    }
+
+    // ③ 比对输出
+    if c.expectStderr != ""
+    {
+        val want := normalizeNL(os.ReadFile(c.expectStderr))
+        val got := normalizeNL(out)
+        if trimRightNL(got) != trimRightNL(want)
+        {
+            r> false, "stderr 不匹配\n  --- 期望 ---\n" + want + "\n  --- 实际 ---\n" + got
+        }
+        r> true, ""
+    }
+    if c.expected == ""
+    {
+        r> true, "" // 无 .expected：只要求编译+运行成功
+    }
+    val want := normalizeNL(os.ReadFile(c.expected))
+    val got := normalizeNL(out)
+    if trimRightNL(got) != trimRightNL(want)
+    {
+        r> false, "输出不匹配\n  --- 期望 ---\n" + want + "\n  --- 实际 ---\n" + got
+    }
+    val _keep := keep
+    r> true, ""
+}
+
+
+// normalizeNL 统一换行（CRLF → LF）。
+fn normalizeNL(s string) : string {
+    r> strlib.Replace(s, "\r\n", "\n")
+}
+
+// trimRightNL 去掉末尾换行。
+fn trimRightNL(s string) : string {
+    val mut r := s
+    for strlib.EndsWith(r, "\n")
+    {
+        r = strlib.SubStr(r, 0, r.len() - 1)
+    }
+    r> r
+}
+
+// collectCases 扫描目录下的测试用例（main.nsr + 期望文件）。
+fn collectCases(dir string) : []TestCase {
+    val mut out []TestCase = []
+    val entries := os.ListDir(dir)
+    val mut i := 0
+    for i < entries.len()
+    {
+        val name := entries[i]
+        val p := os.JoinPath(dir, name)
+        if os.IsDir(p)
+        {
+            val src := os.JoinPath(p, "main.nsr")
+            if os.FileExists(src)
+            {
+                out.push(TestCase {
+                    kind: "run"
+                    dir: p
+                    src: src
+                    expected: expectPath(p, "main.expected")
+                    stdin: expectPath(p, "main.stdin")
+                    expectErr: expectPath(p, "main.expect_error")
+                    expectPanic: expectPath(p, "main.expect_panic")
+                    expectStderr: expectPath(p, "main.expected_stderr")
+                })
+            }
+        }
+        i = i + 1
+    }
+    r> out
+}
+
+// expectPath 期望文件路径（不存在返回空串）。
+fn expectPath(dir string, base string) : string {
+    val p := os.JoinPath(dir, base)
+    if os.FileExists(p)
+    {
+        r> p
+    }
+    r> ""
+}
+
+// quoteArg 命令行参数加引号。
+fn quoteArg(s string) : string {
+    val mut need := false
+    val mut i := 0
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if c == 32 || c == 9 || c == 34 || c == 38 || c == 124 || c == 60 || c == 62
+        {
+            need = true
+        }
+        i = i + 1
+    }
+    if !need
+    {
+        r> s
+    }
+    r> "\"" + s + "\""
+}
+
+// Usage 命令用法行。
+fn Usage() : string {
+    r> "nsoar test [--keep] [--verbose] [--asan] [目录]"
+}
+
+// Description 命令说明。
+fn Description() : string {
+    r> "运行回归测试（.nsr + .expected/.stdin/.expect_error）"
+}

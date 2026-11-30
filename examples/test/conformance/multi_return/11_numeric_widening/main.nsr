@@ -1,0 +1,33 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §2；02_类型系统/README.md §5
+// 设计要求: 每个返回值按对应位置的声明类型对齐（允许的数值拓宽同样适用）
+// 判定点: i8/i32 → i64、i64 → f64、f32 → f64 在返回值位置自动转换
+package main
+import "fmt"
+
+fn narrow() : (i64, i64)
+{
+    val a i8 = 5
+    val b i32 = 6
+    r> a, b
+}
+
+fn floats() : (f64, f64)
+{
+    r> 1, 2.5
+}
+
+fn mixedFloats() : (f32, f64)
+{
+    val a f32 = 1.5
+    r> a, a
+}
+
+fn main()
+{
+    val x, y := narrow()
+    fmt.Println(fmt.ToString(x + y))
+    val p, q := floats()
+    fmt.Println(fmt.ToString(p + q))
+    val m, n := mixedFloats()
+    fmt.Println(fmt.ToString(m + n))
+}

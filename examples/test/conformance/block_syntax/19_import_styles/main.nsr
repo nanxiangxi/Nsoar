@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §5.5（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: 批量 import 单行用逗号、多行用换行（用户文档 §6.4）
+// 判定点: 两种导入布局均编译，strlib.Len 输出 3
+package main
+import ("fmt", "strlib")
+import (
+    "sync"
+)
+
+fn main()
+{
+    fmt.Println(fmt.ToString(strlib.Len("abc")))
+}

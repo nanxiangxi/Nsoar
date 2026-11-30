@@ -1,0 +1,42 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.2（D379/D389）
+// 设计要求: match 绑定变量是 subject 载荷的**借用视图**。把它传给别的函数
+//           （作为只读实参）不转移 subject 的所有权——subject 本身不被消费，
+//           之后可以继续使用。
+// 判定点: 同一枚举值可以连续两次传给同参数的函数，且 match 的默认分支里
+//         还能引用 subject 本身。此前 Go 版把这类写法误报成「所有权已转移」。
+package main
+import "fmt"
+
+enum Op
+{
+    Add(x i64)
+    Nop
+}
+
+// 只读参数：不转移所有权
+fn describe(o Op) : i64
+{
+    r> match o
+    {
+        Op.Add(v) => v
+        Op.Nop => 0
+    }
+}
+
+// 默认分支里再引用 subject 本身（合法：match 不消费 subject）
+fn describeWithFallback(o Op) : i64
+{
+    r> match o
+    {
+        Op.Add(v) => v
+        _ => describe(o)
+    }
+}
+
+fn main()
+{
+    val a := Op.Add(7)
+    // 同一枚举值连传两次：借用语义，两次都合法
+    fmt.Println(fmt.ToString(describe(a)) + " " + fmt.ToString(describeWithFallback(a)))
+    fmt.Println(fmt.ToString(describe(a)))
+}

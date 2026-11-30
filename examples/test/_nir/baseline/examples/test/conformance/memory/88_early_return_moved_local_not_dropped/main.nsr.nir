@@ -1,0 +1,55 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define []i64 @pick(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    %none = val_decl mut []i64, %v40
+    %v41 = val_ref %n
+    %v42 = icmp eq %v41, 5
+    br %v42, label %bb1, label %bb2
+  bb1: [if.then]
+    %v43 = val_ref %none
+    scope_end %fn_exit pops=1 vars=[none]
+    ret %v43
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v44 = val_ref %n
+    %v45 = icmp eq %v44, 0
+    br %v45, label %bb4, label %bb5
+  bb4: [if.then]
+    %ei = val_decl mut i64, 0
+    %v46 = val_ref %ei
+    %v47 = add %v46, 1
+    write %ei, %v47
+    br label %bb6
+  bb5: [if.else]
+    br label %bb6
+  bb6: [if.merge]
+    %v49 = arr.new i64
+    %one = val_decl mut []i64, %v49
+    %v50 = val_ref %one
+    %v51 = arr.push %v50, 7
+    %v52 = val_ref %one
+    scope_end %fn_exit pops=1 vars=[none ei one]
+    ret %v52
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v53 = call string @fmt.ToString_i64(0)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    %v55 = call string @fmt.ToString_i64(0)
+    %v56 = call void @fmt.Println_string(%v55)
+    <nil> = call void @nsoar_string_release(%v55)
+    %v57 = call string @fmt.ToString_i64(0)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

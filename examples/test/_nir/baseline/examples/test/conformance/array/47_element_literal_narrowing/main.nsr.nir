@@ -1,0 +1,48 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    arr.set %v40, 0, 100
+    %v41 = sub 0, 100
+    arr.set %v40, 1, %v41
+    %xs = val_decl []i8, %v40
+    %v42 = val_ref %xs
+    %v43 = arr.get %v42, 0
+    %v44 = sext %v43
+    %v45 = call string @fmt.ToString_i64(%v44)
+    %v46 = str.concat %v45, @.str.0
+    %v47 = val_ref %xs
+    %v48 = arr.get %v47, 1
+    %v49 = sext %v48
+    %v50 = call string @fmt.ToString_i64(%v49)
+    %v51 = str.concat %v46, %v50
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    %v53 = arr.new i64
+    arr.set %v53, 0, 1
+    arr.set %v53, 1, 2
+    %ys = val_decl mut []i8, %v53
+    %v54 = val_ref %ys
+    arr.set %v54, 0, 99
+    %v56 = val_ref %ys
+    %v57 = arr.get %v56, 0
+    %v58 = sext %v57
+    %v59 = call string @fmt.ToString_i64(%v58)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    %v61 = arr.new i64
+    arr.set %v61, 0, 200
+    %us = val_decl []u8, %v61
+    %v62 = val_ref %us
+    %v63 = arr.get %v62, 0
+    %v64 = zext %v63
+    %v65 = call string @fmt.ToString_i64(%v64)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    scope_end %fn_exit pops=1 vars=[xs ys us]
+    ret void
+}
+

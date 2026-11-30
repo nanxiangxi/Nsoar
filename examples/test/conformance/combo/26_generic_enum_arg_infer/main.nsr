@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.2（泛型枚举实参位置推断 D381）
+// 设计要求: 泛型枚举构造作为函数实参时，用形参的源码类型作上下文推断实例类型；
+//           且内层嵌套构造再次从变体载荷字段类型推断（此前生成非法 IR）
+// 判定点: unwrap2(Box.Wrap(Box.Wrap(7))) 解出 7
+package main
+import "fmt"
+
+enum Box<T>
+{
+    Empty
+    Wrap(v T)
+}
+
+fn unwrap2(b Box<Box<i64>>) : i64
+{
+    r> match b
+    {
+        Box.Wrap(inner) => match inner
+        {
+            Box.Wrap(x) => x
+            Box.Empty => -1
+        }
+        Box.Empty => -2
+    }
+}
+
+fn main()
+{
+    // 全部用短名：外层靠形参类型 Box<Box<i64>> 推，内层靠外层载荷字段 Box<i64> 推
+    fmt.Println(fmt.ToString(unwrap2(Box.Wrap(Box.Wrap(7)))))
+}

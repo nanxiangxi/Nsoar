@@ -1,0 +1,20 @@
+package main
+import "fmt"
+import "big"
+
+fn main()
+{
+    val mut i := i64(0)
+    val mut neg := false
+    val s := "-123"
+    if big.ByteOfPub(s, 0) == 45
+    {
+        neg = true
+        i = 1
+    }
+    val body := big.SubStrPub(s, i, s.len() - i)
+    val d := body
+    val r := big.Int { digits: d, neg: neg && d != "0" }
+    fmt.Println("neg=" + fmt.ToString(r.neg))
+    fmt.Println("digits=" + r.digits)
+}

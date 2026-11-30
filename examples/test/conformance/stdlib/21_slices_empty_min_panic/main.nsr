@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/06_标准库/README.md（slices 段）
+// 设计要求: `slices.Min` / `Max` 要求非空——空数组必须**运行时 panic**，
+//           不能返回一个假的极值（0 会掩盖调用方的 bug）。
+//           与 `arr.pop()` 空数组 panic 是同一套契约。
+// 判定点: 空数组调用 Min 后进程非零退出
+
+package main
+import "slices"
+
+fn main()
+{
+    val v := slices.Min([])
+}

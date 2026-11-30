@@ -1,0 +1,62 @@
+package main
+import "fmt"
+import "os"
+import "strlib"
+import "time"
+
+// 整数矩阵乘（扁平 N×N）：C[i,j] = sum_k A[i,k]*B[k,j]。
+// 三维循环 + 顺序内存访问，考察内存局部性与整数乘加吞吐。与 Go/Rust 逐运算对齐。
+//
+// S5 静态边界：这里用编译期契约 `assume(0 <= ia < A.len())` 表达
+// 「r<N, k<N ⇒ ia<N*N=len(A)」这一循环不变量，而不是每个元素执行运行时
+// 守卫。契约成立性由本基准的填充循环保证（A/B 恰好 push nn 次）；
+// 编译器据此证明访问在界内并消除边界检查——与 Rust/Go 的优化后形态对齐。
+fn main() {
+    val N := strlib.ToInt(os.Arg(1))
+    val nn := N * N
+    val mut A := []i64{}
+    val mut B := []i64{}
+    A.reserve(nn)
+    B.reserve(nn)
+    val mut i := 0
+    for i < nn {
+        A.push((i * 7) % 1000)
+        B.push((i * 13 + 1) % 1000)
+        i = i + 1
+    }
+    val begin := time.NowUs()
+    val mut C := []i64{}
+    C.reserve(nn)
+    val mut r := 0
+    for r < N {
+        val mut c := 0
+        for c < N {
+            val mut s := 0
+            val mut k := 0
+            for k < N {
+                val ia := r * N + k
+                val ib := k * N + c
+                assume(ia >= 0)
+                assume(ia < A.len())
+                assume(ib >= 0)
+                assume(ib < B.len())
+                s = s + A[ia] * B[ib]
+                k = k + 1
+            }
+            C.push(s)
+            c = c + 1
+        }
+        r = r + 1
+    }
+    val mut total := 0
+    val mut t := 0
+    for t < nn {
+        val ti := t
+        assume(ti >= 0)
+        assume(ti < C.len())
+        total = total + C[ti]
+        t = t + 1
+    }
+    fmt.Println(fmt.Sprintf("result={}", total))
+    fmt.Println(fmt.Sprintf("us={}", time.NowUs() - begin))
+}

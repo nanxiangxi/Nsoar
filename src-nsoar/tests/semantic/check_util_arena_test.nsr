@@ -1,0 +1,299 @@
+// check_util 节点判断函数的 arena vs enum 对照测试。
+//
+// 每个用例把同一段源码解析成两种形式，对同一个表达式节点跑两版判断，
+// 断言结果相同。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+fn boolText(b bool) : string
+{
+    if b
+    {
+        r> "true"
+    }
+    r> "false"
+}
+
+// findProbeNode 找最后一个 ValStmt 的首个初始值（enum 版）。
+fn findProbeNode(stmts []parser.Node) : (bool, parser.Node)
+{
+    val mut out := parser.Node.Empty
+    val mut found := false
+    val mut i := 0
+    for i < stmts.len()
+    {
+        val mut one := stmts[i].clone()
+        match one
+        {
+            parser.Node.Val(names, types, values, isM, isE, isTL, isTLA, _) =>
+            {
+                if values.len() > 0
+                {
+                    val mut v := values[0].clone()
+                    out = v
+                    found = true
+                }
+            }
+            _ =>
+            {
+            }
+        }
+        i = i + 1
+    }
+    r> found, out
+}
+
+// findProbeIdx 找最后一个 ValStmt 的首个初始值索引（arena 版）。
+fn findProbeIdx(mut nodes []parser.AstNode, mut roots []i64) : (bool, i64)
+{
+    val mut out := -1
+    val mut found := false
+    val mut i := 0
+    for i < roots.len()
+    {
+        val mut r := roots[i]
+        if parser.KindAt(nodes, r) == parser.Kind.ValStmt
+        {
+            val mut ks := parser.KidsAt(nodes, r)
+            if ks.len() > 0
+            {
+                out = ks[0]
+                found = true
+            }
+        }
+        i = i + 1
+    }
+    r> found, out
+}
+
+// probe 解析源码并取待测节点的两种形式。
+//
+// 返回 (enum 节点, arena nodes, arena 索引, 是否成功)。
+fn probe(full string) : (parser.Node, []parser.AstNode, i64, bool)
+{
+    val mut sA := full.clone()
+    val tA := lexer.Tokenize(sA, "t.nsr")
+    val stmtsA, ia, pa, da := parser.ParseFull(tA, "t.nsr")
+    val mut hasA, nA := findProbeNode(stmtsA)
+
+    val mut sB := full.clone()
+    val tB := lexer.Tokenize(sB, "t.nsr")
+    val mut ast, pb, db := parser.ParseArena(tB, "t.nsr")
+    val mut ns := ast.nodes
+    val mut rs := ast.roots
+    val mut hasB, iB := findProbeIdx(ns, rs)
+
+    if !hasA || !hasB
+    {
+        val mut dummy []parser.AstNode = []
+        r> nA, dummy, -1, false
+    }
+    r> nA, ns, iB, true
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // 字面量类
+    fails = fails + cmpBool("int_lit", "val __p := 42\n", "isIntLitNode", true)
+    fails = fails + cmpBool("float_lit", "val __p := 1.5\n", "isFloatLitNode", true)
+    fails = fails + cmpBool("int_not_float", "val __p := 42\n", "isFloatLitNode", false)
+    fails = fails + cmpBool("const_int", "val __p := 42\n", "isConstLiteralNode2", true)
+    fails = fails + cmpBool("const_str", "val __p := \"x\"\n", "isConstLiteralNode2", true)
+    fails = fails + cmpBool("const_ident", "val a := 1\nval __p := a\n", "isConstLiteralNode2", false)
+    fails = fails + cmpBool("const_neg", "val __p := -5\n", "isConstLiteral", true)
+    fails = fails + cmpBool("signed_neg", "val __p := -5\n", "isSignedLitNode", true)
+    fails = fails + cmpBool("signed_plain", "val __p := 5\n", "isSignedLitNode", false)
+
+    // 可寻址
+    fails = fails + cmpBool("addr_ident", "val a := 1\nval __p := a\n", "isAddressableNode", true)
+    fails = fails + cmpBool("addr_index", "val xs := [1]\nval __p := xs[0]\n", "isAddressableNode", true)
+    fails = fails + cmpBool("addr_lit", "val __p := 42\n", "isAddressableNode", false)
+
+    // 容器字面量
+    fails = fails + cmpBool("array_lit", "val __p := [1, 2]\n", "isArrayLiteralNode", true)
+    fails = fails + cmpBool("map_lit", "val __p := {\"k\": 1}\n", "isMapLiteralNode", true)
+
+    // 名字提取
+    fails = fails + cmpStr("expname_ident", "val a := 1\nval __p := a\n", "a")
+    fails = fails + cmpStr("expname_lit", "val __p := 42\n", "")
+
+    // 字面量取值
+    fails = fails + cmpInt("intval", "val __p := 42\n", 42)
+    fails = fails + cmpInt("intval_neg", "val __p := -7\n", -7)
+
+    // literalFitsKind（0=i8, 5=u8, 11=f64）
+    fails = fails + cmpFits("fits_i8_ok", "val __p := 100\n", 0, true)
+    fails = fails + cmpFits("fits_i8_over", "val __p := 200\n", 0, false)
+    fails = fails + cmpFits("fits_i8_min", "val __p := -128\n", 0, true)
+    fails = fails + cmpFits("fits_u8_neg", "val __p := -1\n", 5, false)
+    fails = fails + cmpFits("fits_f64", "val __p := 100\n", 11, true)
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}
+
+fn cmpBool(name string, src string, which string, want bool) : i64
+{
+    val full := "package main\n" + src
+    val nA, ns, iB, ok := probe(full)
+    if !ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut nn := nA
+    val mut nn2 := ns
+    val mut oldV := false
+    if which == "isIntLitNode"
+    {
+        oldV = semantic.IsIntLitNode(nn)
+    }
+    else if which == "isFloatLitNode"
+    {
+        oldV = semantic.IsFloatLitNode(nn)
+    }
+    else if which == "isConstLiteralNode2"
+    {
+        oldV = semantic.IsConstLiteralNode2(nn)
+    }
+    else if which == "isConstLiteral"
+    {
+        oldV = semantic.IsConstLiteral(nn)
+    }
+    else if which == "isSignedLitNode"
+    {
+        oldV = semantic.IsSignedLitNode(nn)
+    }
+    else if which == "isAddressableNode"
+    {
+        oldV = semantic.IsAddressableNode(nn)
+    }
+    else if which == "isArrayLiteralNode"
+    {
+        oldV = semantic.IsArrayLiteralNode(nn)
+    }
+    else if which == "isMapLiteralNode"
+    {
+        oldV = semantic.IsMapLiteralNode(nn)
+    }
+
+    val mut newV := false
+    if which == "isIntLitNode"
+    {
+        newV = semantic.IsIntLitNodeA(nn2, iB)
+    }
+    else if which == "isFloatLitNode"
+    {
+        newV = semantic.IsFloatLitNodeA(nn2, iB)
+    }
+    else if which == "isConstLiteralNode2"
+    {
+        newV = semantic.IsConstLiteralNode2A(nn2, iB)
+    }
+    else if which == "isConstLiteral"
+    {
+        newV = semantic.IsConstLiteralA(nn2, iB)
+    }
+    else if which == "isSignedLitNode"
+    {
+        newV = semantic.IsSignedLitNodeA(nn2, iB)
+    }
+    else if which == "isAddressableNode"
+    {
+        newV = semantic.IsAddressableNodeA(nn2, iB)
+    }
+    else if which == "isArrayLiteralNode"
+    {
+        newV = semantic.IsArrayLiteralNodeA(nn2, iB)
+    }
+    else if which == "isMapLiteralNode"
+    {
+        newV = semantic.IsMapLiteralNodeA(nn2, iB)
+    }
+
+    if oldV == newV && newV == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": enum=" + boolText(oldV) + " arena=" + boolText(newV) + " want=" + boolText(want))
+    r> 1
+}
+
+fn cmpStr(name string, src string, want string) : i64
+{
+    val full := "package main\n" + src
+    val nA, ns, iB, ok := probe(full)
+    if !ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut nn := nA
+    val mut nn2 := ns
+    val oldV := semantic.ExpNameOf(nn)
+    val newV := semantic.ExpNameOfA(nn2, iB)
+    if oldV == newV && newV == want
+    {
+        fmt.Println("PASS " + name + " [" + newV + "]")
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": enum=[" + oldV + "] arena=[" + newV + "] want=[" + want + "]")
+    r> 1
+}
+
+fn cmpInt(name string, src string, want i64) : i64
+{
+    val full := "package main\n" + src
+    val nA, ns, iB, ok := probe(full)
+    if !ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut nn := nA
+    val mut nn2 := ns
+    val oldV := semantic.IntLitValueOf(nn)
+    val newV := semantic.IntLitValueOfA(nn2, iB)
+    if oldV == newV && newV == want
+    {
+        fmt.Println("PASS " + name + " (" + fmt.ToString(newV) + ")")
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": enum=" + fmt.ToString(oldV) + " arena=" + fmt.ToString(newV))
+    r> 1
+}
+
+fn cmpFits(name string, src string, toKind i64, want bool) : i64
+{
+    val full := "package main\n" + src
+    val nA, ns, iB, ok := probe(full)
+    if !ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut nn := nA
+    val mut nn2 := ns
+    val oldV := semantic.LiteralFitsKind(nn, toKind)
+    val newV := semantic.LiteralFitsKindA(nn2, iB, toKind)
+    if oldV == newV && newV == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": enum=" + boolText(oldV) + " arena=" + boolText(newV) + " want=" + boolText(want))
+    r> 1
+}

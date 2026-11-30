@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §3
+// 设计要求: 读取不存在的键返回零值（i64→0, string→""）
+// 判定点: 缺键不 panic，返回类型零值
+
+package main
+import "fmt"
+
+fn main()
+{
+    val nums := {"a": 1}
+    fmt.Println(fmt.ToString(nums["missing"]))
+    val names := {"a": "x"}
+    fmt.Println("[" + names["missing"] + "]")
+}

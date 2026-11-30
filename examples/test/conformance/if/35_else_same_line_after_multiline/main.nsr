@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §4
+// 设计要求: 多行 if 的 else 允许与 '}' 同行
+// 判定点: `} else {` 写法正常编译并执行命中分支
+
+package main
+import "fmt"
+
+fn main()
+{
+    if true
+    {
+        fmt.Println("a")
+    } else {
+        fmt.Println("b")
+    }
+}

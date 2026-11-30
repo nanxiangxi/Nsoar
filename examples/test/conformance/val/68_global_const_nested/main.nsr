@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 嵌套复合常量（结构体含数组字段）可求值
+// 判定点: 嵌套字段可读
+
+package main
+import "fmt"
+
+struct Bag
+{
+    items []i64
+    label string
+}
+
+val B := Bag{ items: [4, 5], label: "x" + "y" }
+
+fn main()
+{
+    assume(B.items.len() > 1)
+    fmt.Println(fmt.ToString(B.items[1]))
+    fmt.Println(B.label)
+}

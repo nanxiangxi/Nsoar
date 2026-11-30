@@ -1,0 +1,169 @@
+; 语义分析结果
+; 内存标记: 166 个节点
+
+NodeID=2747 VarName=el Fn=Join Own=unset
+NodeID=3205 VarName=r Fn=replaceImpl Own=heap
+NodeID=3208 VarName=pos Fn=replaceImpl Own=heap
+NodeID=4262 Moved=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 957:8
+NodeID=498 VarName=pp Fn=fmtImpl Own=unset
+NodeID=1057 VarName=x Fn=toRadix Own=heap
+NodeID=1733 VarName=c Fn=utf8Decode Own=unset
+NodeID=2900 VarName=total Fn=replaceByte Own=unset
+NodeID=3191 VarName=op Fn=replaceImpl Own=unset
+NodeID=1416 VarName=i Fn=ToLower Own=heap
+NodeID=2493 Moved=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 400:12
+NodeID=4102 VarName=out Fn=Repeat Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 913:37 Reason=0
+NodeID=2125 VarName=w Fn=RuneCount Own=unset
+NodeID=3161 VarName=total Fn=replaceImpl Own=unset
+NodeID=357 VarName=p2 Fn=fmtImpl Own=heap
+NodeID=361 VarName=found Fn=fmtImpl Own=heap
+NodeID=598 VarName=tail Fn=fmtImpl Own=unset
+NodeID=1365 VarName=xlen Fn=EndsWith Own=unset
+NodeID=1430 VarName=slot Fn=ToLower Own=unset
+NodeID=1656 VarName=w Fn=utf8Decode Own=heap
+NodeID=2649 VarName=e Own=unset
+NodeID=4138 VarName=out Fn=SplitN Kind=array Own=heap Moved=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 957:8
+NodeID=4169 VarName=start Fn=SplitN Own=heap
+NodeID=2295 VarName=cpStart Fn=Trim Own=heap
+NodeID=2495 VarName=out Fn=Split Kind=array Own=heap Moved=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 419:8
+NodeID=3507 VarName=b Fn=ToInt Own=unset
+NodeID=3885 VarName=i Fn=LastIndexByte Own=heap
+NodeID=1085 VarName=k Fn=toRadix Own=heap
+NodeID=2323 VarName=cp Fn=Trim Own=unset
+NodeID=2676 VarName=el Fn=Join Own=unset
+NodeID=37 VarName=pc Fn=main Kind=struct Own=heap Drop=examples/test/conformance/map/60_inline_struct_query/main.nsr 14:1 Reason=0
+NodeID=133
+NodeID=2057 VarName=out Fn=FromRune Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 238:30 Reason=0
+NodeID=2591 VarName=total Fn=Join Own=heap
+NodeID=4114
+NodeID=1042 VarName=v Fn=toRadix Own=heap
+NodeID=2111 VarName=i Fn=RuneCount Own=heap
+NodeID=2252 VarName=start Fn=Trim Own=heap
+NodeID=2255 VarName=end Fn=Trim Own=heap
+NodeID=2322 VarName=w Fn=Trim Own=unset
+NodeID=2716 VarName=e Own=unset
+NodeID=2820 VarName=nlen Fn=replaceByte Own=unset
+NodeID=3716 VarName=i Fn=Fields Own=heap
+NodeID=487 VarName=ph Fn=fmtImpl Own=heap
+NodeID=1659 VarName=v Fn=utf8Decode Own=heap
+NodeID=2108 VarName=n Fn=RuneCount Own=heap
+NodeID=3198 VarName=np Fn=replaceImpl Own=unset
+NodeID=3837 VarName=i Fn=LastIndex Own=heap
+NodeID=4042 VarName=i Fn=Count Own=heap
+NodeID=490 VarName=last Fn=fmtImpl Own=heap
+NodeID=148 VarName=kbytes Fn=main Own=heap
+NodeID=2126 VarName=cp Fn=RuneCount Own=unset
+NodeID=2464 VarName=all Fn=Split Kind=array Own=heap Moved=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 400:12
+NodeID=3214 VarName=done Fn=replaceImpl Own=heap
+NodeID=4039 VarName=n Fn=Count Own=heap
+NodeID=4154 Moved=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 930:12
+NodeID=1065 VarName=d Fn=toRadix Own=unset
+NodeID=1097
+NodeID=1359 VarName=slen Fn=EndsWith Own=unset
+NodeID=2585 VarName=sl Fn=Join Own=unset
+NodeID=3239 VarName=segLen Fn=replaceImpl Own=unset
+NodeID=3727 VarName=c Fn=Fields Own=unset
+NodeID=349 VarName=p0 Fn=fmtImpl Own=heap
+NodeID=1024
+NodeID=1510 VarName=buf Fn=ToUpper Own=unset
+NodeID=3423 VarName=n Fn=ToInt Own=unset
+NodeID=3477 VarName=limit Fn=ToInt Own=heap
+NodeID=3733 VarName=isSpace Fn=Fields Own=unset
+NodeID=1054 VarName=digits Fn=toRadix Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\fmt\1.0.0\fmt.nsr 253:61 Reason=0
+NodeID=129 VarName=keys Fn=main Kind=array Own=heap Drop=examples/test/conformance/map/60_inline_struct_query/main.nsr 14:1 Reason=0
+NodeID=2453 VarName=seplen Fn=Split Own=unset
+NodeID=2500 VarName=start Fn=Split Own=heap
+NodeID=2929 VarName=w Fn=replaceByte Own=heap
+NodeID=3177 VarName=buf Fn=replaceImpl Own=unset
+NodeID=3439 VarName=negative Fn=ToInt Own=heap
+NodeID=3832 VarName=best Fn=LastIndex Own=heap
+NodeID=475 VarName=buf Fn=fmtImpl Own=unset
+NodeID=1533 VarName=slot Fn=ToUpper Own=unset
+NodeID=1725 VarName=i Fn=utf8Decode Own=heap
+NodeID=2264 VarName=cp Fn=Trim Own=unset
+NodeID=3184 VarName=sp Fn=replaceImpl Own=unset
+NodeID=364 VarName=pos Fn=fmtImpl Own=heap
+NodeID=426 VarName=total Fn=fmtImpl Own=heap
+NodeID=71 VarName=i Fn=main Own=heap
+NodeID=2377 VarName=sp Fn=matchAt Own=unset
+NodeID=2786 VarName=out Fn=Join Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 430:44 Reason=0
+NodeID=3706 VarName=out Fn=Fields Kind=array Own=heap Moved=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 821:8
+NodeID=1015 VarName=k Fn=toRadix Own=heap
+NodeID=2638 VarName=w Fn=Join Own=heap
+NodeID=2814 VarName=slen Fn=replaceByte Own=unset
+NodeID=2909 VarName=bufStr Fn=replaceByte Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 500:70 Reason=0
+NodeID=3626 VarName=n Fn=Size Own=heap
+NodeID=484 VarName=w Fn=fmtImpl Own=heap
+NodeID=1037 VarName=neg Fn=toRadix Own=unset
+NodeID=66 VarName=found Fn=main Own=heap
+NodeID=2391 VarName=i Fn=matchAt Own=heap
+NodeID=2826 VarName=sp Fn=replaceByte Own=unset
+NodeID=2926 VarName=pos Fn=replaceByte Own=heap
+NodeID=3812 Moved=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 821:8
+NodeID=3095 VarName=slen Fn=replaceImpl Own=unset
+NodeID=3211 VarName=w Fn=replaceImpl Own=heap
+NodeID=3436 VarName=i Fn=ToInt Own=heap
+NodeID=1012 VarName=z Fn=toRadix Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\fmt\1.0.0\fmt.nsr 257:15 Reason=0
+NodeID=1519 VarName=i Fn=ToUpper Own=heap
+NodeID=1795 VarName=cp Fn=RuneAt Own=unset
+NodeID=3711 VarName=start Fn=Fields Own=heap
+NodeID=3926 VarName=i Fn=IndexByte Own=heap
+NodeID=4172 VarName=i Fn=SplitN Own=heap
+NodeID=1394 VarName=n Fn=ToLower Own=unset
+NodeID=1424 VarName=b Fn=ToLower Own=unset
+NodeID=2916 VarName=buf Fn=replaceByte Own=unset
+NodeID=3082 VarName=olen Fn=replaceImpl Own=unset
+NodeID=3442 VarName=c0 Fn=ToInt Own=unset
+NodeID=634 VarName=out Fn=fmtImpl Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\fmt\1.0.0\fmt.nsr 93:71 Reason=0
+NodeID=1578 VarName=out Fn=ToUpper Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 127:31 Reason=0
+NodeID=2641 VarName=cnt Fn=Join Own=heap
+NodeID=3170 VarName=bufStr Fn=replaceImpl Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 560:70 Reason=0
+NodeID=2114 VarName=total Fn=RuneCount Own=unset
+NodeID=1497 VarName=n Fn=ToUpper Own=unset
+NodeID=2246 VarName=total Fn=Trim Own=unset
+NodeID=2447 VarName=slen Fn=Split Own=unset
+NodeID=2561 Moved=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 419:8
+NodeID=3042 VarName=tailLen Fn=replaceByte Own=unset
+NodeID=15 VarName=m Fn=main Kind=map Own=region Drop=examples/test/conformance/map/60_inline_struct_query/main.nsr 14:1 Reason=0
+NodeID=153 VarName=k Own=unset
+NodeID=2503 VarName=pos Fn=Split Own=heap
+NodeID=2631 VarName=sepp Fn=Join Own=unset
+NodeID=2840 VarName=needle Fn=replaceByte Own=unset
+NodeID=1825 VarName=w Fn=FromRune Own=unset
+NodeID=2622 VarName=buf Fn=Join Own=unset
+NodeID=2923 VarName=r Fn=replaceByte Own=heap
+NodeID=4105 VarName=i Fn=Repeat Own=heap
+NodeID=506 VarName=sl Fn=fmtImpl Own=unset
+NodeID=2594 VarName=e Own=unset
+NodeID=3317 VarName=tailLen Fn=replaceImpl Own=unset
+NodeID=3498 VarName=result Fn=ToInt Own=heap
+NodeID=1642 VarName=b Fn=utf8Decode Own=unset
+NodeID=1794 VarName=w Fn=RuneAt Own=unset
+NodeID=2932 VarName=done Fn=replaceByte Own=heap
+NodeID=2964 VarName=segLen Fn=replaceByte Own=unset
+NodeID=3524 VarName=digit Fn=ToInt Own=unset
+NodeID=1071
+NodeID=29 VarName=pb Fn=main Kind=struct Own=heap Drop=examples/test/conformance/map/60_inline_struct_query/main.nsr 14:1 Reason=0
+NodeID=81 VarName=k Fn=main Own=unset
+NodeID=1527 VarName=b Fn=ToUpper Own=unset
+NodeID=2371 VarName=plen Fn=matchAt Own=unset
+NodeID=2384 VarName=pp Fn=matchAt Own=unset
+NodeID=2833 VarName=np Fn=replaceByte Own=unset
+NodeID=2854 VarName=hits Fn=replaceByte Own=heap
+NodeID=2857 VarName=scan Fn=replaceByte Own=heap
+NodeID=3107 VarName=hits Fn=replaceImpl Own=heap
+NodeID=343 VarName=flen Fn=fmtImpl Own=unset
+NodeID=1407 VarName=buf Fn=ToLower Own=unset
+NodeID=2263 VarName=w Fn=Trim Own=unset
+NodeID=3110 VarName=scan Fn=replaceImpl Own=heap
+NodeID=4167 Moved=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 935:12
+NodeID=353 VarName=p1 Fn=fmtImpl Own=heap
+NodeID=542 VarName=rs Fn=fmtImpl Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\fmt\1.0.0\fmt.nsr 93:71 Reason=0
+NodeID=21 VarName=pa Fn=main Kind=struct Own=heap Drop=examples/test/conformance/map/60_inline_struct_query/main.nsr 14:1 Reason=0
+NodeID=3101 VarName=nlen Fn=replaceImpl Own=unset
+NodeID=3629 VarName=i Fn=Size Own=heap
+NodeID=1327 VarName=plen Fn=StartsWith Own=unset
+NodeID=1475 VarName=out Fn=ToLower Kind=string Own=heap Drop=E:\Nsoar\Nsoar\pkg\std\strlib\1.0.0\string.nsr 99:31 Reason=0
+NodeID=1830 VarName=buf Fn=FromRune Own=unset
+NodeID=2572 VarName=n Fn=Join Own=unset
+NodeID=2469 VarName=i Fn=Split Own=heap

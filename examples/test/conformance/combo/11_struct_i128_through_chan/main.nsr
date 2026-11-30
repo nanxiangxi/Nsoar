@@ -1,0 +1,27 @@
+// 设计来源: 组合交叉验证（D378）—— 含 i128 的结构体经通道传递
+// 设计要求: 通道元素是含 128 位的结构体（堆指针，8 字节槽）可正常传递
+//            这与 Chan<i128>（直接 128 位元素，编译期拒绝）形成对照
+// 判定点: 经 Chan<Big> 收到结构体，其 v 字段=大数
+package main
+import "fmt"
+
+struct Big
+{
+    v i128
+}
+
+fn main()
+{
+    val ch Chan<Big> = chan.new(2)
+    scope {
+        val t := spawn prod(ch.clone())
+        val r := ch.recv()!
+        fmt.Println(fmt.ToString(r.value.v))
+        t.wait()!
+    }
+}
+
+fn prod(ch Chan<Big>)
+{
+    ch.send(Big { v: 170141183460469231731687303715884105727 })!
+}

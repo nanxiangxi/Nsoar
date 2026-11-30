@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5.1
+// 设计要求: 空 match 未覆盖任何选项，必须报错
+// 判定点: match c { } 必须编译失败
+
+package main
+
+enum Color
+{
+    Red
+}
+
+fn main()
+{
+    val c := Color.Red
+    match c
+    {
+    }
+}

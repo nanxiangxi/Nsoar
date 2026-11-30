@@ -1,0 +1,41 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define i64 @deep(i64 %k) {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = val_ref %k
+    %v41 = icmp sle %v40, 0
+    br %v41, label %bb1, label %bb2
+  bb1: [if.then]
+    scope_end %fn_exit pops=1 vars=[]
+    ret 0
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v42 = arr.new i64
+    %buf = val_decl mut []i64, %v42
+    %v43 = val_ref %buf
+    %v44 = val_ref %k
+    %v45 = arr.push %v43, %v44
+    %v46 = val_ref %buf
+    %v47 = arr.get %v46, 0
+    %v48 = val_ref %k
+    %v49 = sub %v48, 1
+    %v50 = call i64 @deep(%v49)
+    %v51 = add %v47, %v50
+    scope_end %fn_exit pops=1 vars=[buf]
+    ret %v51
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v52 = call i64 @deep(10000)
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

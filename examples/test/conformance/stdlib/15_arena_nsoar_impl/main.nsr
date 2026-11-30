@@ -1,0 +1,69 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §10.17
+// 设计要求: arena 分配器整体由 Nsoar 实现（thread_local 上下文 + bump 分配 +
+//           作用域水位回滚），语义与旧 C 版逐项等价。
+// 判定点: 作用域内大量短命结构体分配不触发堆增长；嵌套作用域各自回滚；
+//         数组/结构体 arena 分配与 push 扩容正确；对象内容可正常读写。
+
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+fn build(n i64) : i64
+{
+    // 作用域内建树：全部在 arena 中，退出整体回收
+    val mut total := 0
+    val mut i := 0
+    for i < n
+    {
+        val mut pts []Point
+        val mut j := 0
+        for j < 20
+        {
+            pts.push(Point { x: i, y: j })
+            j = j + 1
+        }
+        assume(pts.len() > 19)
+        total = total + pts.len() + pts[19].y
+        i = i + 1
+    }
+    r> total
+}
+
+fn main()
+{
+    // 反复进作用域：arena 块复用，不应持续增长内存
+    val mut acc := 0
+    val mut round := 0
+    for round < 2000
+    {
+        acc = acc + build(5)
+        round = round + 1
+    }
+    fmt.Println(fmt.ToString(acc))
+
+    // 嵌套作用域：内层回滚不影响外层
+    val outer := [1, 2, 3]
+    scope {
+        val inner := [4, 5, 6, 7]
+        fmt.Println(fmt.ToString(inner.len()))
+    }
+    fmt.Println(fmt.ToString(outer.len()) + " " + fmt.ToString(outer[2]))
+
+    // 数组字面量 + push 扩容（arena 数组 push 走 bump 新区拷贝）
+    val mut a []i64
+    val mut k := 0
+    for k < 100
+    {
+        a.push(k * 2)
+        k = k + 1
+    }
+    assume(a.len() > 99)
+    assume(a.len() > 0)
+    fmt.Println(fmt.ToString(a.len()) + " " + fmt.ToString(a[99]) + " " + fmt.ToString(a[0]))
+    fmt.Println(fmt.ToString(build(3)))
+}

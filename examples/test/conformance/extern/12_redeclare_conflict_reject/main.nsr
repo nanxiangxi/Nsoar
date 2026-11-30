@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §2
+// 设计要求: 重复声明同一个 C 符号但签名不一致必须报错
+// 判定点: 两个包对 abs 的参数类型不同 → 编译失败
+package main
+import "fmt"
+import "redeclbad/pa"
+import "redeclbad/pb"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(pa.AbsA(-5)))
+    fmt.Println(fmt.ToString(pb.AbsB(-5)))
+}

@@ -1,0 +1,18 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.4 + MAL §9.4
+// 设计要求: 通道发送不再要求显式 .move/.clone/.share；裸实参按透明拷贝
+//           语义发送，源变量保持可用。
+// 判定点: 接收方得到 "x"，发送方 s 仍可读/可再次使用。
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<string> = chan.new(4)
+    val s := "x"
+    ch.send(s)!
+    val got := ch.recv()!
+    if got.ok {
+        fmt.Println(got.value)
+    }
+    fmt.Println(s)
+}

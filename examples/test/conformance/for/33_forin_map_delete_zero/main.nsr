@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: Map 键集合快照、值在进入分支前读取；后续被删除的键读到零值
+// 判定点: 首轮删除全部键后，第二轮读到零值；总计不受顺序影响
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m := {"a": 5, "b": 5}
+    val mut total := 0
+    val mut count := 0
+    for k, v in m
+    {
+        total = total + v
+        count = count + 1
+        if count == 1
+        {
+            m.del("a")
+            m.del("b")
+        }
+    }
+    fmt.Println(fmt.ToString(total))
+    fmt.Println(fmt.ToString(count))
+}

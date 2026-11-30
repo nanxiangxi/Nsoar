@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: 字符串不可修改
+// 判定点: s[0] = ... 编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut s := "hello"
+    s[0] = "H"
+    fmt.Println(s)
+}

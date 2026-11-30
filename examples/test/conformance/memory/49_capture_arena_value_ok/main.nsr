@@ -1,0 +1,40 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §7（闭包捕获是借用）
+// 设计要求: 捕获区域继承（arena）值后，闭包持有的必须是可独立存活的副本；
+//           源变量随调用方 arena 帧回收，闭包仍能读到正确值
+// 判定点: keep() 返回的闭包在 churn() 之后调用仍返回 22（不是已释放内存里的垃圾）
+package main
+import "fmt"
+
+fn build() : []i64
+{
+    r> [11, 22, 33]
+}
+
+fn keep() : fn() : i64
+{
+    val t := build()
+    val f := fn() : i64 {
+        // S5：闭包体内的捕获数组与外部同身份，契约在闭包内重新声明。
+        assume(t.len() > 1)
+        r> t[1]
+    }
+    r> f
+}
+
+fn churn()
+{
+    val mut i := 0
+    for i < 200
+    {
+        val mut junk := []i64{900, 901, 902}
+        junk.push(1)
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val f := keep()
+    churn()
+    fmt.Println(fmt.ToString(f()))
+}

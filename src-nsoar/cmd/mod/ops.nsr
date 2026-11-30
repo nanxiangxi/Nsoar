@@ -1,0 +1,549 @@
+// Package mod —— 模块管理操作实现（初始化/依赖/锁）
+//
+// 对应 Go 版 src/cmd/mod/ops.go。
+package mod
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+    "nsoar/cli"
+    "nsoar/module"
+)
+
+// runInit 初始化模块：nsoar mod init [name]
+fn runInit(args []string) : string {
+    if args.len() > 1
+    {
+        r> "用法: nsoar mod init [name]"
+    }
+    val cwd := os.CurrentDir()
+    if cwd == ""
+    {
+        r> "无法获取当前目录"
+    }
+    val modPath := os.JoinPath(cwd, "nsoar.mod")
+    if os.FileExists(modPath)
+    {
+        r> "nsoar.mod 已存在（" + modPath + "）"
+    }
+    val mut name := ""
+    if args.len() == 1
+    {
+        name = args[0]
+    }
+    else
+    {
+        name = os.PathBase(cwd)
+    }
+    val vErr := module.ValidateModuleName(name)
+    if vErr != ""
+    {
+        r> vErr
+    }
+    val mut mod := module.NewModFile()
+    mod.name = name
+    mod.version = "0.1.0"
+    mod.nsoar = module.CompilerVersion
+    val werr := module.WriteModFile(mod, modPath)
+    if werr != ""
+    {
+        r> "无法创建 nsoar.mod: " + werr
+    }
+    val mainFile := os.JoinPath(cwd, "main.nsr")
+    if !os.FileExists(mainFile)
+    {
+        val content := "package main\n\nimport \"fmt\"\n\nfn main()\n{\n    fmt.Println(\"Hello, " + name + "!\")\n}\n"
+        val okw := os.WriteFile(mainFile, content)
+        if !okw
+        {
+            r> "无法创建 main.nsr"
+        }
+    }
+    cli.PrintSuccess("模块 '" + name + "' 初始化完成")
+    cli.PrintInfo("  " + modPath)
+    cli.PrintInfo("")
+    cli.PrintInfo("运行 'nsoar build' 编译项目")
+    r> ""
+}
+
+// runAdd 添加依赖：nsoar mod add <path>[@constraint]...
+fn runAdd(args []string) : string {
+    if args.len() == 0
+    {
+        r> "用法: nsoar mod add <path>[@constraint] [more...]"
+    }
+    val mut loader, proj, oerr := openProject()
+    if oerr != ""
+    {
+        r> oerr
+    }
+    val mut mod := copyMod(proj.mod)
+
+    val mut ai := 0
+    for ai < args.len()
+    {
+        val path, constraint := splitDepSpec(args[ai])
+        val ipErr := module.ValidateImportPath(path)
+        if ipErr != ""
+        {
+            r> "非法依赖路径 '" + path + "': " + ipErr
+        }
+        val _, pcErr := module.ParseConstraint(constraint)
+        if pcErr != ""
+        {
+            r> "依赖 '" + path + "' 的版本约束非法: " + pcErr
+        }
+        // 离线校验：本地是否真的能解析到满足约束的版本
+        val mut probe := copyMod(mod)
+        module.DepSet(probe, path, constraint)
+        val mut resolver := module.NewResolver(probe, true, proj.rootDir)
+        val rpProbe, rerr := module.ResolveImport(resolver, path, "")
+        val _rpProbe := rpProbe
+        if rerr != ""
+        {
+            r> "无法添加依赖 '" + path + "': " + rerr
+        }
+        val old, exists := module.DepGet(mod, path)
+        if exists && old == constraint
+        {
+            cli.PrintInfo("依赖 '" + path + "' 已存在（" + constraint + "），未修改")
+            ai = ai + 1
+            continue
+        }
+        module.DepSet(mod, path, constraint)
+        cli.PrintSuccess("添加依赖: " + path + " = " + constraint)
+        ai = ai + 1
+    }
+
+    val werr := writeMod(proj, mod)
+    if werr != ""
+    {
+        r> werr
+    }
+    val mut newLoader, nerr := reloadLoader(proj.rootDir)
+    if nerr != ""
+    {
+        r> nerr
+    }
+    val lerr := updateLock(newLoader)
+    if lerr != ""
+    {
+        r> "更新 nsoar.lock 失败: " + lerr
+    }
+    val _loaderUnused := loader
+    r> ""
+}
+
+// runRemove 移除依赖：nsoar mod remove <path>...
+fn runRemove(args []string) : string {
+    if args.len() == 0
+    {
+        r> "用法: nsoar mod remove <path> [more...]"
+    }
+    val _, proj, oerr := openProject()
+    if oerr != ""
+    {
+        r> oerr
+    }
+    val mut mod := copyMod(proj.mod)
+    val mut changed := false
+    val mut ri := 0
+    for ri < args.len()
+    {
+        val path := args[ri]
+        val _, ok := module.DepGet(mod, path)
+        if !ok
+        {
+            cli.PrintWarning("依赖 '" + path + "' 不在清单中")
+            ri = ri + 1
+            continue
+        }
+        module.DepRemove(mod, path)
+        changed = true
+        cli.PrintSuccess("移除依赖: " + path)
+        ri = ri + 1
+    }
+    if !changed
+    {
+        r> ""
+    }
+    val werr := writeMod(proj, mod)
+    if werr != ""
+    {
+        r> werr
+    }
+    val mut newLoader, nerr := reloadLoader(proj.rootDir)
+    if nerr != ""
+    {
+        r> nerr
+    }
+    val lerr := updateLock(newLoader)
+    if lerr != ""
+    {
+        r> lerr
+    }
+    r> ""
+}
+
+// runUpdate 重新选择本地最高满足版本。
+fn runUpdate(args []string) : string {
+    val mut loader, proj, oerr := openProject()
+    if oerr != ""
+    {
+        r> oerr
+    }
+    val mut targets := args
+    if targets.len() == 0
+    {
+        targets = module.DepKeysSorted(proj.mod)
+    }
+    val mut ti := 0
+    for ti < targets.len()
+    {
+        val path := targets[ti]
+        val constraintText, ok := module.DepGet(proj.mod, path)
+        if !ok
+        {
+            r> "依赖 '" + path + "' 不在清单中"
+        }
+        val _, pcErr := module.ParseConstraint(constraintText)
+        if pcErr != ""
+        {
+            r> "依赖 '" + path + "' 的版本约束非法: " + pcErr
+        }
+        val rp, rerr := module.LoaderResolveImport(loader, path, "")
+        if rerr != ""
+        {
+            r> "无法解析依赖 '" + path + "': " + rerr
+        }
+        cli.PrintInfo(path + ": 约束 " + constraintText + " → 选中 " + displayVersion(rp.version) + "（" + rp.source + "）")
+        ti = ti + 1
+    }
+    val lerr := updateLock(loader)
+    if lerr != ""
+    {
+        r> "更新 nsoar.lock 失败: " + lerr
+    }
+    cli.PrintSuccess("nsoar.lock 已更新")
+    r> ""
+}
+
+// runTidy 依据导入补齐/清理依赖并重写锁。
+fn runTidy(args []string) : string {
+    if args.len() > 0
+    {
+        r> "用法: nsoar mod tidy"
+    }
+    val mut loader, proj, oerr := openProject()
+    if oerr != ""
+    {
+        r> oerr
+    }
+    val graph, gerr := module.ScanImportsLenient(loader)
+    if gerr != ""
+    {
+        r> "扫描导入失败: " + gerr
+    }
+    val mut mod := copyMod(proj.mod)
+    val mut changed := false
+    // 补齐缺失的外部依赖
+    val mut ri := 0
+    for ri < graph.refs.len()
+    {
+        val path := graph.refs[ri].path
+        if strlib.StartsWith(path, proj.mod.name + "/")
+        {
+            ri = ri + 1
+            continue
+        }
+        if strlib.Contains(path, "/")
+        {
+            val _, ok := module.DepGet(mod, path)
+            if !ok
+            {
+                module.DepSet(mod, path, "latest")
+                changed = true
+                cli.PrintSuccess("补齐依赖: " + path + " = latest")
+            }
+        }
+        ri = ri + 1
+    }
+    // 移除未使用的外部依赖
+    val dkeys := module.DepKeysSorted(mod)
+    val mut di := 0
+    for di < dkeys.len()
+    {
+        val path := dkeys[di]
+        if graphRefHas(graph, path)
+        {
+            di = di + 1
+            continue
+        }
+        if isExternalDep(path, proj.mod.name)
+        {
+            module.DepRemove(mod, path)
+            changed = true
+            cli.PrintSuccess("移除未使用依赖: " + path)
+        }
+        di = di + 1
+    }
+    if changed
+    {
+        val werr := writeMod(proj, mod)
+        if werr != ""
+        {
+            r> werr
+        }
+        val loader2, proj2, oerr2 := openProject()
+        if oerr2 != ""
+        {
+            r> oerr2
+        }
+        val _proj2 := proj2
+        val _loader2 := loader2
+        val _oerr2 := oerr2
+    }
+    if graph.unresolved.len() > 0
+    {
+        val mut lines := ""
+        val mut ui := 0
+        for ui < graph.unresolved.len()
+        {
+            if ui > 0
+            {
+                lines = lines + "\n"
+            }
+            lines = lines + "  - " + graph.unresolved[ui]
+            ui = ui + 1
+        }
+        r> "仍有导入无法解析（本地无可用包或版本不满足）:\n" + lines
+    }
+    val lerr := module.LoaderWriteLock(loader)
+    if lerr != ""
+    {
+        r> "写入 nsoar.lock 失败: " + lerr
+    }
+    if !changed
+    {
+        cli.PrintInfo("依赖已是最新状态（无改动）")
+    }
+    cli.PrintSuccess("nsoar.lock 已更新")
+    r> ""
+}
+
+// runList 列出依赖与锁状态。
+fn runList(args []string) : string {
+    if args.len() > 0
+    {
+        r> "用法: nsoar mod list"
+    }
+    val mut loader, proj, oerr := openProject()
+    if oerr != ""
+    {
+        r> oerr
+    }
+    fmt.Println("模块: " + proj.mod.name + " (版本 " + proj.mod.version + ")")
+    fmt.Println("项目根: " + proj.rootDir)
+    val locked, hasLock, lerr := module.LoaderReadLock(loader)
+    if lerr != ""
+    {
+        cli.PrintWarning("nsoar.lock 解析失败: " + lerr)
+    }
+    fmt.Println("锁文件: " + lockState(locked, hasLock))
+    fmt.Println("")
+    val dkeys := module.DepKeysSorted(proj.mod)
+    if dkeys.len() == 0
+    {
+        cli.PrintInfo("（无外部依赖声明）")
+    }
+    else
+    {
+        val mut di := 0
+        for di < dkeys.len()
+        {
+            val p := dkeys[di]
+            val constraint, _ := module.DepGet(proj.mod, p)
+            val mut ver := "-"
+            val mut source := "-"
+            val mut status := "未锁定"
+            if hasLock
+            {
+                val e, ok := module.FindLockEntry(locked, p)
+                if ok
+                {
+                    ver = displayVersion(e.version)
+                    source = e.source
+                    val rp, rerr := module.LoaderResolveImport(loader, p, "")
+                    if rerr == "" && rp.version == e.version
+                    {
+                        status = "已锁定"
+                    }
+                    else if rerr != ""
+                    {
+                        status = "无法解析"
+                    }
+                    else
+                    {
+                        status = "版本已变化"
+                    }
+                }
+            }
+            fmt.Println(p + "  " + constraint + "  " + ver + "  " + source + "  " + status)
+            di = di + 1
+        }
+    }
+    val graph, gerr := module.ScanImportsLenient(loader)
+    if gerr == "" && graph.unresolved.len() > 0
+    {
+        fmt.Println("")
+        fmt.Println("无法解析的导入:")
+        val mut ui := 0
+        for ui < graph.unresolved.len()
+        {
+            fmt.Println("  - " + graph.unresolved[ui])
+            ui = ui + 1
+        }
+    }
+    r> ""
+}
+
+// ----------------------------------------------------------------------------
+// 公共辅助
+// ----------------------------------------------------------------------------
+
+// openProject 从当前目录向上发现项目并返回加载器。
+fn openProject() : (module.Loader, module.Project, string) {
+    val cwd := os.CurrentDir()
+    if cwd == ""
+    {
+        r> module.Loader { project: module.Project { rootDir: "", modPath: "", mod: module.NewModFile(), hasMod: false, diags: [] }, hasProject: false, rootDir: "", sourceFile: "", target: module.DefaultTarget(), resolver: module.NewResolver(module.NewModFile(), false, ""), excludes: [], usedKeys: [], usedVals: [], cacheKeys: [], cacheVals: [], fileMapKeys: [], fileMapVals: [] }, module.Project { rootDir: "", modPath: "", mod: module.NewModFile(), hasMod: false, diags: [] }, "无法获取当前目录"
+    }
+    val loader, lerr := module.NewLoader(cwd, module.DefaultTarget())
+    if lerr != ""
+    {
+        val projErr := loader.project
+        r> loader, projErr, "未找到项目（从 " + cwd + " 向上查找 nsoar.mod）: " + lerr
+    }
+    if loader.project.diags.len() > 0
+    {
+        val projErr2 := loader.project
+        r> loader, projErr2, "nsoar.mod 校验失败"
+    }
+    val projOK := loader.project
+    r> loader, projOK, ""
+}
+
+// copyMod 浅拷贝清单（平行数组复制）。
+fn copyMod(mod module.ModFile) : module.ModFile {
+    val mut cp := module.NewModFile()
+    cp.name = mod.name
+    cp.version = mod.version
+    cp.nsoar = mod.nsoar
+    cp.path = mod.path
+    val mut i := 0
+    for i < mod.depKeys.len()
+    {
+        module.DepSet(cp, mod.depKeys[i], mod.depVals[i])
+        i = i + 1
+    }
+    val mut j := 0
+    for j < mod.repKeys.len()
+    {
+        module.RepSet(cp, mod.repKeys[j], mod.repVals[j])
+        j = j + 1
+    }
+    val mut k := 0
+    for k < mod.excludes.len()
+    {
+        cp.excludes.push(mod.excludes[k])
+        k = k + 1
+    }
+    r> cp
+}
+
+// writeMod 规范化写回清单。
+fn writeMod(proj module.Project, mod module.ModFile) : string {
+    r> module.WriteModFile(mod, proj.modPath)
+}
+
+// reloadLoader 重新读取清单后的加载器。
+fn reloadLoader(rootDir string) : (module.Loader, string) {
+    val l, e := module.NewLoader(rootDir, module.DefaultTarget())
+    r> l, e
+}
+
+// updateLock 按当前项目实际使用情况重写 nsoar.lock。
+fn updateLock(mut loader module.Loader) : string {
+    val _, serr := module.ScanImportsLenient(loader)
+    if serr != ""
+    {
+        r> serr
+    }
+    r> module.LoaderWriteLock(loader)
+}
+
+// splitDepSpec 拆分 path[@constraint]。
+fn splitDepSpec(spec0 string) : (string, string) {
+    val spec := strlib.Trim(spec0)
+    val at := LastIndexByte(spec, strlib.ByteAt("@", 0))
+    if at > 0
+    {
+        r> strlib.Trim(strlib.SubStr(spec, 0, at)), strlib.Trim(strlib.SubStr(spec, at + 1, spec.len() - at - 1))
+    }
+    r> spec, "latest"
+}
+
+fn LastIndexByte(s string, b i64) : i64 {
+    val mut i := s.len() - 1
+    for i >= 0
+    {
+        if strlib.ByteAt(s, i) == b
+        {
+            r> i
+        }
+        i = i - 1
+    }
+    r> -1
+}
+
+// graphRefHas 导入图是否引用了该路径。
+fn graphRefHas(g module.LenientImports, path string) : bool {
+    val mut i := 0
+    for i < g.refs.len()
+    {
+        if g.refs[i].path == path
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// isExternalDep 是否为外部依赖路径。
+fn isExternalDep(path string, modName string) : bool {
+    if strlib.StartsWith(path, modName + "/")
+    {
+        r> false
+    }
+    r> strlib.Contains(path, "/")
+}
+
+// lockState 锁文件状态描述。
+fn lockState(locked module.LockFile, hasLock bool) : string {
+    if !hasLock
+    {
+        r> "不存在（运行 nsoar build 或 nsoar mod tidy 生成）"
+    }
+    r> "存在（" + fmt.ToString(locked.packages.len()) + " 个包）"
+}
+
+// displayVersion 版本显示。
+fn displayVersion(v string) : string {
+    if v == ""
+    {
+        r> "（无版本目录）"
+    }
+    r> v
+}

@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: V1 禁止泛型 impl 部分特化，类型参数数量必须与结构体模板一致
+// 判定点: impl<A> Pair<A, i64> 编译报错（数量不匹配）
+
+package main
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+impl<A> Pair<A, i64>
+{
+    fn self sum() : i64
+    {
+        r> 0
+    }
+}
+
+fn main()
+{
+}

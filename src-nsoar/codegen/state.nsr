@@ -1,0 +1,675 @@
+// Package codegen —— 无栈状态机代码生成（backend=states）
+//
+// 对应 Go 版 src/codegen/state.go。
+//
+// 每个状态机函数生成两份代码：
+//
+//	i32 name__resume(i8* frame, i32 status)   状态机本体
+//	<原签名> name(参数...)                     普通 ABI 包装（非任务上下文使用，
+//	                                          挂起操作在该上下文阻塞执行）
+//
+// 状态机内所有值经帧槽往返（v1 保守策略，不做活跃分析）：
+//   - 每条指令的结果统一 zext/bitcast/ptrtoint 成 i64 存入槽；
+//   - 每次读取操作数从槽 load 后再转换回声明类型。
+//
+// 因此恢复后不需要重放任何求值链，跨挂起点的临时值天然可用。
+package codegen
+
+import (
+    "fmt"
+    "strlib"
+    "nsoar/core"
+    "nsoar/nir"
+)
+
+// VrSlotKey 帧槽键（与 nir.ComputeFrameLayout 一致）。
+//
+// 对应 Go 的 `vrSlotKey`：`fmt.Sprintf("v:%d", id)`。
+fn VrSlotKey(id i64) : string {
+    r> "v:" + fmt.ToString(id)
+}
+
+// StrPair 名称 → 类型的配对（Go 用 map[string]string）。
+struct StrPair
+{
+    key string
+    value string
+}
+
+// pairIndexOf 按 key 查下标（-1 = 无）。
+fn pairIndexOf(xs []StrPair, key string) : i64 {
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i].key == key
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> 0 - 1
+}
+
+// sortedSlotIndices 按槽偏移升序返回下标（输出确定性）。
+fn sortedSlotIndices(names []string, offs []i64) : []i64 {
+    val mut idx []i64 = []
+    val mut i := 0
+    for i < names.len()
+    {
+        idx.push(i)
+        i = i + 1
+    }
+    // 插入排序（按偏移）
+    val mut a := 1
+    for a < idx.len()
+    {
+        val mut cur := idx[a]
+        val mut b := a - 1
+        val mut going := true
+        for b >= 0 && going
+        {
+            if offs[idx[b]] > offs[cur]
+            {
+                idx[b + 1] = idx[b]
+                b = b - 1
+            }
+            else
+            {
+                going = false
+            }
+        }
+        idx[b + 1] = cur
+        a = a + 1
+    }
+    r> idx
+}
+
+impl CG {
+    // frameGEP 生成帧内偏移的地址表达式。
+    fn self mut frameGEP(off i64) : string {
+        val name := "%fsp." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + name + " = getelementptr i8, i8* %__frame, i64 " + fmt.ToString(off) + "\n")
+        r> name
+    }
+
+    // toI64LLVM 把 LLVM 值规范化为 i64（存入帧槽）。
+    fn self mut toI64LLVM(value string, lt string) : string {
+        val mut typ := lt
+        if typ == ""
+        {
+            typ = "i64"
+        }
+        if typ == "i64" || typ == ""
+        {
+            r> value
+        }
+        if typ == "void"
+        {
+            r> "0"
+        }
+        if typ == "i1"
+        {
+            val t := "%nrm." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + t + " = zext i1 " + value + " to i64\n")
+            r> t
+        }
+        if typ == "i8" || typ == "i16" || typ == "i32"
+        {
+            val t2 := "%nrm." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + t2 + " = zext " + typ + " " + value + " to i64\n")
+            r> t2
+        }
+        if typ == "float"
+        {
+            val t3 := "%nrm." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + t3 + " = bitcast float " + value + " to i32\n")
+            val t4 := "%nrm." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + t4 + " = zext i32 " + t3 + " to i64\n")
+            r> t4
+        }
+        if typ == "double"
+        {
+            val t5 := "%nrm." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + t5 + " = bitcast double " + value + " to i64\n")
+            r> t5
+        }
+        // i8*/ptr/结构体指针
+        val t6 := "%nrm." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + t6 + " = ptrtoint " + typ + " " + value + " to i64\n")
+        r> t6
+    }
+
+    // fromI64LLVM 把帧槽中的 i64 还原为 lt。
+    fn self mut fromI64LLVM(value string, lt string) : string {
+        val mut typ := lt
+        if typ == ""
+        {
+            typ = "i64"
+        }
+        if typ == "i64" || typ == ""
+        {
+            r> value
+        }
+        if typ == "i1"
+        {
+            val t := "%inv." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + t + " = trunc i64 " + value + " to i1\n")
+            r> t
+        }
+        if typ == "i8" || typ == "i16" || typ == "i32"
+        {
+            val t2 := "%inv." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + t2 + " = trunc i64 " + value + " to " + typ + "\n")
+            r> t2
+        }
+        if typ == "float"
+        {
+            val t3 := "%inv." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + t3 + " = trunc i64 " + value + " to i32\n")
+            val t4 := "%inv." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + t4 + " = bitcast i32 " + t3 + " to float\n")
+            r> t4
+        }
+        if typ == "double"
+        {
+            val t5 := "%inv." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + t5 + " = bitcast i64 " + value + " to double\n")
+            r> t5
+        }
+        val t6 := "%inv." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + t6 + " = inttoptr i64 " + value + " to " + typ + "\n")
+        r> t6
+    }
+
+    // toI64 接受 NIR 类型名。
+    fn self mut toI64(value string, nirTyp string) : string {
+        val mut t := nirTyp
+        if t == ""
+        {
+            t = "i64"
+        }
+        r> self.toI64LLVM(value, nir.MapTypeToLLVM(t))
+    }
+
+    // fromI64 接受 NIR 类型名。
+    fn self mut fromI64(value string, nirTyp string) : string {
+        val mut t := nirTyp
+        if t == ""
+        {
+            t = "i64"
+        }
+        r> self.fromI64LLVM(value, nir.MapTypeToLLVM(t))
+    }
+
+    // frameSlotOf 查帧槽偏移（-1 = 无）。
+    fn self frameSlotOf(key string) : i64 {
+        val mut i := 0
+        for i < self.frameSlotNames.len()
+        {
+            if self.frameSlotNames[i] == key
+            {
+                r> self.frameSlotOffsets[i]
+            }
+            i = i + 1
+        }
+        r> 0 - 1
+    }
+
+    // isSpill 该 VR 是否需要落槽。
+    fn self isSpill(vrID i64) : bool {
+        val mut i := 0
+        for i < self.spillVRs.len()
+        {
+            if self.spillVRs[i] == vrID
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // vrTypeOf 取 VR 的 LLVM 类型。
+    fn self vrTypeOf(vrID i64) : string {
+        r> self.vrTypes[vrID]
+    }
+
+    // loadVRState 在状态机模式下从帧槽读取虚拟寄存器。
+    //
+    // 128 位值占两字槽：按 i128 一次 load（槽已按 16 字节分配）。
+    // 其余按 i64 读。用 nir.MapTypeToLLVM(typ) 判断而不是槽大小，因为
+    // 窄整数（i8…i32）在 NIR 里也按 i64 存槽。
+    fn self mut loadVRState(vrID i64) : (string, bool) {
+        val off := self.frameSlotOf(VrSlotKey(vrID))
+        if off < 0
+        {
+            r> "", false
+        }
+        val typ := self.vrTypeOf(vrID)
+        val p := self.frameGEP(off)
+        val raw := "%ld." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        if nir.MapTypeToLLVM(typ) == "i128"
+        {
+            self.emit("  " + raw + " = load i128, ptr " + p + "\n")
+            r> raw, true
+        }
+        self.emit("  " + raw + " = load i64, ptr " + p + "\n")
+        r> self.fromI64LLVM(raw, typ), true
+    }
+
+    // storeVRState 把指令定义的 VR 写入帧槽。
+    fn self mut storeVRState(vrID i64, value string) {
+        val off := self.frameSlotOf(VrSlotKey(vrID))
+        if off < 0 || value == ""
+        {
+            r>
+        }
+        val typ := self.vrTypeOf(vrID)
+        val p := self.frameGEP(off)
+        // 128 位值按 i128 整字写入（槽 16 字节）；其余经 i64 规范化后写入。
+        if nir.MapTypeToLLVM(typ) == "i128"
+        {
+            self.emit("  store i128 " + value + ", ptr " + p + "\n")
+            r>
+        }
+        val bits := self.toI64LLVM(value, typ)
+        self.emit("  store i64 " + bits + ", ptr " + p + "\n")
+    }
+
+    // storeStateDefs 通用后置：把指令的每个定义存入帧槽。
+    //
+    // StateCallInst 自己写入（结果需要从被调帧读回），这里跳过。
+    fn self mut storeStateDefs(inst nir.Inst) {
+        match inst
+        {
+            // StateCall 自己写入，跳过
+            nir.Inst.StateCall(_, _, _, _, _, _, _, _) => { r> }
+            _ =>
+            {
+                val mut defs := nir.InstDefs(inst)
+                val mut i := 0
+                for i < defs.len()
+                {
+                    val mut d := defs[i]
+                    val mut did := nir.RegIdOf(d.clone())
+                    if true
+                    {
+                        if self.isSpill(did)
+                        {
+                            val nm := self.vrName(did)
+                            if nm != ""
+                            {
+                                self.storeVRState(did, nm)
+                            }
+                        }
+                    }
+                    i = i + 1
+                }
+            }
+        }
+    }
+
+    // emitStateMachine 输出状态机 resume 函数 + 普通 ABI 包装。
+    fn self mut emitStateMachine(fnIndex i64) {
+        val mut layout := nir.ComputeFrameLayout(self.mod.Functions[fnIndex])
+        val mut size := layout.Size
+        if self.mod.Functions[fnIndex].FrameSize > size
+        {
+            size = self.mod.Functions[fnIndex].FrameSize
+        }
+        self.stateful = true
+        self.frameSlotNames = []
+        self.frameSlotOffsets = []
+        val mut si := 0
+        for si < layout.Names.len()
+        {
+            val key := layout.Names[si]
+            self.frameSlotNames.push(key)
+            self.frameSlotOffsets.push(layout.Slots[key])
+            si = si + 1
+        }
+        self.spillVRs = []
+        val mut fsp := self.mod.Functions[fnIndex].FrameSpill
+        for spk in fsp
+        {
+            if fsp[spk]
+            {
+                self.spillVRs.push(strlib.ToInt(spk))
+            }
+        }
+        self.vars = {}
+        self.params = {}
+
+        val llName := mapFuncName(self.mod.Functions[fnIndex].Name)
+        val resumeName := llName + "__resume"
+        val curFn := self.mod.Functions[fnIndex]
+
+        // 名称 → 声明类型（参数 + ValDecl）
+        val mut nameTypes []StrPair = []
+        val mut pi := 0
+        for pi < curFn.Params.len()
+        {
+            nameTypes.push(StrPair { key: curFn.Params[pi].Name, value: curFn.Params[pi].Type })
+            pi = pi + 1
+        }
+        // Alloca / StackAlloc 的指针槽
+        val mut allocVRs []i64 = []
+        val mut allocOffs []i64 = []
+        val mut bi0 := 0
+        for bi0 < curFn.Blocks.len()
+        {
+            val mut ii0 := 0
+            for ii0 < curFn.Blocks[bi0].Instrs.len()
+            {
+                val mut inst0 := curFn.Blocks[bi0].Instrs[ii0]
+                match inst0
+                {
+                    nir.Inst.ValDecl(nm, tp, _, _, _) =>
+                    {
+                        if pairIndexOf(nameTypes, nm) < 0
+                        {
+                            nameTypes.push(StrPair { key: nm, value: tp })
+                        }
+                    }
+                    nir.Inst.Alloca(res, _) =>
+                    {
+                        val mut rid := nir.RegIdOf(res.clone())
+                        val off := self.frameSlotOf(VrSlotKey(rid))
+                        if off >= 0
+                        {
+                            allocVRs.push(rid)
+                            allocOffs.push(off)
+                        }
+                    }
+                    nir.Inst.StackAlloc(res, _) =>
+                    {
+                        val mut rid2 := nir.RegIdOf(res.clone())
+                        val off2 := self.frameSlotOf(VrSlotKey(rid2))
+                        if off2 >= 0
+                        {
+                            allocVRs.push(rid2)
+                            allocOffs.push(off2)
+                        }
+                    }
+                    _ => { }
+                }
+                ii0 = ii0 + 1
+            }
+            bi0 = bi0 + 1
+        }
+
+        // %__frame 加 noalias：帧里的槽（参数、局部变量）与堆上的数组/对象
+        // 不可能重叠，但 LLVM 只看得到「一个 i8*」，无法排除别名 → 每次读帧槽
+        // 都被迫当成可能被前面的堆写改过，于是循环不变量每轮重读、
+        // 也无法提升到循环外。加 noalias 后这些提升才成立。
+        self.emit("\ndefine i32 @" + resumeName + "(i8* noalias %__frame, i32 %__status) {\n")
+
+        val mut bi := 0
+        for bi < curFn.Blocks.len()
+        {
+            val block := curFn.Blocks[bi]
+            self.emit("\nbb." + fmt.ToString(block.ID) + ":\n")
+            val mut terminated := false
+            if bi == 0
+            {
+                // 帧槽地址 + 参数/局部变量指针（按槽偏移排序，输出确定性）
+                val mut sorted := sortedSlotIndices(self.frameSlotNames, self.frameSlotOffsets)
+                val mut ki := 0
+                for ki < sorted.len()
+                {
+                    val key := self.frameSlotNames[sorted[ki]]
+                    if strlib.StartsWith(key, "n:")
+                    {
+                        val name := strlib.SubStr(key, 2, key.len() - 2)
+                        val nt := pairIndexOf(nameTypes, name)
+                        if nt >= 0
+                        {
+                            val off := self.frameSlotOffsets[sorted[ki]]
+                            self.emit("  %" + name + " = getelementptr i8, i8* %__frame, i64 " + fmt.ToString(off) + "\n")
+                            self.params[name] = nir.MapTypeToLLVM(nameTypes[nt].value)
+                        }
+                    }
+                    ki = ki + 1
+                }
+                // 核心 Alloca / StackAlloc：指针写入各自的槽
+                val mut ai := 0
+                for ai < allocVRs.len()
+                {
+                    val mut dataOff := i64(0) - 1
+                    if layout.AllocData.has(allocVRs[ai])
+                    {
+                        dataOff = layout.AllocData[allocVRs[ai]]
+                    }
+                    else
+                    {
+                        dataOff = allocOffs[ai]
+                    }
+                    val g := self.frameGEP(dataOff)
+                    self.setVrType(nir.Value.VReg(allocVRs[ai]), "i8*")
+                    self.storeVRState(allocVRs[ai], g)
+                    ai = ai + 1
+                }
+            }
+            val mut ii := 0
+            for ii < block.Instrs.len()
+            {
+                val mut inst := block.Instrs[ii]
+                self.dbgLine = self.mod.GetLine(fnIndex, bi, ii)
+                self.emitInstructionDebug(inst.clone())
+                match inst.clone()
+                {
+                    nir.Inst.StateDispatch(_, _, _, _) => { terminated = true }
+                    nir.Inst.Suspend(_) => { terminated = true }
+                    nir.Inst.StateReturn(_) => { terminated = true }
+                    _ => { self.storeStateDefs(inst) }
+                }
+                ii = ii + 1
+            }
+            if nir.IsNoneInst(block.Terminator)
+            {
+                if !terminated
+                {
+                    // 挂起块以 SuspendInst 结束（上面已置 terminated）；
+                    // 其余空终结一律视为正常返回 0
+                    self.emit("  ret i32 0\n")
+                }
+            }
+            else
+            {
+                self.dbgLine = 0
+                self.emitInstructionDebug(block.Terminator)
+                terminated = true
+            }
+            bi = bi + 1
+        }
+        self.emit("}\n")
+
+        // 包装函数（普通 ABI）
+        self.stateful = false
+        self.emitStateWrapper(curFn, llName, resumeName, size)
+        self.frameSlotNames = []
+        self.frameSlotOffsets = []
+        self.spillVRs = []
+    }
+
+    // emitStateWrapper 生成非任务上下文的普通 ABI 包装：
+    // 栈上分配帧 → 填参数 → 调用 resume（该上下文不会真的挂起）。
+    fn self mut emitStateWrapper(f nir.Function, llName string, resumeName string, size i64) {
+        // registerDecl 自身幂等（runDecls 已有该键就直接返回）。
+        self.registerDecl("nsoar_memzero", "void", "i8*, i64")
+        self.registerDecl("nsoar_panic", "void", "i8*")
+        self.ensureResumeDecl(resumeName)
+
+        val mut retLL := nir.MapTypeToLLVM(f.ReturnType)
+        if retLL == ""
+        {
+            retLL = "void"
+        }
+        val mut params := ""
+        val mut i := 0
+        for i < f.Params.len()
+        {
+            if i > 0
+            {
+                params = params + ", "
+            }
+            params = params + nir.MapTypeToLLVM(f.Params[i].Type) + " %" + f.Params[i].Name
+            i = i + 1
+        }
+        self.currentFunc = llName
+        self.emit("\ndefine " + retLL + " @" + llName + "(" + params + ") {\n")
+        self.emit("bb0:\n")
+        self.emit("  %__wf = alloca i8, i64 " + fmt.ToString(size) + "\n")
+        self.emit("  call void @nsoar_memzero(i8* %__wf, i64 " + fmt.ToString(size) + ")\n")
+        val mut paramTypes []string = []
+        val mut pi := 0
+        for pi < f.Params.len()
+        {
+            paramTypes.push(f.Params[pi].Type)
+            pi = pi + 1
+        }
+        val mut pj := 0
+        for pj < f.Params.len()
+        {
+            self.emit("  %__wp" + fmt.ToString(pj) + " = getelementptr i8, i8* %__wf, i64 " +
+                      fmt.ToString(nir.ParamOffsetOf(paramTypes, pj)) + "\n")
+            // 128 位参数按 i128 整字写入（槽 16 字节，D378）；其余经 i64 规范化
+            if nir.MapTypeToLLVM(f.Params[pj].Type) == "i128"
+            {
+                self.emit("  store i128 %" + f.Params[pj].Name + ", ptr %__wp" + fmt.ToString(pj) + "\n")
+            }
+            else
+            {
+                val bits := self.toI64("%" + f.Params[pj].Name, f.Params[pj].Type)
+                self.emit("  store i64 " + bits + ", ptr %__wp" + fmt.ToString(pj) + "\n")
+            }
+            pj = pj + 1
+        }
+        self.emit("  %__wr = call i32 @" + resumeName + "(i8* %__wf, i32 0)\n")
+        self.emit("  %__wc = icmp eq i32 %__wr, 1\n")
+        self.emit("  br i1 %__wc, label %__wpanic, label %__wdone\n")
+        self.emit("__wpanic:\n")
+        val msg := "非任务上下文中发生挂起（states 后端内部错误）"
+        val msgID := self.addString(msg)
+        self.emit("  %__wm = getelementptr [" + fmt.ToString(msg.len() + 1) + " x i8], [" +
+                  fmt.ToString(msg.len() + 1) + " x i8]* @.str." + fmt.ToString(msgID) + ", i32 0, i32 0\n")
+        self.emit("  call void @nsoar_panic(i8* %__wm)\n")
+        if retLL == "void"
+        {
+            self.emit("  ret void\n")
+        }
+        else
+        {
+            self.emit("  ret " + retLL + " zeroinitializer\n")
+        }
+        self.emit("__wdone:\n")
+        if retLL == "void"
+        {
+            self.emit("  ret void\n")
+        }
+        else
+        {
+            self.emit("  %__wvp = getelementptr i8, i8* %__wf, i64 " + fmt.ToString(nir.FrameResultOffset) + "\n")
+            if retLL == "i128"
+            {
+                // 128 位结果：结果区 16 字节，按 i128 读回（D378）
+                self.emit("  %__wv = load i128, ptr %__wvp\n")
+                self.emit("  ret " + retLL + " %__wv\n")
+                self.emit("}\n")
+                r>
+            }
+            self.emit("  %__wv = load i64, ptr %__wvp\n")
+            val v := self.fromI64("%__wv", f.ReturnType)
+            self.emit("  ret " + retLL + " " + v + "\n")
+        }
+        self.emit("}\n")
+    }
+
+    // emitStateDispatch 发射状态分派（pc 值 → 目标块）。
+    fn self mut emitStateDispatch(startId i64, resumeIds []i64, cancelKeys []i64, cancelTargets []i64) {
+        val pcp := self.frameGEP(0)
+        self.emit("  %__pc = load i64, ptr " + pcp + "\n")
+        // status==2（CANCELLED）：走该 pc 的编译期清理链
+        self.emit("  %__iscancel = icmp eq i32 %__status, 2\n")
+        self.emit("  br i1 %__iscancel, label %__cdsp, label %__ndsp\n")
+        self.emit("__cdsp:\n")
+        if cancelKeys.len() > 0
+        {
+            // 按 pc 升序（cancelKeys 已是升序，与 Go 的 sort.Slice 一致）
+            val mut i := 0
+            for i < cancelKeys.len()
+            {
+                val c := "%__cc." + fmt.ToString(self.tmpCount)
+                self.tmpCount = self.tmpCount + 1
+                self.emit("  " + c + " = icmp eq i64 %__pc, " + fmt.ToString(cancelKeys[i]) + "\n")
+                self.emit("  br i1 " + c + ", label %bb." + fmt.ToString(cancelTargets[i]) + ", label %__cnext." + fmt.ToString(i + 1) + "\n")
+                self.emit("__cnext." + fmt.ToString(i + 1) + ":\n")
+                i = i + 1
+            }
+        }
+        self.emit("  ret i32 2\n")
+        self.emit("__ndsp:\n")
+        // pc == 0 → Start
+        val cur := "%__d." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + cur + " = icmp eq i64 %__pc, 0\n")
+        self.emit("  br i1 " + cur + ", label %bb." + fmt.ToString(startId) + ", label %__dnext.0\n")
+        val mut ri := 0
+        for ri < resumeIds.len()
+        {
+            self.emit("__dnext." + fmt.ToString(ri) + ":\n")
+            val c2 := "%__d." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + c2 + " = icmp eq i64 %__pc, " + fmt.ToString(resumeIds[ri]) + "\n")
+            self.emit("  br i1 " + c2 + ", label %bb." + fmt.ToString(resumeIds[ri]) + ", label %__dnext." + fmt.ToString(ri + 1) + "\n")
+            ri = ri + 1
+        }
+        self.emit("__dnext." + fmt.ToString(resumeIds.len()) + ":\n")
+        self.emit("  ret i32 2\n")
+    }
+
+    // ensureRuntimeDecl 输出运行时函数声明（幂等）。
+    //
+    // 统一走现有 CG.registerDecl 机制（runDecls map，EmitModule 收尾统一发），
+    // 不另开 pendingDecls 数组——两套并行会出现重复声明。
+    fn self mut ensureRuntimeDecl(llRet string, name string, params string) {
+        if self.runDecls.has(name)
+        {
+            r>
+        }
+        self.runDecls[name] = "declare " + llRet + " @" + name + "(" + params + ")"
+    }
+
+    // ensureResumeDecl 只在 __resume 未由本模块定义时输出前向声明。
+    //
+    // 对应 Go 的 `ensureResumeDecl`。Go 用 declaredFns map 记
+    // `@<name>:resume` 这个合成键；自举同样用 runDecls 的独立键
+    //（与普通函数声明区分，否则同名普通函数会把 resume 声明吞掉）。
+    fn self mut ensureResumeDecl(resumeName string) {
+        if self.definedFnSet.has(resumeName)
+        {
+            r>
+        }
+        val key := "@" + resumeName + ":resume"
+        if self.runDecls.has(key)
+        {
+            r>
+        }
+        self.runDecls[key] = "declare i32 @" + resumeName + "(i8*, i32)"
+    }
+
+}

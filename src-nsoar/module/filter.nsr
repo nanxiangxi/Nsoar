@@ -1,0 +1,639 @@
+// Package module —— 源文件过滤：[excludes] glob 与 //build: 平台条件
+//
+// 对应 Go 版 src/module/filter.go。
+//
+// 设计文档 §5：文件头（package 声明之前）的 //build: 注释决定文件是否参与
+// 本次构建。[excludes] 中的模式按「/」分隔的相对路径匹配。
+package module
+
+import (
+    "fmt"
+    "os"
+    "sort"
+    "strlib"
+)
+
+// Target 构建目标平台。
+struct Target
+{
+    osName string
+    arch string
+}
+
+// DefaultTarget 当前主机平台。
+//
+// Go 用 runtime.GOOS / runtime.GOARCH；自举侧没有 runtime 包，
+// 用 os.IsWindows() 判 OS，arch 默认 amd64（跨平台构建时由
+// LoaderOptions.Target 显式指定）。
+fn DefaultTarget() : Target {
+    val mut osName := "linux"
+    if os.IsWindows()
+    {
+        osName = "windows"
+    }
+    r> Target { osName: osName, arch: "amd64" }
+}
+
+// TargetString 形如 linux/amd64。
+fn TargetString(t Target) : string {
+    r> t.osName + "/" + t.arch
+}
+
+// targetIdentMatches 判断平台标识是否匹配目标（含别名）。
+// Go 的 targetAliases 是函数表；Nsoar 无函数表 map，逐条硬编码。
+fn targetIdentMatches(ident string, t Target) : bool {
+    if ident == t.osName || ident == t.arch
+    {
+        r> true
+    }
+    if ident == "unix"
+    {
+        r> t.osName == "linux" || t.osName == "darwin"
+    }
+    if ident == "macos" || ident == "osx"
+    {
+        r> t.osName == "darwin"
+    }
+    if ident == "x64" || ident == "x86_64"
+    {
+        r> t.arch == "amd64"
+    }
+    if ident == "aarch64"
+    {
+        r> t.arch == "arm64"
+    }
+    r> false
+}
+
+// isKnownTargetIdent 判断标识是否为已知平台名（用于报「未知标识」）。
+fn isKnownTargetIdent(ident string) : bool {
+    if ident == "linux" || ident == "windows" || ident == "darwin" ||
+       ident == "freebsd" || ident == "openbsd" || ident == "netbsd"
+    {
+        r> true
+    }
+    if ident == "amd64" || ident == "arm64" || ident == "386" || ident == "arm"
+    {
+        r> true
+    }
+    if ident == "unix" || ident == "macos" || ident == "osx" ||
+       ident == "x64" || ident == "x86_64" || ident == "aarch64"
+    {
+        r> true
+    }
+    r> false
+}
+
+// ----------------------------------------------------------------------------
+// //build: 表达式
+// ----------------------------------------------------------------------------
+
+// buildExprParser //build: 表达式解析器。
+struct buildExprParser
+{
+    src string
+    pos i64
+    target Target
+}
+
+// EvalBuildExpr 求值 //build: 条件表达式。
+// 文法：or := and ('||' and)*；and := unary ('&&' unary)*；
+// unary := '!' unary | '(' or ')' | ident。
+fn EvalBuildExpr(expr string, target Target) : (bool, string) {
+    val mut p := buildExprParser { src: expr, pos: 0, target: target }
+    val v, err := parseOrB(p)
+    if err != ""
+    {
+        r> false, err
+    }
+    skipSpaceB(p)
+    if p.pos != p.src.len()
+    {
+        r> false, "//build: 表达式在位置 " + fmt.ToString(p.pos + 1) + " 处有多余内容 '" + strlib.SubStr(p.src, p.pos, p.src.len() - p.pos) + "'"
+    }
+    r> v, ""
+}
+
+fn skipSpaceB(mut p buildExprParser) {
+    for p.pos < p.src.len()
+    {
+        val c := strlib.ByteAt(p.src, p.pos)
+        if c == 32 || c == 9
+        {
+            p.pos = p.pos + 1
+        }
+        else
+        {
+            break
+        }
+    }
+}
+
+fn parseOrB(mut p buildExprParser) : (bool, string) {
+    val mut v, err := parseAndB(p)
+    if err != ""
+    {
+        r> false, err
+    }
+    for true
+    {
+        skipSpaceB(p)
+        val rest := strlib.SubStr(p.src, p.pos, p.src.len() - p.pos)
+        if !strlib.StartsWith(rest, "||")
+        {
+            break
+        }
+        p.pos = p.pos + 2
+        val rhs, err2 := parseAndB(p)
+        if err2 != ""
+        {
+            r> false, err2
+        }
+        v = v || rhs
+    }
+    r> v, ""
+}
+
+fn parseAndB(mut p buildExprParser) : (bool, string) {
+    val mut v, err := parseUnaryB(p)
+    if err != ""
+    {
+        r> false, err
+    }
+    for true
+    {
+        skipSpaceB(p)
+        val rest := strlib.SubStr(p.src, p.pos, p.src.len() - p.pos)
+        if !strlib.StartsWith(rest, "&&")
+        {
+            break
+        }
+        p.pos = p.pos + 2
+        val rhs, err2 := parseUnaryB(p)
+        if err2 != ""
+        {
+            r> false, err2
+        }
+        v = v && rhs
+    }
+    r> v, ""
+}
+
+fn parseUnaryB(mut p buildExprParser) : (bool, string) {
+    skipSpaceB(p)
+    if p.pos >= p.src.len()
+    {
+        r> false, "//build: 表达式意外结束"
+    }
+    val c := strlib.ByteAt(p.src, p.pos)
+    if c == 33
+    {
+        p.pos = p.pos + 1
+        val v, err := parseUnaryB(p)
+        r> !v, err
+    }
+    if c == 40
+    {
+        p.pos = p.pos + 1
+        val v, err := parseOrB(p)
+        if err != ""
+        {
+            r> false, err
+        }
+        skipSpaceB(p)
+        if p.pos >= p.src.len() || strlib.ByteAt(p.src, p.pos) != 41
+        {
+            r> false, "//build: 表达式缺少 ')'"
+        }
+        p.pos = p.pos + 1
+        r> v, ""
+    }
+    val start := p.pos
+    for p.pos < p.src.len()
+    {
+        val cc := strlib.ByteAt(p.src, p.pos)
+        if (cc >= 0x61 && cc <= 0x7A) || (cc >= 0x41 && cc <= 0x5A) || (cc >= 0x30 && cc <= 0x39) || cc == 0x5F
+        {
+            p.pos = p.pos + 1
+        }
+        else
+        {
+            break
+        }
+    }
+    if start == p.pos
+    {
+        r> false, "//build: 表达式在位置 " + fmt.ToString(p.pos + 1) + " 处有非法字符 '" + strlib.SubStr(p.src, p.pos, 1) + "'"
+    }
+    val ident := strlib.SubStr(p.src, start, p.pos - start)
+    if ident != strlib.ToLower(ident)
+    {
+        r> false, "//build: 未知的平台标识 '" + ident + "'（应使用小写）"
+    }
+    if !targetIdentMatches(ident, p.target) && !isKnownTargetIdent(ident)
+    {
+        r> false, "//build: 未知的平台标识 '" + ident + "'"
+    }
+    r> targetIdentMatches(ident, p.target), ""
+}
+
+// ----------------------------------------------------------------------------
+// 文件头 //build: 标记
+// ----------------------------------------------------------------------------
+
+// FileBuildTags 读取文件头部的全部 //build: 标记（package 声明之前）。
+fn FileBuildTags(path string) : ([]string, string) {
+    val data := os.ReadFile(path)
+    if data == ""
+    {
+        r> [], "无法读取 " + path
+    }
+    val mut tags []string = []
+    val lines := strlib.Split(data, "\n")
+    val mut i := 0
+    for i < lines.len()
+    {
+        val line := strlib.Trim(lines[i])
+        if strlib.StartsWith(line, "package ") || line == "package" || strlib.StartsWith(line, "package\t")
+        {
+            break
+        }
+        if strlib.StartsWith(line, "//build:")
+        {
+            tags.push(strlib.Trim(strlib.SubStr(line, 8, line.len() - 8)))
+        }
+        i = i + 1
+    }
+    r> tags, ""
+}
+
+// FileMatchesTarget 判断文件头的 //build: 标记是否全部满足。
+// 多行标记按「与」处理（所有条件都必须成立）。
+fn FileMatchesTarget(path string, target Target) : (bool, string, string) {
+    val tags, err := FileBuildTags(path)
+    if err != ""
+    {
+        r> false, "", err
+    }
+    val mut i := 0
+    for i < tags.len()
+    {
+        val expr := tags[i]
+        if expr == ""
+        {
+            r> false, "", path + ": 空的 //build: 标记"
+        }
+        val ok, err2 := EvalBuildExpr(expr, target)
+        if err2 != ""
+        {
+            r> false, expr, path + ": " + err2
+        }
+        if !ok
+        {
+            r> false, expr, ""
+        }
+        i = i + 1
+    }
+    r> true, "", ""
+}
+
+// ----------------------------------------------------------------------------
+// [excludes] glob
+// ----------------------------------------------------------------------------
+
+// ValidateExcludePattern 校验排除模式。
+fn ValidateExcludePattern(pattern string) : string {
+    if strlib.Trim(pattern) == ""
+    {
+        r> "空的排除模式"
+    }
+    if strlib.StartsWith(pattern, "/") || strlib.StartsWith(pattern, "\\")
+    {
+        r> "排除模式 '" + pattern + "' 不能以 '/' 开头（相对于项目根）"
+    }
+    if strlib.Contains(pattern, "\\")
+    {
+        r> "排除模式 '" + pattern + "' 不能包含反斜杠（请使用 '/'）"
+    }
+    val segs := strlib.Split(pattern, "/")
+    val mut i := 0
+    for i < segs.len()
+    {
+        if segs[i] == ".."
+        {
+            r> "排除模式 '" + pattern + "' 不能包含 '..'"
+        }
+        i = i + 1
+    }
+    r> ""
+}
+
+// MatchExclude 判断相对路径（slash 分隔）是否命中任一排除模式。
+fn MatchExclude(relPath string, patterns []string) : bool {
+    val mut rel := strlib.Replace(relPath, "\\", "/")
+    if strlib.StartsWith(rel, "./")
+    {
+        rel = strlib.SubStr(rel, 2, rel.len() - 2)
+    }
+    val segs := strlib.Split(rel, "/")
+    val mut pi := 0
+    for pi < patterns.len()
+    {
+        val mut pat := strlib.Trim(patterns[pi])
+        if pat == ""
+        {
+            pi = pi + 1
+            continue
+        }
+        if strlib.StartsWith(pat, "./")
+        {
+            pat = strlib.SubStr(pat, 2, pat.len() - 2)
+        }
+        // "dir/**" 只匹配目录内容，不匹配目录本身
+        if strlib.EndsWith(pat, "/**")
+        {
+            val dirOnly := strlib.SubStr(pat, 0, pat.len() - 3)
+            if rel == dirOnly
+            {
+                pi = pi + 1
+                continue
+            }
+        }
+        val patSegs := strlib.Split(pat, "/")
+        if matchGlobSegments(patSegs, segs)
+        {
+            r> true
+        }
+        // "dir" 同时排除该目录下的一切
+        val mut patPlus := patSegs.clone()
+        patPlus.push("**")
+        if matchGlobSegments(patPlus, segs)
+        {
+            r> true
+        }
+        pi = pi + 1
+    }
+    r> false
+}
+
+// matchGlobSegments 递归段匹配（** 匹配零个或多个段）。
+fn matchGlobSegments(pat []string, segs []string) : bool {
+    r> matchGlobSegmentsFrom(pat, 0, segs, 0)
+}
+
+fn matchGlobSegmentsFrom(pat []string, pi i64, segs []string, si i64) : bool {
+    if pi == pat.len()
+    {
+        r> si == segs.len()
+    }
+    if pat[pi] == "**"
+    {
+        // ** 匹配零个或多个段
+        if matchGlobSegmentsFrom(pat, pi + 1, segs, si)
+        {
+            r> true
+        }
+        if si < segs.len()
+        {
+            r> matchGlobSegmentsFrom(pat, pi, segs, si + 1)
+        }
+        r> false
+    }
+    if si == segs.len()
+    {
+        r> false
+    }
+    if !matchGlobSegment(pat[pi], segs[si])
+    {
+        r> false
+    }
+    r> matchGlobSegmentsFrom(pat, pi + 1, segs, si + 1)
+}
+
+// matchGlobSegment 段内通配：* 任意字符（不含 /），? 单个字符。
+// 动态规划避免指数回溯（Go 原样算法）。
+fn matchGlobSegment(pat string, s string) : bool {
+    val mut pi := 0
+    val mut si := 0
+    val mut star := -1
+    val mut mark := 0
+    for si < s.len()
+    {
+        if pi < pat.len()
+        {
+            val pc := strlib.ByteAt(pat, pi)
+            if pc == 63 || pc == strlib.ByteAt(s, si)
+            {
+                pi = pi + 1
+                si = si + 1
+            }
+            else if pc == 42
+            {
+                star = pi
+                mark = si
+                pi = pi + 1
+            }
+            else if star >= 0
+            {
+                pi = star + 1
+                mark = mark + 1
+                si = mark
+            }
+            else
+            {
+                r> false
+            }
+        }
+        else if star >= 0
+        {
+            pi = star + 1
+            mark = mark + 1
+            si = mark
+        }
+        else
+        {
+            r> false
+        }
+    }
+    for pi < pat.len() && strlib.ByteAt(pat, pi) == 42
+    {
+        pi = pi + 1
+    }
+    r> pi == pat.len()
+}
+
+// ----------------------------------------------------------------------------
+// 源文件收集
+// ----------------------------------------------------------------------------
+
+// PackageFileFilter 单目录过滤规则。
+struct PackageFileFilter
+{
+    excludes []string
+    target Target
+    rootDir string
+}
+
+// AcceptFile 判断单个文件是否参与构建；不满足 //build: 时返回 ok=false。
+fn AcceptFile(f PackageFileFilter, path string) : (bool, string, string) {
+    if f.excludes.len() > 0 && f.rootDir != ""
+    {
+        val rel, err := RelPathSlash(f.rootDir, path)
+        if err == ""
+        {
+            // 项目之外的目录（如安装目录中的标准库）不应用项目排除规则
+            if !strlib.StartsWith(rel, "..") && MatchExclude(rel, f.excludes)
+            {
+                r> false, "excludes", ""
+            }
+        }
+    }
+    if f.target.osName == "" && f.target.arch == ""
+    {
+        r> true, "", ""
+    }
+    val matches, expr, err2 := FileMatchesTarget(path, f.target)
+    if err2 != ""
+    {
+        r> false, "", err2
+    }
+    if !matches
+    {
+        r> false, "//build: " + expr, ""
+    }
+    r> true, "", ""
+}
+
+// RelPathSlash 计算 path 相对 rootDir 的相对路径（slash 分隔）。
+//
+// Go 用 filepath.Rel + filepath.ToSlash。自举侧用字符串前缀判断：
+// path 以 rootDir 开头时截去前缀（去掉开头的 '/'），否则返回原样
+//（外部目录不应用项目排除规则）。
+fn RelPathSlash(rootDir string, path string) : (string, string) {
+    val mut root := strlib.Replace(rootDir, "\\", "/")
+    if strlib.EndsWith(root, "/")
+    {
+        root = strlib.SubStr(root, 0, root.len() - 1)
+    }
+    val mut p := strlib.Replace(path, "\\", "/")
+    if strlib.EndsWith(p, "/") && p.len() > 1
+    {
+        p = strlib.SubStr(p, 0, p.len() - 1)
+    }
+    if p == root
+    {
+        r> ".", ""
+    }
+    if strlib.StartsWith(p, root + "/")
+    {
+        r> strlib.SubStr(p, root.len() + 1, p.len() - root.len() - 1), ""
+    }
+    r> p, ""
+}
+
+// CollectPackageFiles 收集目录下的 .nsr 文件（不递归），按文件名排序。
+fn CollectPackageFiles(dir string, filter PackageFileFilter) : ([]string, string) {
+    val entries := os.ListDir(dir)
+    if entries.len() == 0 && !os.IsDir(dir)
+    {
+        r> [], "无法读取目录 " + dir
+    }
+    val mut files []string = []
+    val mut i := 0
+    for i < entries.len()
+    {
+        val name := entries[i]
+        if os.IsDir(os.JoinPath(dir, name)) || !strlib.EndsWith(name, ".nsr")
+        {
+            i = i + 1
+            continue
+        }
+        val path := os.JoinPath(dir, name)
+        val ok, _, err := AcceptFile(filter, path)
+        if err != ""
+        {
+            r> [], err
+        }
+        if ok
+        {
+            files.push(path)
+        }
+        i = i + 1
+    }
+    files = sort.Strings(files)
+    r> files, ""
+}
+
+// CollectSourceFiles 递归收集项目源文件（不进入 pkg/、隐藏目录与构建产物目录）。
+fn CollectSourceFiles(rootDir string, filter PackageFileFilter) : ([]string, string) {
+    val mut f := filter
+    if f.rootDir == ""
+    {
+        f.rootDir = rootDir
+    }
+    val mut files []string = []
+    val err := walkSourceDir(rootDir, true, f, files)
+    if err != ""
+    {
+        r> [], err
+    }
+    files = sort.Strings(files)
+    r> files, ""
+}
+
+// walkSourceDir CollectSourceFiles 的递归实现（Go 里的 walk 闭包）。
+fn walkSourceDir(dir string, top bool, filter PackageFileFilter, mut files []string) : string {
+    val entries := os.ListDir(dir)
+    if entries.len() == 0 && !os.IsDir(dir)
+    {
+        r> "无法读取目录 " + dir
+    }
+    val mut i := 0
+    for i < entries.len()
+    {
+        val name := entries[i]
+        val path := os.JoinPath(dir, name)
+        if os.IsDir(path)
+        {
+            if strlib.StartsWith(name, ".")
+            {
+                i = i + 1
+                continue
+            }
+            if top && name == "pkg"
+            {
+                // 项目根 pkg/ 存放依赖与标准库镜像，不属于项目源码
+                i = i + 1
+                continue
+            }
+            if name == "build" || name == "bin"
+            {
+                i = i + 1
+                continue
+            }
+            val err := walkSourceDir(path, false, filter, files)
+            if err != ""
+            {
+                r> err
+            }
+            i = i + 1
+            continue
+        }
+        if !strlib.EndsWith(name, ".nsr")
+        {
+            i = i + 1
+            continue
+        }
+        val ok, _, err2 := AcceptFile(filter, path)
+        if err2 != ""
+        {
+            r> err2
+        }
+        if ok
+        {
+            files.push(path)
+        }
+        i = i + 1
+    }
+    r> ""
+}

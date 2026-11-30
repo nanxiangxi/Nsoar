@@ -1,0 +1,23 @@
+// 设计来源: Nsoar/pkg/std/sync/1.0.0/sync.nsr 头部「底座语义」
+// 设计要求: Parker 是「计数信号量 + FIFO 等待链」——先 Release 后 Acquire
+//           必须不阻塞（许可累计），不能丢唤醒
+// 判定点: 0 许可的信号量先 Release 两次再 Acquire 两次，全部立即返回
+
+package main
+import "fmt"
+import "sync"
+
+fn main()
+{
+    val mut s := sync.Semaphore.New(0)
+    s.Release()
+    s.Release()
+    s.Acquire()!
+    s.Acquire()!
+    fmt.Println("post-before-wait ok")
+    // 许可用尽后再 Release 仍可用（不重复计数、不越界）
+    s.Release()
+    s.Acquire()!
+    fmt.Println("reuse ok")
+    s.Free()
+}

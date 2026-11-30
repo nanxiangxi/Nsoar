@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §strlib
+// 设计要求: strlib.ToFloat 严格整串解析浮点数，非法输入返回 0
+// 判定点: 整数/小数/负数/非法串；与 ToInt/Trim/Split 组合
+
+package main
+
+import "fmt"
+import "strlib"
+
+fn main() {
+    fmt.Println(strlib.ToFloat("2.5"))
+    fmt.Println(strlib.ToFloat("-0.25"))
+    fmt.Println(strlib.ToFloat("3"))
+    fmt.Println(strlib.ToFloat("abc"))
+    fmt.Println(strlib.ToFloat("1.5x"))
+    fmt.Println(strlib.ToInt(strlib.Trim("  42  ")))
+    val parts := strlib.Split("1.5,2.5", ",")
+    assume(parts.len() > 0)
+    assume(parts.len() > 1)
+    fmt.Println(strlib.ToFloat(parts[0]) + strlib.ToFloat(parts[1]))
+}

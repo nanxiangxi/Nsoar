@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §4
+// 设计要求: 「本文件私有」允许不同文件各自同名，彼此不可见
+// 判定点: filedup 的 a.nsr/b.nsr 各有 helper()，GetA/GetB 分别得到 1/2
+
+package main
+import "fmt"
+import "nsoartest/test/fixtures/naming/filedup"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(filedup.GetA() + filedup.GetB()))
+}

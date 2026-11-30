@@ -1,0 +1,46 @@
+// 设计来源: Nsoar/pkg/std/io/1.0.0/io.nsr（文件流对象）
+// 设计要求: File 是引用计数运行时句柄；Create/Write/Flush/Close/Open/ReadLine/
+//           Seek/Read/Append 组合可用，drop 与显式 Close 可重复。
+// 判定点: stdio 缓冲、行读取、偏移定位、追加写入与引用释放不崩溃、不丢数据。
+
+package main
+
+import "fmt"
+import "io"
+import "os"
+
+fn main()
+{
+    val path := "__nsoar_io_file_case.txt"
+    os.RemoveFile(path)
+
+    val mut w := io.File.Create(path)
+    fmt.Println(w.Valid())
+    fmt.Println(w.Write("hello\nworld\n"))
+    fmt.Println(w.Flush())
+    w.Close()
+    w.Close()
+
+    val mut r := io.File.Open(path)
+    fmt.Println(r.Valid())
+    fmt.Println(r.ReadLine())
+    fmt.Println(r.ReadLine())
+    fmt.Println(r.ReadLine() == "")
+    fmt.Println(r.Seek(0, 0))
+    fmt.Println(r.Tell())
+    fmt.Println(r.Read(5))
+    r.Close()
+
+    val mut a := io.File.Append(path)
+    fmt.Println(a.Write("tail"))
+    a.Close()
+
+    val mut r2 := io.File.Open(path)
+    fmt.Println(r2.Read(100))
+    r2.Close()
+
+    val missing := io.File.Open("__nsoar_no_such_file__.txt")
+    fmt.Println(missing.Valid())
+
+    os.RemoveFile(path)
+}

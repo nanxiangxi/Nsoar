@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §4
+// 设计要求: 方法返回值类型由签名决定，必须与 r> 表达式类型兼容
+// 判定点: 声明返回 i64 的方法返回 string 字段必须编译失败
+package main
+
+struct P
+{
+    s string
+}
+
+impl P
+{
+    fn self get() : i64
+    {
+        r> self.s
+    }
+}
+
+fn main()
+{
+}

@@ -1,0 +1,41 @@
+package values
+
+// 三种可见性的包级变量（§3：变量参与命名判定）
+val ExportedValue := 11
+val sharedValue := 22
+val file_value := 33
+
+// 方法名/字段名不参与命名判定（§3），随所属类型的可见性
+struct ExportBox
+{
+    Public_Field i64
+    hidden i64
+}
+
+impl ExportBox
+{
+    fn New(publicValue i64, hiddenValue i64) : ExportBox
+    {
+        r> ExportBox { Public_Field: publicValue, hidden: hiddenValue }
+    }
+
+    fn self Read_Value() : i64
+    {
+        r> self.Public_Field + self.hidden
+    }
+}
+
+fn MakeBox() : ExportBox
+{
+    r> ExportBox { Public_Field: 4, hidden: 5 }
+}
+
+struct packageBox
+{
+    value i64
+}
+
+struct private_box
+{
+    value i64
+}

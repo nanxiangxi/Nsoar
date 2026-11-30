@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §6
+// 设计要求: 包限定函数可作为一等值（pkg.Func）
+// 判定点: val f := strlib.ToUpper; f("abc") 输出 ABC
+package main
+import "fmt"
+import "strlib"
+
+fn main()
+{
+    val f := strlib.ToUpper
+    val s := f("abc")
+    fmt.Println(s)
+}

@@ -1,0 +1,144 @@
+// Package nir —— 中间表示（NIR）的数据模型
+//
+// 对应 src/nir/{values,instructions}.go。用带载荷枚举建模 Go 里的
+// interface + 多 struct 体系（Nsoar 无继承/接口多态，D331-D337 的
+// 带载荷枚举 + match 分派正是为此）。
+//
+// 自举按「先值、后指令」分层推进。本文件先落地 Value 层（8 种）。
+package nir
+
+import (
+    "fmt"
+    "strlib"
+)
+
+// ============================================================================
+// Value —— NIR 值（8 种）
+// ============================================================================
+
+// Value 一个 NIR 值。
+//   - VReg        虚拟寄存器，渲染 %v{ID}
+//   - CInt        整数常量，渲染十进制（big 非空优先，用于 i128）
+//   - CFloat      浮点常量
+//   - CBool       布尔常量，渲染 true/false
+//   - CStr        字符串常量，渲染 @.str.{sid}
+//   - CCStr       原始 C 字符串（只读元数据，不堆分配）
+//   - VarR        变量引用，渲染 %{name}
+//   - FnR         函数引用，渲染 @{name}
+enum Value
+{
+    VReg(id i64)
+    CInt(iv i64, bv string)
+    CFloat(fv f64)
+    CBool(bv bool)
+    CStr(sv string, sid i64)
+    CCStr(sv string)
+    VarR(name string)
+    FnR(name string)
+    // VNone 空值哨兵：对应 Go 里可为 nil 的 *VirtualRegister / Value 字段（如
+    // ValDecl.Init、ElemAddr.Base）。渲染时由各自指令决定是否省略。
+    VNone
+}
+
+// ============================================================================
+// 渲染（对照 src/nir/values.go 各 String()）
+// ============================================================================
+
+// render 把 Value 渲染成 IR/日志文本。
+fn Render(v Value) : string
+{
+    r> match v
+    {
+        Value.VReg(id) => "%v" + fmt.ToString(id)
+        Value.CInt(iv, bv) => RenderInt(iv, bv)
+        Value.CFloat(fv) => fmt.ToString(fv)
+        Value.CBool(bv) => RenderBool(bv)
+        Value.CStr(sv, sid) => "@.str." + fmt.ToString(sid)
+        Value.CCStr(sv) => "c" + quoteC(sv)
+        Value.VarR(name) => "%" + name
+        Value.FnR(name) => "@" + name
+        // Go 侧 nil Value 经 fmt %s 输出 `<nil>`（CallInst.String 的
+        // i.Result 为 nil 时实测渲染 `<nil> = call ...`）——对齐它。
+        // Return 等需要区分 void 的地方走 IsNone 特判，不经这里。
+        Value.VNone => "<nil>"
+    }
+}
+
+// IsNone 判断是否空值哨兵。
+fn IsNone(v Value) : bool
+{
+    r> match v
+    {
+        Value.VNone => true
+        _ => false
+    }
+}
+
+fn RenderInt(iv i64, bv string) : string
+{
+    if bv != ""
+    {
+        r> bv
+    }
+    r> fmt.ToString(iv)
+}
+
+fn RenderBool(bv bool) : string
+{
+    if bv
+    {
+        r> "true"
+    }
+    r> "false"
+}
+
+// quoteC 把原始 C 字符串渲染成带双引号、按 Go %q 风格转义的形式。
+// Go: fmt.Sprintf("c%q", value)。按字节遍历，转义反斜杠/引号/常见控制字符。
+fn quoteC(s string) : string
+{
+    val mut b := strlib.NewBuilder()
+    b.Push("\"")
+    val mut i := 0
+    val n := s.len()
+    for i < n
+    {
+        val ch := strlib.ByteAt(s, i)
+        if ch == 92
+        {
+            b.Push("\\\\")
+        }
+        else if ch == 34
+        {
+            b.Push("\\\"")
+        }
+        else if ch == 10
+        {
+            b.Push("\n")
+        }
+        else if ch == 9
+        {
+            b.Push("\t")
+        }
+        else if ch == 13
+        {
+            b.Push("\r")
+        }
+        else
+        {
+            b.Push(strlib.At(s, i))
+        }
+        i = i + 1
+    }
+    b.Push("\"")
+    r> b.Build()
+}
+
+// RegIdOf 提取 VReg 的 ID；其它值返回 -1（对应 Go 里 *VirtualRegister 判空）。
+fn RegIdOf(v Value) : i64
+{
+    r> match v
+    {
+        Value.VReg(id) => id
+        _ => -1
+    }
+}

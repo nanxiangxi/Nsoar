@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9
+// 设计要求: 外层容器携带泛型元素（[]Box<i64>、map[string]Box<i64>）不受嵌套限制
+// 判定点: 数组与 Map 中的 Box<i64> 可正常构造、索引并输出 4
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+fn main()
+{
+    val xs []Box<i64> = [Box<i64> { value: 1 }, Box<i64> { value: 2 }]
+    val m map[string]Box<i64> = {"a": Box<i64> { value: 3 }}
+    fmt.Println(fmt.ToString(xs[0].value + m["a"].value))
+}

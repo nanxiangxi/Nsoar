@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md（闭包捕获按值）
+// 设计要求: 闭包存入同名字段的模式（自引用写法）不是内存循环：
+//           捕获的是 h 的副本；h.f 之后指向新闭包，副本里的 f 仍是旧值。
+//           曾因字段令牌在 struct.set 已消费、drop_desc 又消费一次而误报
+//           L2；修复后应正常编译并输出 1。
+package main
+import "fmt"
+
+struct Holder
+{
+    f fn() : i64
+}
+
+fn one() : i64
+{
+    r> 1
+}
+
+fn main()
+{
+    val mut h := Holder{ f: one }
+    h.f = fn() : i64
+    {
+        r> h.f()
+    }
+    fmt.Println(fmt.ToString(h.f()))
+}

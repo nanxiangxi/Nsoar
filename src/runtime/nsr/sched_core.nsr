@@ -1,0 +1,491 @@
+package runtime
+
+// ============================================================================
+// 调度器切片 S1：状态机帧池 + 挂起请求读取（D239）
+//
+// 本文件职责：任务/作用域对象的 C 侧布局元信息与帧池。
+// 覆盖切片：S1 帧池、S2 任务对象池
+//
+// 调度器/通道/任务代码原在单个 sched.nsr（9000+ 行）里，现按 D239–D257 的
+// 切片边界拆分。同一 package runtime，跨文件符号直接可见。
+//
+// 这是「把调度器搬进 Nsoar」的第一步，刻意选**完全不涉及挂起**的一块：
+//   - nsoar_frame_alloc / nsoar_frame_free：任务私有帧池（精确尺寸匹配的
+//     空闲链），纯 freelist 操作；
+//   - nsoar_suspend_take：读并清任务上的挂起请求标志，返回
+//     0=继续 / 1=挂起 / 2=挂起且已取消。
+//
+// 为什么能这样搬：这三者都只是「按固定偏移读写任务对象的若干字段」。
+// 任务对象本身仍在 C 侧（后续切片才迁），但**字段布局由 C 的 offsetof
+// 导出**（nsoar_task_off_*），Nsoar 侧按索引取偏移，于是改 C 结构体时
+// 偏移自动跟随，两侧永不漂移。
+//
+// 为什么字段偏移不能硬编码在 Nsoar：结构体布局由 C 编译器决定（对齐规则、
+// 平台差异、字段增删）。硬编码偏移在第一次改结构体时就会静默错位——
+// 那类 bug 表现为随机堆损坏，极难定位。
+// ============================================================================
+
+// --- C 侧导出的任务对象布局元信息（编译期常量，返回 i64） ---
+intrinsic fn __task_off_suspend_flag() : i64
+intrinsic fn __task_off_cancel_requested() : i64
+intrinsic fn __task_off_frame_pool() : i64
+intrinsic fn __task_off_frame_pool_count() : i64
+intrinsic fn __task_sizeof() : i64
+intrinsic fn __frame_size_off() : i64
+intrinsic fn __frame_pool_max() : i64
+intrinsic fn __cur_task() : ptr
+
+
+// i32 读写（任务对象里的标志位是 C 的 i64，4 字节）
+fn loadI32(base ptr, off i64) : i64
+{
+    r> i64(base.offset(off).cast<i32>().load())
+}
+
+fn storeI32(base ptr, off i64, v i64)
+{
+    base.offset(off).cast<i32>().store(i32(v))
+}
+
+// ---- 任务引用计数（8 字节原子） ----
+// refs 是 long long 且 8 字节对齐：所有读写/增减统一走这里，禁止再用
+// loadI32/setTField（4 字节写会与相邻字段组成半个原子字）。
+fn taskRefsLoad(t ptr) : i64
+{
+    r> t.offset(__task_off_refs()).cast<i64>().load()
+}
+
+fn taskRefsStore(t ptr, v i64)
+{
+    t.offset(__task_off_refs()).cast<i64>().store(v)
+}
+
+fn taskRefInc(t ptr)
+{
+    mem.atomicAdd(t.offset(__task_off_refs()), 1)
+}
+
+// taskPin 唤醒方在持有通道锁、摘下 select 等待者时给任务加一个临时引用：
+// 解锁后到 taskWakeTo 之间任务可能已从另一通道醒来并结束，引用保证对象
+// 不会被等待者/作用域释放。
+fn taskPin(t ptr)
+{
+    if !t.isNull()
+    {
+        taskRefInc(t)
+    }
+}
+
+// taskUnpin 释放 taskPin 的临时引用（归零时按正常路径回收）。
+fn taskUnpin(t ptr)
+{
+    if !t.isNull()
+    {
+        taskFree(t)
+    }
+}
+
+// 帧头 +16 处记录的帧字节数（编译器布局不占用该槽；参数从 +24 起）
+fn frameSizeOf(p ptr) : i64
+{
+    r> i64(p.offset(__frame_size_off()).cast<i64>().load())
+}
+
+fn frameSetSize(p ptr, size i64)
+{
+    p.offset(__frame_size_off()).cast<i64>().store(i64(size))
+}
+
+// nsoar_frame_alloc：分配（或从任务私有池复用）一个状态机子帧。
+//
+// 语义与 C 版逐项一致：
+//   - 尺寸下限 32；
+//   - 池内**精确尺寸匹配**才复用（不同调用点的帧大小通常只有少数几种）；
+//   - 复用前整块清零（pc=0、值槽为 0，提前 resume 读不到脏值）；
+//   - 池为空则分配新块并清零，同时写入帧头尺寸。
+thread_local mut tFrameBump ptr
+thread_local mut tFrameUsed i64
+val mut gFrameBumpCfg i64 = 0
+val mut gFrameBumpInit i64 = 0
+
+fn frameBumpEnabled() : i64
+{
+    if gFrameBumpInit == 0
+    {
+        gFrameBumpCfg = getenvInt(mem.dataOf("NSOAR_FRAME_BUMP"), 0)
+        gFrameBumpInit = 1
+    }
+    r> gFrameBumpCfg
+}
+
+linkname("nsoar_frame_alloc")
+fn frameAlloc(size0 i64) : ptr
+{
+    val mut size := size0
+    if size < 32
+    {
+        size = 32
+    }
+    // EXPERIMENT: spawn 路径的帧分配走 TLS bump 区（不回收），
+    // 只为量化「帧分配/回收」在 spawn_join 里占多大比重。
+    if frameBumpEnabled() != 0 && size <= 4096
+    {
+        if tFrameBump.isNull() || i64(tFrameUsed) + size > 262144
+        {
+            tFrameBump = mem.zeroed(262144)
+            tFrameUsed = 0
+        }
+        val p := tFrameBump.offset(tFrameUsed)
+        tFrameUsed = tFrameUsed + size
+        frameSetSize(p, size)
+        r> p
+    }
+    val t := __cur_task()
+    if !t.isNull()
+    {
+        val poolOff := __task_off_frame_pool()
+        val cntOff := __task_off_frame_pool_count()
+        // 沿空闲链走：p 是链节点（首字为 next）
+        val mut prev := t.offset(poolOff)
+        for true
+        {
+            val cand := mem.loadPtr(prev)
+            if cand.isNull()
+            {
+                break
+            }
+            if frameSizeOf(cand) == size
+            {
+                // 从链上摘下
+                val next := mem.loadPtr(cand)
+                mem.storePtr(prev, next)
+                storeI32(t, cntOff, loadI32(t, cntOff) - 1)
+                mem.zero(cand, size)
+                frameSetSize(cand, size)
+                r> cand
+            }
+            prev = cand
+        }
+    }
+    val p := mem.zeroed(size)
+    if p.isNull()
+    {
+        panicMsg("状态机帧分配失败")
+    }
+    frameSetSize(p, size)
+    r> p
+}
+
+// nsoar_frame_free：归还子帧。尺寸在 [32, 8192] 且池未满 → 入池复用；
+// 否则直接释放。
+linkname("nsoar_frame_free")
+fn frameFree(p ptr)
+{
+    if p.isNull()
+    {
+        r>
+    }
+    val size := frameSizeOf(p)
+    val t := __cur_task()
+    if !t.isNull() && size >= 32 && size <= 8192 &&
+        loadI32(t, __task_off_frame_pool_count()) < __frame_pool_max()
+    {
+        val poolOff := __task_off_frame_pool()
+        val cntOff := __task_off_frame_pool_count()
+        mem.storePtr(p, mem.loadPtr(t.offset(poolOff)))
+        mem.storePtr(t.offset(poolOff), p)
+        storeI32(t, cntOff, loadI32(t, cntOff) + 1)
+        r>
+    }
+    mem.free(p)
+}
+
+// nsoar_suspend_take：读取并清除本任务的挂起请求。
+// 返回 0=继续 / 1=挂起 / 2=挂起且已请求取消（由编译器在每个挂起点之后调用）。
+linkname("nsoar_suspend_take")
+fn suspendTake() : i64
+{
+    val t := __cur_task()
+    if t.isNull()
+    {
+        r> 0
+    }
+    val flagOff := __task_off_suspend_flag()
+    val f := loadI32(t, flagOff)
+    storeI32(t, flagOff, 0)
+    if f == 0
+    {
+        r> 0
+    }
+    if loadI32(t, __task_off_cancel_requested()) != 0
+    {
+        r> 2
+    }
+    r> 1
+}
+
+// 任务帧池在任务结束时整体释放（由 C 侧 nsoar_task_free 调用）。
+// 这里提供实现，C 侧改成调用本符号。
+linkname("nsoar_task_frame_pool_flush")
+fn framePoolFlush(t ptr)
+{
+    if t.isNull()
+    {
+        r>
+    }
+    val poolOff := __task_off_frame_pool()
+    for true
+    {
+        val cur := mem.loadPtr(t.offset(poolOff))
+        if cur.isNull()
+        {
+            break
+        }
+        val next := mem.loadPtr(cur)
+        mem.storePtr(t.offset(poolOff), next)
+        mem.free(cur)
+    }
+    storeI32(t, __task_off_frame_pool_count(), 0)
+}
+
+// ============================================================================
+// 调度器切片 S2：任务对象池（D239）
+//
+// 迁移前提由 S1.5 解决：任务对象里的 NsoarMutex/NsoarCond 已从平台结构体
+// （CRITICAL_SECTION 40B / pthread_* 40–48B，必须走平台 API 初始化）
+// 换成 8 字节原子槽（0 = 空闲 / 序号 0 = 合法初值）。因此任务对象现在
+// **可以整块清零后直接使用**，Nsoar 侧能分配与复用。
+//
+// 池结构（与 C 版同构）：
+//   - 每线程本地自由链 tTaskFree（无锁，仅本线程访问）；
+//   - 全局池 gPoolHead（由 mutex 保护），本地链满批刷入、空时按批取回。
+//
+// 复用时的清零策略（**关键**）：保留 lock/cv 两个槽（它们已被初始化过，
+// 且值必须是 0——对 Nsoar 锁来说 0 就是「空闲」，所以清零反而是对的），
+// 其余字段整块清零，再恢复 arena 指针（arena 由回收方 reset 后复用）。
+// ============================================================================
+
+// lock.nsr 的锁（同包但分文件编译，符号不可见 → 用 intrinsic 绑定 ABI 名：
+// intrinsic fn __lock_new 直接映射到链接符号 nsoar_lock_new）
+intrinsic fn __lock_new() : ptr
+intrinsic fn __lock_lock(l ptr)
+intrinsic fn __lock_unlock(l ptr)
+
+intrinsic fn __task_off_arena() : i64
+intrinsic fn __task_off_lock() : i64
+intrinsic fn __task_off_cv() : i64
+intrinsic fn __task_off_next() : i64
+intrinsic fn __task_off_frame() : i64
+intrinsic fn __task_off_fiber() : i64
+intrinsic fn __task_off_trace_id() : i64
+intrinsic fn __task_off_refs() : i64
+intrinsic fn __task_off_unique_id() : i64
+
+// 全局池（包级可变状态；由 gPoolLock 保护）
+thread_local mut tTaskFree ptr
+thread_local mut tTaskFreeN i64
+val mut gPoolHead ptr
+val mut gPoolN i64
+val mut gPoolLock ptr
+val mut gPoolLockSeq i64 = 0
+extern fn nsoar_plat_pause()
+
+// 字面量内联（运行时包级 val 无 nsr_init_globals 调用者时停在 0，D244）
+
+// nullPtr 空指针（本文件本地；避免与其他 runtime 文件的 nilPt 重名）
+fn nullPtr() : ptr
+{
+    r> mem.intToPtr(0)
+}
+
+// poolEnsure 惰性初始化全局池锁。
+//
+// 与 arena.nsr 的 ensureArenaLock 同构：worker 首次进入可能并发，
+// `if isNull { new() }` 会让两个 worker 各建一把锁、后者覆盖前者，
+// 于是 poolRefill/poolFlush 用不同的锁保护同一条链表 → 丢任务/双重入链。
+// 用 CAS 发布 + 等待保证所有线程拿到同一把锁。
+fn poolEnsure()
+{
+    if !gPoolLock.isNull()
+    {
+        r>
+    }
+    if mem.atomicCas(mem.addressOf(gPoolLockSeq), 0, 1) == 0
+    {
+        gPoolLock = __lock_new()
+        mem.atomicStore(mem.addressOf(gPoolLockSeq), 2)
+        r>
+    }
+    for mem.atomicLoad(mem.addressOf(gPoolLockSeq)) != 2
+    {
+        nsoar_plat_pause()
+    }
+}
+
+// 取消纪元（D284）：见 rt_sched.inc 的说明。快路径只读它。
+extern fn nsoar_cancel_epoch_addr() : ptr
+
+// 线程本地缓存的纪元：与全局值相等 ⟹ 自上次检查以来无 cancel。
+// 用 thread_local_as 绑定固定 ABI 符号，codegen 直接内联读写它。
+thread_local_as("nsoar_t_safepoint_epoch") mut tSafepointEpoch i64
+
+// 抢占让出的检查周期计数：快路径每轮递减，归零才进慢路径（D284）。
+// 与 D281 不同，这里**只做减法**，取消的及时性由 epoch 保证，所以不需要
+// 在快路径上读任务对象。
+thread_local_as("nsoar_t_safepoint_ctr") mut tSafepointCtr i64
+
+fn cancelEpochBump()
+{
+    val p := nsoar_cancel_epoch_addr()
+    mem.atomicAdd(p.offset(0), 1)
+}
+
+// taskAlloc 分配（或从池复用）一个任务对象。返回整块清零后的对象指针。
+//
+// 每次分配都发一个新的 unique_id：对象地址会被池复用，而 SPSC 收发者
+// 判定需要「这个任务」而不是「这个地址」。用地址判定时，前一个任务刚
+// 回收、新任务拿到同一块内存，就会被误认成同一个发送者/接收者——表现为
+// 「两个发送者却检测不到违约」，以及检测到时序偶发（实测 12 次里 4 次挂起）。
+extern fn nsoar_task_next_seq() : i64
+
+linkname("nsoar_task_alloc")
+fn taskAlloc() : ptr
+{
+    poolEnsure()
+    val size := __task_sizeof()
+    val myId := nsoar_task_next_seq()
+    // 本地自由链空 → 从全局池补一批
+    if tTaskFree.isNull() && gPoolN > 0
+    {
+        poolRefill()
+    }
+    val t := tTaskFree
+    if !t.isNull()
+    {
+        // 从本地链摘下
+        tTaskFree = mem.loadPtr(t.offset(__task_off_next()))
+        tTaskFreeN = tTaskFreeN - 1
+        val ar := mem.loadPtr(t.offset(__task_off_arena()))
+        // 整块清零（lock/cv 槽清零 = 空闲/序号 0，正是需要的初值）
+        mem.zero(t, size)
+        mem.storePtr(t.offset(__task_off_arena()), ar)
+        t.offset(__task_off_unique_id()).cast<i64>().store(i64(myId))
+        r> t
+    }
+    // 新分配：**批量分配**（D375）。
+    //
+    // 原先每个任务一次 malloc。挂起型负载（如 idle 的 20 万同时挂起
+    // 任务）全部是首次分配、没有回收机会，每个对象都要付一次 malloc
+    // 的头部开销（16 字节）与碎片（实测每任务 ~1.6KB，而真实数据
+    // 只有 ~500 字节）。
+    //
+    // 改为一次 malloc 取 SLAB 个任务对象，串成自由链挂到本地池，
+    // 后续从链上摘。malloc 次数降到 1/64，且同批对象地址连续
+    // （缓存局部性更好）。
+    //
+    // 内存上界：多分配的最多 63 个对象（63 × 332B ≈ 21KB/线程），
+    // 与「一次 malloc 的 64 倍请求」相比可忽略——malloc 本身按页
+    // 取内存，64 个对象远小于一页的浪费。
+    val slab := 64
+    val block := mem.zeroed(size * slab)
+    if block.isNull()
+    {
+        panicMsg("任务分配失败")
+    }
+    // 把第 2..slab 个对象串成本地自由链（第一个直接返回）
+    val mut i := 1
+    for i < slab
+    {
+        val cur := block.offset(i * size)
+        mem.storePtr(cur.offset(__task_off_next()), tTaskFree)
+        tTaskFree = cur
+        i = i + 1
+    }
+    tTaskFreeN = tTaskFreeN + (slab - 1)
+    block.offset(__task_off_unique_id()).cast<i64>().store(i64(myId))
+    r> block
+}
+
+// taskPoolPut 把任务对象归还到池（**只做对象回收**，不含任何释放逻辑）。
+// 调用方（C 侧的 nsoar_task_free）负责：引用计数判定、帧释放、
+// 错误元组/结果释放、arena reset。这样「哪些资源要释放」的规则仍然
+// 集中在一处，而「对象内存怎么复用」已完全由 Nsoar 拥有。
+linkname("nsoar_task_pool_put")
+fn taskPoolPut(t ptr)
+{
+    if t.isNull()
+    {
+        r>
+    }
+    mem.storePtr(t.offset(__task_off_next()), tTaskFree)
+    tTaskFree = t
+    tTaskFreeN = tTaskFreeN + 1
+    if tTaskFreeN >= 256
+    {
+        poolFlush()
+    }
+}
+
+// poolRefill 从全局池按批取回任务对象到本线程自由链。
+fn poolRefill()
+{
+    __lock_lock(gPoolLock)
+    val batch := gPoolHead
+    if !batch.isNull()
+    {
+        val mut taken := 0
+        val mut cur := batch
+        for taken < 256 && !cur.isNull()
+        {
+            cur = mem.loadPtr(cur.offset(__task_off_next()))
+            taken = taken + 1
+        }
+        val mut tail := batch
+        val mut i := 1
+        for i < taken
+        {
+            tail = mem.loadPtr(tail.offset(__task_off_next()))
+            i = i + 1
+        }
+        gPoolHead = mem.loadPtr(tail.offset(__task_off_next()))
+        mem.storePtr(tail.offset(__task_off_next()), nullPtr())
+        gPoolN = gPoolN - taken
+        val mut node := batch
+        for !node.isNull()
+        {
+            val nx := mem.loadPtr(node.offset(__task_off_next()))
+            mem.storePtr(node.offset(__task_off_next()), tTaskFree)
+            tTaskFree = node
+            tTaskFreeN = tTaskFreeN + 1
+            node = nx
+        }
+    }
+    __lock_unlock(gPoolLock)
+}
+
+// poolFlush 把本线程自由链整体并入全局池。
+fn poolFlush()
+{
+    if tTaskFree.isNull()
+    {
+        r>
+    }
+    __lock_lock(gPoolLock)
+    val mut cur := tTaskFree
+    for true
+    {
+        val nx := mem.loadPtr(cur.offset(__task_off_next()))
+        if nx.isNull()
+        {
+            break
+        }
+        cur = nx
+    }
+    mem.storePtr(cur.offset(__task_off_next()), gPoolHead)
+    gPoolHead = tTaskFree
+    gPoolN = gPoolN + tTaskFreeN
+    __lock_unlock(gPoolLock)
+    tTaskFree = nullPtr()
+    tTaskFreeN = 0
+}
+

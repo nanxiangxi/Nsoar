@@ -1,0 +1,61 @@
+// 设计来源: docs/语言文档/03_并发/scope.md（普通 scope 收尾）
+// 设计要求: 子任务全部正常完成时，scope 收尾不得误报「未处理的任务错误」
+// 判定点: i16 错误标签传给 i64 形参时必须符号扩展（ABI 高位垃圾回归）；
+//         此用例在 debug 构建下曾稳定 panic，release 正常
+package main
+import "fmt"
+
+fn worker(ch Chan<i64>, id i64)
+{
+    ch.send(id)!
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(10)
+    val mut total := 0
+    scope
+    {
+        val mut i := 0
+        for i < 5
+        {
+            spawn worker(ch.clone(), i)
+            i = i + 1
+        }
+        val mut received := 0
+        for received < 5
+        {
+            val msg := ch.recv()!
+            if msg.ok
+            {
+                total = total + msg.value
+            }
+            received = received + 1
+        }
+    }
+    fmt.Println(fmt.ToString(total))
+
+    // try_scope 同样不得误报
+    val ch2 Chan<i64> = chan.new(4)
+    val mut t2 := 0
+    try_scope
+    {
+        val mut j := 0
+        for j < 3
+        {
+            spawn worker(ch2.clone(), j)
+            j = j + 1
+        }
+        val mut got := 0
+        for got < 3
+        {
+            val m := ch2.recv()!
+            if m.ok
+            {
+                t2 = t2 + m.value
+            }
+            got = got + 1
+        }
+    }
+    fmt.Println(fmt.ToString(t2))
+}

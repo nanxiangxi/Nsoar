@@ -1,0 +1,179 @@
+package math
+
+// ============================================================================
+// math 标准库 — 数学函数
+//
+// 设计原则：
+//   1. 编译器内置支持：所有操作直接调用运行时
+//   2. 泛型约束：Display 接口用于类型转换
+//   3. 零运行时开销：单态化生成特化代码
+// ============================================================================
+
+// 内部指令声明（由运行时实现）
+intrinsic fn __math_pow(base f64, exp f64) : f64
+intrinsic fn __math_sqrt(x f64) : f64
+
+// ============================================================================
+// 整数数学函数
+// ============================================================================
+
+// Abs 返回绝对值（Nsoar 实现，运行时自举 D211）
+// 与 C 版语义一致：Abs(INT_MIN) 因取负溢出而回绕为自身。
+fn Abs(x i64) : i64 {
+    if x < 0
+    {
+        r> 0 - x
+    }
+    r> x
+}
+
+// Min 返回最小值（Nsoar 实现）
+fn Min(a i64, b i64) : i64 {
+    if a < b
+    {
+        r> a
+    }
+    r> b
+}
+
+// Max 返回最大值（Nsoar 实现）
+fn Max(a i64, b i64) : i64 {
+    if a > b
+    {
+        r> a
+    }
+    r> b
+}
+
+// Pow 返回幂运算结果
+fn Pow(base f64, exp f64) : f64 {
+    r> __math_pow(base, exp)
+}
+
+// Sqrt 返回平方根
+fn Sqrt(x f64) : f64 {
+    r> __math_sqrt(x)
+}
+
+// Floor 返回向下取整
+// Floor 向下取整（Nsoar 实现，D237）。
+// 已知边界：结果为 +0 而非 C 的 -0（如 floor(-0.4)）。Nsoar 无法构造 -0.0
+// （0.0-0.0、x*0.0 都会被 LLVM 常量折叠/优化成 +0），而 -0 == 0 在数值
+// 比较、算术、%g 之外的格式化里完全等价，故接受此差异。
+// 用 f64→i64 截断 + 修正；|x| 超出 i64 表示范围时原样返回
+// （此区间内 double 的间隔 >= 1，数值本身已是整数，floor 无意义）。
+fn Floor(x f64) : f64 {
+    // 2^63：超出则原值即"整数"（double 在该区间无小数位）
+    if x >= 9223372036854775808.0 || x <= -9223372036854775808.0 {
+        r> x
+    }
+    val t := i64(x)
+    val tf := f64(t)
+    if tf > x {
+        r> tf - 1.0
+    }
+    r> tf
+}
+
+// Ceil 返回向上取整
+// Ceil 向上取整（Nsoar 实现，D237）
+fn Ceil(x f64) : f64 {
+    if x >= 9223372036854775808.0 || x <= -9223372036854775808.0 {
+        r> x
+    }
+    val t := i64(x)
+    val tf := f64(t)
+    if tf < x {
+        r> tf + 1.0
+    }
+    r> tf
+}
+
+// Round 返回四舍五入
+// Round 四舍五入（远离零的一半进位，与 C 的 round() 一致；D237）
+fn Round(x f64) : f64 {
+    if x >= 9223372036854775808.0 || x <= -9223372036854775808.0 {
+        r> x
+    }
+    if x >= 0.0 {
+        val t := i64(x + 0.5)
+        r> f64(t)
+    }
+    val t := i64(x - 0.5)
+    r> f64(t)
+}
+
+// Float64bits 返回 f64 的 IEEE-754 位模式（对照 Go math.Float64bits）。
+// 底层用带类型指针重解释；实现位于 std TCB（随附编译器证明覆盖），
+// 用户层不需要 unsafe/裸指针。
+fn Float64bits(x f64) : i64 {
+    val p := mem.alloc(16)
+    p.cast<f64>().store(x)
+    val bits := p.cast<i64>().load()
+    mem.free(p)
+    r> bits
+}
+
+// Float64frombits 把 IEEE-754 位模式还原为 f64（对照 math.Float64frombits）。
+fn Float64frombits(bits i64) : f64 {
+    val p := mem.alloc(16)
+    p.cast<i64>().store(bits)
+    val x := p.cast<f64>().load()
+    mem.free(p)
+    r> x
+}
+
+// ============================================================================
+// 浮点补充（2026-11-30）：Trunc / Clamp / NaN / Inf / IsNaN / IsInf
+// ============================================================================
+
+// Trunc 向零取整（等价 C trunc）。
+fn Trunc(x f64) : f64 {
+    if x >= 0
+    {
+        r> Floor(x)
+    }
+    r> Ceil(x)
+}
+
+// Clamp 把 x 限制到 [lo, hi]（lo > hi 时返回 lo）。
+fn Clamp(x f64, lo f64, hi f64) : f64 {
+    if x < lo
+    {
+        r> lo
+    }
+    if x > hi
+    {
+        r> hi
+    }
+    r> x
+}
+
+// NaN 生成一个 quiet NaN。
+fn NaN() : f64 {
+    r> Float64frombits(9221120237041090560)
+}
+
+// Inf 生成无穷大（sign < 0 时为负无穷）。
+fn Inf(sign i64) : f64 {
+    if sign < 0
+    {
+        r> Float64frombits(0 - 4503599627370496)
+    }
+    r> Float64frombits(9218868437227405312)
+}
+
+// IsNaN 是否 NaN（NaN 与自身比较为假）。
+fn IsNaN(x f64) : bool {
+    r> x != x
+}
+
+// IsInf 是否无穷（正负均可）。
+fn IsInf(x f64) : bool {
+    val mut a := x
+    if a < 0
+    {
+        a = 0.0 - a
+    }
+    r> a > 1.7976931348623157e308
+}

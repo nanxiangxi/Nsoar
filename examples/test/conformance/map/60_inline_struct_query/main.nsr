@@ -1,0 +1,37 @@
+// 设计来源: docs/语言文档/09_Map（内联值结构体节点的链式遍历）
+// 判定点: has/keys/for-in 用内联本体宽度计算 next 偏移，不漏查/不崩。
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+    y i64
+    tag string
+}
+
+fn main()
+{
+    val mut m map[string]P = {}
+    val pa P = P { x: 1, y: 2, tag: "aa" }
+    val pb P = P { x: 3, y: 4, tag: "bb" }
+    val pc P = P { x: 5, y: 6, tag: "cc" }
+    m.set("a", pa)
+    m.set("b", pb)
+    m.set("c", pc)
+    val mut found := i64(0)
+    val mut i := i64(0)
+    for i < 1000
+    {
+        val k := "z" + fmt.ToString(i)
+        if m.has(k) { found = found + 1 }
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(found))
+    fmt.Println(m["b"].tag)
+    val keys := m.keys()
+    fmt.Println(fmt.ToString(keys.len()))
+    val mut kbytes := i64(0)
+    for k in m { kbytes = kbytes + k.len() }
+    fmt.Println(fmt.ToString(kbytes))
+}

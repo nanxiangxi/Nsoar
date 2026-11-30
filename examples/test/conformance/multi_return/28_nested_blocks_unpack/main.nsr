@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §3
+// 设计要求: 解包声明可作为普通语句出现在 if / for 等嵌套块内
+// 判定点: 嵌套块中的解包各自生效、作用域互不干扰
+package main
+import "fmt"
+
+fn swap(a i64, b i64) : (i64, i64) { r> b, a }
+
+fn main()
+{
+    if true
+    {
+        val x, y := swap(1, 2)
+        fmt.Println(fmt.ToString(x) + " " + fmt.ToString(y))
+    }
+    for val mut i := 0, i < 2, i = i + 1
+    {
+        val a, b := swap(i, i + 1)
+        fmt.Println(fmt.ToString(a + b))
+    }
+}

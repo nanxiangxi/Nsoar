@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §7（闭包捕获是借用）
+// 设计要求: 变量被闭包捕获后不能转移所有权（闭包可能逃逸，转移后闭包读到已释放内存）
+// 判定点: 捕获 a 之后把 a 传给可变参数函数必须编译失败
+package main
+import "fmt"
+
+struct Box
+{
+    name string
+    n i64
+}
+
+fn eat(p []Box) : i64
+{
+    p[0] = Box { name: "zz", n: 1 }
+    r> 1
+}
+
+fn main()
+{
+    val mut a := [Box { name: "SECRET", n: 7 }]
+    val f := fn() : string { r> a[0].name }
+    fmt.Println(fmt.ToString(eat(a)))
+    fmt.Println(f())
+}

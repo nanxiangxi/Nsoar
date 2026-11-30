@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 跨包读写全局变量，并可修改容器本体
+// 判定点: Count 经函数与赋值更新，Items/Scores 就地修改
+
+package main
+import "fmt"
+import "nsoartest/test/fixtures/globals/consts"
+
+fn main()
+{
+    consts.Bump()
+    consts.Count = 7
+    assume(consts.Items.len() > 0)
+    consts.Items[0] = 9
+    consts.Items.push(3)
+    consts.Scores.set("b", 6)
+    fmt.Println(fmt.ToString(consts.Count))
+    assume(consts.Items.len() > 0)
+    fmt.Println(fmt.ToString(consts.Items[0]))
+    fmt.Println(fmt.ToString(consts.Items.len()))
+    fmt.Println(fmt.ToString(consts.Scores.len()))
+}

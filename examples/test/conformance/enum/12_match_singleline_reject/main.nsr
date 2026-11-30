@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §4
+// 设计要求: match 主体属于仅多行代码块（'{' 后必须换行）
+// 判定点: 编译失败，报告 match 块的 '{' 后必须换行
+
+package main
+
+enum Color { Red, Green }
+
+fn main()
+{
+    val c := Color.Red
+    match c { Color.Red => { } Color.Green => { } }
+}

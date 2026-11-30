@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §7
+// 设计要求: ToInt 必须整串都是合法整数；非法/溢出返回 0
+// 判定点: 前缀非数字、尾随空白、溢出均为 0；边界整数可解析
+
+package main
+import "fmt"
+import "strlib"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(strlib.ToInt("12abc")))
+    fmt.Println(fmt.ToString(strlib.ToInt("7 ")))
+    fmt.Println(fmt.ToString(strlib.ToInt("+7")))
+    fmt.Println(fmt.ToString(strlib.ToInt("-7")))
+    fmt.Println(fmt.ToString(strlib.ToInt("9223372036854775807")))
+    fmt.Println(fmt.ToString(strlib.ToInt("9223372036854775808")))
+    fmt.Println(fmt.ToString(strlib.ToInt("-9223372036854775808")))
+}

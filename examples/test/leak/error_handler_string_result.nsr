@@ -1,0 +1,33 @@
+// S8 字符串 L1 回归：`!E` 函数的字符串成功值 + 处理块字符串回退值。
+//
+// 结果槽 `__err_result` 拥有引用，但旧翻译器把 `expr !>` 当别名：
+// 消费者再 retain 一次，槽本身从不释放 → 1M 轮 51MB。现在 `!>` 字符串
+// 结果按隐藏结果槽的移交处理（isStringFreshExpr(ErrorHandlerExpr)=true）。
+package main
+import "fmt"
+
+fn f(i i64) : string !AppError
+{
+    if i < 0
+    {
+        r> AppError::Bad
+    }
+    r> "x" + fmt.ToString(i)
+}
+
+fn main()
+{
+    val mut acc := i64(0)
+    val mut i := i64(0)
+    for i < 1000000
+    {
+        val s := f(i) !>
+        {
+            val e := "e" + error
+            r> e
+        }
+        acc = acc + s.len()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(acc))
+}

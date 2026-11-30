@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1 / 07_包与模块（D333）
+// 设计要求: 带载荷枚举跨包使用时，类型 / 构造 / 解构 / impl 方法全部可用
+// 判定点: 跨包函数返回带载荷枚举 → 跨包 match 解构 → 跨包 impl 方法调用
+
+package main
+
+import "fmt"
+import "pkgenum/ev"
+
+fn main()
+{
+    val e := ev.Make(9)
+    val s := match e
+    {
+        ev.Ev.Click(x, y) => fmt.ToString(x)
+        ev.Ev.Quit => "quit"
+    }
+    fmt.Println(s)
+    fmt.Println(e.describe())
+}

@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §7
+// 设计要求: strlib.At 越界 panic
+// 判定点: At("abc", 3) 运行时 panic
+
+package main
+import "strlib"
+
+fn main()
+{
+    val s := strlib.At("abc", 3)
+}

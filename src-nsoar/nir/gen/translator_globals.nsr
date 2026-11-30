@@ -1,0 +1,605 @@
+// Package nir —— 全局值读写
+//
+// 对应 src/nir/gen/translator_globals.go。自举的全局元数据在 Gen 的
+// parallel 表里（globalNames/globalNIRNames/globalInits/globalIsMut），
+// 没有 Go 的 semantic.GlobalInfo 结构，因此本文件的函数按「源码名 +
+// NIR 类型串」取数（与 Go 的 gi 参数等价）。
+//
+// 尚未移植的部分（本文件后续扩充）：registerGlobals 的 thread_local 分支、
+// materializeConst 的复合值（数组/Map/结构体常量）、translateMultiGlobalInit。
+package gen
+
+import (
+    "nsoar/nir"
+    "nsoar/parser"
+)
+
+impl Gen {
+    // globalTypeString 全局的类型串：优先**源码类型**（经 srcTypeToNIR 映射），
+    // 无源码标注时退回推断的 NIR 串。
+    // 对应 Go globalTypeString（translator_globals.go:392）：
+    // TypeSrc 非空 → nirTypeOfSource(TypeSrc)，否则用 core 类型映射。
+    fn self mut globalTypeString(gname string) : string {
+        if self.globalSrcTypes.has(gname)
+        {
+            val mut st := self.globalSrcTypes[gname]
+            if st != ""
+            {
+                r> self.nirTypeOfSource(st)
+            }
+        }
+        if self.globalNames.has(gname)
+        {
+            r> self.globalNames[gname]
+        }
+        r> "i64"
+    }
+
+    // storeGlobalValue 写入全局变量（处理旧值释放/字符串 retain）。
+    //
+    // 逐条对应 Go storeGlobalValue（translator_globals.go:343）：
+    //   1) 先 global_load 旧值；
+    //   2) 按类型处理：string/函数值在**非 initMode** 时先 retain 新值
+    //      （s = s 自赋值安全），再 release 旧值；容器 DropDesc 深释放与
+    //      chan/shared 句柄自举暂无数据 → 跳过（见文件头）；
+    //   3) global_store。
+    //
+    // fi/bi 目标块；gname 源码名；gtyp NIR 类型串；nv 新值（val 是 Nsoar 保留字）；
+    // src 右值节点索引（-1 = 无源表达式，等价 Go 的 src == nil）；
+    // initMode true = 初始化函数（新值不 retain）。
+    fn self mut storeGlobalValue(fi i64, bi i64, mut nodes []parser.AstNode, gname string, gtyp string, nv nir.Value, src i64, initMode bool) {
+        val mut nirName := gname.clone()
+        if self.globalNIRNames.has(gname)
+        {
+            nirName = self.globalNIRNames[gname]
+        }
+        // 1) 读旧值（Go:345——总是先 load，供释放与自赋值安全）
+        val oldRid := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.GlobalLoad(nir.Value.VReg(oldRid), nirName, gtyp))
+        // 2) 旧值释放 / 新值 retain
+        if gtyp == "string"
+        {
+            if !initMode
+            {
+                // 新值是别名（非常量表达式）→ 先 retain，再释放旧值
+                val mut needRetain := true
+                if src >= 0
+                {
+                    if self.isStringFreshExpr(nodes, src)
+                    {
+                        needRetain = false
+                    }
+                }
+                if needRetain
+                {
+                    // .clone() 不能内联在实参位置（语言限制），先落局部
+                    val mut nvC := nv.clone()
+                    self.emitRetain(fi, bi, nvC)
+                }
+            }
+            self.emitRelease(fi, bi, nir.Value.VReg(oldRid))
+        }
+        else
+        {
+            if isFnNIRType(gtyp)
+            {
+                if !initMode
+                {
+                    val mut needRetainF := true
+                    if src >= 0
+                    {
+                        if self.isFnFreshExpr(nodes, src)
+                        {
+                            needRetainF = false
+                        }
+                    }
+                    if needRetainF
+                    {
+                        val mut nvF := nv.clone()
+                        self.emitClosureRetain(fi, bi, nvF)
+                    }
+                }
+                self.emitClosureRelease(fi, bi, nir.Value.VReg(oldRid))
+            }
+        }
+        // 容器（array/map/struct）：按类型描述释放旧值（Go storeGlobalValue
+        // 的 TypeArray/TypeMap/TypeStruct 分支发 nsoar_drop_desc）。
+        // 描述串由 nirTypeToDropDesc 生成（Go 用 gi.DropDesc，两者文法一致）；
+        // 惰性（"i"）表示无可释放内容 → 跳过。chan/shared 句柄暂跳过。
+        if isArrayNIRType(gtyp) || strlib.StartsWith(gtyp, "map[") || self.structs.has(gtyp)
+        {
+            val mut gdesc := self.nirTypeToDropDesc(gtyp)
+            if gdesc != "" && gdesc != "i"
+            {
+                val mut oldC := nir.Value.VReg(oldRid)
+                self.emitDropDesc(fi, bi, oldC, gdesc)
+            }
+        }
+        // 3) 写入
+        self.module.AddInst(fi, bi, nir.Inst.GlobalStore(nirName, gtyp, nv))
+    }
+
+    // translateRootForMutation 翻译赋值/变更操作的根对象：全局容器不克隆。
+    // 对应 Go translateRootForMutation（translator_globals.go:608）：
+    // 根是全局时 noCloneGlobal++，让 loadGlobalValue 跳过深拷贝。
+    fn self mut translateRootForMutation(fi i64, bi i64, mut nodes []parser.AstNode, e i64) : nir.Value {
+        val mut global := false
+        if e >= 0 && parser.KindAt(nodes, e) == parser.Kind.Identifier
+        {
+            val mut nm := parser.NameAt(nodes, e)
+            val mut isLocal := self.varTypes.has(nm)
+            if !isLocal && self.globalNames.has(nm)
+            {
+                global = true
+            }
+        }
+        if global
+        {
+            self.noCloneGlobal = self.noCloneGlobal + 1
+            val v := self.genExpr(fi, bi, nodes, e)
+            self.noCloneGlobal = self.noCloneGlobal - 1
+            r> v
+        }
+        r> self.genExpr(fi, bi, nodes, e)
+    }
+}
+
+impl Gen {
+    // lookupGlobalTyped 查全局并返回其 NIR 类型串
+    // （Go: lookupGlobal returns *GlobalInfo，调用方再 globalTypeString）。
+    //
+    // 自举的全局表是平行数组（globalNames/globalSrcTypes/...），这里合并成
+    // 「查得到 → 顺带给出类型串」的形态，供 inferTypeFromExprWithContext 用。
+    fn self mut lookupGlobalTyped(gname string) : (bool, string)
+    {
+        if !self.globalNames.has(gname)
+        {
+            r> false, ""
+        }
+        r> true, self.globalTypeString(gname)
+    }
+
+    // lookupQualifiedGlobalTyped 查包限定全局 pkg.Name 并给出类型串
+    // （Go: lookupQualifiedGlobal）。
+    fn self mut lookupQualifiedGlobalTyped(pkgName string, name string) : (bool, string)
+    {
+        val mut q := pkgName + "." + name
+        if !self.globalNames.has(q)
+        {
+            r> false, ""
+        }
+        r> true, self.globalTypeString(q)
+    }
+
+    // loadGlobalValueTyped 读取全局（已确定类型串时直接用，省一次查表）
+    // （Go: loadGlobalValue 的 gtyp 已知分支）。
+    fn self mut loadGlobalValueTyped(fi i64, bi i64, gname string, gtyp string) : nir.Value {
+        // 与 loadGlobalValue 同语义；gtyp 已给出时把它写进 globalSrcTypes 缓存
+        // 再委托，避免两条路径的口径漂移。
+        if !self.globalSrcTypes.has(gname)
+        {
+            self.globalSrcTypes[gname] = gtyp
+        }
+        r> self.loadGlobalValue(fi, bi, gname)
+    }
+}
+
+impl Gen {
+    // lookupGlobal 查全局名，返回 (找到, NIR 符号名, NIR 类型串)
+    // （Go: lookupGlobal 返回 *GlobalInfo，调用方再取 Name/TypeSrc）。
+    //
+    // 自举的全局表是平行数组：globalNames（名 → NIR 类型）、globalNIRNames
+    // （名 → 符号名）、globalSrcTypes（名 → 源码类型）。这里合并成一个查询。
+    fn self mut lookupGlobal(name string) : (bool, string, string)
+    {
+        if !self.globalNames.has(name)
+        {
+            r> false, "", ""
+        }
+        val mut sym := name
+        if self.globalNIRNames.has(name)
+        {
+            sym = self.globalNIRNames[name]
+        }
+        r> true, sym, self.globalTypeString(name)
+    }
+
+    // lookupQualifiedGlobal 查包限定全局 pkg.Name（Go: lookupQualifiedGlobal）。
+    fn self mut lookupQualifiedGlobal(pkg string, name string) : (bool, string, string)
+    {
+        val mut q := pkg + "." + name
+        if !self.globalNames.has(q)
+        {
+            r> false, "", ""
+        }
+        val mut sym := q
+        if self.globalNIRNames.has(q)
+        {
+            sym = self.globalNIRNames[q]
+        }
+        r> true, sym, self.globalTypeString(q)
+    }
+
+    // resolveVarName 变量名别名解析（Go: resolveVarName）。
+    //
+    // Go 用 varAliases（源码名 → 唯一名）；自举用 scopeNames 栈（lookupNameInnermost）。
+    fn self mut resolveVarName(name string) : string
+    {
+        if self.varAliases.has(name)
+        {
+            r> self.varAliases[name]
+        }
+        val mut inner := self.lookupNameInnermost(name)
+        if inner != ""
+        {
+            r> inner
+        }
+        r> name
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 typescore.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— core.DataType → NIR 类型串，与常量物化
+//
+// 对应 src/nir/gen/translator_globals.go 的：
+//   nirTypeOfCore / structFieldLayoutFromDef / materializeConst / materializeZero / zeroValueOf
+//
+// 与 Go 的差异：Go 用 `*core.Type`（Go 的 Kind 常量）；自举用 `core.DataType`
+// （`kind core.Kind` 枚举 + `elem/key/value/fields/variants` 切片）。
+// 两者语义一一对应，逐 case 照抄。
+
+
+impl Gen
+{
+    // nirTypeOfCore core.DataType → NIR 类型串
+    // （Go: nirTypeOfCore，translator_globals.go:63）。
+    fn self mut nirTypeOfCore(ty core.DataType) : string
+    {
+        if ty.kind == core.Kind.I8
+        {
+            r> "i8"
+        }
+        if ty.kind == core.Kind.I16
+        {
+            r> "i16"
+        }
+        if ty.kind == core.Kind.I32
+        {
+            r> "i32"
+        }
+        if ty.kind == core.Kind.I64
+        {
+            r> "i64"
+        }
+        if ty.kind == core.Kind.I128
+        {
+            r> "i128"
+        }
+        if ty.kind == core.Kind.U8
+        {
+            r> "u8"
+        }
+        if ty.kind == core.Kind.U16
+        {
+            r> "u16"
+        }
+        if ty.kind == core.Kind.U32
+        {
+            r> "u32"
+        }
+        if ty.kind == core.Kind.U64
+        {
+            r> "u64"
+        }
+        if ty.kind == core.Kind.U128
+        {
+            r> "u128"
+        }
+        if ty.kind == core.Kind.F32
+        {
+            r> "f32"
+        }
+        if ty.kind == core.Kind.F64
+        {
+            r> "f64"
+        }
+        if ty.kind == core.Kind.Bool
+        {
+            r> "i1"
+        }
+        if ty.kind == core.Kind.String
+        {
+            r> "string"
+        }
+        if ty.kind == core.Kind.Array
+        {
+            val mut elem := "i64"
+            if ty.elem.len() > 0
+            {
+                elem = self.nirTypeOfCore(ty.elem[0])
+            }
+            if ty.fixedLen > 0
+            {
+                r> FixedArrayNIRType(ty.fixedLen, elem)
+            }
+            r> "[]" + elem
+        }
+        if ty.kind == core.Kind.Map
+        {
+            val mut kt := "string"
+            val mut vt := "i64"
+            if ty.key.len() > 0
+            {
+                kt = self.nirTypeOfCore(ty.key[0])
+            }
+            if ty.value.len() > 0
+            {
+                vt = self.nirTypeOfCore(ty.value[0])
+            }
+            r> "map[" + kt + "]" + vt
+        }
+        if ty.kind == core.Kind.Struct
+        {
+            r> ty.name
+        }
+        if ty.kind == core.Kind.Enum
+        {
+            // 带载荷枚举（D331）是标签结构体；纯标签枚举是 i64。
+            if self.isPayloadEnum(ty.name)
+            {
+                r> self.enumTaggedTypeName(ty.name)
+            }
+            r> "i64"
+        }
+        if ty.kind == core.Kind.Chan
+        {
+            val mut elem2 := "i64"
+            if ty.elem.len() > 0
+            {
+                elem2 = self.nirTypeOfCore(ty.elem[0])
+            }
+            r> "chan_" + elem2
+        }
+        if ty.kind == core.Kind.Task
+        {
+            val mut elem3 := "i64"
+            if ty.elem.len() > 0
+            {
+                elem3 = self.nirTypeOfCore(ty.elem[0])
+            }
+            r> "task_" + elem3
+        }
+        if ty.kind == core.Kind.Shared
+        {
+            val mut elem4 := "i64"
+            if ty.elem.len() > 0
+            {
+                elem4 = self.nirTypeOfCore(ty.elem[0])
+            }
+            r> "shared_" + elem4
+        }
+        if ty.kind == core.Kind.Ptr
+        {
+            // 裸 ptr → "ptr"；ptr<T> → "ptr_<elem>"（元素类型只影响 load/store）。
+            if ty.elem.len() == 0
+            {
+                r> "ptr"
+            }
+            r> "ptr_" + self.nirTypeOfCore(ty.elem[0])
+        }
+        r> "i64"
+    }
+
+    // structFieldLayoutFromDef 结构体字段的 (NIR 类型列表, 字节偏移列表)
+    // （Go: structFieldLayoutFromDef，translator_globals.go）。
+    fn self mut structFieldLayoutFromDef(fields []core.StructField) : ([]string, []i64)
+    {
+        val mut types []string = []
+        val mut offs []i64 = []
+        val mut off := i64(0)
+        val mut i := 0
+        for i < fields.len()
+        {
+            val mut ft := self.nirTypeOfCore(fields[i].typ)
+            types.push(ft)
+            offs.push(off)
+            off = off + nir.SlotBytes(ft)
+            i = i + 1
+        }
+        r> types, offs
+    }
+
+    // zeroValueOf 类型零值的 NIR 值（Go: zeroValueOf，translator_globals.go）。
+    //
+    // 标量/字符串返回常量；结构体/容器返回 VNone（由 materializeZero 处理）。
+    fn self mut zeroValueOf(fi i64, bi i64, ty core.DataType) : nir.Value
+    {
+        if ty.kind == core.Kind.Bool
+        {
+            r> nir.Value.CBool(false)
+        }
+        if ty.kind == core.Kind.F32 || ty.kind == core.Kind.F64
+        {
+            r> nir.Value.CFloat(0.0)
+        }
+        if ty.kind == core.Kind.String
+        {
+            val sid := self.module.AddString("")
+            r> nir.Value.CStr("", sid)
+        }
+        if ty.kind == core.Kind.Void
+        {
+            r> nir.Value.VNone
+        }
+        // 整数与其它标量：0
+        if ty.kind == core.Kind.Array || ty.kind == core.Kind.Map || ty.kind == core.Kind.Struct
+        {
+            r> nir.Value.VNone // 复合类型交给 materializeZero
+        }
+        r> nir.Value.CInt(0, "")
+    }
+
+    // materializeZero 类型的零值（复合类型递归构造）
+    // （Go: materializeZero，translator_globals.go）。
+    //
+    // 返回 VNone 表示「标量/字符串/容器零值已由 LLVM zeroinitializer 提供」。
+    fn self mut materializeZero(fi i64, bi i64, ty core.DataType) : nir.Value
+    {
+        if ty.kind == core.Kind.Array
+        {
+            val mut elem := "i64"
+            if ty.elem.len() > 0
+            {
+                elem = self.nirTypeOfCore(ty.elem[0])
+            }
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ArrNew(nir.Value.VReg(vr), elem, nir.Value.CInt(0, ""), false))
+            r> nir.Value.VReg(vr)
+        }
+        if ty.kind == core.Kind.Map
+        {
+            val vr2 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.MapNew(nir.Value.VReg(vr2), "string", "i8*"))
+            r> nir.Value.VReg(vr2)
+        }
+        if ty.kind == core.Kind.Struct
+        {
+            val mut fieldsV []nir.Value = []
+            val mut fi2 := 0
+            for fi2 < ty.fields.len()
+            {
+                val mut fv := self.zeroValueOf(fi, bi, ty.fields[fi2].typ)
+                if nir.IsNone(fv)
+                {
+                    val mut z := self.materializeZero(fi, bi, ty.fields[fi2].typ)
+                    if nir.IsNone(z)
+                    {
+                        z = nir.Value.CInt(0, "")
+                    }
+                    fv = z
+                }
+                fieldsV.push(fv)
+                fi2 = fi2 + 1
+            }
+            val mut name := ty.name
+            if self.typeNames.has(name)
+            {
+                name = self.typeNames[name]
+            }
+            val mut ftypes, foffs := self.structFieldLayoutFromDef(ty.fields)
+            val vr3 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.StructNew(nir.Value.VReg(vr3), name, fieldsV.clone(), ftypes.clone(), false))
+            val mut si := 0
+            for si < ty.fields.len()
+            {
+                val mut ft := ""
+                if si < ftypes.len()
+                {
+                    ft = ftypes[si]
+                }
+                val mut fo := i64(0)
+                if si < foffs.len()
+                {
+                    fo = foffs[si]
+                }
+                self.module.AddInst(fi, bi, nir.Inst.StructSet(nir.Value.VReg(vr3), ty.fields[si].name, fieldsV[si], ft, si, fo))
+                si = si + 1
+            }
+            r> nir.Value.VReg(vr3)
+        }
+        r> nir.Value.VNone
+    }
+}
+
+impl Gen
+{
+    // materializeConst 把语义层的常量求值结果物化成 NIR 值
+    // （Go: materializeConst，translator_globals.go）。
+    //
+    // Go 用 `*constexpr.Value`（KindInt/KindFloat/KindBool/KindString/KindArray/
+    // KindMap/KindStruct）；自举用 `semantic.ConstEval`（isConst/isInt/ival/
+    // fval/isBool/bval/isStr/sval/isComposite）。标量逐条对应；复合常量
+    // （isComposite）自举只判合法性、不构造值 → 返回 VNone 由调用方回退运行时。
+    fn self mut materializeConst(fi i64, bi i64, v semantic.ConstEval) : nir.Value
+    {
+        if !v.isConst
+        {
+            r> nir.Value.VNone
+        }
+        if v.isInt
+        {
+            r> nir.Value.CInt(v.ival, "")
+        }
+        if v.isBool
+        {
+            r> nir.Value.CBool(v.bval)
+        }
+        if v.isStr
+        {
+            val sid := self.module.AddString(v.sval)
+            r> nir.Value.CStr(v.sval, sid)
+        }
+        // 浮点（isInt/isBool/isStr 都不成立时按浮点处理）
+        if !v.isComposite
+        {
+            r> nir.Value.CFloat(v.fval)
+        }
+        r> nir.Value.VNone
+    }
+
+    // isFreshHandleExpr 表达式是否为「新鲜句柄」（chan.new / shared.new 等）
+    // （Go: isFreshHandleExpr，translator_globals.go）。
+    //
+    // 新鲜的句柄不需要 clone（所有权直接转移）；别名才需 retain。
+    fn self mut isFreshHandleExpr(mut nodes []parser.AstNode, e i64) : bool
+    {
+        if e < 0
+        {
+            r> false
+        }
+        if parser.KindAt(nodes, e) != parser.Kind.CallExpr
+        {
+            r> false
+        }
+        val mut callee := parser.SlotAt(nodes, e, 0)
+        if parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+        {
+            r> false
+        }
+        if parser.OpAt(nodes, callee) != "."
+        {
+            r> false
+        }
+        val mut ln := parser.SlotAt(nodes, callee, 0)
+        if parser.KindAt(nodes, ln) != parser.Kind.Identifier
+        {
+            r> false
+        }
+        val mut lv := parser.NameAt(nodes, ln)
+        if lv == "chan" || lv == "shared"
+        {
+            r> true
+        }
+        r> false
+    }
+
+    // markFuncWeak 标记函数为 weak 链接属性
+    // （Go: markFuncWeak，translator_globals.go）。
+    //
+    // 用于编译器自动合成的内置方法转发器（如 i64_toString）：它们每个编译
+    // 单元各生成一份、实现完全相同，标 weak 后标准库各包与主程序可以同时
+    // 链接而不冲突（D242）。
+    fn self mut markFuncWeak(fnName string)
+    {
+        val mut idx := self.module.GetFunction(fnName)
+        if idx < 0
+        {
+            r>
+        }
+        val mut f := self.module.Functions[idx]
+        f.Weak = true
+        self.module.Functions[idx] = f
+    }
+}

@@ -1,0 +1,704 @@
+package runtime
+
+// ============================================================================
+// 调度器切片 S5：结构化作用域（D247）
+//
+// 本文件职责：结构化作用域：创建、收尾、try_scope 错误聚合。
+// 覆盖切片：S5 scope、S5b scope 收尾
+//
+// 调度器/通道/任务代码原在单个 sched.nsr（9000+ 行）里，现按 D239–D257 的
+// 切片边界拆分。同一 package runtime，跨文件符号直接可见。
+//
+// scope 是 spawn 的结构化容器：spawn 出的任务挂进当前 scope 的链表，
+// scope 结束时要等它们全部完成。它的**全部状态**（head 链表、is_try、
+// sealed、dv_cv…）都是普通数据，唯一的外部依赖是「作用域栈顶」这个
+// 线程局部指针——它原先是 C 的 t_scope，现在是我们的 gScope。
+//
+// 本切片实现 begin / add / remove 三个基础操作（对象分配、链表增删）。
+// scope 收尾（等待 + 错误聚合 + 取消兄弟 + detached 计数）体量最大，
+// 需要与挂起协议交互，随后单独迁。
+//
+// 布局仍由 C 的 offsetof 导出（nsoar_scope_off_*）：scope 对象还在被
+// 尚未迁移的 C 代码读写，两边必须共用同一份布局描述，硬编码偏移会在
+// 第一次改结构体时静默错位。
+// ============================================================================
+
+intrinsic fn __scope_off_lock() : i64
+intrinsic fn __scope_off_head() : i64
+intrinsic fn __scope_off_parent() : i64
+intrinsic fn __scope_off_trace_id() : i64
+intrinsic fn __scope_off_is_try() : i64
+intrinsic fn __scope_off_failed() : i64
+intrinsic fn __scope_off_first_error() : i64
+intrinsic fn __scope_off_first_error_seq() : i64
+intrinsic fn __scope_off_snap() : i64
+intrinsic fn __scope_off_snap_n() : i64
+intrinsic fn __scope_off_snap_cursor() : i64
+intrinsic fn __scope_off_snap_active() : i64
+intrinsic fn __scope_off_orphaned() : i64
+intrinsic fn __scope_off_pending() : i64
+intrinsic fn __scope_off_cancelled() : i64
+intrinsic fn __scope_off_has_detached() : i64
+intrinsic fn __scope_off_sealed() : i64
+intrinsic fn __scope_off_dv_cv() : i64
+intrinsic fn __scope_off_dv_cv_ready() : i64
+intrinsic fn __scope_sizeof() : i64
+
+intrinsic fn __task_off_scope() : i64
+intrinsic fn __task_off_scope_next() : i64
+intrinsic fn __task_off_scope_prev() : i64
+
+// 追踪（NSOAR_TRACE_TASKS=1）的**格式化**仍留在 C：Nsoar 没有变参调用，
+// 而事件行是多段格式化。Nsoar 只负责判定与 id 分配，正文交给 C 拼。
+extern fn nsoar_rt_trace_on() : i64
+extern fn nsoar_rt_trace_new_id() : i64
+extern fn nsoar_rt_trace_scope_begin(s ptr)
+extern fn nsoar_rt_trace_scope_end(id i64, err i64, n i64, isTry i64, st i64)
+
+// scopeBegin 分配并压入一个作用域，返回它的句柄（指针的位模式）。
+linkname("nsoar_scope_begin")
+fn scopeBegin() : i64
+{
+    r> scopeBeginImpl(0)
+}
+
+// scopeBeginTry：子任务未消费的错误聚合为第一个失败标签，并取消兄弟任务。
+linkname("nsoar_scope_begin_try")
+fn scopeBeginTry() : i64
+{
+    r> scopeBeginImpl(1)
+}
+
+fn scopeBeginImpl(isTry i64) : i64
+{
+    unsafe
+    {
+        // memset 0 即合法的初始状态：锁槽 0 = 空闲，条件变量序号 0 = 无人等待
+        // （S1.5 把这两个从平台结构体换成了 8 字节原子槽，所以不需要 init）。
+        val s := mem.zeroed(__scope_sizeof())
+        if s.isNull()
+        {
+            panicMsg("scope 分配失败")
+        }
+        storeI32(s, __scope_off_is_try(), isTry)
+        storeI32(s, __scope_off_dv_cv_ready(), 1)
+        mem.storePtr(s.offset(__scope_off_parent()), gScope)
+        gScope = s
+        if traceOn() != 0
+        {
+            val id := nsoar_rt_trace_new_id()
+            s.offset(__scope_off_trace_id()).cast<i64>().store(i64(id))
+            nsoar_rt_trace_scope_begin(s)
+        }
+        r> mem.ptrToInt(s)
+    }
+}
+
+// scopeAdd 把任务挂进作用域链表（头插），并记下归属。
+//
+// 双向链表（D271）：scope 收尾要为快照里的每个任务摘链，单向链表的
+// 摘除必须从头线性扫描 → 收尾整体 O(n²)。200k 个状态机任务时这一项
+// 就是 20 亿次指针追逐（实测 250ms）。加一个 prev 后摘除是 O(1)。
+linkname("nsoar_scope_add")
+fn scopeAdd(t ptr, s ptr)
+{
+    if s.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        __lock_lock(s.offset(__scope_off_lock()))
+        val oldHead := mem.loadPtr(s.offset(__scope_off_head()))
+        mem.storePtr(t.offset(__task_off_scope_next()), oldHead)
+        mem.storePtr(t.offset(__task_off_scope_prev()), nilPtrValue())
+        if !oldHead.isNull()
+        {
+            mem.storePtr(oldHead.offset(__task_off_scope_prev()), t)
+        }
+        mem.storePtr(s.offset(__scope_off_head()), t)
+        mem.storePtr(t.offset(__task_off_scope()), s)
+        __lock_unlock(s.offset(__scope_off_lock()))
+    }
+}
+
+// unlinkTaskLocked 从作用域链表摘下 t（调用方持有 scope 锁）。O(1)。
+fn unlinkTaskLocked(s ptr, t ptr)
+{
+    unsafe
+    {
+        val prev := mem.loadPtr(t.offset(__task_off_scope_prev()))
+        val next := mem.loadPtr(t.offset(__task_off_scope_next()))
+        if !prev.isNull()
+        {
+            mem.storePtr(prev.offset(__task_off_scope_next()), next)
+        }
+        else
+        {
+            mem.storePtr(s.offset(__scope_off_head()), next)
+        }
+        if !next.isNull()
+        {
+            mem.storePtr(next.offset(__task_off_scope_prev()), prev)
+        }
+        mem.storePtr(t.offset(__task_off_scope_next()), nilPtrValue())
+        mem.storePtr(t.offset(__task_off_scope_prev()), nilPtrValue())
+        mem.storePtr(t.offset(__task_off_scope()), nilPtrValue())
+    }
+}
+
+// scopeRemove 把任务从作用域链表摘下（wait 取走 / 任务结束）。
+linkname("nsoar_scope_remove")
+fn scopeRemove(t ptr)
+{
+    unsafe
+    {
+        val s := mem.loadPtr(t.offset(__task_off_scope()))
+        if s.isNull()
+        {
+            r>
+        }
+        __lock_lock(s.offset(__scope_off_lock()))
+        unlinkTaskLocked(s, t)
+        __lock_unlock(s.offset(__scope_off_lock()))
+    }
+}
+
+// ============================================================================
+// 调度器切片 S5b：scope 收尾（D247）
+//
+// 收尾是整个 scope 语义的核心：等全部子任务结束、聚合首个未消费错误、
+// try_scope 取消兄弟、detached 任务封口等计数归零、最后释放 scope 对象。
+//
+// 无栈后端下「等待」不是阻塞线程，而是把自身上报为等待者后交还控制权
+// （返回 SUSPENDED，编译器在挂起点存 pc 并返回）。因此快照与游标必须
+// 存在 scope 对象上跨挂起保存——恢复后从游标继续，未完成的任务重新登记。
+//
+// 有栈 Fiber 后端的收尾仍留在 C：它要 SwitchToFiber 切栈，那是平台 ABI。
+// 这里按任务的 stateless 标志分派（默认后端即无栈）。
+// ============================================================================
+
+intrinsic fn __task_off_done() : i64
+intrinsic fn __task_off_error_code() : i64
+intrinsic fn __task_off_error_consumed() : i64
+intrinsic fn __task_off_error_seq() : i64
+intrinsic fn __task_off_wait_next() : i64
+intrinsic fn __task_off_fiber_waiters() : i64
+intrinsic fn __task_off_block_obj() : i64
+intrinsic fn __task_off_block_kind() : i64
+intrinsic fn __task_off_state() : i64
+intrinsic fn __task_off_stateless() : i64
+intrinsic fn __task_off_owner() : i64
+intrinsic fn __task_off_end_to_cur() : i64
+intrinsic fn __task_off_end_to_first() : i64
+
+extern fn nsoar_task_free(t ptr)
+extern fn nsoar_inject_wake_all()
+extern fn nsoar_rt_trace_scope_wait(selfId i64, targetId i64)
+extern fn nsoar_rt_trace_scope_fail(scopeId i64, taskId i64, err i64, nwake i64)
+
+// SUSPENDED：收尾已登记挂起（无栈），调用方丢弃本次返回值并等待恢复。
+// INT64_MIN：用减法构造（字面量 -9223372036854775808 超出正数范围）
+// INT64_MIN 直接写字面量（包级 val 在运行时里不会被执行初始化）。
+fn scopeSuspended() : i64
+{
+    r> 0 - 9223372036854775807 - 1
+}
+
+// ---- 任务字段的窄读写包装 ----
+fn tDone(t ptr) : i64
+{
+    unsafe
+    {
+        // acquire：done 以 release 写入（其前的 error_* 必须先可见）。
+        // x86 的 load 本身即 acquire，无需屏障；ARM 上 fmt 的 seq_cst 屏障
+        // 由下面的 atomicLoad 语义提供（见 docs：只暴露 seq_cst）。
+        r> loadI32(t, __task_off_done())
+    }
+}
+
+fn setTField(t ptr, off i64, v i64)
+{
+    storeI32(t, off, v)
+}
+
+fn zeroed(n i64) : ptr
+{
+    unsafe
+    {
+        r> mem.zeroed(n)
+    }
+}
+
+// scopeFinishErr 收尾一个 scope，返回聚合错误标签；挂起时返回 ScopeSuspended。
+fn scopeFinishErr(s ptr) : i64
+{
+    if s.isNull()
+    {
+        r> 0
+    }
+    unsafe
+    {
+        val self := gCurTask
+        if self.isNull() || loadI32(self, __task_off_stateless()) == 0
+        {
+            // 有栈 Fiber 后端：切栈是平台 ABI，留在 C。
+            r> scopeFinishFib(s)
+        }
+        // ---- 无栈：快照 + 游标跨挂起保存在 scope 上 ----
+        if loadI32(s, __scope_off_snap_active()) == 0
+        {
+            val mut cap := 64
+            val mut n := 0
+            val mut tasks := mem.alloc(cap * 8)
+            if tasks.isNull()
+            {
+                panicMsg("scope 收尾分配失败")
+            }
+            __lock_lock(s.offset(__scope_off_lock()))
+            val mut cur := mem.loadPtr(s.offset(__scope_off_head()))
+            for !cur.isNull()
+            {
+                if n == cap
+                {
+                    cap = cap * 2
+                    tasks = mem.realloc(tasks, cap * 8)
+                }
+                // 快照持有引用：等待期间任务不能被别人 free 掉
+                setTField(cur, __task_off_refs(), loadI32(cur, __task_off_refs()) + 1)
+                mem.storePtr(tasks.offset(n * 8), cur)
+                n = n + 1
+                cur = mem.loadPtr(cur.offset(__task_off_scope_next()))
+            }
+            __lock_unlock(s.offset(__scope_off_lock()))
+            mem.storePtr(s.offset(__scope_off_snap()), tasks)
+            storeI32(s, __scope_off_snap_n(), n)
+            storeI32(s, __scope_off_snap_cursor(), 0)
+            storeI32(s, __scope_off_snap_active(), 1)
+        }
+        val tasks := mem.loadPtr(s.offset(__scope_off_snap()))
+        val snapN := loadI32(s, __scope_off_snap_n())
+        for loadI32(s, __scope_off_snap_cursor()) < snapN
+        {
+            val t := mem.loadPtr(tasks.offset(loadI32(s, __scope_off_snap_cursor()) * 8))
+            if tDone(t) == 0
+            {
+                __lock_lock(t.offset(__task_off_lock()))
+                if tDone(t) == 0
+                {
+                    // 登记为等待者后交还控制权；恢复时重新进入本函数，
+                    // 若仍未完成则再次登记（重复唤醒/取消路径都安全）。
+                    val wnext := mem.loadPtr(t.offset(__task_off_fiber_waiters()))
+                    mem.storePtr(self.offset(__task_off_wait_next()), wnext)
+                    mem.storePtr(t.offset(__task_off_fiber_waiters()), self)
+                    mem.storePtr(self.offset(__task_off_block_obj()), t)
+                    setTField(self, __task_off_block_kind(), 3)
+                    setTField(self, __task_off_state(), 2)
+                    setTField(self, __task_off_suspend_flag(), 1)
+                    val selfId := loadI32(self, __task_off_trace_id())
+                    val targetId := loadI32(t, __task_off_trace_id())
+                    nsoar_rt_trace_scope_wait(selfId, targetId)
+                    __lock_unlock(t.offset(__task_off_lock()))
+                    r> scopeSuspended()
+                }
+                __lock_unlock(t.offset(__task_off_lock()))
+            }
+            val tErr := loadI32(t, __task_off_error_code())
+            val tConsumed := loadI32(t, __task_off_error_consumed())
+            val tSeq := loadI32(t, __task_off_error_seq())
+            __lock_lock(s.offset(__scope_off_lock()))
+            // 普通 scope 的未消费错误：任务已结束且错误未被 wait_ex 取走。
+            // 选「最小发生序号」作为首个错误（并发完成时与观察顺序无关）。
+            if tErr != 0 && tConsumed == 0 &&
+                (loadI32(s, __scope_off_first_error()) == 0 ||
+                 tSeq < loadI32(s, __scope_off_first_error_seq()))
+            {
+                setTField(s, __scope_off_first_error(), tErr)
+                setTField(s, __scope_off_first_error_seq(), tSeq)
+            }
+            unlinkTask(s, t)
+            __lock_unlock(s.offset(__scope_off_lock()))
+            nsoar_task_free(t)
+            storeI32(s, __scope_off_snap_cursor(), loadI32(s, __scope_off_snap_cursor()) + 1)
+        }
+        mem.free(tasks)
+        mem.storePtr(s.offset(__scope_off_snap()), nilPtrValue())
+        storeI32(s, __scope_off_snap_active(), 0)
+        // ---- 自由任务（detached）：封口后等 pending 归零 ----
+        // 必须先封口再判零：生产者（spawn 线程）可能短暂停顿，使 pending
+        // 在全部 spawn 下发前瞬态归零；不加封口就会提前释放仍在运行的 scope。
+        if loadI32(s, __scope_off_has_detached()) != 0
+        {
+            if loadI32(s, __scope_off_pending()) > 0
+            {
+                // 排空尾部零散自由任务（不足批量唤醒阈值的那些）
+                nsoar_inject_wake_all()
+            }
+            __lock_lock(s.offset(__scope_off_lock()))
+            setTField(s, __scope_off_sealed(), 1)
+            for loadI32(s, __scope_off_pending()) > 0
+            {
+                condWait(s.offset(__scope_off_dv_cv()), s.offset(__scope_off_lock()))
+            }
+            __lock_unlock(s.offset(__scope_off_lock()))
+        }
+        val firstErr := loadI32(s, __scope_off_first_error())
+        val traceId := loadI32(s, __scope_off_trace_id())
+        val isTry := loadI32(s, __scope_off_is_try())
+        nsoar_rt_trace_scope_end(traceId, firstErr, snapN, isTry, 1)
+        // 锁是内嵌的 8 字节原子槽，无需销毁；对象整块归还堆。
+        mem.free(s)
+        r> firstErr
+    }
+}
+
+// unlinkTask 在持有 s->lock 时把 t 从作用域链表摘下（可能已被 wait() 摘走）。
+// 「已被摘走」表现为 scope 字段为 null——此时 prev/next 也都是 null，
+// 不能再按它们改写链表（那会把 head 置空并丢掉整条链）。
+fn unlinkTask(s ptr, t ptr)
+{
+    unsafe
+    {
+        if mem.loadPtr(t.offset(__task_off_scope())).isNull()
+        {
+            r>
+        }
+        unlinkTaskLocked(s, t)
+    }
+}
+
+// scopeEndTry：try_scope 收尾，返回聚合的首个错误标签。
+linkname("nsoar_scope_end_try")
+fn scopeEndTry(h i64) : i64
+{
+    unsafe
+    {
+        val s := mem.intToPtr(h)
+        if s.isNull()
+        {
+            r> 0
+        }
+        if gScope == s
+        {
+            gScope = mem.loadPtr(s.offset(__scope_off_parent()))
+        }
+        r> scopeFinishErr(s)
+    }
+}
+
+linkname("nsoar_scope_end")
+fn scopeEnd(h i64)
+{
+    unsafe
+    {
+        val s := mem.intToPtr(h)
+        if s.isNull()
+        {
+            r>
+        }
+        if gScope == s
+        {
+            gScope = mem.loadPtr(s.offset(__scope_off_parent()))
+        }
+        scopeFinishErr(s)
+    }
+}
+
+// scopeEndErr：普通 scope 收尾，返回首个未消费错误标签（不取消兄弟）。
+linkname("nsoar_scope_end_err")
+fn scopeEndErr(h i64) : i16
+{
+    unsafe
+    {
+        val s := mem.intToPtr(h)
+        if s.isNull()
+        {
+            r> i16(0)
+        }
+        val par := mem.loadPtr(s.offset(__scope_off_parent()))
+        val r := scopeFinishErr(s)
+        // 挂起时**不**弹栈：让该任务被取消时 cancel_cleanup 仍能沿作用域栈
+        // 找到本 scope，把取消传播给其中仍在运行的子任务（否则子任务收不到
+        // 取消，会跑完整个任务体）。
+        if r != scopeSuspended() && gScope == s
+        {
+            gScope = par
+        }
+        r> i16(r)
+    }
+}
+
+linkname("nsoar_scope_panic_if_err")
+fn scopePanicIfErr(err i64)
+{
+    if err != 0
+    {
+        unsafe
+        {
+            panicMsg("scope 中存在未处理的任务错误（请用 wait()! 或 try_scope 消费）")
+        }
+    }
+}
+
+// scopeEndToSt：收尾到指定根 scope（含），逐层等待并释放仍打开的显式 scope。
+// 返回 1 表示已挂起（调用方丢弃本次结果，恢复后从任务上的游标继续）。
+fn scopeEndToSt(h i64, outFirst ptr) : i64
+{
+    unsafe
+    {
+        val target := mem.intToPtr(h)
+        val self := gCurTask
+        if outFirst != nilPtrValue()
+        {
+            storeI32(outFirst, 0, 0)
+        }
+        if target.isNull() || self.isNull()
+        {
+            r> 0
+        }
+        if mem.loadPtr(self.offset(__task_off_end_to_cur())).isNull()
+        {
+            mem.storePtr(self.offset(__task_off_end_to_cur()), gScope)
+            self.offset(__task_off_end_to_first()).cast<i64>().store(i64(0))
+        }
+        for true
+        {
+            val s := mem.loadPtr(self.offset(__task_off_end_to_cur()))
+            if s.isNull()
+            {
+                if outFirst != nilPtrValue()
+                {
+                    storeI32(outFirst, 0, i64(self.offset(__task_off_end_to_first()).cast<i64>().load()))
+                }
+                self.offset(__task_off_end_to_first()).cast<i64>().store(i64(0))
+                r> 0
+            }
+            val parent := mem.loadPtr(s.offset(__scope_off_parent()))
+            if gScope == s
+            {
+                gScope = parent
+            }
+            val e := scopeFinishErr(s)
+            if e == scopeSuspended()
+            {
+                r> 1
+            }
+            val first := i64(self.offset(__task_off_end_to_first()).cast<i64>().load())
+            if first == 0 && e != 0
+            {
+                self.offset(__task_off_end_to_first()).cast<i64>().store(i64(e))
+            }
+            if s == target
+            {
+                mem.storePtr(self.offset(__task_off_end_to_cur()), nilPtrValue())
+                if outFirst != nilPtrValue()
+                {
+                    storeI32(outFirst, 0, i64(self.offset(__task_off_end_to_first()).cast<i64>().load()))
+                }
+                self.offset(__task_off_end_to_first()).cast<i64>().store(i64(0))
+                r> 0
+            }
+            mem.storePtr(self.offset(__task_off_end_to_cur()), parent)
+        }
+        r> 0
+    }
+}
+
+// scopeEndTo：函数提前 return 时收尾到指定根 scope（无返回值）。
+linkname("nsoar_scope_end_to")
+fn scopeEndTo(h i64)
+{
+    val mut self := nullPtr()
+    unsafe
+    {
+        self = gCurTask
+    }
+    if self.isNull() || loadI32(self, __task_off_stateless()) != 0
+    {
+        val tmp := zeroed(8)
+        scopeEndToSt(h, tmp)
+        unsafe
+        {
+            mem.free(tmp)
+        }
+        r>
+    }
+    unsafe
+    {
+        val target := mem.intToPtr(h)
+        if target.isNull()
+        {
+            r>
+        }
+        val mut s := gScope
+        for !s.isNull()
+        {
+            val parent := mem.loadPtr(s.offset(__scope_off_parent()))
+            if gScope == s
+            {
+                gScope = parent
+            }
+            val isTarget := s == target
+            scopeFinishErr(s)
+            if isTarget
+            {
+                break
+            }
+            s = parent
+        }
+    }
+}
+
+// scopeEndToErr：同 scopeEndTo，但返回其中首个未消费错误标签。
+linkname("nsoar_scope_end_to_err")
+fn scopeEndToErr(h i64) : i16
+{
+    val mut self := nullPtr()
+    unsafe
+    {
+        self = gCurTask
+    }
+    if self.isNull() || loadI32(self, __task_off_stateless()) != 0
+    {
+        val tmp := zeroed(8)
+        scopeEndToSt(h, tmp)
+        unsafe
+        {
+            val f := i64(tmp.cast<i32>().load())
+            mem.free(tmp)
+            r> i16(f)
+        }
+    }
+    unsafe
+    {
+        val target := mem.intToPtr(h)
+        if target.isNull()
+        {
+            r> i16(0)
+        }
+        val mut first := 0
+        val mut s := gScope
+        for !s.isNull()
+        {
+            val parent := mem.loadPtr(s.offset(__scope_off_parent()))
+            if gScope == s
+            {
+                gScope = parent
+            }
+            val isTarget := s == target
+            val e := scopeFinishErr(s)
+            if first == 0 && e != 0 && e != scopeSuspended()
+            {
+                first = e
+            }
+            if isTarget
+            {
+                break
+            }
+            s = parent
+        }
+        r> i16(first)
+    }
+}
+
+// ============================================================================
+// try_scope 失败：记录首个错误并取消兄弟任务
+//
+// 与 wait()! 存在并发：错误可能先被 wait 取走（error_consumed），此时任务
+// 已被 scopeRemove 摘出 head，任务收尾不再触发 note_error。因此 wait_ex
+// 也必须调用本函数，才能保证「任一子任务失败 → 取消兄弟」不被消费竞态漏掉。
+// ============================================================================
+
+linkname("nsoar_scope_cancel_siblings")
+fn scopeCancelSiblings(s ptr, exclude ptr, recordError i64, err i64)
+{
+    unsafe
+    {
+        if s.isNull() || loadI32(s, __scope_off_is_try()) == 0
+        {
+            r>
+        }
+        val wake := mem.alloc(256 * 8)
+        if wake.isNull()
+        {
+            panicMsg("scope 取消分配失败")
+        }
+        val mut nwake := 0
+        __lock_lock(s.offset(__scope_off_lock()))
+        if loadI32(s, __scope_off_failed()) == 0
+        {
+            setTField(s, __scope_off_failed(), 1)
+        }
+        if recordError != 0 && loadI32(s, __scope_off_first_error()) == 0 && err != 0
+        {
+            setTField(s, __scope_off_first_error(), err)
+        }
+        val mut cur := mem.loadPtr(s.offset(__scope_off_head()))
+        for !cur.isNull() && nwake < 256
+        {
+            if cur != exclude
+            {
+                setTField(cur, __task_off_cancel_requested(), 1)
+                cancelEpochBump()
+                // 唤醒期间保持存活（唤醒方用完才释放这个引用）
+                setTField(cur, __task_off_refs(), loadI32(cur, __task_off_refs()) + 1)
+                mem.storePtr(wake.offset(nwake * 8), cur)
+                nwake = nwake + 1
+            }
+            cur = mem.loadPtr(cur.offset(__task_off_scope_next()))
+        }
+        __lock_unlock(s.offset(__scope_off_lock()))
+        val scopeId := loadI32(s, __scope_off_trace_id())
+        val taskId := ifNullZero(exclude, __task_off_trace_id())
+        nsoar_rt_trace_scope_fail(scopeId, taskId, err, nwake)
+        val mut i := 0
+        for i < nwake
+        {
+            val w := mem.loadPtr(wake.offset(i * 8))
+            taskCancelWake(w)
+            nsoar_task_free(w)
+            i = i + 1
+        }
+        mem.free(wake)
+    }
+}
+
+fn ifNullZero(p ptr, off i64) : i64
+{
+    if p.isNull()
+    {
+        r> 0
+    }
+    unsafe
+    {
+        r> loadI32(p, off)
+    }
+}
+
+// scopeNoteError：任务以错误结束且错误未被消费时，try_scope 记录首个错误
+// 并取消兄弟任务（置取消标志 + 唤醒阻塞中的任务）。
+linkname("nsoar_scope_note_error")
+fn scopeNoteError(t ptr)
+{
+    unsafe
+    {
+        val s := mem.loadPtr(t.offset(__task_off_scope()))
+        if s.isNull() || loadI32(s, __scope_off_is_try()) == 0
+        {
+            r>
+        }
+        val ec := loadI32(t, __task_off_error_code())
+        val mut mutRecord := 1
+        if loadI32(t, __task_off_error_consumed()) != 0
+        {
+            mutRecord = 0
+        }
+        val mut mutErr := 1
+        if ec != 0
+        {
+            mutErr = ec
+        }
+        scopeCancelSiblings(s, t, mutRecord, mutErr)
+    }
+}
+

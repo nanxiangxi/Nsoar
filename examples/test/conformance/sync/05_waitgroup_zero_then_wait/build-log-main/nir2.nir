@@ -1,0 +1,137 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 8
+
+define void @wgWorker(WaitGroup %wg, Atomic %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1810 = val_ref %n
+    %v1811 = call void @sync.Atomic.Add(%v1810, 1)
+    %v1812 = val_ref %wg
+    %v1813 = call void @sync.WaitGroup.Done(%v1812)
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_252 = val_decl i64
+    scope_begin %fn region=1
+    %v1814 = call i64 @nsoar_scope_begin()
+    %__fn_scope_1815 = val_decl i64, %v1814
+    %v1816 = call WaitGroup @sync.WaitGroup.New()
+    %wg0 = val_decl mut WaitGroup, %v1816
+    %v1817 = val_ref %wg0
+    %v1818 = call void @sync.WaitGroup.Add(%v1817, 1)
+    %v1819 = val_ref %wg0
+    %v1820 = call void @sync.WaitGroup.Done(%v1819)
+    %v1821 = val_ref %wg0
+    %v1822 = call void @sync.WaitGroup.Wait(%v1821)
+    %v1827 = call void @fmt.Println_string(@.str.7)
+    %v1828 = val_ref %wg0
+    %v1829 = call void @sync.WaitGroup.Free(%v1828)
+    %v1830 = call WaitGroup @sync.WaitGroup.New()
+    %wg = val_decl mut WaitGroup, %v1830
+    %v1831 = call Atomic @sync.Atomic.New(0)
+    %n = val_decl mut Atomic, %v1831
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    <nil> = call void @nsoar_safepoint()
+    %v1832 = val_ref %i
+    %v1833 = icmp slt %v1832, 10
+    br %v1833, label %bb2, label %bb4
+  bb2: [for.body]
+    %v1834 = val_ref %wg
+    %v1835 = call void @sync.WaitGroup.Add(%v1834, 1)
+    %v1836 = val_ref %i
+    %v1837 = add %v1836, 1
+    write %i, %v1837
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v1838 = call i64 @nsoar_scope_begin()
+    %j = val_decl mut i64, 0
+    br label %bb5
+  bb5: [for.cond]
+    <nil> = call void @nsoar_safepoint()
+    %v1839 = val_ref %j
+    %v1840 = icmp slt %v1839, 10
+    br %v1840, label %bb6, label %bb8
+  bb6: [for.body]
+    %v1841 = val_ref %wg
+    %v1842 = call i8* @sync.WaitGroup.clone(%v1841)
+    %v1843 = call i8* @nsoar_clone_desc(%v1842, desc, c"")
+    %__spawn_arg_1844 = val_decl WaitGroup, %v1843
+    %v1845 = val_ref %n
+    %v1846 = call i8* @sync.Atomic.clone(%v1845)
+    %v1847 = call i8* @nsoar_clone_desc(%v1846, desc, c"")
+    %__spawn_arg_1848 = val_decl Atomic, %v1847
+    %v1858 = call i8* @nsoar_closure_new(3, 0, 8)
+    %v1859 = ptrtoint @closure_1849 to i64
+    arr.set %v1858, 0, %v1859
+    %v1860 = val_ref %__spawn_arg_1844
+    arr.set %v1858, 1, %v1860
+    %v1861 = val_ref %__spawn_arg_1848
+    arr.set %v1858, 2, %v1861
+    %v1866 = ptrtoint @spawn_drop_1862 to i64
+    %v1868 = ptrtoint @closure_1849 to i64
+    %v1867 = call i64 @nsoar_task_spawn_st(%v1858, %v1866, 0, c"", %v1868, 0, 0, 1, 1)
+    %v1869 = val_ref %j
+    %v1870 = add %v1869, 1
+    write %j, %v1870
+    br label %bb7
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %v1871 = call i16 @nsoar_scope_end_err(%v1838)
+    %v1872 = sext i64
+    <nil> = call void @nsoar_scope_panic_if_err(%v1872)
+    br label %bb9
+  bb9: [scope_cont]
+    %v1873 = val_ref %wg
+    %v1874 = call void @sync.WaitGroup.Wait(%v1873)
+    %v1877 = val_ref %n
+    %v1878 = call i64 @sync.Atomic.Load(%v1877)
+    %v1879 = call string @fmt.ToString_i64(%v1878)
+    %v1880 = call void @fmt.Println_string(%v1879)
+    <nil> = call void @nsoar_string_release(%v1879)
+    %v1881 = val_ref %wg
+    %v1882 = call void @sync.WaitGroup.Free(%v1881)
+    %v1883 = val_ref %n
+    %v1884 = call void @sync.Atomic.Free(%v1883)
+    %v1885 = val_ref %__fn_scope_1815
+    <nil> = call void @nsoar_scope_end_to(%v1885)
+    drop %n : stack
+    drop %wg : stack
+    drop %wg0 : stack
+    %v1886 = val_ref %__nsoar_rmark_252
+    <nil> = call void @nsoar_region_release(%v1886)
+    ret void
+}
+
+define i64 @closure_1849(i8* %__closure) {
+  bb0: [entry]
+    %v1850 = val_ref %__closure
+    %v1851 = arr.get %v1850, 1
+    %__cap___spawn_arg_1844_1852 = val_decl WaitGroup, %v1851
+    %v1853 = arr.get %v1850, 2
+    %__cap___spawn_arg_1848_1854 = val_decl Atomic, %v1853
+    %v1855 = val_ref %__cap___spawn_arg_1844_1852
+    %v1856 = val_ref %__cap___spawn_arg_1848_1854
+    %v1857 = call void @wgWorker(%v1855, %v1856)
+    ret 0
+}
+
+define void @spawn_drop_1862(i8* %__obj) {
+  bb0: [entry]
+    %v1863 = val_ref %__obj
+    %v1864 = arr.get %v1863, 1
+    <nil> = call void @sync.WaitGroup.drop(%v1864)
+    <nil> = call void @nsoar_free_body(%v1864)
+    %v1865 = arr.get %v1863, 2
+    <nil> = call void @sync.Atomic.drop(%v1865)
+    <nil> = call void @nsoar_free_body(%v1865)
+    <nil> = call void @nsoar_closure_release(%v1863)
+    ret void
+}
+

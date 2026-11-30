@@ -1,0 +1,14 @@
+// 设计来源: docs/开发流程/类型系统/设计-线性核心与隐式借用.md
+// 设计要求: Map 值视图在宿主同键 set 后保持绑定时的值（自动副本）。
+// 判定点: set 后 v 的旧数组长度仍为 2。
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m := {"k": [1, 2]}
+    val v := m["k"]
+    m.set("k", [9])
+    fmt.Println(fmt.ToString(v.len()))
+}

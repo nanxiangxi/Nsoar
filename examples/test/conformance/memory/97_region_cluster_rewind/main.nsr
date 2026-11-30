@@ -1,0 +1,19 @@
+// 设计来源: docs/开发流程/内存管理/设计-S6跨region与聚类.md §7（S6-4b）
+// 设计要求: 单块中两个生命周期不重叠的继承返回数组，在 `NSOAR_REGION_CLUSTER=1`
+//           时于第一个分量结束后插入 arena rewind（提前回收），结果不变。
+// 判定点: 两个数组长度均为 2；零拷贝/聚类开关关闭时同样通过。
+package main
+import "fmt"
+
+fn mk(n i64) : []i64
+{
+    r> [n, n + 1]
+}
+
+fn main()
+{
+    val a := mk(1)
+    fmt.Println(fmt.ToString(a.len()))
+    val b := mk(2)
+    fmt.Println(fmt.ToString(b.len()))
+}

@@ -1,0 +1,23 @@
+package main
+import "fmt"
+
+enum Node
+{
+    Ident(
+        name string
+    )
+    Empty
+}
+
+fn main()
+{
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 1000000
+    {
+        val e := Node.Empty
+        total = total + mem.sizeOf(e)
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

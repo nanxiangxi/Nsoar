@@ -1,0 +1,19 @@
+package main
+import "fmt"
+
+fn greet(i i64) : string
+{
+    r> "hi" + fmt.ToString(i)
+}
+
+fn main()
+{
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 1000000
+    {
+        total = total + greet(i).len()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

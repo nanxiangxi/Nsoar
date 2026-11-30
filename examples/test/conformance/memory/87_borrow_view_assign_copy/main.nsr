@@ -1,0 +1,53 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §6.1（§9.1 方案 A）
+// 设计要求: `arr[i]` / `m[k]` / `obj.field` 是**借用视图**，所有权在宿主；
+//           借用不能隐式复制为拥有值，赋值给已初始化的拥有型局部变量必须
+//           显式 `.clone()`（否则编译错误）。clone 后副本独立、无双释放。
+// 判定点: 三类视图各显式 clone 一次，运行期不崩溃、值正确。
+package main
+import "fmt"
+
+struct Inner
+{
+    xs []i64
+}
+
+struct Outer
+{
+    inn Inner
+}
+
+fn fromArray() : i64
+{
+    val mut a []Inner = []
+    a.push(Inner { xs: [1, 2, 3] })
+    val mut got := Inner { xs: [] }
+    got = a[0].clone()
+    assume(got.xs.len() > 2)
+    r> got.xs.len() + got.xs[2]
+}
+
+fn fromMap() : i64
+{
+    val mut m map[string]Inner = {}
+    m.set("k", Inner { xs: [4, 5] })
+    val mut got := Inner { xs: [] }
+    got = m["k"].clone()
+    assume(got.xs.len() > 1)
+    r> got.xs.len() + got.xs[1]
+}
+
+fn fromField() : i64
+{
+    val o := Outer { inn: Inner { xs: [6, 7] } }
+    val mut got := Inner { xs: [] }
+    got = o.inn.clone()
+    assume(got.xs.len() > 0)
+    r> got.xs.len() + got.xs[0]
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(fromArray()))
+    fmt.Println(fmt.ToString(fromMap()))
+    fmt.Println(fmt.ToString(fromField()))
+}

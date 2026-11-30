@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §8（用户文档 docs/语言文档/02_类型系统/README.md）
+// 设计要求: type 关键字定义类型别名，别名与其底层类型等价（可声明、传参、返回、参与拓宽）
+// 判定点: type UserID i64 / type Small i8 / type Distance f64 均可使用
+package main
+import "fmt"
+
+type UserID i64
+type Small i8
+type Distance f64
+
+fn twice(x Small) : Small {
+    r> x + x
+}
+
+fn main() {
+    val id UserID = 7
+    fmt.Println(fmt.ToString(i64(id)))
+
+    val a Small = 100
+    val s Small = twice(a)
+    fmt.Println(fmt.ToString(i64(s)))
+
+    val d Distance = 2.5
+    fmt.Println(fmt.ToString(i64(d * 2.0)))
+
+    val w Small = 10
+    val e Distance = w
+    fmt.Println(fmt.ToString(i64(e)))
+}

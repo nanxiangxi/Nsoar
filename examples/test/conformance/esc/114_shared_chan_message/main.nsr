@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/04_并发/README.md §7.2（发送 Shared<T>）
+// 设计要求: 发送 Shared<T> 不转移所有权，只增加引用计数；接收方拿到另一个引用
+// 判定点: 任务读到共享配置的字段，主线程结束后无双重释放（ASan 干净）
+package main
+import "fmt"
+
+struct Config
+{
+    name string
+    level i64
+}
+
+fn worker(ch Chan<Shared<Config>>)
+{
+    val m := ch.recv()!
+    fmt.Println(m.value.name)
+    fmt.Println(fmt.ToString(m.value.level))
+}
+
+fn main()
+{
+    val cfg := Config { name: "prod", level: 3 }
+    val shared := cfg.share()
+    val ch Chan<Shared<Config>> = chan.new(4)
+    scope {
+        val t := spawn worker(ch.clone())
+        ch.send(shared.clone())!
+        t.wait()!
+    }
+    fmt.Println("end")
+}

@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §2.1
+// 设计要求: 结构体字面量的字段必须是已声明字段
+// 判定点: Point { z: 1 } 必须编译失败（不能静默忽略）
+package main
+
+struct Point
+{
+    x i64
+}
+
+fn main()
+{
+    val p := Point { z: 1 }
+}

@@ -1,0 +1,32 @@
+// 设计来源: docs/语言文档/01_语法/06_switch.md §3
+// 设计要求: 分支可以产出另一个 switch/if 表达式
+// 判定点: 嵌套表达式结果正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    val r := switch 1
+    {
+        case 1:
+        {
+            y> switch 2
+            {
+                case 2:
+                {
+                    y> 20
+                }
+                default:
+                {
+                    y> 21
+                }
+            }
+        }
+        default:
+        {
+            y> 3
+        }
+    }
+    fmt.Println(fmt.ToString(r))
+}

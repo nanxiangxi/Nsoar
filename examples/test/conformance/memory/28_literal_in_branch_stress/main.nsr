@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: 分支内的数组/Map 字面量每轮正确回收，长循环稳定
+// 判定点: 2000 轮总和 3000
+package main
+import "fmt"
+
+fn main()
+{
+    val mut total := 0
+    val mut i := 0
+    for i < 2000
+    {
+        if i % 2 == 0 {
+            val arr := []i64{1, 2, 3}
+            total = total + arr[1]
+        } else {
+            val m map[string]i64 = {"x": 1}
+            total = total + m.get("x")
+        }
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §4
+// 设计要求: 比较按字节序，空串是最小前缀
+// 判定点: "" < "a"，"ab" < "abc"
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString("" < "a"))
+    fmt.Println(fmt.ToString("ab" < "abc"))
+    fmt.Println(fmt.ToString("" == ""))
+}

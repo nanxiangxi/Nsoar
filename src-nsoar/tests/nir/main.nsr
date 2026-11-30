@@ -1,0 +1,38 @@
+package main
+
+import "fmt"
+import "nsoar/nir"
+
+fn check(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got '" + got + "' want '" + want + "'")
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+    fails = fails + check("vreg", nir.Render(nir.Value.VReg(7)), "%v7")
+    fails = fails + check("cint", nir.Render(nir.Value.CInt(42, "")), "42")
+    fails = fails + check("cint_big", nir.Render(nir.Value.CInt(0, "170141183460469231731687303715884105727")), "170141183460469231731687303715884105727")
+    fails = fails + check("cbool_t", nir.Render(nir.Value.CBool(true)), "true")
+    fails = fails + check("cbool_f", nir.Render(nir.Value.CBool(false)), "false")
+    fails = fails + check("cstr", nir.Render(nir.Value.CStr("hi", 3)), "@.str.3")
+    fails = fails + check("ccstr", nir.Render(nir.Value.CCStr("ab")), "c\"ab\"")
+    fails = fails + check("varref", nir.Render(nir.Value.VarR("x")), "%x")
+    fails = fails + check("fnref", nir.Render(nir.Value.FnR("main")), "@main")
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

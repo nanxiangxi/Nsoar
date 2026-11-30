@@ -1,0 +1,35 @@
+// 设计来源: 组合交叉验证（D378）—— 首个变体无载荷 + 其它变体有载荷（Option/Result/JSON 风格）
+// 设计要求: desc 里各变体的字段数必须用分隔符隔开，否则无载荷变体的 0 会与
+//            下一变体的 1 连读成 01(=1)，变体边界错位 → 释放读错变体崩溃
+// 判定点: None 首变体的枚举构造有载荷变体 + 解构 + 析构均正常
+package main
+import "fmt"
+
+enum Json
+{
+    Null
+    Num(n f64)
+    Str(s string)
+    Arr(a []Json)
+}
+
+fn show(j Json) : string
+{
+    r> match j
+    {
+        Json.Null => "null"
+        Json.Num(n) => fmt.ToString(n)
+        Json.Str(s) => s
+        Json.Arr(a) => fmt.Sprintf("len={}", a.len())
+    }
+}
+
+fn main()
+{
+    fmt.Println(show(Json.Null))
+    fmt.Println(show(Json.Num(3.14)))
+    fmt.Println(show(Json.Str("hi")))
+    val mut arr []Json = []
+    arr.push(Json.Str("x"))
+    fmt.Println(show(Json.Arr(arr)))
+}

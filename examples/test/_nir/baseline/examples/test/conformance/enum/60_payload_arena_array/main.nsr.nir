@@ -1,0 +1,56 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v50 = arr.new i64
+    %args = val_decl mut []Node, %v50
+    %v51 = val_ref %args
+    %v52 = arr.push %v51, 0
+    %v53 = val_ref %args
+    %v54 = arr.push %v53, 0
+    %v55 = struct.new Node
+    struct.set %v55, tag, 0
+    struct.set %v55, v0f0, @.str.0
+    %v56 = val_ref %args
+    struct.set %v55, v0f1, %v56
+    %x = val_decl i8*, %v55
+    %v57 = val_ref %x
+    %v58 = call i64 @Node.count(%v57)
+    %v59 = call string @fmt.ToString_i64(%v58)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v61 = val_ref %i
+    %v62 = icmp slt %v61, 10
+    br %v62, label %bb2, label %bb4
+  bb2: [for.body]
+    %v63 = arr.new i64
+    %a = val_decl mut []Node, %v63
+    %v64 = val_ref %a
+    %v65 = arr.push %v64, 0
+    %v66 = struct.new Node
+    struct.set %v66, tag, 0
+    struct.set %v66, v0f0, @.str.1
+    %v67 = val_ref %a
+    struct.set %v66, v0f1, %v67
+    %t = val_decl i8*, %v66
+    %v68 = val_ref %t
+    %v69 = call i64 @Node.count(%v68)
+    %v70 = call string @fmt.ToString_i64(%v69)
+    %v71 = call void @fmt.Println_string(%v70)
+    <nil> = call void @nsoar_string_release(%v70)
+    %v72 = val_ref %i
+    %v73 = add %v72, 1
+    write %i, %v73
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    scope_end %fn_exit pops=1 vars=[args x i a t]
+    ret void
+}
+

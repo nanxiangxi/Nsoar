@@ -1,0 +1,38 @@
+// 设计来源: Nsoar/pkg/std/sync/1.0.0/sync.nsr 头部「FIFO 等待链」
+// 设计要求: 多个任务同时 Acquire 时，逐个 Release 能让每个等待者恰好拿到一次
+// 判定点: 4 个等待者 × 1 次 Acquire，主任务 Release 4 次后计数恰为 4
+
+package main
+import "fmt"
+import "sync"
+
+fn waiter(s sync.Semaphore, out sync.Atomic)
+{
+    s.Acquire()!
+    out.Add(1)
+}
+
+fn main()
+{
+    val mut sem := sync.Semaphore.New(0)
+    val mut acc := sync.Atomic.New(0)
+    scope
+    {
+        val mut i := 0
+        for i < 4
+        {
+            spawn waiter(sem.clone(), acc.clone())
+            i = i + 1
+        }
+        // 释放放在 scope 内：scope 结束会等子任务，放外面就自锁
+        val mut k := 0
+        for k < 4
+        {
+            sem.Release()
+            k = k + 1
+        }
+    }
+    fmt.Println(fmt.ToString(acc.Load()))
+    sem.Free()
+    acc.Free()
+}

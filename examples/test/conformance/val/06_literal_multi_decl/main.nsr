@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md 第 7 条
+// 设计要求: 移除纯字面量的单行多值推导（val a, b := 1, 2）
+// 判定点: 多值声明的右侧必须是函数调用，字面量列表必须被拒绝
+package main
+import "fmt"
+
+fn main() {
+    val alpha, beta := 1, 2
+    fmt.Println(fmt.ToString(alpha + beta))
+}

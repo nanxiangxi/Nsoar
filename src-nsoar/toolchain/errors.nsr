@@ -1,0 +1,28 @@
+// Package toolchain —— LLVM 工具链解析与打包
+//
+// 对应 Go 版 src/toolchain/。
+//
+// 职责：定位可用的 clang / lld / llvm-ar，识别随附的 mingw / musl 系统根，
+// 并按目标平台挑选能编译该目标的工具链单元（D317：Windows 的 llvm-mingw
+// 与官方发行包后端互补，需要按目标切换）。
+package toolchain
+
+// 错误消息（对应 Go 的 errors.go）。
+//
+// Nsoar 没有 `errors.New` + 哨兵值；用包级常量字符串表示，
+// 调用方按 `err != ""` 判断成功与否（与项目其他包一致）。
+
+// ErrNotInstalled 未定位到 clang
+val ErrNotInstalled string = "llvm toolchain not found"
+
+// ErrNotRunnable clang 存在但无法执行 --version
+val ErrNotRunnable string = "llvm toolchain not runnable"
+
+// ErrVersionMismatch 随附 VERSION 与实际 clang 版本不一致
+val ErrVersionMismatch string = "llvm toolchain version mismatch"
+
+// ErrTargetNotEmpty 打包目标目录非空且未指定 --force
+val ErrTargetNotEmpty string = "target directory not empty"
+
+// ErrBadSource --from 指向的不是 LLVM 工具链根目录
+val ErrBadSource string = "invalid llvm source root"

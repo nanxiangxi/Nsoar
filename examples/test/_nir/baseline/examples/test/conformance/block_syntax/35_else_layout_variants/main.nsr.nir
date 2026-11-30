@@ -1,0 +1,47 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 6
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %x = val_decl i64, 2
+    %v40 = val_ref %x
+    %v41 = icmp eq %v40, 1
+    br %v41, label %bb1, label %bb2
+  bb1: [if.then]
+    %v42 = call void @fmt.Println_string(@.str.0)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    br label %bb3
+  bb2: [if.else]
+    %v43 = call void @fmt.Println_string(@.str.1)
+    <nil> = call void @nsoar_string_release(@.str.1)
+    br label %bb3
+  bb3: [if.merge]
+    %v44 = val_ref %x
+    %v45 = icmp eq %v44, 1
+    br %v45, label %bb4, label %bb5
+  bb4: [if.then]
+    %v46 = call void @fmt.Println_string(@.str.2)
+    <nil> = call void @nsoar_string_release(@.str.2)
+    br label %bb6
+  bb5: [if.else]
+    %v47 = call void @fmt.Println_string(@.str.3)
+    <nil> = call void @nsoar_string_release(@.str.3)
+    br label %bb6
+  bb6: [if.merge]
+    %v48 = val_ref %x
+    %v49 = icmp eq %v48, 1
+    br %v49, label %bb7, label %bb8
+  bb7: [if.then]
+    %v50 = call void @fmt.Println_string(@.str.4)
+    <nil> = call void @nsoar_string_release(@.str.4)
+    br label %bb9
+  bb8: [if.else]
+    %v51 = call void @fmt.Println_string(@.str.5)
+    <nil> = call void @nsoar_string_release(@.str.5)
+    br label %bb9
+  bb9: [if.merge]
+    scope_end %fn_exit pops=0 vars=[x]
+    ret void
+}
+

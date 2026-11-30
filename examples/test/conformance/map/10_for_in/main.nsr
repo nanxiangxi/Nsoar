@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §6
+// 设计要求: for k in 遍历键；for k, v in 同时给键值
+// 判定点: 顺序无关的聚合结果正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    val m := {"a": 1, "b": 2, "c": 3}
+    val mut keyCount := 0
+    for k in m
+    {
+        if k == "b"
+        {
+            keyCount = keyCount + 1
+        }
+    }
+    val mut total := 0
+    for k, v in m
+    {
+        total = total + v
+    }
+    fmt.Println(fmt.ToString(keyCount))
+    fmt.Println(fmt.ToString(total))
+}

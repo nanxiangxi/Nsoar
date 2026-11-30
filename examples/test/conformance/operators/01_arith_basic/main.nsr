@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 算术运算符 + - * / %
+// 判定点: 整数四则与取模结果正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(10 + 3))
+    fmt.Println(fmt.ToString(10 - 3))
+    fmt.Println(fmt.ToString(10 * 3))
+    fmt.Println(fmt.ToString(10 / 3))
+    fmt.Println(fmt.ToString(10 % 3))
+}

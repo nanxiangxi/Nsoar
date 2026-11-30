@@ -1,0 +1,300 @@
+// Package module —— 语义化版本与版本约束（nsoar.mod §6.3）
+//
+// 对应 Go 版 src/module/version.go。
+//
+// 支持：精确版本（1.0 等价 1.0.0）、^（兼容）、~（补丁）、latest。
+// 版本目录形如 pkg/std/fmt/1.0.0/。
+package module
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+)
+
+// CompilerVersion 当前编译器版本。
+val CompilerVersion string = "0.0.1"
+
+// Version 语义化版本（major.minor.patch[-pre]）。
+struct Version
+{
+    major i64
+    minor i64
+    patch i64
+    pre string
+}
+
+// ParseVersion 解析版本号；允许省略 minor/patch（按 0 补齐）。
+fn ParseVersion(s0 string) : (Version, string) {
+    val mut s := strlib.Trim(s0)
+    if strlib.StartsWith(s, "v")
+    {
+        s = strlib.SubStr(s, 1, s.len() - 1)
+    }
+    if s == ""
+    {
+        r> Version { major: 0, minor: 0, patch: 0, pre: "" }, "空版本号"
+    }
+    val mut pre := ""
+    val dash := strlib.Index(s, "-")
+    if dash >= 0
+    {
+        pre = strlib.SubStr(s, dash + 1, s.len() - dash - 1)
+        s = strlib.SubStr(s, 0, dash)
+    }
+    val parts := strlib.Split(s, ".")
+    if parts.len() > 3
+    {
+        r> Version { major: 0, minor: 0, patch: 0, pre: "" }, "非法版本号 '" + s + "'"
+    }
+    val mut nums [3]i64 = [0, 0, 0]
+    val mut i := 0
+    for i < parts.len()
+    {
+        if parts[i] == ""
+        {
+            r> Version { major: 0, minor: 0, patch: 0, pre: "" }, "非法版本号 '" + s + "'"
+        }
+        val n := strlib.ToInt(parts[i])
+        if n < 0
+        {
+            r> Version { major: 0, minor: 0, patch: 0, pre: "" }, "非法版本号 '" + s + "'"
+        }
+        nums[i] = n
+        i = i + 1
+    }
+    r> Version { major: nums[0], minor: nums[1], patch: nums[2], pre: pre }, ""
+}
+
+// VersionString 规范化版本字符串（始终三段）。
+fn VersionString(v Version) : string {
+    val mut s := fmt.ToString(v.major) + "." + fmt.ToString(v.minor) + "." + fmt.ToString(v.patch)
+    if v.pre != ""
+    {
+        s = s + "-" + v.pre
+    }
+    r> s
+}
+
+// VersionCompare 比较两个版本：-1 / 0 / 1。
+fn VersionCompare(a Version, b Version) : i64 {
+    if a.major != b.major
+    {
+        r> cmpInt2(a.major, b.major)
+    }
+    if a.minor != b.minor
+    {
+        r> cmpInt2(a.minor, b.minor)
+    }
+    if a.patch != b.patch
+    {
+        r> cmpInt2(a.patch, b.patch)
+    }
+    // 无预发布 > 有预发布（1.0.0 > 1.0.0-rc）
+    if a.pre == b.pre
+    {
+        r> 0
+    }
+    if a.pre == ""
+    {
+        r> 1
+    }
+    if b.pre == ""
+    {
+        r> -1
+    }
+    r> strlib.Compare(a.pre, b.pre)
+}
+
+fn cmpInt2(a i64, b i64) : i64 {
+    if a < b
+    {
+        r> -1
+    }
+    if a > b
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// ConstraintKind 约束类型。
+enum ConstraintKind
+{
+    ConstraintExact
+    ConstraintCaret
+    ConstraintTilde
+    ConstraintLatest
+}
+
+// Constraint 版本约束。
+struct Constraint
+{
+    kind ConstraintKind
+    ver Version
+    parts i64
+    raw string
+}
+
+// ParseConstraint 解析版本约束。
+fn ParseConstraint(s0 string) : (Constraint, string) {
+    val raw := strlib.Trim(s0)
+    if raw == ""
+    {
+        r> Constraint { kind: ConstraintKind.ConstraintExact, ver: Version { major: 0, minor: 0, patch: 0, pre: "" }, parts: 0, raw: "" }, "空版本约束"
+    }
+    if raw == "latest"
+    {
+        r> Constraint { kind: ConstraintKind.ConstraintLatest, ver: Version { major: 0, minor: 0, patch: 0, pre: "" }, parts: 0, raw: raw }, ""
+    }
+    val mut kind := ConstraintKind.ConstraintExact
+    val mut body := raw
+    if strlib.StartsWith(raw, "^")
+    {
+        kind = ConstraintKind.ConstraintCaret
+        body = strlib.Trim(strlib.SubStr(raw, 1, raw.len() - 1))
+    }
+    else if strlib.StartsWith(raw, "~")
+    {
+        kind = ConstraintKind.ConstraintTilde
+        body = strlib.Trim(strlib.SubStr(raw, 1, raw.len() - 1))
+    }
+    val v, err := ParseVersion(body)
+    if err != ""
+    {
+        r> Constraint { kind: kind, ver: v, parts: 0, raw: raw }, "非法版本约束 '" + raw + "'"
+    }
+    val mut b2 := body
+    if strlib.StartsWith(b2, "v")
+    {
+        b2 = strlib.SubStr(b2, 1, b2.len() - 1)
+    }
+    r> Constraint { kind: kind, ver: v, parts: i64(strlib.Split(b2, ".").len()), raw: raw }, ""
+}
+
+// ConstraintSatisfies 判断版本是否满足约束。
+fn ConstraintSatisfies(c Constraint, v Version) : bool {
+    val k := c.kind
+    if k == ConstraintKind.ConstraintLatest
+    {
+        r> true
+    }
+    if k == ConstraintKind.ConstraintExact
+    {
+        r> VersionCompare(v, c.ver) == 0
+    }
+    if k == ConstraintKind.ConstraintCaret
+    {
+        if VersionCompare(v, c.ver) < 0
+        {
+            r> false
+        }
+        if c.ver.major > 0
+        {
+            r> v.major == c.ver.major
+        }
+        if c.ver.minor > 0
+        {
+            r> v.major == 0 && v.minor == c.ver.minor
+        }
+        r> v.major == 0 && v.minor == 0 && v.patch == c.ver.patch
+    }
+    if k == ConstraintKind.ConstraintTilde
+    {
+        if VersionCompare(v, c.ver) < 0
+        {
+            r> false
+        }
+        if c.parts <= 1
+        {
+            r> v.major == c.ver.major
+        }
+        r> v.major == c.ver.major && v.minor == c.ver.minor
+    }
+    r> false
+}
+
+// ConstraintString 约束的可读形式。
+fn ConstraintString(c Constraint) : string {
+    if c.raw != ""
+    {
+        r> c.raw
+    }
+    val k := c.kind
+    if k == ConstraintKind.ConstraintLatest
+    {
+        r> "latest"
+    }
+    if k == ConstraintKind.ConstraintCaret
+    {
+        r> "^" + VersionString(c.ver)
+    }
+    if k == ConstraintKind.ConstraintTilde
+    {
+        r> "~" + VersionString(c.ver)
+    }
+    r> VersionString(c.ver)
+}
+
+// VersionDir 一个版本目录。
+struct VersionDir
+{
+    version Version
+    dir string
+}
+
+// ListVersionDirs 列出目录下所有可解析的版本子目录，按版本升序。
+fn ListVersionDirs(baseDir string) : []VersionDir {
+    val entries := os.ListDir(baseDir)
+    val mut dirs []VersionDir = []
+    val mut i := 0
+    for i < entries.len()
+    {
+        val p := os.JoinPath(baseDir, entries[i])
+        if os.IsDir(p)
+        {
+            val v, err := ParseVersion(entries[i])
+            if err == ""
+            {
+                dirs.push(VersionDir { version: v, dir: p })
+            }
+        }
+        i = i + 1
+    }
+    // 插入排序（按版本升序；版本目录通常很少）
+    val mut j := 1
+    for j < dirs.len()
+    {
+        val key := dirs[j]
+        val mut k := j - 1
+        for k >= 0 && VersionCompare(dirs[k].version, key.version) > 0
+        {
+            dirs[k + 1] = dirs[k]
+            k = k - 1
+        }
+        dirs[k + 1] = key
+        j = j + 1
+    }
+    r> dirs
+}
+
+// SelectVersionDir 在 baseDir 下选择满足约束的最高版本目录。
+// 返回 (版本, 目录, found, err)。
+fn SelectVersionDir(baseDir string, c Constraint) : (Version, string, bool, string) {
+    val dirs := ListVersionDirs(baseDir)
+    if dirs.len() == 0
+    {
+        r> Version { major: 0, minor: 0, patch: 0, pre: "" }, "", false, ""
+    }
+    val mut i := dirs.len() - 1
+    for i >= 0
+    {
+        if ConstraintSatisfies(c, dirs[i].version)
+        {
+            r> dirs[i].version, dirs[i].dir, true, ""
+        }
+        i = i - 1
+    }
+    r> Version { major: 0, minor: 0, patch: 0, pre: "" }, "", false,
+        "版本约束 '" + ConstraintString(c) + "' 没有可用版本（" + baseDir + " 下共有 " + fmt.ToString(dirs.len()) + " 个版本）"
+}

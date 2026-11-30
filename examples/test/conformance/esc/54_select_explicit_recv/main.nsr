@@ -1,0 +1,19 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5.1
+// 设计要求: select 接收分支可显式写 ch.recv()
+// 判定点: case m := ch.recv() 就绪，读取到 3
+
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(2)
+    ch.send(3)!
+    select {
+    case m := ch.recv(): {
+        if m.ok {
+            fmt.Println(fmt.ToString(m.value))
+        }
+    }
+    }
+}

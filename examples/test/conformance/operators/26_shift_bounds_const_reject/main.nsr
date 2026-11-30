@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 常量移位位数为负或 >= 位宽时为编译错误
+// 判定点: 1 << 64、-1 >> 64、1 << -1 编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(1 << 64))
+    fmt.Println(fmt.ToString(-1 >> 64))
+    fmt.Println(fmt.ToString(1 << -1))
+}

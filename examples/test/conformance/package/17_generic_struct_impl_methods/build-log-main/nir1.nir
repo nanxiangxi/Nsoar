@@ -1,0 +1,27 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 8
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_205 = val_decl i64
+    scope_begin %fn region=1
+    %v1564 = call lib.Box<i64> @lib.Box_i64.New(11)
+    %a = val_decl lib.Box<i64>, %v1564
+    %v1573 = val_ref %a
+    %v1574 = call i64 @lib.Box_i64.Get(%v1573)
+    %v1575 = call void @fmt.Println_i64(%v1574)
+    %v1579 = call lib.Box<string> @lib.Box_string.New(@.str.7)
+    %b = val_decl lib.Box<string>, %v1579
+    %v1588 = val_ref %b
+    %v1589 = call string @lib.Box_string.Get(%v1588)
+    %v1590 = call void @fmt.Println_string(%v1589)
+    %v1591 = struct.new lib.Box<f64>
+    struct.set %v1591, value : f64, 2.5
+    %c = val_decl lib.Box<f64>, %v1591
+    %v1600 = val_ref %c
+    %v1601 = call f64 @lib.Box_f64.Get(%v1600)
+    %v1602 = call void @fmt.Println_f64(%v1601)
+    scope_end %fn_exit pops=1 vars=[a b c]
+    ret void
+}
+

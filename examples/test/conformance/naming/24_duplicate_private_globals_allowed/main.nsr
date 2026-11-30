@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §3/§4
+// 设计要求: 包级变量参与命名判定；「本文件私有」允许不同文件同名
+// 判定点: varsdup 的 a.nsr/b.nsr 各有 val helper，GetA/GetB 分别得到 1/2
+
+package main
+import "fmt"
+import "nsoartest/test/fixtures/naming/varsdup"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(varsdup.GetA() + varsdup.GetB()))
+}

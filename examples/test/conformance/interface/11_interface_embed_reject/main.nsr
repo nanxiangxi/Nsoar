@@ -1,0 +1,12 @@
+// 判定点: 接口嵌入（interface X : Y）V1 不支持 → 拒绝
+package main
+
+interface Base {
+    fn f(self) : i64
+}
+
+interface Derived : Base {
+}
+
+fn main() {
+}

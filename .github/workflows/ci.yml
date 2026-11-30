@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  go:
+    name: go-${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+      - run: go build ./...
+      - run: go test ./...
+      - run: go vet ./...
+
+  nsoar-linux:
+    name: nsoar-std-conformance-linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+      - name: Install LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+      - name: Build compiler
+        run: |
+          cd src
+          go build -o ../Nsoar/bin/nsoar .
+      - name: Build stdlib
+        run: ./Nsoar/bin/nsoar std
+      - name: Conformance
+        run: ./Nsoar/bin/nsoar test examples/test/conformance

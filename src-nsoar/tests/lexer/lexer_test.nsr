@@ -1,0 +1,415 @@
+// lexer 单元测试
+//
+// 对应 src/lexer/lexer_test.go 的全部 16 个测试，逐一对照移植。
+// 断言风格与自举其他测试一致（ok + 累计 fails → PASS/FAIL/ALL PASS）。
+//
+// 放在 tests/lexer/ 而不是 lexer/ 目录：Nsoar 一个目录只能有一个包，
+// package main 不能和 package lexer 同目录。文件名与 Go 一致。
+package main
+
+import (
+    "fmt"
+    "nsoar/lexer"
+)
+
+// ok 断言辅助：条件为真打印 PASS 并返回 0，否则 FAIL 返回 1。
+// name 里带上期望值与实得值，失败时能直接定位。
+fn ok(name string, cond bool) : i64
+{
+    if cond
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name)
+    r> 1
+}
+
+// tokAt 取第 idx 个 token 的类型名，越界返回 "<越界>"。
+// 只用于失败消息，不影响断言。
+fn tokAt(toks []lexer.Token, idx i64) : string
+{
+    if idx >= toks.len()
+    {
+        r> "<越界>"
+    }
+    r> lexer.TokenTypeName(toks[idx].typ)
+}
+
+// litAt 取第 idx 个 token 的字面量，越界返回 "<越界>"。
+fn litAt(toks []lexer.Token, idx i64) : string
+{
+    if idx >= toks.len()
+    {
+        r> "<越界>"
+    }
+    r> toks[idx].literal
+}
+
+// ── TestTokenizeBasic（Go: lexer_test.go:7）──
+// 输入 "package main"：tokens[0]=PACKAGE，tokens[1]=IDENT 且 literal="main"。
+fn testTokenizeBasic() : i64
+{
+    val mut fails := 0
+    val tokens := lexer.Tokenize("package main", "test.nsr")
+    fails = fails + ok("Basic:至少2个token", tokens.len() >= 2)
+    if tokens.len() >= 2
+    {
+        val bad0 := "Basic:tokens[0]=PACKAGE 实得 " + tokAt(tokens, 0)
+        fails = fails + ok(bad0, tokens[0].typ == lexer.TokenType.PACKAGE)
+        val bad1 := "Basic:tokens[1]=IDENT main 实得 " + tokAt(tokens, 1) + " '" + litAt(tokens, 1) + "'"
+        fails = fails + ok(bad1, tokens[1].typ == lexer.TokenType.IDENT && tokens[1].literal == "main")
+    }
+    r> fails
+}
+
+// ── TestTokenizeKeywords（Go: lexer_test.go:23）──
+// 每个关键字单独 Tokenize，断言 tokens[0] 的类型。
+fn testTokenizeKeywords() : i64
+{
+    val mut fails := 0
+    fails = fails + kwCase("fn", lexer.TokenType.FN)
+    fails = fails + kwCase("val", lexer.TokenType.VAL)
+    fails = fails + kwCase("mut", lexer.TokenType.MUT)
+    fails = fails + kwCase("if", lexer.TokenType.IF)
+    fails = fails + kwCase("else", lexer.TokenType.ELSE)
+    fails = fails + kwCase("for", lexer.TokenType.FOR)
+    fails = fails + kwCase("r>", lexer.TokenType.RETURN)
+    fails = fails + kwCase("struct", lexer.TokenType.STRUCT)
+    fails = fails + kwCase("impl", lexer.TokenType.IMPL)
+    fails = fails + kwCase("import", lexer.TokenType.IMPORT)
+    fails = fails + kwCase("switch", lexer.TokenType.SWITCH)
+    fails = fails + kwCase("case", lexer.TokenType.CASE)
+    fails = fails + kwCase("interface", lexer.TokenType.INTERFACE)
+    fails = fails + kwCase("type", lexer.TokenType.TYPE)
+    fails = fails + kwCase("true", lexer.TokenType.KW_TRUE)
+    fails = fails + kwCase("false", lexer.TokenType.KW_FALSE)
+    fails = fails + kwCase("nil", lexer.TokenType.KW_NIL)
+    r> fails
+}
+
+// kwCase 断言单个源码片段的 tokens[0] 类型 == want。
+fn kwCase(src string, want lexer.TokenType) : i64
+{
+    val toks := lexer.Tokenize(src, "test.nsr")
+    if toks.len() == 0
+    {
+        fmt.Println("FAIL KW:" + src + " 没有 token")
+        r> 1
+    }
+    val name := "KW:" + src + " → " + lexer.TokenTypeName(want) + " 实得 " + tokAt(toks, 0)
+    r> ok(name, toks[0].typ == want)
+}
+
+// ── TestTokenizeOperators（Go: lexer_test.go:55）──
+fn testTokenizeOperators() : i64
+{
+    val mut fails := 0
+    fails = fails + opCase("+", lexer.TokenType.PLUS)
+    fails = fails + opCase("-", lexer.TokenType.MINUS)
+    fails = fails + opCase("*", lexer.TokenType.STAR)
+    fails = fails + opCase("/", lexer.TokenType.SLASH)
+    fails = fails + opCase("%", lexer.TokenType.MOD)
+    fails = fails + opCase("==", lexer.TokenType.EQ)
+    fails = fails + opCase("!=", lexer.TokenType.NOT_EQ)
+    fails = fails + opCase("<", lexer.TokenType.LT)
+    fails = fails + opCase(">", lexer.TokenType.GT)
+    fails = fails + opCase("<=", lexer.TokenType.LTE)
+    fails = fails + opCase(">=", lexer.TokenType.GTE)
+    fails = fails + opCase("&&", lexer.TokenType.AND)
+    fails = fails + opCase("||", lexer.TokenType.OR)
+    fails = fails + opCase("!", lexer.TokenType.NOT)
+    fails = fails + opCase("=", lexer.TokenType.ASSIGN)
+    fails = fails + opCase(":=", lexer.TokenType.COLON_EQ)
+    fails = fails + opCase("->", lexer.TokenType.ARROW)
+    r> fails
+}
+
+// opCase 断言单个运算符的 tokens[0] 类型。
+fn opCase(src string, want lexer.TokenType) : i64
+{
+    val toks := lexer.Tokenize(src, "test.nsr")
+    if toks.len() == 0
+    {
+        fmt.Println("FAIL OP:" + src + " 没有 token")
+        r> 1
+    }
+    val name := "OP:" + src + " → " + lexer.TokenTypeName(want) + " 实得 " + tokAt(toks, 0)
+    r> ok(name, toks[0].typ == want)
+}
+
+// ── TestTokenizeLiterals（Go: lexer_test.go:87）──
+// 整数、浮点、字符串；字符串的 Literal **不含引号**。
+fn testTokenizeLiterals() : i64
+{
+    val mut fails := 0
+    fails = fails + litCase("42", lexer.TokenType.INT_LIT, "42")
+    fails = fails + litCase("3.14", lexer.TokenType.FLOAT_LIT, "3.14")
+    fails = fails + litCase("\"hello\"", lexer.TokenType.STRING_LIT, "hello")
+    r> fails
+}
+
+// litCase 断言单个字面量片段的 tokens[0] 类型与字面量值。
+fn litCase(src string, want lexer.TokenType, wantLit string) : i64
+{
+    val toks := lexer.Tokenize(src, "test.nsr")
+    if toks.len() == 0
+    {
+        fmt.Println("FAIL LIT:" + src + " 没有 token")
+        r> 1
+    }
+    val name := "LIT:" + src + " 实得 " + tokAt(toks, 0) + " '" + litAt(toks, 0) + "' 期望 " + lexer.TokenTypeName(want) + " '" + wantLit + "'"
+    r> ok(name, toks[0].typ == want && toks[0].literal == wantLit)
+}
+
+// ── TestTokenizeComments（Go: lexer_test.go:107）──
+// 单行注释被跳过，第一个有效 token 是 VAL。
+fn testTokenizeComments() : i64
+{
+    val mut fails := 0
+    // Go 输入："// 这是注释\nval x := 10"
+    val toks := lexer.Tokenize("// 这是注释\nval x := 10", "test.nsr")
+    if toks.len() == 0
+    {
+        fmt.Println("FAIL COMMENT:line 没有 token")
+        r> 1
+    }
+    val name := "COMMENT:line 跳过注释首 token=VAL 实得 " + tokAt(toks, 0)
+    fails = fails + ok(name, toks[0].typ == lexer.TokenType.VAL)
+    r> fails
+}
+
+// ── TestTokenizeBlockComment（Go: lexer_test.go:118）──
+fn testTokenizeBlockComment() : i64
+{
+    val mut fails := 0
+    val toks := lexer.Tokenize("/* 块注释 */ val x := 10", "test.nsr")
+    if toks.len() == 0
+    {
+        fmt.Println("FAIL COMMENT:block 没有 token")
+        r> 1
+    }
+    val name := "COMMENT:block 跳过块注释首 token=VAL 实得 " + tokAt(toks, 0)
+    fails = fails + ok(name, toks[0].typ == lexer.TokenType.VAL)
+    r> fails
+}
+
+// ── TestSourcePosition（Go: lexer_test.go:127）──
+// tokens[0].pos.line == 1 且 tokens[0].pos.file == "test.nsr"。
+fn testSourcePosition() : i64
+{
+    val mut fails := 0
+    val toks := lexer.Tokenize("val x := 10", "test.nsr")
+    if toks.len() == 0
+    {
+        fmt.Println("FAIL POS 没有 token")
+        r> 1
+    }
+    val ln := fmt.ToString(toks[0].pos.line)
+    val name := "POS:line=1 实得 " + ln
+    fails = fails + ok(name, toks[0].pos.line == 1)
+    fails = fails + ok("POS:file=test.nsr 实得 " + toks[0].pos.file, toks[0].pos.file == "test.nsr")
+    r> fails
+}
+
+// ── TestNewlineDetection（Go: lexer_test.go:139）──
+// 同一行内除最后一个 token 外都 NewlineAfter=false；
+// "val x\n:= 10" 中 tokens[1] 为 true、tokens[2] 为 false。
+fn testNewlineDetection() : i64
+{
+    val mut fails := 0
+    // 同一行：value, x, :=, 10, EOF —— 除 EOF 外都不应有换行
+    val t1 := lexer.Tokenize("val x := 10", "test.nsr")
+    val mut i := 0
+    val mut anyNewline := false
+    for i < t1.len() - 1
+    {
+        if t1[i].newlineAfter
+        {
+            anyNewline = true
+        }
+        i = i + 1
+    }
+    fails = fails + ok("NL:同行无换行", !anyNewline)
+    // 不同行：value, x(换行), :=, 10, EOF
+    val t2 := lexer.Tokenize("val x\n:= 10", "test.nsr")
+    if t2.len() >= 3
+    {
+        fails = fails + ok("NL:tokens[1] 应有换行", t2[1].newlineAfter)
+        fails = fails + ok("NL:tokens[2] 不应有换行", !t2[2].newlineAfter)
+    }
+    else
+    {
+        fmt.Println("FAIL NL:token 数量不足")
+        fails = fails + 1
+    }
+    r> fails
+}
+
+// ── TestYieldKeyword（Go: lexer_test.go:162）──
+fn testYieldKeyword() : i64
+{
+    val mut fails := 0
+    fails = fails + kwCase("y>", lexer.TokenType.YIELD)
+    fails = fails + kwCase("r>", lexer.TokenType.RETURN)
+    r> fails
+}
+
+// ── TestBitwiseOperators（Go: lexer_test.go:179）──
+fn testBitwiseOperators() : i64
+{
+    val mut fails := 0
+    fails = fails + opCase("&", lexer.TokenType.BIT_AND)
+    fails = fails + opCase("|", lexer.TokenType.BIT_OR)
+    fails = fails + opCase("^", lexer.TokenType.BIT_XOR)
+    fails = fails + opCase("&^", lexer.TokenType.BIT_CLEAR)
+    fails = fails + opCase("<<", lexer.TokenType.LEFT_SHIFT)
+    fails = fails + opCase(">>", lexer.TokenType.RIGHT_SHIFT)
+    r> fails
+}
+
+// ── TestStringEscapes（Go: lexer_test.go:200）──
+// "hello\n" → 实际换行；"tab\there" → 实际制表符；
+// "quote\"end" → 内嵌双引号；"back\\slash" → 单个反斜杠。
+fn testStringEscapes() : i64
+{
+    val mut fails := 0
+    fails = fails + litCase("\"hello\\n\"", lexer.TokenType.STRING_LIT, "hello\n")
+    fails = fails + litCase("\"tab\\there\"", lexer.TokenType.STRING_LIT, "tab\there")
+    fails = fails + litCase("\"quote\\\"end\"", lexer.TokenType.STRING_LIT, "quote\"end")
+    fails = fails + litCase("\"back\\\\slash\"", lexer.TokenType.STRING_LIT, "back\\slash")
+    r> fails
+}
+
+// ── TestIllegalCharacter（Go: lexer_test.go:222）──
+// "val @ x" → tokens[1] 是 ILLEGAL，literal == "@"。
+fn testIllegalCharacter() : i64
+{
+    val mut fails := 0
+    val toks := lexer.Tokenize("val @ x", "test.nsr")
+    if toks.len() < 2
+    {
+        fmt.Println("FAIL ILLEGAL:token 数量不足")
+        r> 1
+    }
+    val name := "ILLEGAL:type 实得 " + tokAt(toks, 1)
+    fails = fails + ok(name, toks[1].typ == lexer.TokenType.ILLEGAL)
+    fails = fails + ok("ILLEGAL:literal='@' 实得 '" + litAt(toks, 1) + "'", toks[1].literal == "@")
+    r> fails
+}
+
+// ── TestUnclosedString（Go: lexer_test.go:234）──
+// 未闭合字符串 → tokens[0] 是 ILLEGAL。
+fn testUnclosedString() : i64
+{
+    val mut fails := 0
+    val toks := lexer.Tokenize("\"unclosed", "test.nsr")
+    if toks.len() == 0
+    {
+        fmt.Println("FAIL UNCLOSED:string 没有 token")
+        r> 1
+    }
+    val name := "UNCLOSED:string → ILLEGAL 实得 " + tokAt(toks, 0)
+    fails = fails + ok(name, toks[0].typ == lexer.TokenType.ILLEGAL)
+    r> fails
+}
+
+// ── TestLineNumberTracking（Go: lexer_test.go:242）──
+// "val x\nval y\nval z" → 行号 [1,1,2,2,3,3]。
+fn testLineNumberTracking() : i64
+{
+    val mut fails := 0
+    val toks := lexer.Tokenize("val x\nval y\nval z", "test.nsr")
+    if toks.len() < 6
+    {
+        fmt.Println("FAIL LINE:token 数量不足 " + fmt.ToString(toks.len()))
+        r> 1
+    }
+    fails = fails + ok("LINE:t0=1 实得 " + fmt.ToString(toks[0].pos.line), toks[0].pos.line == 1)
+    fails = fails + ok("LINE:t1=1 实得 " + fmt.ToString(toks[1].pos.line), toks[1].pos.line == 1)
+    fails = fails + ok("LINE:t2=2 实得 " + fmt.ToString(toks[2].pos.line), toks[2].pos.line == 2)
+    fails = fails + ok("LINE:t3=2 实得 " + fmt.ToString(toks[3].pos.line), toks[3].pos.line == 2)
+    fails = fails + ok("LINE:t4=3 实得 " + fmt.ToString(toks[4].pos.line), toks[4].pos.line == 3)
+    fails = fails + ok("LINE:t5=3 实得 " + fmt.ToString(toks[5].pos.line), toks[5].pos.line == 3)
+    r> fails
+}
+
+// ── TestMultiLineBlockComment（Go: lexer_test.go:254）──
+// 跨行块注释后第一个 token 的行号是注释结束所在行（第 2 行）。
+fn testMultiLineBlockComment() : i64
+{
+    val mut fails := 0
+    val toks := lexer.Tokenize("/* 多行\n注释 */ val x", "test.nsr")
+    if toks.len() == 0
+    {
+        fmt.Println("FAIL MLCOMMENT 没有 token")
+        r> 1
+    }
+    fails = fails + ok("MLCOMMENT:type=VAL 实得 " + tokAt(toks, 0), toks[0].typ == lexer.TokenType.VAL)
+    fails = fails + ok("MLCOMMENT:line=2 实得 " + fmt.ToString(toks[0].pos.line), toks[0].pos.line == 2)
+    r> fails
+}
+
+// ── TestSingleLineBlockComment（Go: lexer_test.go:267）──
+fn testSingleLineBlockComment() : i64
+{
+    val mut fails := 0
+    val toks := lexer.Tokenize("/* 注释 */ val x", "test.nsr")
+    if toks.len() == 0
+    {
+        fmt.Println("FAIL SLCOMMENT 没有 token")
+        r> 1
+    }
+    fails = fails + ok("SLCOMMENT:type=VAL 实得 " + tokAt(toks, 0), toks[0].typ == lexer.TokenType.VAL)
+    r> fails
+}
+
+// ── 进制前缀与字符字面量（规范 07_operators.md / 10_string.md）──
+// Go 版 readNumber / readCharLit 均支持；早期 README 误列为“不支持”，
+// 这两条测试防止回归。
+fn testRadixAndCharLit() : i64
+{
+    val mut fails := 0
+    fails = fails + litCase("0xFF", lexer.TokenType.INT_LIT, "0xFF")
+    fails = fails + litCase("0Xff", lexer.TokenType.INT_LIT, "0Xff")
+    fails = fails + litCase("0b1010", lexer.TokenType.INT_LIT, "0b1010")
+    fails = fails + litCase("0B11", lexer.TokenType.INT_LIT, "0B11")
+    fails = fails + litCase("0o17", lexer.TokenType.INT_LIT, "0o17")
+    fails = fails + litCase("0O7", lexer.TokenType.INT_LIT, "0O7")
+    fails = fails + litCase("1e9", lexer.TokenType.FLOAT_LIT, "1e9")
+    fails = fails + litCase("1.5e-3", lexer.TokenType.FLOAT_LIT, "1.5e-3")
+    fails = fails + litCase("'a'", lexer.TokenType.CHAR_LIT, "97")
+    fails = fails + litCase("'\\n'", lexer.TokenType.CHAR_LIT, "10")
+    r> fails
+}
+
+fn main()
+{
+    val mut fails := 0
+    fails = fails + testTokenizeBasic()
+    fails = fails + testTokenizeKeywords()
+    fails = fails + testTokenizeOperators()
+    fails = fails + testTokenizeLiterals()
+    fails = fails + testTokenizeComments()
+    fails = fails + testTokenizeBlockComment()
+    fails = fails + testSourcePosition()
+    fails = fails + testNewlineDetection()
+    fails = fails + testYieldKeyword()
+    fails = fails + testBitwiseOperators()
+    fails = fails + testStringEscapes()
+    fails = fails + testIllegalCharacter()
+    fails = fails + testUnclosedString()
+    fails = fails + testLineNumberTracking()
+    fails = fails + testMultiLineBlockComment()
+    fails = fails + testSingleLineBlockComment()
+    fails = fails + testRadixAndCharLit()
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

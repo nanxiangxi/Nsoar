@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/06_switch.md §1
+// 设计要求: case 值必须是编译期常量表达式
+// 判定点: 局部变量作 case 值必须编译失败
+
+package main
+
+fn main()
+{
+    val x := 2
+    val limit := 2
+    switch x
+    {
+        case limit:
+        {
+        }
+    }
+}

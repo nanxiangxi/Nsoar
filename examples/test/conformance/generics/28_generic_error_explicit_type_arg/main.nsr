@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §8
+// 设计要求: 显式类型实参的泛型调用仍可声明/传播错误组（!> 名字按基函数解析）
+// 判定点: positive<i64>(2) 成功返回 2；失败路径回退 9，结果为 11
+
+package main
+import "fmt"
+
+enum NumError
+{
+    Bad
+}
+
+fn positive<T>(x i64) : T !NumError
+{
+    if x < 0
+    {
+        r> NumError::Bad
+    }
+    r> x
+}
+
+fn main()
+{
+    val a := positive<i64>(2) !> { r> 0 }
+    val b := positive<i64>(-1) !> { r> 9 }
+    fmt.Println(fmt.ToString(a + b))
+}

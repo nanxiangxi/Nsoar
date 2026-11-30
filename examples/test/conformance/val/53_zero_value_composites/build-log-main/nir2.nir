@@ -1,0 +1,45 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 8
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = arr.new i64
+    %xs = val_decl []i64, %v1561
+    %v1562 = map.new string, i8*
+    %m = val_decl map[string]i64, %v1562
+    %v1563 = struct.new Point
+    struct.set %v1563, x : i64, 0
+    struct.set %v1563, y : i64, 0
+    %p = val_decl Point, %v1563
+    %v1570 = val_ref %xs
+    %v1571 = arr.len %v1570
+    %v1572 = call string @fmt.ToString_i64(%v1571)
+    %v1573 = call void @fmt.Println_string(%v1572)
+    <nil> = call void @nsoar_string_release(%v1572)
+    %v1574 = val_ref %m
+    %v1575 = map.len %v1574
+    %v1576 = call string @fmt.ToString_i64(%v1575)
+    %v1577 = call void @fmt.Println_string(%v1576)
+    <nil> = call void @nsoar_string_release(%v1576)
+    %v1580 = val_ref %m
+    %v1581 = map.has %v1580, @.str.7
+    %v1582 = icmp ne %v1581, 0
+    %v1583 = call string @fmt.ToString_bool(%v1582)
+    %v1584 = call void @fmt.Println_string(%v1583)
+    <nil> = call void @nsoar_string_release(%v1583)
+    %v1585 = val_ref %p
+    %v1586 = val_ref %x
+    %v1587 = struct.get %v1585, x
+    %v1588 = val_ref %p
+    %v1589 = val_ref %y
+    %v1590 = struct.get %v1588, y
+    %v1591 = add %v1587, %v1590
+    %v1592 = call string @fmt.ToString_i64(%v1591)
+    %v1593 = call void @fmt.Println_string(%v1592)
+    <nil> = call void @nsoar_string_release(%v1592)
+    drop %m : map
+    drop %xs : array
+    ret void
+}
+

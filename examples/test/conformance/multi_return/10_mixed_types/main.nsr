@@ -1,0 +1,32 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §2
+// 设计要求: 返回值可以是基本类型、结构体、数组与 Map
+// 判定点: 7 种类型的返回值解包后均按声明类型正常使用
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+fn mixed(flag bool) : (string, bool, i64, f64, Point, []i64, map[string]i64)
+{
+    val a := [1, 2]
+    val m := {"k": 3}
+    r> "s", flag, 7, 1.5, Point { x: 1, y: 2 }, a, m
+}
+
+fn main()
+{
+    val s, b, i, f, p, a, m := mixed(true)
+    fmt.Println(s)
+    fmt.Println(fmt.ToString(b))
+    fmt.Println(fmt.ToString(i))
+    fmt.Println(fmt.ToString(f))
+    fmt.Println(fmt.ToString(p.x + p.y))
+    assume(a.len() > 0)
+    assume(a.len() > 1)
+    fmt.Println(fmt.ToString(a[0] + a[1]))
+    fmt.Println(fmt.ToString(m["k"]))
+}

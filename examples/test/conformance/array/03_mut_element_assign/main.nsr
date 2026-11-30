@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §4
+// 设计要求: val mut 绑定允许修改元素
+// 判定点: 元素赋值与读回一致
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut data := [10, 20, 30]
+    data[0] = 100
+    data[2] = data[1] + 5
+    fmt.Println(fmt.ToString(data[0]))
+    fmt.Println(fmt.ToString(data[2]))
+}

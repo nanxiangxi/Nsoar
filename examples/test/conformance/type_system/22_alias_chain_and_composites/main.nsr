@@ -1,0 +1,33 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §8
+// 设计要求: 别名可链式定义，也可指向结构体、切片、Map；别名与底层类型可互换使用
+// 判定点: Tiny→Small→i8 链可用；Ints/Table/P 别名可直接声明并读取；结构体字段可用别名类型
+package main
+import "fmt"
+
+type Small i8
+type Tiny Small
+type ID u32
+type Ints []i64
+type Table map[string]i64
+struct Point {
+    x i64
+    y i64
+}
+type P Point
+struct Rec {
+    id ID
+}
+
+fn main()
+{
+    val t Tiny = 100
+    fmt.Println(fmt.ToString(i64(t)))
+    val arr Ints = [1, 2, 3]
+    fmt.Println(fmt.ToString(arr.len()))
+    val m Table = {"a": 1}
+    fmt.Println(fmt.ToString(m["a"]))
+    val p P = P { x: 3, y: 4 }
+    fmt.Println(fmt.ToString(p.x + p.y))
+    val r Rec = Rec { id: ID(7) }
+    fmt.Println(fmt.ToString(i64(r.id)))
+}

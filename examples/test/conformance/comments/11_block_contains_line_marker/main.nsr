@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §3
+// 设计要求: 块注释中的 // 是普通内容
+// 判定点: 块注释整体跳过，输出 2
+
+package main
+import "fmt"
+
+fn main()
+{
+    /* // inside block */
+    val x := 2
+    fmt.Println(fmt.ToString(x))
+}

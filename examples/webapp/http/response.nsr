@@ -1,0 +1,92 @@
+package http
+
+import (
+    "fmt"
+    "strlib"
+)
+
+// ============================================================================
+// HTTP 响应构造
+//
+// 与 request.nsr 对称：只负责「把状态码 + 类型 + 正文组装成字节流」。
+// 统一 Connection: close —— 本服务器不做 keep-alive，客户端读到 EOF 即结束，
+// 实现简单且不会因为连接复用产生「第二条请求没有响应」的错觉。
+// ============================================================================
+
+// StatusText 状态码对应的原因短语。
+fn StatusText(code i64) : string {
+    if code == 200
+    {
+        r> "OK"
+    }
+    if code == 201
+    {
+        r> "Created"
+    }
+    if code == 204
+    {
+        r> "No Content"
+    }
+    if code == 400
+    {
+        r> "Bad Request"
+    }
+    if code == 404
+    {
+        r> "Not Found"
+    }
+    if code == 405
+    {
+        r> "Method Not Allowed"
+    }
+    if code == 500
+    {
+        r> "Internal Server Error"
+    }
+    r> "OK"
+}
+
+// Build 组装完整响应（含 Content-Length 与 Connection: close）。
+fn Build(code i64, contentType string, body string) : string {
+    val mut sb := strlib.NewBuilder()
+    sb.Push("HTTP/1.1 ")
+    sb.Push(fmt.ToString(code))
+    sb.Push(" ")
+    sb.Push(StatusText(code))
+    sb.Push("\r\n")
+    sb.Push("Content-Type: ")
+    sb.Push(contentType)
+    sb.Push("\r\n")
+    sb.Push("Content-Length: ")
+    sb.Push(fmt.ToString(body.len()))
+    sb.Push("\r\n")
+    sb.Push("Connection: close\r\n")
+    // 跨域：方便从任意来源（浏览器 / curl / 前端调试页）测试
+    sb.Push("Access-Control-Allow-Origin: *\r\n")
+    sb.Push("\r\n")
+    sb.Push(body)
+    r> sb.Build()
+}
+
+// EscapeHTML 转义 HTML 特殊字符，避免把用户输入原样塞进页面。
+fn EscapeHTML(s string) : string {
+    val mut out := strlib.Replace(s, "&", "&amp;")
+    out = strlib.Replace(out, "<", "&lt;")
+    out = strlib.Replace(out, ">", "&gt;")
+    r> out
+}
+
+// BuildJSON 组装 JSON 响应（调用方负责拼好 JSON 正文）。
+fn BuildJSON(code i64, body string) : string {
+    r> Build(code, "application/json; charset=utf-8", body)
+}
+
+// BuildHTML 组装 HTML 响应。
+fn BuildHTML(code i64, body string) : string {
+    r> Build(code, "text/html; charset=utf-8", body)
+}
+
+// ErrorJSON 组装错误 JSON，如 {"error":"not found"}。
+fn ErrorJSON(code i64, msg string) : string {
+    r> BuildJSON(code, "{\"error\":\"" + EscapeHTML(msg) + "\"}")
+}

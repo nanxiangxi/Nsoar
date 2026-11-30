@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §4
+// 设计要求: 跨包不能使用「本文件私有」类型（全小写）
+// 判定点: 参数类型 ok.private_type 必须编译失败
+package main
+import "nsoartest/test/fixtures/naming/ok"
+
+fn take(value ok.private_type) : i64
+{
+    r> 0
+}
+
+fn main()
+{
+}

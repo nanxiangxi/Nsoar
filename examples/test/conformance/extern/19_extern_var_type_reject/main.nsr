@@ -1,0 +1,9 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §9.2（更新：string 已可跨边界）
+// 设计要求: extern 变量类型必须在 ABI 白名单内——标量与 string 可以，
+//           布局由编译器管理的复合类型（数组/Map/结构体/枚举/128 位）不行
+// 判定点: extern val g []i64 编译失败
+package main
+
+extern val g []i64
+
+fn main() {}

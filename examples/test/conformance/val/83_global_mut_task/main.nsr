@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局任务变量由 spawn 初始化，初始化函数根 scope 自动 join
+// 判定点: 主函数 wait 全局任务得到结果
+
+package main
+import "fmt"
+
+fn work() : i64
+{
+    r> 7
+}
+
+val mut T Task<i64> = spawn work()
+
+fn main()
+{
+    fmt.Println(fmt.ToString(T.wait()!))
+}

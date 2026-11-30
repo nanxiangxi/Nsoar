@@ -1,0 +1,28 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §2
+// 设计要求: main 与任务同时访问同一共享全局也要串行化（main 也加隐藏锁）
+// 判定点: main 与 spawn 任务各自增 20000 次，最终 40000
+
+package main
+import "fmt"
+
+val mut G i64 = 0
+
+fn bump(n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        G = G + 1
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    scope
+    {
+        spawn bump(20000)
+        bump(20000)
+    }
+    fmt.Println(fmt.ToString(G))
+}

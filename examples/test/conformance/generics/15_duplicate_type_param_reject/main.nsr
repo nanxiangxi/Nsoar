@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §8.3
+// 设计要求: 同名类型参数不能重复定义
+// 判定点: foo<T, T> 中 T 重复，编译报错
+
+package main
+
+fn foo<T, T>(x T, y T) : T
+{
+    r> x
+}
+
+fn main()
+{
+    val n := foo(1, 2)
+}

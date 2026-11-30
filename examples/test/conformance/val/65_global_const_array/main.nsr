@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 数组字面量可作为全局常量
+// 判定点: 元素可读，长度正确
+
+package main
+import "fmt"
+
+val Items := [1, 2, 3]
+
+fn main()
+{
+    assume(Items.len() > 0)
+    fmt.Println(fmt.ToString(Items[0]))
+    fmt.Println(fmt.ToString(Items.len()))
+}

@@ -1,0 +1,52 @@
+// 设计来源: docs/语言设计/并发/架构设计.md（编译期零成本 SPSC 判定）
+// 设计要求: 被 spawn 的函数若把通道形参再 clone 出去派生新任务，实际发送者
+//           不止一个 → 不能降级为 SPSC
+// 判定点: outer 自己 send 一次，又把形参 clone 给 inner 再 send 一次；
+//         若误判 SPSC，inner 是第二个发送者 → panic
+
+package main
+import "fmt"
+
+fn inner(ch Chan<i64>, v i64)
+{
+    ch.send(v)!
+}
+
+fn outer(ch Chan<i64>, v i64)
+{
+    ch.send(v)!
+    scope
+    {
+        spawn inner(ch.clone(), v + 1)
+    }
+}
+
+fn receiver(ch Chan<i64>, n i64) : i64
+{
+    val mut sum := 0
+    val mut got := 0
+    for got < n
+    {
+        val m := ch.recv()!
+        if m.ok
+        {
+            sum = sum + m.value
+        }
+        got = got + 1
+    }
+    r> sum
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(1024)
+    val mut total := 0
+    scope
+    {
+        val p := spawn outer(ch.clone(), 10)
+        val c := spawn receiver(ch.clone(), 2)
+        p.wait()!
+        total = c.wait()!
+    }
+    fmt.Println(fmt.ToString(total))
+}

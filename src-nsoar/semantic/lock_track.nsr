@@ -1,0 +1,218 @@
+// Package semantic —— 持锁跨挂起点检测
+//
+// 对应 Go 版 src/semantic/lock_track.go（08_并发生命周期模型 §6.2）。
+//
+// 规则：**不允许持锁跨挂起点**。
+//
+// 为什么：`sync.Mutex.Lock()` 本身是可挂起的（它内部 park 等待信号量）。
+// 若任务在持锁期间挂起，另一个任务可能永久等待这把锁——单 worker 下直接
+// 死锁，多 worker 下表现为吞吐塌陷。而「持锁期间调用了带 `!` 的函数」
+// 正是这种形态最常见的来源。
+//
+// 检测方式：在语义层按词法顺序追踪「已加锁未解锁」的锁变量。
+//   - `x.Lock()` / `x.Acquire()`                  → 加入集合
+//   - `x.Unlock()` / `x.Release()` / `x.Free()`   → 移出集合
+//   - 遇到挂起调用（`!`）                          → 集合非空即报错
+//
+// 保守性：只追踪**裸标识符接收者**的 Lock/Unlock。任何别名、存入容器、
+// 跨闭包传递的锁都不追踪（不报错）——漏报只损失检查，误报会拒绝合法程序。
+package semantic
+
+import (
+    "fmt"
+    "strlib"
+)
+
+// LockMethodKind 判断方法调用是否为加锁/解锁。
+//
+// 返回 1 = 加锁，-1 = 解锁，0 = 无关。
+fn LockMethodKind(method string) : i64 {
+    switch method
+    {
+        case "Lock", "Acquire":
+        {
+            r> 1
+        }
+        case "Unlock", "Release", "Free":
+        {
+            r> 0 - 1
+        }
+        default:
+        {
+            r> 0
+        }
+    }
+}
+
+impl Checker {
+    // trackLockCall 根据方法调用更新持锁集合。
+    //
+    // recv 是接收者表达式的名字（自举的 arena 版由调用方已取出名字，
+    // 不是裸标识符时传空串，本函数直接忽略）。
+    fn self mut trackLockCall(recvName string, method string) {
+        val kind := LockMethodKind(method)
+        if kind == 0
+        {
+            r>
+        }
+        if recvName == ""
+        {
+            r>
+        }
+        if kind > 0
+        {
+            // 加锁：加入集合（已存在则更新位置，与 Go 的 map 赋值一致）
+            val idx := self.heldLockIndex(recvName)
+            if idx >= 0
+            {
+                self.heldLockLines[idx] = self.here().line
+                self.heldLockCols[idx] = self.here().column
+            }
+            else
+            {
+                val p := self.here()
+                self.heldLockNames.push(recvName)
+                self.heldLockLines.push(p.line)
+                self.heldLockCols.push(p.column)
+            }
+        }
+        else
+        {
+            // 解锁：移出集合
+            val idx := self.heldLockIndex(recvName)
+            if idx >= 0
+            {
+                self.heldLockRemoveAt(idx)
+            }
+        }
+    }
+
+    // heldLockIndex 查找持锁集合中某个名字的下标（无则 -1）。
+    fn self heldLockIndex(name string) : i64 {
+        val mut i := 0
+        for i < self.heldLockNames.len()
+        {
+            if self.heldLockNames[i] == name
+            {
+                r> i
+            }
+            i = i + 1
+        }
+        r> 0 - 1
+    }
+
+    // heldLockRemoveAt 按下标移除（保持其余元素顺序）。
+    fn self mut heldLockRemoveAt(idx i64) {
+        val mut nn []string = []
+        val mut nl []i64 = []
+        val mut nc []i64 = []
+        val mut i := 0
+        for i < self.heldLockNames.len()
+        {
+            if i != idx
+            {
+                nn.push(self.heldLockNames[i])
+                nl.push(self.heldLockLines[i])
+                nc.push(self.heldLockCols[i])
+            }
+            i = i + 1
+        }
+        self.heldLockNames = nn
+        self.heldLockLines = nl
+        self.heldLockCols = nc
+    }
+
+    // checkHeldLocksAtSuspend 挂起点处检查是否持锁。
+    //
+    // callee 是挂起调用的可读名（`fmt.ToString` 这类），用于诊断信息。
+    //
+    // 标准库豁免：`sync.Mutex.Lock()` 的内部实现就是「park 等待信号量」——
+    // 它自己既是被检查的锁，又是合法的挂起点。标准库（inStdlib）与运行时
+    // 实现不参与本检查，否则会把锁原语本身判成违规。
+    fn self mut checkHeldLocksAtSuspend(callee string) {
+        if self.inStdlib || self.allowIntrinsic
+        {
+            r>
+        }
+        if self.heldLockNames.len() == 0
+        {
+            r>
+        }
+        // 按名字排序保证诊断稳定（对应 Go 的 sortStrings）
+        val mut order []i64 = []
+        val mut i := 0
+        for i < self.heldLockNames.len()
+        {
+            order.push(i)
+            i = i + 1
+        }
+        val mut a := 0
+        for a < order.len()
+        {
+            val mut b := a + 1
+            for b < order.len()
+            {
+                if self.heldLockNames[order[b]] < self.heldLockNames[order[a]]
+                {
+                    val mut t := order[a]
+                    order[a] = order[b]
+                    order[b] = t
+                }
+                b = b + 1
+            }
+            a = a + 1
+        }
+        // 本次调用若是「加锁」本身（`m.Lock()!`），它的挂起发生在真正持锁
+        // **之前**（等锁阶段），不算持锁跨挂起点——排除它。
+        val mut lockingSelf := ""
+        val dot := LastDotIdx(callee)
+        if dot >= 0
+        {
+            val tail := SubStrFrom(callee, dot + 1)
+            if LockMethodKind(tail) > 0
+            {
+                lockingSelf = SubStrTo(callee, dot)
+            }
+        }
+        val p := self.here()
+        val mut k := 0
+        for k < order.len()
+        {
+            val idx := order[k]
+            val n := self.heldLockNames[idx]
+            if n != lockingSelf
+            {
+                val lockPos := fmt.ToString(self.heldLockLines[idx]) + ":" + fmt.ToString(self.heldLockCols[idx])
+                val mut msg := "不允许持锁跨挂起点：调用 '" + callee + "' 时 '" + n +
+                    "' 仍处于加锁状态（加锁于 " + lockPos + "）；" +
+                    "请在挂起前 Unlock，或把挂起移到锁外"
+                self.addDiag(p, msg)
+            }
+            k = k + 1
+        }
+    }
+}
+
+// LastDotIdx 返回最后一个 '.' 的下标（无则 -1）。
+
+// SubStrFrom 取 s 从 idx 起到末尾的子串。
+fn SubStrFrom(s string, idx i64) : string {
+    if idx < 0 || idx >= s.len()
+    {
+        r> ""
+    }
+    r> strlib.SubStr(s, idx, s.len() - idx)
+}
+
+// SubStrTo 取 s 从 0 到 idx（不含）的子串。
+fn SubStrTo(s string, idx i64) : string {
+    if idx <= 0
+    {
+        r> ""
+    }
+    if idx > s.len()
+    {
+        r> s
+    }
+    r> strlib.SubStr(s, 0, idx)
+}

@@ -1,0 +1,29 @@
+// 设计来源: 组合交叉验证（D378）—— 闭包返回 i128 × 含 i128 结构体返回值
+// 设计要求: 闭包返回 128 位、函数返回含 128 位字段的结构体均正确
+// 判定点: f()=大数-1；makeHolder(big).v=大数，.tag=99
+package main
+import "fmt"
+
+struct Holder
+{
+    v i128
+    tag i64
+}
+
+fn makeHolder(x i128) : Holder
+{
+    r> Holder { v: x, tag: 99 }
+}
+
+fn main()
+{
+    val big i128 = 170141183460469231731687303715884105727
+    val f := fn() : i128
+    {
+        r> big - 1
+    }
+    fmt.Println(fmt.ToString(f()))
+    val h := makeHolder(big)
+    fmt.Println(fmt.ToString(h.v))
+    fmt.Println(fmt.ToString(h.tag))
+}

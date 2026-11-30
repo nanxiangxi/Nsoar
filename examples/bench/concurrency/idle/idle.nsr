@@ -1,0 +1,42 @@
+package main
+import "fmt"
+import "os"
+import "strlib"
+import "time"
+
+// 长生命周期「挂起」任务基准：K 个任务各自阻塞在空通道的 recv 上（同时挂起），
+// 主线程再发送 K 个值把它们逐个唤醒，任务把收到的值回发到结果通道。
+// 考察：大量**同时挂起**的长生命周期任务的每任务内存足迹，以及唤醒 K 个的耗时。
+// Nsoar 无栈状态机：挂起任务只保留一个堆上的小帧（非 8MB 线程栈）。
+fn waiter(ch Chan<i64>, res Chan<i64>) {
+    val m := ch.recv()!
+    res.send(m.value)!
+}
+
+fn main() {
+    val K := strlib.ToInt(os.Arg(1))
+    val ch Chan<i64> = chan.new(1024)
+    val res Chan<i64> = chan.new(1024)
+    val begin := time.NowUs()
+    val mut total := 0
+    scope {
+        val mut t := 0
+        for t < K {
+            spawn waiter(ch.clone(), res.clone())
+            t = t + 1
+        }
+        val mut s := 0
+        for s < K {
+            ch.send(s)!
+            s = s + 1
+        }
+        val mut r := 0
+        for r < K {
+            val msg := res.recv()!
+            if msg.ok { total = total + msg.value }
+            r = r + 1
+        }
+    }
+    fmt.Println(fmt.Sprintf("us={}", time.NowUs() - begin))
+    fmt.Println(fmt.Sprintf("result={}", total))
+}

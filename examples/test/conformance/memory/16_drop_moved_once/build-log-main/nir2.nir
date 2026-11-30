@@ -1,0 +1,23 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 11
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1570 = struct.new Res
+    struct.set %v1570, name : string, @.str.8
+    %a = val_decl Res, %v1570
+    %v1571 = val_ref %a
+    %v1572 = call i8* @nsoar_clone_desc(%v1571, desc, c"")
+    %b = val_decl Res, %v1572
+    %v1573 = val_ref %b
+    %v1574 = val_ref %name
+    %v1575 = struct.get %v1573, name
+    %v1576 = str.concat @.str.9, %v1575
+    %v1577 = call void @fmt.Println_string(%v1576)
+    <nil> = call void @nsoar_string_release(%v1576)
+    %v1578 = call void @fmt.Println_string(@.str.10)
+    drop %b : stack
+    ret void
+}
+

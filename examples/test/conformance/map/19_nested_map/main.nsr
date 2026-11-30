@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §2、§4
+// 设计要求: Map 的值可以是 Map，可逐层访问与更新
+// 判定点: 嵌套读取与嵌套赋值结果正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m := {"inner": {"x": 1}}
+    fmt.Println(fmt.ToString(m["inner"]["x"]))
+    m["inner"]["x"] = 9
+    fmt.Println(fmt.ToString(m["inner"]["x"]))
+}

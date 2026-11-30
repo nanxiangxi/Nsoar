@@ -1,0 +1,147 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 3
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = map.new i64, i8*
+    %m = val_decl mut map[i64]i64, %v40
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v41 = val_ref %i
+    %v42 = icmp slt %v41, 200
+    br %v42, label %bb2, label %bb4
+  bb2: [for.body]
+    %v43 = val_ref %m
+    %v44 = val_ref %i
+    %v45 = val_ref %i
+    %v46 = mul %v45, 10
+    map.set %v43, %v44, %v46
+    %v47 = val_ref %i
+    %v48 = add %v47, 1
+    write %i, %v48
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %d = val_decl mut i64, 0
+    br label %bb5
+  bb5: [for.cond]
+    %v50 = val_ref %d
+    %v51 = icmp slt %v50, 200
+    br %v51, label %bb6, label %bb8
+  bb6: [for.body]
+    %v52 = val_ref %d
+    %v53 = mod %v52, 2
+    %v54 = icmp eq %v53, 0
+    br %v54, label %bb9, label %bb10
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %v60 = val_ref %m
+    %v61 = map.len %v60
+    %v62 = call string @fmt.ToString_i64(%v61)
+    %v63 = call void @fmt.Println_string(%v62)
+    <nil> = call void @nsoar_string_release(%v62)
+    %v64 = val_ref %m
+    %v65 = map.get %v64, 1
+    %v66 = call string @fmt.ToString_i64(%v65)
+    %v67 = call void @fmt.Println_string(%v66)
+    <nil> = call void @nsoar_string_release(%v66)
+    %v68 = val_ref %m
+    %v69 = map.get %v68, 199
+    %v70 = call string @fmt.ToString_i64(%v69)
+    %v71 = call void @fmt.Println_string(%v70)
+    <nil> = call void @nsoar_string_release(%v70)
+    %v72 = val_ref %m
+    %v73 = map.has %v72, 2
+    %v74 = call string @fmt.ToString_i64(%v73)
+    %v75 = call void @fmt.Println_string(%v74)
+    <nil> = call void @nsoar_string_release(%v74)
+    %v76 = val_ref %m
+    %v77 = map.has %v76, 3
+    %v78 = call string @fmt.ToString_i64(%v77)
+    %v79 = call void @fmt.Println_string(%v78)
+    <nil> = call void @nsoar_string_release(%v78)
+    %v80 = map.new string, i8*
+    %s = val_decl mut map[string]i64, %v80
+    %j = val_decl mut i64, 0
+    br label %bb12
+  bb9: [if.then]
+    %v55 = val_ref %m
+    %v56 = val_ref %d
+    map.del %v55, %v56
+    br label %bb11
+  bb10: [if.else]
+    br label %bb11
+  bb11: [if.merge]
+    %v57 = val_ref %d
+    %v58 = add %v57, 1
+    write %d, %v58
+    br label %bb7
+  bb12: [for.cond]
+    %v81 = val_ref %j
+    %v82 = icmp slt %v81, 100
+    br %v82, label %bb13, label %bb15
+  bb13: [for.body]
+    %v83 = val_ref %s
+    %v84 = val_ref %j
+    %v85 = call string @fmt.ToString_i64(%v84)
+    %v86 = str.concat @.str.0, %v85
+    %v87 = val_ref %j
+    map.set %v83, %v86, %v87
+    %v88 = val_ref %j
+    %v89 = add %v88, 1
+    write %j, %v89
+    br label %bb14
+  bb14: [for.update]
+    br label %bb12
+  bb15: [for.exit]
+    %e = val_decl mut i64, 0
+    br label %bb16
+  bb16: [for.cond]
+    %v91 = val_ref %e
+    %v92 = icmp slt %v91, 100
+    br %v92, label %bb17, label %bb19
+  bb17: [for.body]
+    %v93 = val_ref %e
+    %v94 = mod %v93, 3
+    %v95 = icmp eq %v94, 0
+    br %v95, label %bb20, label %bb21
+  bb18: [for.update]
+    br label %bb16
+  bb19: [for.exit]
+    %v103 = val_ref %s
+    %v104 = map.len %v103
+    %v105 = call string @fmt.ToString_i64(%v104)
+    %v106 = call void @fmt.Println_string(%v105)
+    <nil> = call void @nsoar_string_release(%v105)
+    %v107 = val_ref %s
+    %v108 = map.get %v107, @.str.1
+    %v109 = call string @fmt.ToString_i64(%v108)
+    %v110 = call void @fmt.Println_string(%v109)
+    <nil> = call void @nsoar_string_release(%v109)
+    %v111 = val_ref %s
+    %v112 = map.has %v111, @.str.2
+    %v113 = call string @fmt.ToString_i64(%v112)
+    %v114 = call void @fmt.Println_string(%v113)
+    <nil> = call void @nsoar_string_release(%v113)
+    scope_end %fn_exit pops=0 vars=[m i d s j e]
+    ret void
+  bb20: [if.then]
+    %v96 = val_ref %s
+    %v97 = val_ref %e
+    %v98 = call string @fmt.ToString_i64(%v97)
+    %v99 = str.concat @.str.0, %v98
+    map.del %v96, %v99
+    br label %bb22
+  bb21: [if.else]
+    br label %bb22
+  bb22: [if.merge]
+    %v100 = val_ref %e
+    %v101 = add %v100, 1
+    write %e, %v101
+    br label %bb18
+}
+

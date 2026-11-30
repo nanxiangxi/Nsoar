@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: 字符串不支持下标访问
+// 判定点: s[0] 编译失败并指向 strlib
+
+package main
+import "fmt"
+
+fn main()
+{
+    val s := "hello"
+    val c := s[0]
+    fmt.Println(c)
+}

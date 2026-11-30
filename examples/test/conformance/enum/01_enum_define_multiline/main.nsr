@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §3.1/§3.2/§3.3/§4
+// 设计要求: 多行枚举（'{' 后换行、每个选项独占一行、选项之间不用 ','）；
+//           通过 Color.Red 访问选项；match 覆盖全部选项
+// 判定点: 编译成功，match 命中 Color.Red 分支输出 red
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+    Blue
+}
+
+fn main()
+{
+    val c := Color.Red
+    match c
+    {
+        Color.Red => { fmt.Println("red") }
+        Color.Green => { fmt.Println("green") }
+        Color.Blue => { fmt.Println("blue") }
+    }
+}

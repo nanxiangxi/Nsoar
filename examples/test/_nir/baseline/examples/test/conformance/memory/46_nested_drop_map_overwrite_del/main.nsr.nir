@@ -1,0 +1,29 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 5
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v44 = map.new string, i8*
+    %m = val_decl mut map[string]Res, %v44
+    %v45 = val_ref %m
+    %v46 = struct.new Res
+    struct.set %v46, name, @.str.2
+    map.set %v45, @.str.1, %v46
+    %v47 = val_ref %m
+    %v48 = struct.new Res
+    struct.set %v48, name, @.str.3
+    map.set %v47, @.str.1, %v48
+    %v49 = val_ref %m
+    map.del %v49, @.str.1
+    %v50 = val_ref %m
+    %v51 = map.len %v50
+    %v52 = call string @fmt.ToString_i64(%v51)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    %v54 = call void @fmt.Println_string(@.str.4)
+    <nil> = call void @nsoar_string_release(@.str.4)
+    scope_end %fn_exit pops=0 vars=[m]
+    ret void
+}
+

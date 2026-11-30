@@ -1,0 +1,36 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5（Option<T>）
+// 设计要求: 把 Option<T> 存进容器（结构体字段 / 切片元素）必须安全：
+//           ① 不能崩溃；② 之后的 recv 复用帧缓冲不得改写已存的值
+// 判定点: 存入 11 与 22 后再做两次 recv，读回仍是 11 / 22，程序正常退出
+// 说明: D299 修复前这里是 ASan bad-free（在栈地址上 free）+ 悬垂改写——
+//       recv 的 Option 本体写在调用帧里（D266 无分配），装进容器必须深拷贝
+
+package main
+import "fmt"
+
+struct Holder
+{
+    o Option<i64>
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(8)
+    ch.send(11)!
+    ch.send(22)!
+    ch.send(33)!
+    ch.send(44)!
+
+    // 结构体字段
+    val h := Holder { o: ch.recv()! }
+    // 切片元素
+    val mut list []Option<i64> = []
+    list.push(ch.recv()!)
+
+    // 再消费两条，逼 frame 缓冲复用
+    val a := ch.recv()!
+    val b := ch.recv()!
+
+    fmt.Println(fmt.ToString(h.o.value) + " " + fmt.ToString(list[0].value) +
+        " " + fmt.ToString(a.value) + " " + fmt.ToString(b.value))
+}

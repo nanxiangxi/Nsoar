@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.1（全局错误索引表）
+// 设计要求: 全程序扫描 `Name::Tag` 构建全局索引；同名错误组/标签共享同一索引
+// 判定点: 两个函数返回同名错误标签，处理块中的 error 字符串一致
+package main
+import "fmt"
+
+fn loadA() : i64 !AppError
+{
+    r> AppError::NotFound
+}
+
+fn loadB() : i64 !AppError
+{
+    r> AppError::NotFound
+}
+
+fn main()
+{
+    val a := loadA() !> {
+        fmt.Println("a: " + error)
+        r> 0
+    }
+    val b := loadB() !> {
+        fmt.Println("b: " + error)
+        r> 0
+    }
+    fmt.Println(fmt.ToString(a + b))
+}

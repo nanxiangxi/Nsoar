@@ -1,0 +1,13 @@
+// 与主程序**不同类型但结构相同**（D338）：验证跨包 desc 表不串味
+package lib
+
+struct Item
+{
+    a string
+    b string
+}
+
+fn Make(x string) : Item
+{
+    r> Item { a: x, b: "lib" }
+}

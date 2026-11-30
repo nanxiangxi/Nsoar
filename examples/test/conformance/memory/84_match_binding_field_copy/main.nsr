@@ -1,0 +1,50 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.2（解构绑定载荷）、05_内存管理 §1/§2
+// 设计要求: match 绑定变量是 subject 载荷的**借用视图**（不拥有堆本体）。
+//           把它的字段赋给拥有型局部变量时必须显式 .clone()（§9.1 A：借用不隐式复制），
+//           否则两处释放同一块内存 → 双重释放（ASan: attempting double-free）。
+// 判定点: 两次从 subject 取载荷字段赋给局部变量，运行期不得崩溃、值正确
+package main
+import "fmt"
+
+struct Bag
+{
+    xs []i64
+}
+
+enum Nd
+{
+    Wrap(b Bag)
+    Empty
+}
+
+fn main()
+{
+    val a := Nd.Wrap(Bag { xs: [1, 2, 3] })
+    val mut got []i64 = []
+    match a
+    {
+        Nd.Wrap(b) =>
+        {
+            got = b.xs.clone()
+        }
+        Nd.Empty =>
+        {
+        }
+    }
+    val mut got2 []i64 = []
+    match a
+    {
+        Nd.Wrap(b2) =>
+        {
+            got2 = b2.xs.clone()
+        }
+        Nd.Empty =>
+        {
+        }
+    }
+    // 两份必须是独立副本，且 subject 自身仍可正常释放
+    fmt.Println(fmt.ToString(got.len()))
+    fmt.Println(fmt.ToString(got2.len()))
+    assume(got.len() > 2)
+    fmt.Println(fmt.ToString(got[2]))
+}

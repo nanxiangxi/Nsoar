@@ -1,0 +1,107 @@
+// Package semantic —— extern 声明与调用检查
+//
+// 对应 Go 版 src/semantic/extern.go。
+package semantic
+
+impl Checker {
+    // checkExternFnDecl extern 函数的参数/返回类型必须在 ABI 白名单内（§2.1）。
+    fn self mut checkExternFnDecl(name string, params []parser.Param, retTypes []string) {
+        // --deny-unsafe：整份程序不含任何不安全面，extern 声明本身就是不安全面
+        // （Go 的 checkExternDecl 同款前置判定）。
+        if self.denyUnsafe
+        {
+            self.addDiag(self.posOf(name), "extern 函数 '" + name + "' 的声明被构建选项 --deny-unsafe 禁止（该构建不允许任何不安全操作）")
+            r>
+        }
+        // 同一 C 符号在不同包重复声明时签名必须一致：链接符号全局唯一，
+        // 不一致则调用点 ABI 取决于哪个声明先被看到（未定义行为）。
+        // 对应 Go 的 Analyzer.externFuncs + sameExternSignature。
+        val mut sig := ""
+        val mut pi0 := 0
+        for pi0 < params.len()
+        {
+            if pi0 > 0
+            {
+                sig = sig + ","
+            }
+            sig = sig + params[pi0].typ
+            pi0 = pi0 + 1
+        }
+        sig = sig + "->"
+        val mut ri0 := 0
+        for ri0 < retTypes.len()
+        {
+            if ri0 > 0
+            {
+                sig = sig + ","
+            }
+            sig = sig + retTypes[ri0]
+            ri0 = ri0 + 1
+        }
+        // 查同名首次声明的签名（条目格式 `name|sig`）。
+        val mut prevSig := ""
+        val mut ei0 := 0
+        for ei0 < self.externSigs.len()
+        {
+            val mut ent := self.externSigs[ei0]
+            val mut bar := strlib.Index(ent, "|")
+            if bar > 0
+            {
+                val mut en := strlib.SubStr(ent, 0, bar)
+                if en == name
+                {
+                    prevSig = strlib.SubStr(ent, bar + 1, ent.len() - bar - 1)
+                }
+            }
+            ei0 = ei0 + 1
+        }
+        if prevSig != ""
+        {
+            if prevSig != sig
+            {
+                self.addDiag(self.posOf(name), "extern 函数 '" + name + "' 的声明与首次声明签名不一致（首次为 '" + prevSig + "'，此处为 '" + sig + "'）")
+            }
+            r>
+        }
+        val mut i := 0
+        for i < params.len()
+        {
+            val why := externTypeViolation(params[i].typ)
+            if why != ""
+            {
+                self.addDiag(self.posOf(name), "extern 函数 '" + name + "' 的参数 '" + params[i].name + "' 类型不合法：" + why)
+            }
+            i = i + 1
+        }
+        val mut ri := 0
+        for ri < retTypes.len()
+        {
+            val why := externTypeViolation(retTypes[ri])
+            if why != ""
+            {
+                self.addDiag(self.posOf(name), "extern 函数 '" + name + "' 的返回类型不合法：" + why)
+            }
+            ri = ri + 1
+        }
+    }
+
+    // checkExternVarDecl extern 变量的类型必须在 ABI 白名单内（§9.2）。
+    fn self mut checkExternVarDecl(names []string, types []string) {
+        val mut i := 0
+        for i < names.len()
+        {
+            val mut tn := ""
+            if i < types.len()
+            {
+                tn = types[i]
+            }
+            val why := externTypeViolation(tn)
+            if why != ""
+            {
+                self.addDiag(self.posOf(names[i]), "extern 变量 '" + names[i] + "' 的类型不合法：" + why)
+            }
+            i = i + 1
+        }
+    }
+
+}

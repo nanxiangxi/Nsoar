@@ -1,0 +1,154 @@
+; Token 列表: 152 个
+
+  0: Type=package         Literal="package"            Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 6:1
+  1: Type=IDENT           Literal="main"               Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 6:9
+  2: Type=import          Literal="import"             Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 7:1
+  3: Type=STRING_LIT      Literal="fmt"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 7:8
+  4: Type=struct          Literal="struct"             Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 9:1
+  5: Type=IDENT           Literal="Bag"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 9:8
+  6: Type={               Literal="{"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 10:1
+  7: Type=IDENT           Literal="items"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 11:5
+  8: Type=[               Literal="["                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 11:11
+  9: Type=]               Literal="]"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 11:12
+ 10: Type=string          Literal="string"             Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 11:13
+ 11: Type=}               Literal="}"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 12:1
+ 12: Type=fn              Literal="fn"                 Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 14:1
+ 13: Type=IDENT           Literal="main"               Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 14:4
+ 14: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 14:8
+ 15: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 14:9
+ 16: Type={               Literal="{"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 15:1
+ 17: Type=val             Literal="val"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 16:5
+ 18: Type=mut             Literal="mut"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 16:9
+ 19: Type=IDENT           Literal="total"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 16:13
+ 20: Type=:=              Literal=":="                 Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 16:19
+ 21: Type=INT_LIT         Literal="0"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 16:22
+ 22: Type=val             Literal="val"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 17:5
+ 23: Type=mut             Literal="mut"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 17:9
+ 24: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 17:13
+ 25: Type=:=              Literal=":="                 Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 17:15
+ 26: Type=INT_LIT         Literal="0"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 17:18
+ 27: Type=for             Literal="for"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 18:5
+ 28: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 18:9
+ 29: Type=<               Literal="<"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 18:11
+ 30: Type=INT_LIT         Literal="10"                 Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 18:13
+ 31: Type={               Literal="{"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 19:5
+ 32: Type=val             Literal="val"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:9
+ 33: Type=IDENT           Literal="m"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:13
+ 34: Type=:=              Literal=":="                 Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:15
+ 35: Type={               Literal="{"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:18
+ 36: Type=STRING_LIT      Literal="k"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:20
+ 37: Type=:               Literal=":"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:23
+ 38: Type=[               Literal="["                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:25
+ 39: Type=STRING_LIT      Literal="a"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:27
+ 40: Type=+               Literal="+"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:31
+ 41: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:33
+ 42: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:36
+ 43: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:37
+ 44: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:45
+ 45: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:46
+ 46: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:47
+ 47: Type=,               Literal=","                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:48
+ 48: Type=STRING_LIT      Literal="b"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:50
+ 49: Type=]               Literal="]"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:54
+ 50: Type=}               Literal="}"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 20:56
+ 51: Type=val             Literal="val"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:9
+ 52: Type=IDENT           Literal="b"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:13
+ 53: Type=:=              Literal=":="                 Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:15
+ 54: Type=IDENT           Literal="Bag"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:18
+ 55: Type={               Literal="{"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:21
+ 56: Type=IDENT           Literal="items"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:23
+ 57: Type=:               Literal=":"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:28
+ 58: Type=[               Literal="["                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:30
+ 59: Type=STRING_LIT      Literal="x"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:32
+ 60: Type=+               Literal="+"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:36
+ 61: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:38
+ 62: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:41
+ 63: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:42
+ 64: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:50
+ 65: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:51
+ 66: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:52
+ 67: Type=]               Literal="]"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:54
+ 68: Type=}               Literal="}"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 21:56
+ 69: Type=val             Literal="val"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:9
+ 70: Type=mut             Literal="mut"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:13
+ 71: Type=IDENT           Literal="outer"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:17
+ 72: Type=[               Literal="["                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:23
+ 73: Type=]               Literal="]"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:24
+ 74: Type=[               Literal="["                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:25
+ 75: Type=]               Literal="]"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:26
+ 76: Type=string          Literal="string"             Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:27
+ 77: Type==               Literal="="                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:34
+ 78: Type=[               Literal="["                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:36
+ 79: Type=]               Literal="]"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 22:37
+ 80: Type=IDENT           Literal="outer"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:9
+ 81: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:14
+ 82: Type=IDENT           Literal="push"               Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:15
+ 83: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:19
+ 84: Type=[               Literal="["                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:20
+ 85: Type=STRING_LIT      Literal="p"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:22
+ 86: Type=,               Literal=","                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:25
+ 87: Type=STRING_LIT      Literal="q"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:27
+ 88: Type=+               Literal="+"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:31
+ 89: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:33
+ 90: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:36
+ 91: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:37
+ 92: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:45
+ 93: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:46
+ 94: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:47
+ 95: Type=]               Literal="]"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:49
+ 96: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 23:50
+ 97: Type=IDENT           Literal="assume"             Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 24:9
+ 98: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 24:15
+ 99: Type=IDENT           Literal="outer"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 24:16
+100: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 24:21
+101: Type=IDENT           Literal="len"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 24:22
+102: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 24:25
+103: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 24:26
+104: Type=>               Literal=">"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 24:28
+105: Type=INT_LIT         Literal="0"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 24:30
+106: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 24:31
+107: Type=IDENT           Literal="total"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:9
+108: Type==               Literal="="                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:15
+109: Type=IDENT           Literal="total"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:17
+110: Type=+               Literal="+"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:23
+111: Type=IDENT           Literal="m"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:25
+112: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:26
+113: Type=IDENT           Literal="len"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:27
+114: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:30
+115: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:31
+116: Type=+               Literal="+"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:33
+117: Type=IDENT           Literal="b"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:35
+118: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:36
+119: Type=IDENT           Literal="items"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:37
+120: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:42
+121: Type=IDENT           Literal="len"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:43
+122: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:46
+123: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:47
+124: Type=+               Literal="+"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:49
+125: Type=IDENT           Literal="outer"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:51
+126: Type=[               Literal="["                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:56
+127: Type=INT_LIT         Literal="0"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:57
+128: Type=]               Literal="]"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:58
+129: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:59
+130: Type=IDENT           Literal="len"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:60
+131: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:63
+132: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 25:64
+133: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 26:9
+134: Type==               Literal="="                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 26:11
+135: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 26:13
+136: Type=+               Literal="+"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 26:15
+137: Type=INT_LIT         Literal="1"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 26:17
+138: Type=}               Literal="}"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 27:5
+139: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:5
+140: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:8
+141: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:9
+142: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:16
+143: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:17
+144: Type=.               Literal="."                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:20
+145: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:21
+146: Type=(               Literal="("                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:29
+147: Type=IDENT           Literal="total"              Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:30
+148: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:35
+149: Type=)               Literal=")"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 28:36
+150: Type=}               Literal="}"                  Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 29:1
+151: Type=EOF             Literal=""                   Pos=examples/test/conformance/memory/24_nested_container_drop/main.nsr 29:2

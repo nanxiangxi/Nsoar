@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5 / 05_内存管理
+// 设计要求: 数组元素赋值是值语义：右值取自另一个元素/字段时持有独立副本
+// 判定点: a[0] = a[1].clone() 后两槽内容一致且互不影响；交换后原对象不被破坏
+
+package main
+
+import "fmt"
+
+struct Item {
+    name string
+    count i64
+}
+
+fn main() {
+    val mut a := []Item{}
+    a.push(Item { name: "x", count: 1 })
+    a.push(Item { name: "y", count: 2 })
+
+    a[0] = a[1].clone()
+    fmt.Println(a[0].name)
+    fmt.Println(a[0].count)
+    a[0].name = "z"
+    fmt.Println(a[1].name)
+    fmt.Println(a[0].name)
+
+    val mut k := a[0].clone()
+    a[0] = a[1].clone()
+    a[1] = k
+    fmt.Println(a[0].name)
+    fmt.Println(a[1].name)
+}

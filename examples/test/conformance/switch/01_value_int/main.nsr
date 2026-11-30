@@ -1,0 +1,37 @@
+// 设计来源: docs/语言文档/01_语法/06_switch.md §1
+// 设计要求: 整数值匹配；顺序匹配第一个满足的 case；default 兜底；无穿透
+// 判定点: 200 / 404 / 999 分别命中对应分支
+package main
+import "fmt"
+
+fn label(code i64) : string
+{
+    val mut result := ""
+    switch code
+    {
+        case 200:
+        {
+            result = "OK"
+        }
+        case 404:
+        {
+            result = "Not Found"
+        }
+        case 500:
+        {
+            result = "Server Error"
+        }
+        default:
+        {
+            result = "Unknown"
+        }
+    }
+    r> result
+}
+
+fn main()
+{
+    fmt.Println(label(200))
+    fmt.Println(label(404))
+    fmt.Println(label(999))
+}

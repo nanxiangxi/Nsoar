@@ -1,0 +1,7 @@
+package samepkgprivate
+
+// 同包其他文件使用「本文件私有」枚举（应报错）
+fn Peek(v secret) : i64
+{
+    r> 0
+}

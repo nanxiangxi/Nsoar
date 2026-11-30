@@ -1,0 +1,1025 @@
+// Package semantic —— 运算符与枚举表达式检查（**arena 版**）
+//
+// 与 check_op.nsr 的运算符/枚举部分逐条对应，只换数据访问层：
+// 二元/一元运算操作数类型规则、枚举变体引用与构造、闭包捕获标记。
+//
+// `checkUnsafeTree` 的整树遍历在 check_unsafe_arena.nsr（checkArenaExpr）。
+package semantic
+
+import (
+    "nsoar/core"
+    "nsoar/parser"
+    "strlib"
+)
+
+
+// ============================================================================
+// 合并自 check_op_arena.nsr
+// ============================================================================
+
+impl Checker {
+    // checkBinaryTypesArena 递归校验二元运算的操作数类型（arena 版）。
+    // 只读语义：对左右各做一次独立推断来确定类型（不改变所有权判定）。
+    fn self mut checkBinaryTypesArena(mut nodes []parser.AstNode, e i64) {
+        if e < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.InfixExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            self.checkBinaryTypesArena(nodes, l)
+            val mut r := parser.SlotAt(nodes, e, 1)
+            self.checkBinaryTypesArena(nodes, r)
+            if parser.OpAt(nodes, e) == "."
+            {
+                r>
+            }
+            val mut l2 := parser.SlotAt(nodes, e, 0)
+            val mut r2 := parser.SlotAt(nodes, e, 1)
+            val mut opv := parser.OpAt(nodes, e)
+            self.checkOneBinaryTypeArena(nodes, l2, opv, r2)
+            r>
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut r := parser.SlotAt(nodes, e, 0)
+            self.checkBinaryTypesArena(nodes, r)
+            val mut opv := parser.OpAt(nodes, e)
+            if opv == "!"
+            {
+                val mut rn := parser.SlotAt(nodes, e, 0)
+                val rt := self.inf.inferExprArena(self.st, nodes, rn)
+                if rt.len() > 0 && rt[0].kind != core.Kind.Bool
+                {
+                    self.addDiag(self.here(), "逻辑非 '!' 要求 bool 类型，得到 '" + rt[0].toString() + "'")
+                }
+            }
+            if opv == "-" || opv == "+"
+            {
+                val mut rn := parser.SlotAt(nodes, e, 0)
+                val rt := self.inf.inferExprArena(self.st, nodes, rn)
+                if rt.len() > 0 && !isNumericKindC(rt[0].kind)
+                {
+                    self.addDiag(self.here(), "一元 '" + opv + "' 要求数值类型，得到 '" + rt[0].toString() + "'")
+                }
+            }
+            r>
+        }
+        if k == parser.Kind.IndexExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            self.checkBinaryTypesArena(nodes, l)
+            val mut ix := parser.SlotAt(nodes, e, 1)
+            self.checkBinaryTypesArena(nodes, ix)
+            r>
+        }
+        if k == parser.Kind.CallExpr
+        {
+            val mut callee := parser.SlotAt(nodes, e, 0)
+            self.checkBinaryTypesArena(nodes, callee)
+            val mut args := parser.KidsAt(nodes, e)
+            val mut i := 0
+            for i < args.len()
+            {
+                val mut a := args[i]
+                self.checkBinaryTypesArena(nodes, a)
+                i = i + 1
+            }
+            r>
+        }
+        if k == parser.Kind.CastExpr
+        {
+            val mut v := parser.SlotAt(nodes, e, 0)
+            self.checkBinaryTypesArena(nodes, v)
+            r>
+        }
+    }
+
+    // hasUnresolvedPkgCallArena 表达式是否为「限定包调用且包名不可解析」。
+    //
+    // 这类调用的推断结果是占位 i8，据此比较会误报——调用方跳过。
+    fn self hasUnresolvedPkgCallArena(mut nodes []parser.AstNode, e i64) : bool {
+        if e < 0 || parser.KindAt(nodes, e) != parser.Kind.CallExpr
+        {
+            r> false
+        }
+        val mut callee := parser.SlotAt(nodes, e, 0)
+        if !isMethodCallArena(nodes, callee)
+        {
+            r> false
+        }
+        val mut recv := methodReceiverOfArena(nodes, callee)
+        val rn := expNameOfA(nodes, recv)
+        // 接收者是裸标识符且不是本地变量 → 疑似包名
+        if rn != "" && rn != "self" && self.st.lookup(rn).len() == 0
+        {
+            r> true
+        }
+        r> false
+    }
+
+    // checkOneBinaryTypeArena 校验单个二元表达式的操作数类型（arena 版）。
+    fn self mut checkOneBinaryTypeArena(mut nodes []parser.AstNode, left i64, op string, right i64) {
+        if op == "." || op == "="
+        {
+            r>
+        }
+        // 比较运算不可链式（1<2<3、true==false==false、1<2==true）。
+        // **不 return**：链式的同时往往还伴随「bool 只支持 ==/!=」这类
+        // 类型错误，Go 版会各报一条（operators/09 报 2 条）。
+        if isComparisonOpArena(op)
+        {
+            val mut lc0 := left
+            val mut rc0 := right
+            if self.isComparisonExprArena(nodes, lc0) || self.isComparisonExprArena(nodes, rc0)
+            {
+                self.addDiag(self.here(), "比较运算不能链式使用（请先把中间结果赋给变量）")
+            }
+        }
+        // 任一侧是对不可解析包的限定调用时跳过（推断结果是占位 i8）。
+        val mut hl := left
+        if self.hasUnresolvedPkgCallArena(nodes, hl)
+        {
+            r>
+        }
+        val mut hr := right
+        if self.hasUnresolvedPkgCallArena(nodes, hr)
+        {
+            r>
+        }
+        val mut lc := left
+        val lt := self.inf.inferExprArena(self.st, nodes, lc)
+        val mut rc := right
+        val rt := self.inf.inferExprArena(self.st, nodes, rc)
+        if lt.len() == 0 || rt.len() == 0
+        {
+            r>
+        }
+        val lk := lt[0].kind
+        val rk := rt[0].kind
+        // 任一侧是推断占位（void/Never）→ 跳过：泛型单态化前的返回类型
+        // 静态拿不到，据此判运算类型会全线误报。
+        if lk == core.Kind.Void || rk == core.Kind.Void || lk == core.Kind.Never || rk == core.Kind.Never
+        {
+            r>
+        }
+        val lname := lt[0].toString()
+        val rname := rt[0].toString()
+        // 整数符号一致性（字面量豁免）
+        val mut lLit := left
+        val mut rLit := right
+        if isIntKindC(lk) && isIntKindC(rk) && isSignedKindC(lk) != isSignedKindC(rk) &&
+           !isIntLitNodeA(nodes, lLit) && !isIntLitNodeA(nodes, rLit) && op != "<<" && op != ">>"
+        {
+            self.addDiag(self.here(), "运算 '" + op + "' 两侧符号不同（'" + lname + "' 与 '" + rname + "'），请显式转换")
+            r>
+        }
+        if op == "+" || op == "-" || op == "*" || op == "/" || op == "%"
+        {
+            if op == "+" && lk == core.Kind.String && rk == core.Kind.String
+            {
+                r>
+            }
+            if op == "%" && (isFloatKindC(lk) || isFloatKindC(rk))
+            {
+                self.addDiag(self.here(), "取模运算 '%' 要求整数类型，得到 '" + lname + "' 和 '" + rname + "'")
+                r>
+            }
+            if !isNumericKindC(lk) || !isNumericKindC(rk)
+            {
+                self.addDiag(self.here(), "算术运算 '" + op + "' 要求数值类型，得到 '" + lname + "' 和 '" + rname + "'")
+            }
+            r>
+        }
+        if op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">="
+        {
+            if op != "==" && op != "!=" && (lk == core.Kind.Bool || rk == core.Kind.Bool)
+            {
+                self.addDiag(self.here(), "bool 只支持 '==' 和 '!='，不支持大小比较")
+                r>
+            }
+            if (op == "==" || op == "!=") && (lk == core.Kind.Struct || rk == core.Kind.Struct)
+            {
+                self.addDiag(self.here(), "结构体不支持直接比较（请实现 equals 方法）")
+                r>
+            }
+            if (op == "==" || op == "!=") && (lk == core.Kind.Array || rk == core.Kind.Array)
+            {
+                self.addDiag(self.here(), "数组不支持直接比较（请逐元素比较）")
+                r>
+            }
+            if (op == "==" || op == "!=") && (lk == core.Kind.Map || rk == core.Kind.Map)
+            {
+                self.addDiag(self.here(), "Map 不支持直接比较（请逐键比较）")
+                r>
+            }
+            if op == "==" || op == "!="
+            {
+                val lp := lk == core.Kind.Enum && lt[0].enumHasPayload()
+                val rp := rk == core.Kind.Enum && rt[0].enumHasPayload()
+                if lp || rp
+                {
+                    self.addDiag(self.here(), "带载荷枚举不支持直接比较（请用 match 逐变体判定）")
+                    r>
+                }
+            }
+            val mut sameT := lk == rk
+            // 枚举：同 kind 但不同枚举类型不相等。
+            if sameT && lk == core.Kind.Enum && lt[0].name != rt[0].name
+            {
+                sameT = false
+            }
+            if !sameT && !(isNumericKindC(lk) && isNumericKindC(rk))
+            {
+                self.addDiag(self.here(), "比较运算 '" + op + "' 要求相同类型，得到 '" + lname + "' 和 '" + rname + "'")
+            }
+            r>
+        }
+        if op == "&&" || op == "||"
+        {
+            if lk != core.Kind.Bool || rk != core.Kind.Bool
+            {
+                self.addDiag(self.here(), "逻辑运算 '" + op + "' 要求 bool 类型，得到 '" + lname + "' 和 '" + rname + "'")
+            }
+            r>
+        }
+        if op == "&" || op == "|" || op == "^" || op == "&^" || op == "<<" || op == ">>"
+        {
+            if !isIntKindC(lk) || !isIntKindC(rk)
+            {
+                self.addDiag(self.here(), "位运算 '" + op + "' 要求整数类型，得到 '" + lname + "' 和 '" + rname + "'")
+                r>
+            }
+            // 移位位数必须是编译期可判定的合法范围（运行期同样有检查）。
+            if op == "<<" || op == ">>"
+            {
+                val mut rl := right
+                if isIntLitNodeA(nodes, rl) || isSignedLitNodeA(nodes, rl)
+                {
+                    val mut rv2 := right
+                    val n := intLitValueOfA(nodes, rv2)
+                    val width := intTypeBitsOfName(lname)
+                    if n < 0
+                    {
+                        self.addDiag(self.here(), "移位位数为负")
+                    }
+                    else if n >= width
+                    {
+                        self.addDiag(self.here(), "移位位数越界（'" + lname + "' 位宽 " + intToString(width) + "）")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// isComparisonOpArena 运算符是否为比较（`==`/`!=`/`<`/`>`/`<=`/`>=`）。
+fn isComparisonOpArena(op string) : bool {
+    r> op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">="
+}
+
+impl Checker {
+    // isComparisonExprArena 表达式是否为比较运算（用于「不可链式」判定）。
+    fn self isComparisonExprArena(mut nodes []parser.AstNode, e i64) : bool {
+        if e < 0 || parser.KindAt(nodes, e) != parser.Kind.InfixExpr
+        {
+            r> false
+        }
+        r> isComparisonOpArena(parser.OpAt(nodes, e))
+    }
+}
+
+// intTypeBitsOfName 按类型名取位宽（`i64` → 64；认不出的按 64）。
+fn intTypeBitsOfName(tn string) : i64 {
+    if tn == "i8" || tn == "u8"
+    {
+        r> 8
+    }
+    if tn == "i16" || tn == "u16"
+    {
+        r> 16
+    }
+    if tn == "i32" || tn == "u32"
+    {
+        r> 32
+    }
+    r> 64
+}
+
+impl Checker {
+    // checkPkgMemberAccessArena 跨包成员访问的可见性（05_naming.md §4，arena 版）。
+    //
+    // 只处理左侧是**包名**的情形（`pkg.Name`）：跨包只能访问 PascalCase
+    // 全局导出；camelCase（本包共享）与 snake_case（本文件私有）都不行。
+    // 左侧是局部变量/类型名时（`obj.field`、`Type.Member`）直接返回。
+    //
+    // 只按名字可见性判定：具体符号是否存在由「未定义标识符」负责，
+    // 这里取整表会触发递归 DataType 的深拷贝（D394）。
+    fn self mut checkPkgMemberAccessArena(mut nodes []parser.AstNode, left i64, right i64) {
+        val pkgName := expNameOfA(nodes, left)
+        if pkgName == ""
+        {
+            r>
+        }
+        // 本地变量遮蔽优先：`val ok := ...; ok.field` 不是包访问。
+        // 注意排除**包符号本身**——publishPkgSymbols 会把包名也定义进符号表。
+        val shadow := self.st.lookup(pkgName)
+        if shadow.len() > 0 && shadow[0].kind != SymKind.Package
+        {
+            r>
+        }
+        if !self.isLoadedPkgName(pkgName)
+        {
+            // 不是已加载的包（可能是未导入的包，走「未定义标识符」路径）
+            r>
+        }
+        val memberName := expNameOfA(nodes, right)
+        if memberName == ""
+        {
+            r>
+        }
+        // 只在名字**确实存在于该依赖包**时才报（否则「未定义标识符」会接手）。
+        if !self.pkgHasSymbol(pkgName, memberName)
+        {
+            r>
+        }
+        if exportLevelOfStr(memberName) != 2
+        {
+            self.addDiag(self.here(), "不能访问包 '" + pkgName + "' 的非导出符号 '" + memberName + "'（只允许 PascalCase 全局导出）")
+        }
+    }
+
+    // pkgHasSymbol 该短名是否在已加载依赖包的包级符号里（含非导出）。
+    fn self pkgHasSymbol(pkgName string, name string) : bool {
+        val want := pkgName + "|" + name
+        val mut i := 0
+        for i < self.pkgExportsFlat.len()
+        {
+            if self.pkgExportsFlat[i] == want
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // checkPkgTypeUseArena 类型位置的跨包可见性（走字符串规则，与 arena 无关）。
+    //
+    //   ① 写了 `pkg.member` 但 member 非 PascalCase → 非导出类型；
+    //   ② 写了裸短名而它属于某个已加载包 → 必须写包限定名。
+    // 递归进 `[]T` / `map[K]V` / `[N]T`。
+    fn self mut checkPkgTypeUseArena(typeStr string) {
+        if typeStr == ""
+        {
+            r>
+        }
+        if strlib.StartsWith(typeStr, "[]")
+        {
+            val mut inner := strlib.SubStr(typeStr, 2, typeStr.len() - 2)
+            self.checkPkgTypeUseArena(inner)
+            r>
+        }
+        val mKey, mVal, isMap := core.ParseMapType(typeStr)
+        if isMap
+        {
+            val mut k1 := mKey
+            self.checkPkgTypeUseArena(k1)
+            val mut v1 := mVal
+            self.checkPkgTypeUseArena(v1)
+            r>
+        }
+        val n, elemName, isFixed := core.ParseFixedArrayType(typeStr)
+        if isFixed
+        {
+            val mut en := elemName
+            self.checkPkgTypeUseArena(en)
+            r>
+        }
+        val nm := typeBaseNameInferStr(typeStr)
+        if nm == ""
+        {
+            r>
+        }
+        // ① 包限定形式：成员名必须 PascalCase 且确实存在。
+        val dot := lastDotIndex(nm)
+        if dot >= 0
+        {
+            val pkgName := strlib.SubStr(nm, 0, dot)
+            val member := strlib.SubStr(nm, dot + 1, nm.len() - dot - 1)
+            if member == "" || exportLevelOfStr(member) == 2
+            {
+                r>
+            }
+            if self.pkgHasType(pkgName, member)
+            {
+                self.addDiag(self.here(), "不能访问包 '" + pkgName + "' 的非导出类型 '" + nm + "'（只允许 PascalCase 全局导出）")
+            }
+            r>
+        }
+        // 本地已声明 / 内置类型 → 正常
+        if self.st.lookup(nm).len() > 0
+        {
+            r>
+        }
+        if core.ResolveTypeName(nm).len() > 0
+        {
+            r>
+        }
+        // ② 裸短名属于某个已加载包 → 必须写限定名
+        val mut i := 0
+        for i < self.pkgTypeNamesFlat.len()
+        {
+            val entry := self.pkgTypeNamesFlat[i]
+            val bar := strlib.Index(entry, "|")
+            if bar > 0
+            {
+                val pkgName := strlib.SubStr(entry, 0, bar)
+                val short := strlib.SubStr(entry, bar + 1, entry.len() - bar - 1)
+                if short == nm
+                {
+                    self.addDiag(self.here(), "类型 '" + nm + "' 属于包 '" + pkgName + "'，必须使用包限定名 '" + pkgName + "." + nm + "'")
+                    r>
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // pkgHasType 该短名是否为某个已加载包声明的类型。
+    fn self pkgHasType(pkgName string, name string) : bool {
+        val want := pkgName + "|" + name
+        val mut i := 0
+        for i < self.pkgTypeNamesFlat.len()
+        {
+            if self.pkgTypeNamesFlat[i] == want
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // isLoadedPkgName 该名字是否为已导入的包名。
+    //
+    // 直接查 pkgExportsFlat 的前缀（`包名|`），不依赖 setPkgEnv——那样
+    // 需要保存整张 SymbolTable map（D394 的坑）。
+    fn self isLoadedPkgName(pkgName string) : bool {
+        val prefix := pkgName + "|"
+        val mut i := 0
+        for i < self.pkgExportsFlat.len()
+        {
+            if strlib.StartsWith(self.pkgExportsFlat[i], prefix)
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+}
+
+// isMethodCallArena 表达式是否形如 `recv.method`（点号中缀）。
+fn isMethodCallArena(mut nodes []parser.AstNode, callee i64) : bool {
+    if callee < 0 || parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+    {
+        r> false
+    }
+    r> parser.OpAt(nodes, callee) == "."
+}
+
+// methodReceiverOfArena 取方法调用的接收者索引（非点号调用返回 -1）。
+fn methodReceiverOfArena(mut nodes []parser.AstNode, callee i64) : i64 {
+    if callee < 0 || parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+    {
+        r> -1
+    }
+    if parser.OpAt(nodes, callee) != "."
+    {
+        r> -1
+    }
+    r> parser.SlotAt(nodes, callee, 0)
+}
+
+impl Checker {
+
+    // isEnumVariantDotArena callee 是否形如 `Enum.Variant`（左为枚举类型名）。
+    fn self isEnumVariantDotArena(mut nodes []parser.AstNode, callee i64) : bool {
+        if callee < 0 || parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+        {
+            r> false
+        }
+        if parser.OpAt(nodes, callee) != "."
+        {
+            r> false
+        }
+        val mut left := parser.SlotAt(nodes, callee, 0)
+        val lname := expNameOfA(nodes, left)
+        if lname == ""
+        {
+            r> false
+        }
+        val found := self.st.lookup(lname)
+        r> found.len() > 0 && found[0].kind == SymKind.Enum
+    }
+
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 闭包捕获（对应 check_op.nsr:markClosureCaptures / collectCapturedRefs）
+// ══════════════════════════════════════════════════════════════════════════
+
+impl Checker {
+    // markClosureCapturesArena 扫描闭包体，把引用到外层局部变量的名字记为捕获（25）。
+    //
+    // 判定方式用「进入闭包前的局部变量快照」，而不是层级比较——
+    // 块作用域会不断加深层级，用层级反推「是否在闭包外」既脆弱又易错。
+    fn self mut markClosureCapturesArena(mut nodes []parser.AstNode, body i64) {
+        // 快照：此刻作用域里已声明、且不是参数/迭代变量的普通局部绑定。
+        val mut outer []string = []
+        val mut si := 0
+        for si < self.st.scopes.len()
+        {
+            val sc := self.st.scopes[si]
+            val mut ki := 0
+            for ki < sc.symbols.len()
+            {
+                val sym := sc.symbols[ki]
+                // level 0 是包级全局：全局引用不算捕获（不产生悬垂风险）
+                if si > 0 && (sym.kind == SymKind.Variable || sym.kind == SymKind.Constant)
+                {
+                    outer.push("" + sym.name)
+                }
+                ki = ki + 1
+            }
+            si = si + 1
+        }
+        val mut b := body
+        self.collectCapturedRefsArena(nodes, b, outer)
+    }
+
+    // collectCapturedRefsArena 递归收集（并标记）闭包体内的捕获引用。
+    fn self mut collectCapturedRefsArena(mut nodes []parser.AstNode, n i64, outer []string) {
+        if n < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, n)
+        if k == parser.Kind.Identifier
+        {
+            val nm := parser.NameAt(nodes, n)
+            if containsStr(outer, nm)
+            {
+                self.bc.markCaptured(nm)
+            }
+            r>
+        }
+        if k == parser.Kind.BlockStmt
+        {
+            self.enterScope("")
+            val mut list := parser.KidsAt(nodes, n)
+            val mut i := 0
+            for i < list.len()
+            {
+                val mut one := list[i]
+                self.collectCapturedRefsArena(nodes, one, outer)
+                i = i + 1
+            }
+            self.exitScope()
+            r>
+        }
+        if k == parser.Kind.AssignExpr
+        {
+            val mut l := parser.SlotAt(nodes, n, 0)
+            val mut r := parser.SlotAt(nodes, n, 1)
+            // 闭包内不能修改捕获变量：捕获是函数期不可变借用（05_内存管理 §7）。
+            val lroot := rootIdentOfA(nodes, l)
+            if lroot != "" && containsStr(outer, lroot)
+            {
+                self.addDiag(self.here(), "闭包内不能修改捕获变量 " + lroot + "：捕获是函数期不可变借用")
+            }
+            self.collectCapturedRefsArena(nodes, l, outer)
+            self.collectCapturedRefsArena(nodes, r, outer)
+            r>
+        }
+        if k == parser.Kind.CallExpr
+        {
+            val mut c := parser.SlotAt(nodes, n, 0)
+            // 闭包内调用**捕获变量的可变方法**（`fn(){ c.inc() }`）：
+            // 捕获是函数期不可变借用，突变会让闭包持有旧状态（05_内存管理 §7）。
+            if parser.KindAt(nodes, c) == parser.Kind.InfixExpr && parser.OpAt(nodes, c) == "."
+            {
+                val mut rcvr := parser.SlotAt(nodes, c, 0)
+                val rcName := rootIdentOfA(nodes, rcvr)
+                if rcName != "" && containsStr(outer, rcName)
+                {
+                    val mut mn := parser.SlotAt(nodes, c, 1)
+                    if parser.KindAt(nodes, mn) == parser.Kind.Identifier
+                    {
+                        val mut mname := parser.NameAt(nodes, mn)
+                        // 接收者类型 → `Type.method` 是否 recvMut。
+                        val mut rs := self.st.lookup(rcName)
+                        if rs.len() > 0 && rs[0].typ.len() > 0 && rs[0].typ[0].name != ""
+                        {
+                            val mut full := rs[0].typ[0].name + "." + mname
+                            val mut ms := self.st.lookup(full)
+                            if ms.len() > 0 && ms[0].recvMut
+                            {
+                                self.addDiag(self.here(), "闭包内不能调用可变方法 '" + mname + "'（捕获变量 '" + rcName + "' 是函数期不可变借用）")
+                            }
+                        }
+                    }
+                }
+            }
+            self.collectCapturedRefsArena(nodes, c, outer)
+            val mut args := parser.KidsAt(nodes, n)
+            val mut i := 0
+            for i < args.len()
+            {
+                val mut one := args[i]
+                self.collectCapturedRefsArena(nodes, one, outer)
+                i = i + 1
+            }
+            r>
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            val mut l := parser.SlotAt(nodes, n, 0)
+            self.collectCapturedRefsArena(nodes, l, outer)
+            if parser.OpAt(nodes, n) != "."
+            {
+                val mut r := parser.SlotAt(nodes, n, 1)
+                self.collectCapturedRefsArena(nodes, r, outer)
+            }
+            r>
+        }
+        if k == parser.Kind.IndexExpr
+        {
+            val mut l := parser.SlotAt(nodes, n, 0)
+            val mut x := parser.SlotAt(nodes, n, 1)
+            self.collectCapturedRefsArena(nodes, l, outer)
+            self.collectCapturedRefsArena(nodes, x, outer)
+            r>
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut r := parser.SlotAt(nodes, n, 0)
+            self.collectCapturedRefsArena(nodes, r, outer)
+            r>
+        }
+        if k == parser.Kind.ReturnStmt
+        {
+            val mut vs := parser.KidsAt(nodes, n)
+            val mut i := 0
+            for i < vs.len()
+            {
+                val mut one := vs[i]
+                self.collectCapturedRefsArena(nodes, one, outer)
+                i = i + 1
+            }
+            r>
+        }
+        if k == parser.Kind.ExprStmt
+        {
+            val mut e := parser.SlotAt(nodes, n, 0)
+            self.collectCapturedRefsArena(nodes, e, outer)
+            r>
+        }
+        if k == parser.Kind.ValStmt
+        {
+            val mut vs := parser.KidsAt(nodes, n)
+            val mut i := 0
+            for i < vs.len()
+            {
+                val mut one := vs[i]
+                self.collectCapturedRefsArena(nodes, one, outer)
+                i = i + 1
+            }
+            r>
+        }
+        if k == parser.Kind.IfStmt
+        {
+            val mut c := parser.SlotAt(nodes, n, 0)
+            self.collectCapturedRefsArena(nodes, c, outer)
+            val mut b := parser.SlotAt(nodes, n, 1)
+            self.collectCapturedRefsArena(nodes, b, outer)
+            val mut a := parser.SlotAt(nodes, n, 2)
+            self.collectCapturedRefsArena(nodes, a, outer)
+            r>
+        }
+        if k == parser.Kind.ForStmt
+        {
+            val mut b := parser.SlotAt(nodes, n, 4)
+            self.collectCapturedRefsArena(nodes, b, outer)
+            r>
+        }
+        if k == parser.Kind.UnsafeStmt
+        {
+            val mut b := parser.SlotAt(nodes, n, 0)
+            self.collectCapturedRefsArena(nodes, b, outer)
+            r>
+        }
+    }
+}
+
+// ============================================================================
+// 合并自 check_lit_arena.nsr
+// ============================================================================
+
+impl Checker {
+    // checkContainerLitAgainstArena 容器字面量按声明类型逐元素校验（arena 版）。
+    //
+    // 返回 true 表示「已按容器语义处理过」，调用方应跳过泛化的
+    // 「声明类型不兼容」检查（一个位置只报一条准确诊断）。
+    fn self mut checkContainerLitAgainstArena(mut nodes []parser.AstNode, expr i64, want core.DataType) : bool {
+        if want.kind == core.Kind.Array && want.elem.len() > 0
+        {
+            if parser.KindAt(nodes, expr) != parser.Kind.ArrayLit
+            {
+                r> false
+            }
+            val mut elems := parser.KidsAt(nodes, expr)
+            if want.fixedLen > 0 && elems.len() != want.fixedLen
+            {
+                self.addDiag(self.here(), "定长数组 '" + want.toString() + "' 需要 " + intToString(want.fixedLen) + " 个元素，字面量提供了 " + intToString(elems.len()) + " 个")
+                r> true
+            }
+            val mut i := 0
+            for i < elems.len()
+            {
+                val mut one := elems[i]
+                self.checkElemAgainstArena(nodes, one, want.elem[0])
+                i = i + 1
+            }
+            r> true
+        }
+        if want.kind == core.Kind.Map && want.value.len() > 0
+        {
+            if parser.KindAt(nodes, expr) != parser.Kind.MapLit
+            {
+                r> false
+            }
+            val mut kvals := parser.Kids2At(nodes, expr)
+            val mut i := 0
+            for i < kvals.len()
+            {
+                val mut one := kvals[i]
+                self.checkElemAgainstArena(nodes, one, want.value[0])
+                i = i + 1
+            }
+            r> true
+        }
+        r> false
+    }
+
+    // checkElemAgainstArena 单元素对齐到期望类型（arena 版）。
+    fn self mut checkElemAgainstArena(mut nodes []parser.AstNode, elem i64, want core.DataType) {
+        // 嵌套容器：递归下去，元素位置同样按内层类型窄化。
+        if want.kind == core.Kind.Array || want.kind == core.Kind.Map
+        {
+            val ek := parser.KindAt(nodes, elem)
+            if ek == parser.Kind.ArrayLit || ek == parser.Kind.MapLit
+            {
+                val mut ec := elem
+                val mut wn := want.clone()
+                self.checkContainerLitAgainstArena(nodes, ec, wn)
+                r>
+            }
+        }
+        val mut ec := elem
+        val at := self.inf.inferExprArena(self.st, nodes, ec)
+        val wantKind := kindCode(want.kind)
+        // isConstLiteral 含一元正负号（`-100` 也是未定型常量）。
+        if isConstLiteralA(nodes, elem)
+        {
+            val mut lf := elem
+            if literalFitsKindA(nodes, lf, wantKind)
+            {
+                r>
+            }
+            if isIntLitNodeA(nodes, elem) || isFloatLitNodeA(nodes, elem) || isSignedLitNodeA(nodes, elem)
+            {
+                val mut lv := elem
+                self.addDiag(self.here(), "字面量 " + intToString(intLitValueOfA(nodes, lv)) + " 超出 '" + want.toString() + "' 的可表示范围")
+                r>
+            }
+            self.addDiag(self.here(), "元素类型不匹配: 期望 '" + want.toString() + "'，得到字面量 '" + at[0].toString() + "'")
+            r>
+        }
+        if at.len() == 0
+        {
+            r>
+        }
+        val mut wc := want.clone()
+        if at[0].equals(wc) || assignableByKind(wantKind, kindCode(at[0].kind))
+        {
+            r>
+        }
+        self.addDiag(self.here(), "元素类型不匹配: 期望 '" + want.toString() + "'，得到 '" + at[0].toString() + "'")
+    }
+
+    // checkArrayElemUniformArena 数组字面量元素类型一致性（arena 版）。
+    fn self mut checkArrayElemUniformArena(mut nodes []parser.AstNode, elems []i64, hint string) {
+        if elems.len() < 2
+        {
+            r>
+        }
+        val mut e0 := elems[0]
+        val first := self.inf.inferExprArena(self.st, nodes, e0)
+        if first.len() == 0
+        {
+            r>
+        }
+        val mut i := 1
+        for i < elems.len()
+        {
+            val mut one := elems[i]
+            val et := self.inf.inferExprArena(self.st, nodes, one)
+            if et.len() > 0 && !first[0].equals(et[0])
+            {
+                self.addDiag(self.here(), "数组元素类型不一致: 期望 '" + first[0].toString() + "'，得到 '" + et[0].toString() + "'")
+            }
+            i = i + 1
+        }
+    }
+
+    // checkMapLitArena Map 字面量键/值检查（arena 版）。
+    fn self mut checkMapLitArena(mut nodes []parser.AstNode, keys []i64, vals []i64) {
+        if keys.len() == 0
+        {
+            r>
+        }
+        // 键必须是可比较的值类型（标量/string/枚举/裸指针）
+        val mut k := 0
+        for k < keys.len()
+        {
+            val mut one := keys[k]
+            val kt := self.inf.inferExprArena(self.st, nodes, one)
+            if kt.len() > 0 && !isMapKeyKind(kt[0].kind)
+            {
+                self.addDiag(self.here(), "类型 '" + kt[0].toString() + "' 不能作为 Map 的键（只支持标量、string、枚举与裸指针）")
+            }
+            k = k + 1
+        }
+        if keys.len() < 2
+        {
+            r>
+        }
+        val mut k0 := keys[0]
+        val firstK := self.inf.inferExprArena(self.st, nodes, k0)
+        val mut v0 := vals[0]
+        val firstV := self.inf.inferExprArena(self.st, nodes, v0)
+        val mut i := 1
+        for i < keys.len()
+        {
+            val mut ki := keys[i]
+            val vk := self.inf.inferExprArena(self.st, nodes, ki)
+            if firstK.len() > 0 && vk.len() > 0 && !firstK[0].equals(vk[0])
+            {
+                self.addDiag(self.here(), "Map 键类型不一致: 期望 '" + firstK[0].toString() + "'，得到 '" + vk[0].toString() + "'")
+            }
+            val mut vi := vals[i]
+            val vv := self.inf.inferExprArena(self.st, nodes, vi)
+            if firstV.len() > 0 && vv.len() > 0 && !firstV[0].equals(vv[0])
+            {
+                self.addDiag(self.here(), "Map 值类型不一致: 期望 '" + firstV[0].toString() + "'，得到 '" + vv[0].toString() + "'")
+            }
+            i = i + 1
+        }
+    }
+
+    // checkStructLitArena 结构体字面量检查（arena 版）。
+    fn self mut checkStructLitArena(mut nodes []parser.AstNode, name string, fnames []string, fvals []i64) {
+        val mut nm := name
+        val sym := self.st.lookup(nm)
+        if sym.len() == 0 || sym[0].typ.len() == 0
+        {
+            // 类型名未声明（14）。用基名再查一次（泛型实参形式 `Box<i64> { }`）。
+            val mut known := false
+            val lt := strlib.Index(nm, "<")
+            val mut base := nm
+            if lt > 0
+            {
+                base = strlib.SubStr(nm, 0, lt)
+            }
+            if self.st.lookup(base).len() > 0
+            {
+                known = true
+            }
+            // 包限定名 `pkg.Type` 需 pkgEnv 才能验证，此处不报。
+            if strlib.Contains(nm, ".")
+            {
+                known = true
+            }
+            if !known && nm != ""
+            {
+                self.addDiag(self.here(), "未定义的结构体 '" + nm + "'")
+            }
+            r>
+        }
+        if sym[0].typ[0].kind != core.Kind.Struct
+        {
+            r>
+        }
+        // 泛型结构体的字段类型含未单态化形参（占位 i64），静态比对会误报。
+        if sym[0].genericParams.len() > 0
+        {
+            r>
+        }
+        val mut st := sym[0].typ[0]
+        val mut i := 0
+        for i < fnames.len()
+        {
+            val mut ftype []core.DataType = []
+            val mut fi := 0
+            for fi < st.fields.len()
+            {
+                if st.fields[fi].name == fnames[i]
+                {
+                    // 必须 clone：字段类型可能含 elem/fields 子数组，
+                    // 直接 push 会与符号表那份双持（ASan access-violation）。
+                    val mut ft := st.fields[fi].typ.clone()
+                    val mut one []core.DataType = []
+                    one.push(ft)
+                    ftype = one
+                }
+                fi = fi + 1
+            }
+            if ftype.len() == 0
+            {
+                self.addDiag(self.here(), "结构体 '" + nm + "' 没有字段 '" + fnames[i] + "'")
+                i = i + 1
+                continue
+            }
+            if i < fvals.len()
+            {
+                val mut fv := fvals[i]
+                val at := self.inf.inferExprArena(self.st, nodes, fv)
+                val mut ok := false
+                if ftype.len() > 0 && at.len() > 0
+                {
+                    // 只读标量字段做比较，不把 DataType 交给 equals：
+                    // 元素类型里含递归子数组，从数组视图取值传给消费型方法
+                    // 会让子数组双持。与 checkAssign 同款口径：kind 相等即可，
+                    // 结构体/枚举再比名字。
+                    val toKind := kindCode(ftype[0].kind)
+                    val fromKind := kindCode(at[0].kind)
+                    if toKind == fromKind
+                    {
+                        if ftype[0].kind == core.Kind.Struct || ftype[0].kind == core.Kind.Enum
+                        {
+                            if ftype[0].name == at[0].name
+                            {
+                                ok = true
+                            }
+                        }
+                        else
+                        {
+                            ok = true
+                        }
+                    }
+                    if !ok && bothNumericKT(ftype[0].kind, at[0].kind)
+                    {
+                        ok = true
+                    }
+                    // 数组/定长数组字面量 → 数组字段
+                    if isArrayLiteralNodeA(nodes, fvals[i]) && isArrayOrFixedKind(kindCode(ftype[0].kind))
+                    {
+                        ok = true
+                    }
+                }
+                // 数值字面量窄化到字段类型：类别相容不等于可表示。
+                if ok && isConstLiteralNode2A(nodes, fvals[i]) && ftype.len() > 0 &&
+                   isNumericKindC(ftype[0].kind)
+                {
+                    val mut lf0 := fvals[i]
+                    if !literalFitsKindA(nodes, lf0, kindCode(ftype[0].kind))
+                    {
+                        ok = false
+                    }
+                }
+                if !ok && isConstLiteralNode2A(nodes, fvals[i]) && ftype.len() > 0
+                {
+                    val mut lf := fvals[i]
+                    ok = literalFitsKindA(nodes, lf, kindCode(ftype[0].kind))
+                    // 字面量类别对但越界：给出精确诊断并跳过泛化文案。
+                    if !ok && (isIntLitNodeA(nodes, fvals[i]) || isFloatLitNodeA(nodes, fvals[i]))
+                    {
+                        val mut lv := fvals[i]
+                        self.addDiag(self.here(), "字面量 " + intToString(intLitValueOfA(nodes, lv)) + " 超出 '" + ftype[0].toString() + "' 的可表示范围")
+                        i = i + 1
+                        continue
+                    }
+                }
+                if !ok && at.len() > 0 && ftype.len() > 0
+                {
+                    self.addDiag(self.here(), "结构体 '" + nm + "' 字段 '" + fnames[i] + "' 类型不兼容: 期望 '" + ftype[0].toString() + "', 得到 '" + at[0].toString() + "'")
+                }
+            }
+            i = i + 1
+        }
+    }
+}

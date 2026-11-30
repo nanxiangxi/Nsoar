@@ -1,0 +1,171 @@
+// Package driver —— 编译器驱动（自举）
+//
+// 源码字符串 → lexer → parser（arena）→ semantic（收集 + 检查）→ NIR（arena）
+// → Lower → codegen(LLVM IR 文本)。
+//
+// 对应 Go 版单文件编译核心：只负责「源码 → .ll 文本」，包管理/链接由
+// 调用方脚本处理。
+//
+// **语义层必须在这里跑**：parser 只保证语法正确，类型/所有权/unsafe 门禁
+// 全部由 semantic 负责。跳过它就会把坏程序一路送到 LLVM（甚至生成非法 IR）。
+// 有语义错误时直接失败，不产出 IR。
+//
+// **AST 只用 arena 一份**：`parser.ParseArena` 产平坦数组 + 索引，
+// collect / check / NIR 三个阶段都按索引读同一份，不再重复解析、
+// 不需要任何 `.clone()` 补丁（见 docs/开发流程/自举AST架构.md）。
+package driver
+
+import (
+    "nsoar/lexer"
+    "nsoar/parser"
+    "nsoar/semantic"
+    "nsoar/nir"
+    nirgen "nsoar/nir/gen"
+    nirlower "nsoar/nir/lower"
+    nirinject "nsoar/nir/inject"
+    niropt "nsoar/nir/opt"
+    nirstate "nsoar/nir/state"
+    "nsoar/codegen"
+)
+
+// DiagInfo 一条编译诊断（位置 + 说明）。
+struct DiagInfo
+{
+    line i64
+    column i64
+    msg string
+}
+
+// CompileResult 编译结果。
+//
+// ok 为 false 时 ir 为空，diags 说明原因（语法错误或语义错误）。
+// nir1 为翻译阶段的 NIR 文本（与 Go 版 --log nir1 完全同格式），
+// 仅当调用方要求时非空；否则保持空串以省去大字符串拷贝。
+struct CompileResult
+{
+    ir string
+    nir1 string
+    ok bool
+    diags []DiagInfo
+}
+
+// Compile 把源码编译为 LLVM IR 文本。
+//
+// 流水线：lexer → parser(arena) → semantic(collect+check，arena) →
+// TranslateArena → Lower → codegen。任一阶段报错即停止，不产出 IR。
+fn Compile(src string, filePath string, denyUnsafe bool) : CompileResult {
+    // ① 词法 + 语法（arena 形态）
+    val mut s1 := src.clone()
+    val toks := lexer.Tokenize(s1, filePath)
+    val mut ast, pdiags, decls := parser.ParseArena(toks, filePath)
+    if pdiags.count > 0
+    {
+        val mut ds []DiagInfo = []
+        val mut pi := 0
+        for pi < pdiags.count
+        {
+            ds.push(DiagInfo {
+                line: pdiags.items[pi].line
+                column: pdiags.items[pi].column
+                msg: pdiags.items[pi].msg
+            })
+            pi = pi + 1
+        }
+        val empty []DiagInfo = ds
+        r> CompileResult { ir: "", nir1: "", ok: false, diags: empty }
+    }
+
+    // ② 语义：第一遍收集声明（import 先行，再把本文件的声明收进来）
+    // 用 CollectProjectArenaInto：同目录同包的其他 .nsr 也要收进来
+    // （`main.nsr` + `helper.nsr` 是常规工程形态，同包共享 camelCase 符号）。
+    val mut c := semantic.NewCollector(filePath, "main")
+    // 声明位置表也要给 Collector：泛型约束（TypeParam.Constraint）
+    // 随 DeclPos 传下来，收模板时必须能读到。
+    val mut colDecls := decls.clone()
+    c.setDeclPositions(colDecls)
+    semantic.CollectImportsArenaInto(c, ast)
+    semantic.CollectProjectArenaInto(c, ast)
+    if c.diags.len() > 0
+    {
+        val mut ds1 []DiagInfo = []
+        val mut ci := 0
+        for ci < c.diags.len()
+        {
+            ds1.push(DiagInfo { line: c.diags[ci].line, column: c.diags[ci].column, msg: c.diags[ci].msg })
+            ci = ci + 1
+        }
+        val e1 []DiagInfo = ds1
+        r> CompileResult { ir: "", nir1: "", ok: false, diags: e1 }
+    }
+
+    // ③ 语义：第二遍检查（同一份 arena，按索引只读遍历）
+    // 符号表按值交给 Checker：它会在其上压弹作用域，用完后即弃。
+    // 不传 pkgEnv：跨包符号已以限定名发布进主符号表（见 publishPkgSymbols）。
+    val mut stHand := c.st
+    val mut ck := semantic.NewChecker(stHand, filePath, "main")
+    ck.setDepSuspendNames(c.depSuspendNames)
+    val mut pex := c.pkgExportsCopy()
+    val mut ptn := c.pkgTypeNamesCopy()
+    ck.setPkgExports(pex, ptn)
+    val mut gdefs := c.genericDefsCopy()
+    ck.setGenericDefs(gdefs)
+    val mut gsdefs := c.genericStructDefsCopy()
+    ck.setGenericStructDefs(gsdefs)
+    val mut gidefs := c.genericImplMethodsCopy()
+    ck.setGenericImplMethods(gidefs)
+    val mut gedefs := c.genericEnumDefsCopy()
+    ck.setGenericEnumDefs(gedefs)
+    ck.setDenyUnsafe(denyUnsafe)
+    val mut esigs := c.externSigsCopy()
+    ck.setExternSigs(esigs)
+    val mut timpls := c.typeImplsCopy()
+    ck.setTypeImpls(timpls)
+    // 同包多文件的「本文件私有」表 + 当前文件可见集合（Go 的 pkgPrivateFns/pkkgVisibleFns）。
+    val mut cfNames := c.crossFilePrivateNamesCopy()
+    val mut cfFiles := c.crossFilePrivateFilesCopy()
+    val mut cfVisible := c.filePrivateNamesOfCurrentFile()
+    ck.setCrossFilePrivate(cfNames, cfFiles, cfVisible)
+    ck.setDeclPositions(decls)
+    val mut sNodes := ast.nodes
+    val mut sRoots := ast.roots
+    ck.checkProgramArena(sNodes, sRoots)
+    if ck.diags.len() > 0
+    {
+        val mut ds4 []DiagInfo = []
+        val mut ki := 0
+        for ki < ck.diags.len()
+        {
+            ds4.push(DiagInfo { line: ck.diags[ki].line, column: ck.diags[ki].column, msg: ck.diags[ki].msg })
+            ki = ki + 1
+        }
+        val e4 []DiagInfo = ds4
+        r> CompileResult { ir: "", nir1: "", ok: false, diags: e4 }
+    }
+
+    // ④ NIR 翻译（Go 版的 NIR1 阶段：Translate 后、Lower 前）
+    // 常量表走参数（不落 Gen 字段）：对应 Go 的 GlobalInfo.Const 通道，
+    // buildGlobalInit 据此把 `3+4` / `"x"+"y"` 折叠成常量直接进 global_store。
+    val mut gcc := ck.globalConstsCopy()
+    val mut m := nirgen.Translate(ast, filePath, gcc, ck.markers)
+    // Lower 是原地改写，必须在它之前把 NIR1 文本渲出来（--log nir1 用）。
+    val nir1Text := nir.RenderNIRLog(m)
+
+    // ⑤ NIR2：内存指令注入（Go build.go:1007 nirinject.Inject）
+    // 在 ScopeEndInst 处按 MemoryMarkers 展开 drop 指令。
+    val mut emptyExtra []semantic.MemoryMarkers = []
+    val mut m2 := nirinject.Inject(m, ck.markers, emptyExtra, ck.fnInherit)
+
+    // ⑥ NIR3：优化（Go build.go:1017 niropt.Optimize）
+    val mut m3 := niropt.Optimize(m2)
+
+    // ⑦ Core NIR：降级（Go build.go:1028 nirlower.Lower）
+    nirlower.Lower(m3)
+
+    // ⑧ ESC 无栈状态机 lowering（Go build.go:1038 nirstate.Transform）
+    val mut trOK, m4, trErr := nirstate.Transform(m3, nirstate.NewStateOptions(true))
+
+    // ⑨ 代码生成
+    val mut cg := codegen.NewCG()
+    cg.EmitModule(m4)
+    r> CompileResult { ir: cg.Text(), nir1: nir1Text, ok: true, diags: [] }
+}

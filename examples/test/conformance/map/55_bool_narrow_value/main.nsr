@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §1
+// 设计要求: Map 值槽统一按机器字（8 字节）存放
+// 判定点: bool 值 false 不能因槽高字节未初始化而读成 true；i8/u8 窄值写满槽
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[string]bool = {}
+    m["a"] = false
+    m["b"] = true
+    m["c"] = false
+    fmt.Println(fmt.ToString(m["a"]))
+    fmt.Println(fmt.ToString(m["b"]))
+    fmt.Println(fmt.ToString(m["c"]))
+
+    val lit map[string]bool = {"x": false, "y": true}
+    fmt.Println(fmt.ToString(lit["x"]))
+    fmt.Println(fmt.ToString(lit["y"]))
+
+    val mut n map[string]i8 = {}
+    n["p"] = -1
+    n["q"] = 0
+    n["r"] = 127
+    fmt.Println(fmt.ToString(n["p"]))
+    fmt.Println(fmt.ToString(n["q"]))
+    fmt.Println(fmt.ToString(n["r"]))
+
+    val mut u map[string]u8 = {}
+    u["p"] = 255
+    u["q"] = 0
+    fmt.Println(fmt.ToString(u["p"]))
+    fmt.Println(fmt.ToString(u["q"]))
+}

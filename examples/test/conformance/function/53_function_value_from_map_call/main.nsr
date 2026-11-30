@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §6
+// 设计要求: Map 中的函数值可以通过 m.get(k)(...) 直接调用
+// 判定点: 从 Map 取出 twice 后传 6 得到 12
+
+package main
+import "fmt"
+
+fn twice(x i64) : i64
+{
+    r> x * 2
+}
+
+fn main()
+{
+    val m := {"f": twice}
+    fmt.Println(fmt.ToString(m.get("f")(6)))
+}

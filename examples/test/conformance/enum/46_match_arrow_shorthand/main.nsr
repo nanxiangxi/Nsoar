@@ -1,0 +1,56 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5.5、§5.6
+// 设计要求: 值位置 match 分支可写无块简写 `模式 => 表达式`（等价于 `{ y> 表达式 }`）
+// 判定点: val 初始化 / r> / 调用实参 / 通配分支 / 结构体字面量 / 与块分支混用
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+    Blue
+}
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+fn label(c Color) : string
+{
+    r> match c
+    {
+        Color.Red => "red"
+        Color.Green => "green"
+        Color.Blue => "blue"
+    }
+}
+
+fn main()
+{
+    val c := Color.Green
+    fmt.Println(label(c))
+    fmt.Println(match c
+    {
+        Color.Red => "R"
+        _ => "other"
+    })
+    val p := match c
+    {
+        Color.Red => Point { x: 1, y: 2 }
+        _ => Point { x: 9, y: 9 }
+    }
+    fmt.Println(fmt.ToString(p.x))
+    val n := match c
+    {
+        Color.Red => 1
+        Color.Green => {
+            val k := 2
+            y> k
+        }
+        Color.Blue => 3
+    }
+    fmt.Println(fmt.ToString(n))
+}

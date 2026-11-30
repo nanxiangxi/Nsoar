@@ -1,0 +1,40 @@
+package main
+import (
+  "fmt"
+  "os"
+  "strlib"
+  "time"
+)
+fn worker(results Chan<i64>, id i64) {
+    results.send(id + 1)!
+}
+
+fn main() {
+    val count := strlib.ToInt(os.Arg(1))
+    // **三方统一用「容量 = n」的有界通道**（Go: make(chan i64, n)、
+    // Rust: sync_channel(n)）。容量足够大，三方都不会在通道上阻塞，
+    // 比的才是任务派发本身。
+    //
+    // 曾经的写法让某一方占便宜：Nsoar 用 chan.new_unbounded（无背压），
+    // 而 Go/Rust 用 1024 的小容量（重背压）；后来反向改成都用 1024，
+    // 又让 Rust（无界 mpsc::channel）免于背压。
+    val ch Chan<i64> = chan.new(count)
+    val mut total := 0
+    // 微秒计时：NowMs 只有 15.6ms 桶，精度不足以比较三方。
+    val begin := time.NowUs()
+    scope {
+        val mut index := 0
+        for index < count {
+            spawn worker(ch.clone(), index)
+            index = index + 1
+        }
+        val mut received := 0
+        for received < count {
+            val msg := ch.recv()!
+            if msg.ok { total = total + msg.value }
+            received = received + 1
+        }
+    }
+    val elapsed := (time.NowUs() - begin) / 1000
+    fmt.Println(fmt.Sprintf3("n={} ms={} sum={}", count, elapsed, total))
+}

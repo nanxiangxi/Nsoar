@@ -1,0 +1,20 @@
+// Package main —— 自举编译器 CLI 入口（nsoar 命令）
+package main
+
+import (
+    "os"
+    "nsoar/cmd/registry"
+)
+
+fn main()
+{
+    val n := os.ArgCount()
+    val mut args []string = []
+    val mut i := 0
+    for i < n
+    {
+        args.push(os.Arg(i))
+        i = i + 1
+    }
+    registry.Run(args)
+}

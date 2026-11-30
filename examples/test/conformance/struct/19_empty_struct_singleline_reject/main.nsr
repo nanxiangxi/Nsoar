@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §2
+// 设计要求: struct 定义只能多行，空结构体也不例外
+// 判定点: `struct E { }` 必须编译失败
+package main
+
+struct E { }
+
+fn main()
+{
+    val e E
+}

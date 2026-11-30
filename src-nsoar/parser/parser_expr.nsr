@@ -1,0 +1,666 @@
+// 表达式解析：Pratt 核心、字面量、调用、数组/Map/结构体字面量、yield/spawn/scope/closure。
+package parser
+
+import (
+    "fmt"
+    "strlib"
+    "nsoar/lexer"
+)
+
+impl Parser {
+    // parseCondExpr 解析条件/遍历表达式：结尾的 `{` 属于语句体，
+    // 不能被当成结构体字面量（if/for/switch/match 共用）。
+    fn self mut parseCondExpr() : Node {
+        val saved := self.noStructLit
+        self.noStructLit = true
+        val e := self.parseExpr(Lowest())
+        self.noStructLit = saved
+        r> e
+    }
+    // parseExpr 解析表达式（Pratt 主循环）
+    fn self mut parseExpr(prec i64) : Node {
+        // 前缀位置：按当前 token 分派
+        val mut left := self.parsePrefix()
+        // Go 在 prefix==nil 时直接返回 nil，不继续中缀循环；
+        // nsr 用 Node.Empty 表示无法解析，这里同样立即返回，
+        // 否则 `*/` 会被拼成 InfixExpr(nil, /, nil) 而不是两个空语句。
+        if parser.KindOf(left) == parser.Kind.NONE
+        {
+            r> left
+        }
+        // 中缀循环：peek 运算符优先级高于传入优先级时继续。
+        // 条件里先取局部变量再比较——直接写 self.peek.typ 会让推断退化。
+        // 注意：parsePrefix 已把 cur 前移，此时**当前 token**就是候选运算符。
+        // 检查 peek 会漏掉所有中缀（实测 `1 + 2 * 3` 只解析出 `1`）。
+        val mut looping := true
+        for looping
+        {
+            val opTok := self.cur.typ
+            // 后缀挂起标记 `expr!`（并发规范；`!` 在词法层已与 `!=`/`!>` 区分）。
+            // 优先级高于所有中缀：表达式解析完立刻结算挂起。
+            if opTok == lexer.TokenType.NOT && prec < 90
+            {
+                self.nextToken()
+                left = Node.Suspend(left)
+                continue
+            }
+            // 多行列表（数组/实参）里，换行就是元素边界：
+            // 下一个 token 跨行出现时停止中缀解析，否则第二个 `[` 会被
+            // 当成第一个元素的**下标**（实测元素丢失）。
+            if self.newlineStops > 0 && isInfixToken(opTok) &&
+               self.cur.pos.line != self.prev.pos.line
+            {
+                looping = false
+            }
+            else if !isInfixToken(opTok)
+            {
+                looping = false
+            }
+            else if opTok == lexer.TokenType.LBRACE && self.noStructLit
+            {
+                // 条件表达式的结尾 `{` 属于语句体，不是结构体字面量
+                looping = false
+            }
+            else if prec >= precedenceOf(opTok)
+            {
+                looping = false
+            }
+            else
+            {
+                left = self.parseInfix(left)
+            }
+        }
+        r> left
+    }
+    // parsePrefix 前缀位置的解析（字面量 / 标识符 / 分组 / 一元运算 / 关键字表达式）
+    fn self mut parsePrefix() : Node {
+        r> match self.cur.typ
+        {
+            lexer.TokenType.IDENT => self.parseIdentifier()
+            lexer.TokenType.INT_LIT => self.parseIntLit()
+            // 字符字面量的 Literal 同样是十进制数值（lexer 已转好）
+            lexer.TokenType.CHAR_LIT => self.parseIntLit()
+            lexer.TokenType.FLOAT_LIT => self.parseFloatLit()
+            lexer.TokenType.STRING_LIT => self.parseStringLit()
+            lexer.TokenType.KW_TRUE => self.parseBoolLit(true)
+            lexer.TokenType.KW_FALSE => self.parseBoolLit(false)
+            lexer.TokenType.KW_NIL => self.parseNilLit()
+            lexer.TokenType.LPAREN => self.parseGrouped()
+            lexer.TokenType.LBRACKET => self.parseArrayLit()
+            lexer.TokenType.LBRACE => self.parseMapLit()
+            lexer.TokenType.NOT => self.parseUnary()
+            lexer.TokenType.MINUS => self.parseUnary()
+            lexer.TokenType.PLUS => self.parseUnary()
+            lexer.TokenType.YIELD => self.parseYield()
+            lexer.TokenType.SPAWN => self.parseSpawn()
+            lexer.TokenType.FN => self.parseClosure()
+            lexer.TokenType.IF => self.parseIfExpr()
+            lexer.TokenType.MATCH => self.parseMatchExpr()
+            lexer.TokenType.SWITCH => self.parseSwitchExpr()
+            lexer.TokenType.SCOPE => self.parseScope(false)
+            lexer.TokenType.TRY_SCOPE => self.parseScope(true)
+            // 其余 token：必要时按「类型关键字 = 类型转换」处理
+            _ => self.parseTypeKeywordPrefix()
+        }
+    }
+    // parseIdentifier 标识符
+    //
+    // 必须先把 literal 复制到独立字符串：`self.cur` 在下一次 nextToken 时
+    // 被覆盖，其 literal 随之释放，`Node.Ident` 若持有别名就会悬垂
+    // （ASan: attempting free on address which was not malloc()-ed）。
+    //
+    // 点号链（`a.b.c`）与泛型实参（`Box<Box<i64>>`）在这里一起吃掉：
+    // 后续中缀循环只认运算符，`.` 虽也算中缀，但类型名里的点号必须
+    // 拼成一个名字（早期绑定）。
+    // parseTypeKeywordPrefix 类型关键字在表达式开头：类型转换或误用
+    fn self mut parseTypeKeywordPrefix() : Node {
+        if !isTypeKw(self.cur.typ) || !self.peekIs(lexer.TokenType.LPAREN)
+        {
+            r> self.parseUnexpected()
+        }
+        val target := self.takeLit()
+        self.nextToken() // 跳到 (
+        self.nextToken() // 跳过 (
+        val mut value := Node.Empty
+        if !self.curIs(lexer.TokenType.RPAREN)
+        {
+            value = self.parseExpr(Lowest())
+        }
+        if self.curIs(lexer.TokenType.RPAREN)
+        {
+            self.nextToken()
+        }
+        else
+        {
+            self.errHere("类型转换期望 ')'，得到 " + lexer.TokenTypeName(self.cur.typ))
+        }
+        r> Node.Cast(target, value)
+    }
+    // parseIdentifier 标识符（含泛型实参）
+    //
+    // 必须先把 literal 复制到独立字符串：`self.cur` 在下一次 nextToken 时
+    // 被覆盖，其 literal 随之释放，`Node.Ident` 若持有别名就会悬垂
+    // （ASan: attempting free on address which was not malloc()-ed）。
+    //
+    // **点号不在这里吃**：`a.b` / `a.len()` / `pkg.Fn()` 都由中缀 `.` 处理，
+    // 早期绑定成 `Ident("a.b")` 会让后续 `(` 失去「调用」上下文
+    // （实测 `fmt.ToString(xs.len())` 解析失败）。
+    // 只有**泛型实参** `Box<i64>` 必须在这里吃：它后面可能紧跟 `{`（结构体
+    // 字面量）或 `(`（构造调用），拼进名字后 `parseInfix` 才能正确续接。
+    fn self mut parseIdentifier() : Node {
+        val mut name := self.takeLit()
+        self.nextToken()
+        if self.curIs(lexer.TokenType.LT) && self.genericArgsFollow()
+        {
+            name = name + self.parseTypeArgs()
+        }
+        // 错误标签 `DBError::ConnectionFailed`：
+        // 组名 + `::` + 标签名，构成 ErrorTag 节点。
+        if self.curIs(lexer.TokenType.DOUBLE_COLON)
+        {
+            self.nextToken()
+            if self.curIs(lexer.TokenType.IDENT) || isKeywordToken(self.cur.typ)
+            {
+                val tag := self.takeLit()
+                self.nextToken()
+                r> Node.ErrorTag(name, tag)
+            }
+            self.errHere("'::' 之后期望错误标签名")
+            r> Node.ErrorTag(name, "")
+        }
+        r> NewIdent(name)
+    }
+    // genericArgsFollow 当前 `<` 是否是**泛型实参表**的开头（而不是比较运算）。
+    //
+    // 判定：向前扫描，必须能找到闭合的
+    // `>` / `>>`；中途遇到代码块边界、语句边界、方法调用或函数实参就判否。
+    //
+    // 为什么必须扫描而不能只看下一个 token：`for i < n` / `a < b, c` /
+    // `if x < y {` 的下一个 token 同样是标识符，只看一个 token 会把它当成
+    // 泛型开头，接着 parseTypeArgs 找不到 `>` 又不推进 → **死循环**，
+    // 循环里无限 push 把内存吃光（实测跑一次就拖垮机器）。
+    //
+    // 游标：`self.pos` 指向「peek 之后的那个 token」，所以从中断点
+    // `self.pos - 1` 开始扫（`<` 之后第一个 token）。
+    fn self genericArgsFollow() : bool {
+        val k := self.peek.typ
+        if k != lexer.TokenType.IDENT && k != lexer.TokenType.LBRACKET &&
+           k != lexer.TokenType.FN && !isKeywordToken(k)
+        {
+            r> false
+        }
+        val mut i := self.pos - 1
+        for i < self.tokens.len()
+        {
+            val t := self.tokens[i].typ
+            if t == lexer.TokenType.GT || t == lexer.TokenType.RIGHT_SHIFT
+            {
+                // `Box<Box<i64>>` 的 `>>` 由词法合并 —— 同样算闭合
+                r> true
+            }
+            if t == lexer.TokenType.EOF || t == lexer.TokenType.LBRACE || t == lexer.TokenType.RBRACE
+            {
+                r> false // 块边界：泛型参数不可能跨块
+            }
+            if t == lexer.TokenType.DOT || t == lexer.TokenType.LPAREN || t == lexer.TokenType.RPAREN
+            {
+                r> false // 方法调用 / 函数实参
+            }
+            if t == lexer.TokenType.SEMICOLON || t == lexer.TokenType.BANG_ARROW ||
+               t == lexer.TokenType.VAL || t == lexer.TokenType.FN || t == lexer.TokenType.RETURN ||
+               t == lexer.TokenType.IF || t == lexer.TokenType.FOR || t == lexer.TokenType.MATCH ||
+               t == lexer.TokenType.SWITCH || t == lexer.TokenType.IMPORT ||
+               t == lexer.TokenType.ASSIGN || t == lexer.TokenType.COLON_EQ
+            {
+                r> false // 语句边界
+            }
+            if t == lexer.TokenType.COMMA
+            {
+                // 多类型实参的逗号后必须紧跟类型名；否则是普通实参分隔
+                if i + 1 >= self.tokens.len()
+                {
+                    r> false
+                }
+                val nt := self.tokens[i + 1].typ
+                if nt != lexer.TokenType.IDENT && !isKeywordToken(nt)
+                {
+                    r> false
+                }
+                i = i + 2
+                continue
+            }
+            i = i + 1
+        }
+        r> false
+    }
+    // parseIntLit 整数字面量（字符字面量的 Literal 也是十进制数值）
+    fn self mut parseIntLit() : Node {
+        val lit := self.takeLit()
+        self.nextToken()
+        // 超出 i64 范围的整数字面量（D377/D378）：保留原始十进制串到 big，
+        // 由翻译器按目标类型（i128/u128）解析。ival 此时无意义。
+        //
+        // 判定：十进制位数 > 19 一定超；19 位则按字符串比较 i64 上下界。
+        // 用文本比较而不是先算再判——先算就已经溢出了，无法回退。
+        if isDecimalLitOverI64(lit)
+        {
+            r> Node.IntLit(0, lit)
+        }
+        r> NewIntLit(strToIntValue(lit))
+    }
+    // parseFloatLit 浮点字面量
+    fn self mut parseFloatLit() : Node {
+        val n := Node.FloatLit(strToFloat(self.takeLit()))
+        self.nextToken()
+        r> n
+    }
+    // parseStringLit 字符串字面量
+    fn self mut parseStringLit() : Node {
+        val n := NewStrLit(self.takeLit())
+        self.nextToken()
+        r> n
+    }
+    // parseBoolLit 布尔字面量
+    fn self mut parseBoolLit(v bool) : Node {
+        val n := NewBoolLit(v)
+        self.nextToken()
+        r> n
+    }
+    // parseNilLit nil 字面量
+    fn self mut parseNilLit() : Node {
+        self.nextToken()
+        r> NewNilLit()
+    }
+    // parseUnary 一元运算（!x / -x / +x）
+    fn self mut parseUnary() : Node {
+        val op := self.takeLit()
+        self.nextToken()
+        val right := self.parseExpr(Prefix())
+        r> Node.Prefix(op, right)
+    }
+    // parseGrouped 括号分组
+    fn self mut parseGrouped() : Node {
+        self.nextToken() // 跳过 (
+        val e := self.parseExpr(Lowest())
+        if self.curIs(lexer.TokenType.RPAREN)
+        {
+            self.nextToken()
+        }
+        else
+        {
+            self.errHere("分组表达式期望 ')'，得到 " + lexer.TokenTypeName(self.cur.typ))
+        }
+        r> e
+    }
+    // parseUnexpected 无法解析的 token
+    fn self mut parseUnexpected() : Node {
+        self.errHere("无法解析表达式: " + lexer.TokenTypeName(self.cur.typ) + "（" + self.takeLit() + "）")
+        self.nextToken()
+        r> NewNone()
+    }
+    // parseInfix 中缀位置的解析（二元运算 / 调用 / 索引 / 成员 / 赋值）
+    fn self mut parseInfix(left Node) : Node {
+        r> match self.cur.typ
+        {
+            lexer.TokenType.LPAREN => self.parseCall(left)
+            lexer.TokenType.LBRACKET => self.parseIndexOrSlice(left)
+            lexer.TokenType.LBRACE => self.parseStructLit(left)
+            lexer.TokenType.DOT => self.parseDotAccess(left)
+            lexer.TokenType.ASSIGN => self.parseAssign(left, "=")
+            lexer.TokenType.COLON_EQ => self.parseAssign(left, ":=")
+            lexer.TokenType.BANG_ARROW => self.parseBangArrow(left)
+            _ => self.parseBinary(left)
+        }
+    }
+    // parseBinary 二元运算
+    fn self mut parseBinary(left Node) : Node {
+        val op := self.takeLit()
+        val prec := precedenceOf(self.cur.typ)
+        self.nextToken()
+        val right := self.parseExpr(prec)
+        r> Node.Infix(left, op, right)
+    }
+    // parseAssign 赋值
+    fn self mut parseAssign(left Node, op string) : Node {
+        self.nextToken()
+        val right := self.parseExpr(Lowest())
+        r> Node.Assign(left, op, right)
+    }
+    // parseDotAccess 成员访问（a.b）
+    fn self mut parseDotAccess(left Node) : Node {
+        self.nextToken() // 跳过 .
+        if !self.curIs(lexer.TokenType.IDENT) && !isKeywordToken(self.cur.typ) {
+            self.errHere("'.' 之后期望标识符")
+            r> left
+        }
+        val mut name := self.takeLit()
+        self.nextToken()
+        // 包限定泛型：`lib.Box<i64>`、`pkg.Pair<string, i64>`。
+        // 泛型实参必须并进右侧标识符，否则 `<` 会被当成比较运算
+        // （实测 `lib.Box<i64> { ... }` 报「无法解析表达式: i64」）。
+        if self.curIs(lexer.TokenType.LT) && self.genericArgsFollow()
+        {
+            name = name + self.parseTypeArgs()
+        }
+        r> Node.Infix(left, ".", NewIdent(name))
+    }
+}
+// strToIntValue 整数字面量字符串转整数，支持 0x/0b/0o 前缀（对齐 Go parseIntegerLiteral）。
+fn strToIntValue(s string) : i64 {
+    val mut base := 10
+    val mut start := 0
+    if s.len() > 2 && strAt(s, 0) == 48
+    {
+        val p := strAt(s, 1)
+        if p == 120 || p == 88
+        {
+            base = 16
+            start = 2
+        }
+        else if p == 98 || p == 66
+        {
+            base = 2
+            start = 2
+        }
+        else if p == 111 || p == 79
+        {
+            base = 8
+            start = 2
+        }
+    }
+    val mut v := 0
+    val mut neg := false
+    val mut i := start
+    if i < s.len() && strAt(s, i) == 45
+    {
+        neg = true
+        i = i + 1
+    }
+    for i < s.len()
+    {
+        val c := strAt(s, i)
+        val mut d := 0
+        if c >= 48 && c <= 57
+        {
+            d = c - 48
+        }
+        else if c >= 97 && c <= 102
+        {
+            d = c - 97 + 10
+        }
+        else if c >= 65 && c <= 70
+        {
+            d = c - 65 + 10
+        }
+        else
+        {
+            r> 0
+        }
+        if d >= base
+        {
+            r> 0
+        }
+        v = v * base + d
+        i = i + 1
+    }
+    if neg
+    {
+        r> 0 - v
+    }
+    r> v
+}
+
+// strToFloat 浮点字符串转浮点
+fn strToFloat(s string) : f64 {
+    // 对齐 Go strconv.ParseFloat：整数部分 + 小数部分 + e/E 指数。
+    val mut i := 0
+    val mut neg := false
+    if i < s.len() && (strAt(s, i) == 43 || strAt(s, i) == 45)
+    {
+        neg = strAt(s, i) == 45
+        i = i + 1
+    }
+    val mut result := 0.0
+    for i < s.len() && strAt(s, i) >= 48 && strAt(s, i) <= 57
+    {
+        result = result * 10.0 + f64(strAt(s, i) - 48)
+        i = i + 1
+    }
+    if i < s.len() && strAt(s, i) == 46
+    {
+        i = i + 1
+        val mut scale := 0.1
+        for i < s.len() && strAt(s, i) >= 48 && strAt(s, i) <= 57
+        {
+            result = result + f64(strAt(s, i) - 48) * scale
+            scale = scale * 0.1
+            i = i + 1
+        }
+    }
+    if i < s.len() && (strAt(s, i) == 101 || strAt(s, i) == 69)
+    {
+        i = i + 1
+        val mut expNeg := false
+        if i < s.len() && (strAt(s, i) == 43 || strAt(s, i) == 45)
+        {
+            expNeg = strAt(s, i) == 45
+            i = i + 1
+        }
+        val mut exp := 0.0
+        for i < s.len() && strAt(s, i) >= 48 && strAt(s, i) <= 57
+        {
+            exp = exp * 10.0 + f64(strAt(s, i) - 48)
+            i = i + 1
+        }
+        val mut factor := 1.0
+        for exp > 0.0
+        {
+            factor = factor * 10.0
+            exp = exp - 1.0
+        }
+        if expNeg
+        {
+            result = result / factor
+        }
+        else
+        {
+            result = result * factor
+        }
+    }
+    if neg
+    {
+        r> 0.0 - result
+    }
+    r> result
+}
+
+fn strAt(s string, i i64) : i64 {
+    r> strlib.ByteAt(s, i)
+}
+impl Parser {
+    // parseArrayLit 数组字面量 [a, b, c] 或类型提示 []T{}
+    //
+    // 类型提示写法 `[]T{elem, ...}`：`]` 之后紧跟类型名、再跟 `{`。
+    // 见 08_array.md §2（D339）。
+    fn self mut parseArrayLit() : Node {
+        // 约定：parseExprList 自己跳过开括号 `[`，所以这里**不** nextToken。
+        // 之前先跳一次会让 parseExprList 把第一个元素当成开括号跳掉
+        // （实测多行数组只剩 1 个元素、逗号诊断错位）。
+        if self.peekIs(lexer.TokenType.RBRACKET)
+        {
+            self.nextToken() // 跳到 ]
+            self.nextToken() // 跳过 ]
+            r> self.parseArrayHint()
+        }
+        val openLn := self.cur.pos.line
+        val elems := self.parseExprList(lexer.TokenType.RBRACKET, ArrayLitPhrases())
+        if self.curIs(lexer.TokenType.RBRACKET)
+        {
+            // 闭合符布局判定（统一状态机 onClose）：多行须独占行、单行不能换行。
+            val ph := ArrayLitPhrases()
+            val mut lay := NewListLayout(ph, openLn)
+            lay.mode = self.lastListMode
+            self.reportListErrs(lay.onClose(self.cur.pos.line, self.cur.pos.column, self.lastListPrevLine))
+            self.nextToken()
+        }
+        r> self.parseArrayHintAfter(elems)
+    }
+    // parseMapLit Map 字面量 {k: v, ...}
+    fn self mut parseMapLit() : Node {
+        self.nextToken() // 跳过 {
+        val mut keys []Node = []
+        val mut vals []Node = []
+        val openLine := self.prev.pos.line
+        if self.curIs(lexer.TokenType.RBRACE)
+        {
+            self.nextToken()
+            r> Node.MapLit2(keys, vals)
+        }
+        val mut layout := NewListLayout(MapLitPhrases(), openLine)
+        for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.COMMA)
+            {
+                layout.onComma()
+                self.nextToken()
+                continue
+            }
+            self.reportListErrs(layout.beginItem(self.cur.pos.line, self.cur.pos.column))
+            val k := self.parseExpr(Lowest())
+            if self.curIs(lexer.TokenType.COLON)
+            {
+                self.nextToken()
+            }
+            else
+            {
+                self.errHere("Map 字面量期望 ':'")
+            }
+            val v := self.parseExpr(Lowest())
+            keys.push(k)
+            vals.push(v)
+        }
+        self.reportListErrs(layout.endTrailing(self.cur.pos.line, self.cur.pos.column))
+        if self.curIs(lexer.TokenType.RBRACE)
+        {
+            self.reportListErrs(layout.onClose(self.cur.pos.line, self.cur.pos.column, self.prev.pos.line))
+            self.nextToken()
+        }
+        r> Node.MapLit2(keys, vals)
+    }
+    // parseSpawn spawn call
+    //
+    // 用 Lowest() 而不是 precCall()：`spawn work()` 里 `(` 的优先级正是
+    // precCall()，若以 precCall() 作为下界，中缀循环条件 `prec >= precedenceOf(op)`
+    // 会立刻成立 → 调用括号不被消费，载荷退化成裸标识符，语义层报
+    // 「spawn 的操作数必须是函数调用」。Go 版用的是 LOWEST。
+    fn self mut parseSpawn() : Node {
+        self.nextToken() // 跳过 spawn
+        val call := self.parseExpr(Lowest())
+        r> Node.Spawn(call)
+    }
+    // parseScope scope { } / try_scope { }
+    fn self mut parseScope(isTry bool) : Node {
+        self.nextToken() // 跳过 scope / try_scope
+        val mut label := "scope"
+        if isTry
+        {
+            label = "try_scope"
+        }
+        // scope / try_scope 是**仅多行**块：'{' 后必须换行、'}' 独占一行，
+        // 由 parseBlockOpt(requireMulti=true) 统一检查（含空块）。
+        val body := self.parseBlockOpt(true, label)
+        r> Node.Scope(body, isTry)
+    }
+    // parseClosure fn(params) : ret { body }
+    fn self mut parseClosure() : Node {
+        self.nextToken() // 跳过 fn
+        val params := self.parseParamList()
+        val rets := self.parseReturnTypes()
+        val body := self.parseBlock()
+        r> Node.Closure(params, rets, body)
+    }
+}
+
+// isDecimalLitOverI64 十进制整数字面量是否超出 i64 范围。
+//
+// 判定用**文本比较**而不是先解析再判断——先解析就已经溢出（UB/回绕），
+// 无法回退。hex/bin/oct 字面量（0x/0b/0o）不在此判定内：它们目前只按
+// i64 消费，超范围属于既有边界（规范未要求 128 位十六进制字面量）。
+//
+// 只看十进制：前缀不是 0x/0b/0o 且全为数字。
+fn isDecimalLitOverI64(lit string) : bool {
+    if lit == ""
+    {
+        r> false
+    }
+    val c0 := strAt(lit, 0)
+    // 带进制前缀的字面量不判（交给既有路径）
+    if c0 == 48 && lit.len() > 1
+    {
+        val c1 := strAt(lit, 1)
+        if c1 == 120 || c1 == 88 || c1 == 98 || c1 == 66 || c1 == 111 || c1 == 79
+        {
+            r> false
+        }
+    }
+    val mut start := 0
+    val mut neg := false
+    if c0 == 45
+    {
+        neg = true
+        start = 1
+    }
+    else if c0 == 43
+    {
+        start = 1
+    }
+    // 全数字校验（含前导零的情况按长度判定）
+    val mut i := start
+    for i < lit.len()
+    {
+        val c := strAt(lit, i)
+        if c < 48 || c > 57
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    val nd := lit.len() - start
+    if nd > 19
+    {
+        r> true
+    }
+    if nd < 19
+    {
+        r> false
+    }
+    // 正好 19 位：与 i64 边界比较
+    //   正数上界 9223372036854775807
+    //   负数下界 -9223372036854775808（绝对值比正数上界大 1）
+    if neg
+    {
+        r> strAt(lit, start) > 57 || litBigCompare(lit, start, "9223372036854775808") > 0
+    }
+    r> litBigCompare(lit, start, "9223372036854775807") > 0
+}
+
+// litBigCompare 比较 lit[start..] 与 bound（同为 19 位十进制）的大小。
+// 返回 1 = lit 更大，-1 = 更小，0 = 相等。
+fn litBigCompare(lit string, start i64, bound string) : i64 {
+    val mut i := 0
+    for i < bound.len()
+    {
+        val a := strAt(lit, start + i)
+        val b := strAt(bound, i)
+        if a > b
+        {
+            r> 1
+        }
+        if a < b
+        {
+            r> 0 - 1
+        }
+        i = i + 1
+    }
+    r> 0
+}

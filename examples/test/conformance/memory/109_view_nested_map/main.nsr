@@ -1,0 +1,19 @@
+// 设计来源: docs/开发流程/内存管理/设计-借用视图句柄语义.md §2（§9.1 A/V5）
+// 设计要求: 嵌套宿主 m["k"][0] 以最外层根变量为生命周期宿主，视图不复制。
+// 判定点: 读到 x.xs[0] = 7。
+package main
+import "fmt"
+
+struct Inner
+{
+    xs []i64
+}
+
+fn main()
+{
+    val m := {"k": [Inner { xs: [7] }]}
+    assume(m["k"].len() > 0)
+    val x := m["k"][0]
+    assume(x.xs.len() > 0)
+    fmt.Println(fmt.ToString(x.xs[0]))
+}

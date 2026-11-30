@@ -1,0 +1,10 @@
+package lib
+
+// 包内的 extern 声明：链接符号名仍是声明名（不做包限定/文件私有改名），
+// 调用点同样受 unsafe 门禁约束（文档 01_语法/20_extern.md §2、§3）。
+extern fn abs(x i64) : i64
+
+fn Abs(x i64) : i64
+{
+    r> abs(x)
+}

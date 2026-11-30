@@ -1,0 +1,120 @@
+package store
+
+// ============================================================================
+// store — 笔记持久化（演示项目的内部包）
+//
+// 数据文件：<dir>/notes.txt，每行 "id|done|text"
+//   id    自增整数
+//   done  "x" 表示已完成，空字符串表示未完成
+// ============================================================================
+
+import "os"
+import "strlib"
+import "fmt"
+
+struct Note {
+    id   i64
+    done bool
+    text string
+}
+
+// FilePath 返回数据文件路径
+fn FilePath(dir string) : string {
+    r> os.PathJoin(dir, "notes.txt")
+}
+
+// Load 读取全部笔记；文件不存在或目录缺失时返回空数组
+fn Load(dir string) : []Note {
+    val mut notes []Note = []
+    val path := FilePath(dir)
+    if os.FileExists(path) {
+        val content := os.ReadFile(path)
+        val lines := strlib.Split(content, "\n")
+        for line in lines {
+            val parts := strlib.Split(line, "|")
+            if parts.len() == 3 {
+                notes.push(Note {
+                    id: strlib.ToInt(parts[0])
+                    done: strlib.Equal(parts[1], "x")
+                    text: parts[2]
+                })
+            }
+        }
+    }
+    r> notes
+}
+
+// Save 覆盖写入全部笔记
+fn Save(dir string, notes []Note) : bool {
+    val mut lines []string = []
+    for n in notes {
+        val flag := if n.done { y> "x" } else { y> "" }
+        lines.push(fmt.Sprintf3("{}|{}|{}", n.id, flag, n.text))
+    }
+    os.MkdirAll(dir)
+    r> os.WriteFile(FilePath(dir), strlib.Join(lines, "\n"))
+}
+
+// NextId 返回下一个可用编号
+fn NextId(notes []Note) : i64 {
+    val mut max := 0
+    for n in notes {
+        if n.id > max {
+            max = n.id
+        }
+    }
+    r> max + 1
+}
+
+// IndexOf 按编号查找下标；找不到返回 -1
+fn IndexOf(notes []Note, id i64) : i64 {
+    val mut i := 0
+    for n in notes {
+        if n.id == id {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// MarkDone 把指定编号标记为已完成；返回是否找到
+fn MarkDone(dir string, id i64) : bool {
+    val mut notes := Load(dir)
+    val at := IndexOf(notes, id)
+    if at < 0 {
+        r> false
+    } else {
+        notes[at] = Note { id: notes[at].id, done: true, text: notes[at].text }
+        Save(dir, notes)
+        r> true
+    }
+}
+
+// Remove 删除指定编号；返回是否找到
+fn Remove(dir string, id i64) : bool {
+    val mut notes := Load(dir)
+    val at := IndexOf(notes, id)
+    if at < 0 {
+        r> false
+    } else {
+        notes.remove(at)
+        Save(dir, notes)
+        r> true
+    }
+}
+
+// Add 追加一条笔记，返回新编号
+fn Add(dir string, text string) : i64 {
+    val mut notes := Load(dir)
+    val id := NextId(notes)
+    notes.push(Note { id: id, done: false, text: text })
+    Save(dir, notes)
+    r> id
+}
+
+// Render 把一条笔记格式化为单行显示
+fn Render(n Note) : string {
+    val box := if n.done { y> "[x]" } else { y> "[ ]" }
+    r> fmt.Sprintf3("{} {} {}", box, n.id, n.text)
+}

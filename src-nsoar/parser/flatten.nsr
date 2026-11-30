@@ -1,0 +1,495 @@
+// Package parser —— Node 树 → Ast（arena）转换器
+//
+// 迁移策略第 2 步（见 docs/开发流程/自举AST架构.md §3）：
+// **双轨输出**。`ParseFull` 仍返回 `[]Node`（调用方不变），另外新增
+// `ParseArena` 返回扁平 `Ast`。两轨并存，逐模块迁移，每步全量验收。
+//
+// 转换是**消费式**的：Node 是移动类型，展开后原树即被消费、不再使用。
+// 这正合适 —— 调用方拿到的只有 Ast，不需要也不应该再碰原树。
+package parser
+
+import "nsoar/lexer"
+
+// ParseArena 解析并把结果展开成 arena。
+//
+// 返回 (Ast, Diags, []DeclPos)。诊断非空时 Ast 不完整，调用方应先报错。
+fn ParseArena(tokens []lexer.Token, filePath string) : (Ast, Diags, []DeclPos) {
+    val mut p := NewParser(tokens, filePath)
+    val prog := p.parseProgram()
+    val mut ast := Ast {
+        nodes: []
+        imports: []
+        roots: []
+        pkg: ""
+    }
+    flattenProgram(ast, prog)
+    r> ast, p.diags, p.declPositions
+}
+
+// flattenProgram 展开 Program 节点（顶层语句与 import 分别进 roots/imports）。
+fn flattenProgram(mut ast Ast, n Node) {
+    match n
+    {
+        Node.Program(pkg, imports, stmts) =>
+        {
+            ast.pkg = pkg
+            ast.imports = flattenNodes(ast, imports)
+            ast.roots = flattenNodes(ast, stmts)
+        }
+        _ =>
+        {
+        }
+    }
+}
+
+// flattenNodes 展开一组子节点，返回索引列表。
+//
+// **必须 clone 出独立数组**：调用方（match 臂）传进来的往往是绑定变量的
+// 借用视图（`Node.Block(stmts)` 的 stmts），直接 `work := list` 会让两者
+// 双持同一块缓冲，臂结束析构 → work 悬垂（ASan: access-violation in ndrop）。
+//
+// 按下标**正序**遍历：pop() 从尾部取会让 kids/roots 整体倒序，导致
+// 「第 i 个实参对应第 i 个形参」这类按位对应的语义全部错位。
+fn flattenNodes(mut ast Ast, list []Node) : []i64 {
+    val mut out []i64 = []
+    val mut work := list.clone()
+    val mut i := 0
+    for i < work.len()
+    {
+        val mut one := work[i].clone()
+        val idx := flattenNode(ast, one)
+        if idx >= 0
+        {
+            out.push(idx)
+        }
+        i = i + 1
+    }
+    r> out
+}
+
+// flattenNode 展开单个节点，返回其索引（Node.Empty 返回 -1）。
+//
+// 先递归展开子节点、再追加自身 —— 于是「子节点索引恒小于父节点索引」，
+// 调试时容易读。
+fn flattenNode(mut ast Ast, n Node) : i64 {
+    val mut node := newNode(Kind.NONE, 0, 0)
+    // isEmpty 标记空节点：不生成 arena 条目。
+    //
+    // **不能用「分支内 r> -1 提前返回」**：node 已构造（含 string/数组
+    // 字段），提前返回会在未上交的路径上析构它，与 ast.add(node) 的正常
+    // 路径冲突（ASan: bad-free / double-free in ndrop）。统一走单一出口。
+    val mut isEmpty := false
+    match n
+    {
+        // Program 由 flattenProgram 处理（顶层语句/import 分别入 roots/imports），
+        // 这里只为让 match 穷尽；正常不会走到。
+        Node.Program(pkg, imports, stmts) =>
+        {
+            node.kind = Kind.Program
+            node.name = pkg
+        }
+        // ── 顶层 ──
+        Node.Package(name) =>
+        {
+            node.kind = Kind.PackageStmt
+            node.name = name
+        }
+        Node.Import(path, alias) =>
+        {
+            node.kind = Kind.ImportStmt
+            node.name = path
+            node.name2 = alias
+        }
+        // ── 声明 ──
+        Node.Val(vnames, vtypes, values, isMut, isExtern, isTL, isTLAs, embedPat) =>
+        {
+            node.kind = Kind.ValStmt
+            node.names = vnames
+            node.names2 = vtypes
+            node.kids = flattenNodes(ast, values)
+            node.isMut = isMut
+            node.isExtern = isExtern
+            node.isThreadLocal = isTL
+            node.isThreadLocalAs = isTLAs
+            // embedPat 存进 sval（该槽位对 ValStmt 原本未用）：
+            // 非空表示 embed("pat") 声明，语义层据此读文件替换初始化器。
+            node.sval = embedPat
+        }
+        Node.Fn(fname, recvType, recvMut, tparams, params, retTypes, errType, body, isIntr, isExtern, linkName) =>
+        {
+            node.kind = Kind.FnStmt
+            node.name = fname
+            node.name2 = recvType
+            node.names = tparams
+            node.names2 = retTypes
+            node.params = params
+            node.a = flattenNode(ast, errType)
+            node.b = flattenNode(ast, body)
+            node.isIntrinsic = isIntr
+            node.isExtern = isExtern
+            node.recvMut = recvMut
+            node.op = linkName
+        }
+        Node.Struct(sname, tparams, sfields) =>
+        {
+            node.kind = Kind.StructStmt
+            node.name = sname
+            node.names = tparams
+            node.fields = sfields
+        }
+        Node.Impl(typeName, iface, tparams, methods) =>
+        {
+            node.kind = Kind.ImplStmt
+            node.name = typeName
+            node.name2 = iface
+            node.names = tparams
+            node.kids = flattenNodes(ast, methods)
+        }
+        Node.Enum(ename, tparams, evariants) =>
+        {
+            node.kind = Kind.EnumStmt
+            node.name = ename
+            node.names = tparams
+            node.variants = evariants
+        }
+        Node.TypeAlias(aname, target) =>
+        {
+            node.kind = Kind.TypeAliasStmt
+            node.name = aname
+            node.name2 = target
+        }
+        Node.Interface(iname, msigs) =>
+        {
+            node.kind = Kind.InterfaceStmt
+            node.name = iname
+            node.methodSigs = msigs
+        }
+        Node.ErrorDecl(ename, tags) =>
+        {
+            node.kind = Kind.ErrorStmt
+            node.name = ename
+            node.names = tags
+        }
+        // ── 语句 ──
+        Node.Block(stmts) =>
+        {
+            node.kind = Kind.BlockStmt
+            node.kids = flattenNodes(ast, stmts)
+        }
+        Node.ExprStmt(expr) =>
+        {
+            node.kind = Kind.ExprStmt
+            node.a = flattenNode(ast, expr)
+        }
+        Node.If(cond, body, alt) =>
+        {
+            node.kind = Kind.IfStmt
+            node.a = flattenNode(ast, cond)
+            node.b = flattenNode(ast, body)
+            node.c = flattenNode(ast, alt)
+        }
+        Node.Match(subject, mcases, wildcard, wildShorthand) =>
+        {
+            node.kind = Kind.MatchStmt
+            node.a = flattenNode(ast, subject)
+            node.c = flattenNode(ast, wildcard)
+            val mut cs []AstCase = []
+            // 按下标只读取值（不用 mcases.clone()：臂绑定的数组含 Node
+            // 字段，clone 是浅拷贝 → 与原数组双持 → 臂结束析构时双释）。
+            val mut mi := 0
+            for mi < mcases.len()
+            {
+                val mut pat := mcases[mi].pattern.clone()
+                val mut cbody := mcases[mi].body.clone()
+                val mut bind := mcases[mi].bindings.clone()
+                val mut hb := mcases[mi].hasBindings
+                val mut c := AstCase {
+                    pattern: flattenNode(ast, pat)
+                    body: flattenNode(ast, cbody)
+                    bindings: bind
+                    hasBindings: hb
+                }
+                cs.push(c)
+                mi = mi + 1
+            }
+            node.cases = cs
+        }
+        Node.Switch(subject, scs, defaultBody) =>
+        {
+            node.kind = Kind.SwitchStmt
+            node.a = flattenNode(ast, subject)
+            node.c = flattenNode(ast, defaultBody)
+            val mut ss []AstSwitchCase = []
+            // 按下标只读取值（同 Match 分支：clone 含 Node 的数组是浅拷贝）。
+            val mut si := 0
+            for si < scs.len()
+            {
+                val mut vals := scs[si].values.clone()
+                val mut sbody := scs[si].body.clone()
+                val mut vs := flattenNodes(ast, vals)
+                val mut sb := flattenNode(ast, sbody)
+                val mut sc := AstSwitchCase {
+                    values: vs
+                    body: sb
+                }
+                ss.push(sc)
+                si = si + 1
+            }
+            node.switchCases = ss
+        }
+        Node.Select(sarms, defaultBody) =>
+        {
+            node.kind = Kind.SelectStmt
+            node.c = flattenNode(ast, defaultBody)
+            val mut as []AstSelectArm = []
+            // **按下标只读取值，不 clone 整个数组**。
+            //
+            // `SelectArm` 含 Node 字段；`Node.clone()` 对内部数组是浅拷贝，
+            // 且直接把臂绑定的数组赋给局部变量（`work := sarms`）会让两者
+            // 双持同一块缓冲，臂结束析构 → 悬垂（ASan: bad-free/double-free）。
+            // 这里逐个字段 clone 出独立副本，臂内不持有原数组的别名。
+            val mut ai := 0
+            for ai < sarms.len()
+            {
+                val mut an := sarms[ai].varName.clone()
+                val mut ce := sarms[ai].chanExpr.clone()
+                val mut bd := sarms[ai].body.clone()
+                val mut svIdx := -1
+                // sendValue 多数形态是空占位（recv/wait）：空节点不生成
+                // arena 条目。判空用 IsEmptyNode（mut 只读借用），不能用
+                // KindOf——后者按值取参会消费掉 ce/sv 的副本。
+                val mut sv := sarms[ai].sendValue.clone()
+                if !IsEmptyNode(sv)
+                {
+                    svIdx = flattenNode(ast, sv)
+                }
+                val mut ar := AstSelectArm {
+                    varName: an
+                    chanExpr: flattenNode(ast, ce)
+                    sendValue: svIdx
+                    body: flattenNode(ast, bd)
+                }
+                as.push(ar)
+                ai = ai + 1
+            }
+            node.selectArms = as
+        }
+        Node.For(init, cond, update, indexVar, iterVar, iterExpr, body) =>
+        {
+            node.kind = Kind.ForStmt
+            node.a = flattenNode(ast, init)
+            node.b = flattenNode(ast, cond)
+            node.c = flattenNode(ast, update)
+            node.d = flattenNode(ast, iterExpr)
+            node.e = flattenNode(ast, body)
+            node.name = indexVar
+            node.name2 = iterVar
+        }
+        Node.Return(values) =>
+        {
+            node.kind = Kind.ReturnStmt
+            node.kids = flattenNodes(ast, values)
+        }
+        Node.Break =>
+        {
+            node.kind = Kind.BreakStmt
+        }
+        Node.Continue =>
+        {
+            node.kind = Kind.ContinueStmt
+        }
+        Node.Defer(expr) =>
+        {
+            node.kind = Kind.DeferStmt
+            node.a = flattenNode(ast, expr)
+        }
+        Node.Unsafe(body) =>
+        {
+            node.kind = Kind.UnsafeStmt
+            node.a = flattenNode(ast, body)
+        }
+        // ── 表达式 ──
+        Node.Ident(name) =>
+        {
+            node.kind = Kind.Identifier
+            node.name = name
+        }
+        Node.IntLit(v, big) =>
+        {
+            node.kind = Kind.IntLit
+            node.ival = v
+            // big 非空表示超出 i64 的整数字面量（D377/D378）：原始十进制串
+            // 存进 sval，翻译器按目标类型（i128/u128）解析。ival 此时无意义。
+            node.sval = big
+        }
+        Node.FloatLit(v) =>
+        {
+            node.kind = Kind.FloatLit
+            node.fval = v
+        }
+        Node.StrLit(v) =>
+        {
+            node.kind = Kind.StringLit
+            node.sval = v
+        }
+        Node.BoolLit(v) =>
+        {
+            node.kind = Kind.BoolLit
+            node.bval = v
+        }
+        Node.NilLit =>
+        {
+            node.kind = Kind.NilLit
+        }
+        Node.Infix(left, o, right) =>
+        {
+            node.kind = Kind.InfixExpr
+            node.op = o
+            node.a = flattenNode(ast, left)
+            node.b = flattenNode(ast, right)
+        }
+        Node.Prefix(o, right) =>
+        {
+            node.kind = Kind.PrefixExpr
+            node.op = o
+            node.a = flattenNode(ast, right)
+        }
+        Node.Call(callee, args, typeArgs) =>
+        {
+            node.kind = Kind.CallExpr
+            node.a = flattenNode(ast, callee)
+            node.kids = flattenNodes(ast, args)
+            node.names = typeArgs
+        }
+        Node.Index(left, idx) =>
+        {
+            node.kind = Kind.IndexExpr
+            node.a = flattenNode(ast, left)
+            node.b = flattenNode(ast, idx)
+        }
+        Node.Slice(left, low, high) =>
+        {
+            node.kind = Kind.SliceExpr
+            node.a = flattenNode(ast, left)
+            node.b = flattenNode(ast, low)
+            node.c = flattenNode(ast, high)
+        }
+        Node.Cast(target, value) =>
+        {
+            node.kind = Kind.CastExpr
+            node.name = target
+            node.a = flattenNode(ast, value)
+        }
+        Node.Array(elems, typeHint) =>
+        {
+            node.kind = Kind.ArrayLit
+            node.name = typeHint
+            node.kids = flattenNodes(ast, elems)
+        }
+        Node.MapLit2(keys, vals) =>
+        {
+            node.kind = Kind.MapLit
+            node.kids = flattenNodes(ast, keys)
+            node.kids2 = flattenNodes(ast, vals)
+        }
+        Node.StructLit2(sname, fieldNames, fieldVals) =>
+        {
+            node.kind = Kind.StructLit
+            node.name = sname
+            node.names = fieldNames
+            node.kids = flattenNodes(ast, fieldVals)
+        }
+        Node.Yield(value) =>
+        {
+            node.kind = Kind.YieldExpr
+            node.a = flattenNode(ast, value)
+        }
+        Node.Spawn(call) =>
+        {
+            node.kind = Kind.SpawnExpr
+            node.a = flattenNode(ast, call)
+        }
+        Node.Suspend(value) =>
+        {
+            node.kind = Kind.SuspendExpr
+            node.a = flattenNode(ast, value)
+        }
+        Node.Scope(body, isTry) =>
+        {
+            node.kind = Kind.ScopeExpr
+            node.a = flattenNode(ast, body)
+            node.isTry = isTry
+        }
+        Node.ErrorHandler(expr, handler) =>
+        {
+            node.kind = Kind.ErrorHandlerExpr
+            node.a = flattenNode(ast, expr)
+            node.b = flattenNode(ast, handler)
+        }
+        Node.ErrorTag(group, tag) =>
+        {
+            node.kind = Kind.ErrorTagExpr
+            node.name = group
+            node.name2 = tag
+        }
+        Node.BlockExpr2(block) =>
+        {
+            node.kind = Kind.BlockExpr
+            node.a = flattenNode(ast, block)
+        }
+        Node.Assign(left, o, right) =>
+        {
+            node.kind = Kind.AssignExpr
+            node.op = o
+            node.a = flattenNode(ast, left)
+            node.b = flattenNode(ast, right)
+        }
+        Node.Closure(params, retTypes, body) =>
+        {
+            node.kind = Kind.ClosureExpr
+            node.params = params
+            node.names2 = retTypes
+            node.a = flattenNode(ast, body)
+        }
+        Node.UnionTypeExpr(types) =>
+        {
+            node.kind = Kind.UnionTypeExpr
+            node.kids = flattenNodes(ast, types)
+        }
+        Node.Empty =>
+        {
+            isEmpty = true
+        }
+    }
+    if isEmpty
+    {
+        // 空占位不生成 arena 条目。此时 node 未交给 ast（ast.add 会转移
+        // 所有权），直接丢弃即可——它装满零值/空数组，析构安全。
+        r> -1
+    }
+    r> ast.add(node)
+}
+
+// parserKindIsEmpty 节点是否为空占位（Node.Empty）。
+//
+// 只读 tag、不绑定载荷——绑定会让 match 深拷贝整棵子树（ast.nsr 的
+// KindOf 同理）。用于「可选子节点」位置，避免对空节点做 clone。
+fn parserKindIsEmpty(n Node) : bool {
+    r> match n
+    {
+        Node.Empty => true
+        _ => false
+    }
+}
+
+// isEmptyNode 节点是否为空占位（Node.Empty）。
+//
+// 单独抽出来是为了能在构造 AstNode **之前**判空——KindsOf 绑定载荷会
+// 深拷贝整棵子树，这里只读 tag（与 ast.nsr 里 KindOf 的写法同理）。
+fn isEmptyNode(n Node) : bool {
+    r> match n
+    {
+        Node.Empty => true
+        _ => false
+    }
+}

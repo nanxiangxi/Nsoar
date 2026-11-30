@@ -1,0 +1,18 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §4.2
+// 设计要求: 具名多返回值函数可作为一等值，调用点用 val 解包
+// 判定点: val f := pair; val a, b := f(3) 得到 3,4
+
+package main
+import "fmt"
+
+fn pair(x i64) : (i64, i64)
+{
+    r> x, x + 1
+}
+
+fn main()
+{
+    val f := pair
+    val a, b := f(3)
+    fmt.Println(fmt.ToString(a) + "," + fmt.ToString(b))
+}

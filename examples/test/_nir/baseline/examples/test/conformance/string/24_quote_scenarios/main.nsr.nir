@@ -1,0 +1,105 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 27
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = str.concat @.str.0, @.str.1
+    %v41 = call void @fmt.Println_string(%v40)
+    <nil> = call void @nsoar_string_release(%v40)
+    %v42 = str.concat @.str.2, @.str.3
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = call string @fmt.ToString_i64(97)
+    %v45 = str.concat @.str.4, %v44
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    %v47 = call string @fmt.ToString_i64(34)
+    %v48 = str.concat @.str.5, %v47
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    %v50 = call string @fmt.ToString_i64(39)
+    %v51 = str.concat @.str.6, %v50
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    %v53 = call string @fmt.ToString_i64(92)
+    %v54 = str.concat @.str.7, %v53
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = arr.new i64
+    arr.set %v56, 0, 97
+    arr.set %v56, 1, 98
+    arr.set %v56, 2, 99
+    %arr = val_decl []u8, %v56
+    %v57 = val_ref %arr
+    %v58 = arr.len %v57
+    %v59 = call string @fmt.ToString_i64(%v58)
+    %v60 = str.concat @.str.8, %v59
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    %v62 = map.new string, i8*
+    %m = val_decl mut map[string]u8, %v62
+    %v63 = val_ref %m
+    map.set %v63, @.str.9, 121
+    %v64 = val_ref %m
+    %v65 = map.get %v64, @.str.9
+    %v66 = call string @fmt.ToString_u8(%v65)
+    %v67 = str.concat @.str.10, %v66
+    %v68 = call void @fmt.Println_string(%v67)
+    <nil> = call void @nsoar_string_release(%v67)
+    %c = val_decl i64, 97
+    %v69 = val_ref %c
+    %v70 = add %v69, 1
+    %v71 = call string @fmt.ToString_i64(%v70)
+    %v72 = str.concat @.str.11, %v71
+    %v73 = call void @fmt.Println_string(%v72)
+    <nil> = call void @nsoar_string_release(%v72)
+    %v74 = icmp slt 97, 98
+    br %v74, label %bb1, label %bb2
+  bb1: [if.then]
+    %v75 = call void @fmt.Println_string(@.str.12)
+    <nil> = call void @nsoar_string_release(@.str.12)
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %semi = val_decl i64, 59
+    %v76 = val_ref %semi
+    %v77 = icmp eq %v76, 59
+    br %v77, label %bb5, label %bb6
+  bb4: [switch.merge]
+    %v80 = icmp eq @.str.15, @.str.15
+    br %v80, label %bb8, label %bb9
+  bb5: [switch.case.0]
+    %v78 = call void @fmt.Println_string(@.str.13)
+    <nil> = call void @nsoar_string_release(@.str.13)
+    br label %bb4
+  bb6: [switch.default]
+    %v79 = call void @fmt.Println_string(@.str.14)
+    <nil> = call void @nsoar_string_release(@.str.14)
+    br label %bb4
+  bb7: [switch.merge]
+    %v83 = str.concat @.str.18, @.str.19
+    %v84 = str.concat %v83, @.str.20
+    %v85 = str.concat %v84, @.str.21
+    %v86 = call void @fmt.Println_string(%v85)
+    <nil> = call void @nsoar_string_release(%v85)
+    %v87 = str.concat @.str.22, @.str.23
+    %v88 = call void @fmt.Println_string(%v87)
+    <nil> = call void @nsoar_string_release(%v87)
+    %v89 = str.concat @.str.24, @.str.25
+    %v90 = str.concat %v89, @.str.26
+    %v91 = call void @fmt.Println_string(%v90)
+    <nil> = call void @nsoar_string_release(%v90)
+    scope_end %fn_exit pops=1 vars=[arr m c semi]
+    ret void
+  bb8: [switch.case.0]
+    %v81 = call void @fmt.Println_string(@.str.16)
+    <nil> = call void @nsoar_string_release(@.str.16)
+    br label %bb7
+  bb9: [switch.default]
+    %v82 = call void @fmt.Println_string(@.str.17)
+    <nil> = call void @nsoar_string_release(@.str.17)
+    br label %bb7
+}
+

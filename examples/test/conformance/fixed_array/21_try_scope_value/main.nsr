@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §11、docs/语言文档/04_并发
+// 设计要求: try_scope 块值可以定长数组；结果槽持有独立副本
+// 判定点: 块内局部析构后结果仍可读；源变量（块外）与结果互不影响
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a [2]string = ["k", "v"]
+    val x [2]string = try_scope {
+        val mut b [2]string = ["p", "q"]
+        b[1] = "r"
+        b
+    }
+    fmt.Println(x[0])
+    fmt.Println(x[1])
+
+    val y [2]string = try_scope {
+        y> a
+    }
+    a[0] = "z"
+    fmt.Println(y[0])
+    fmt.Println(a[0])
+}

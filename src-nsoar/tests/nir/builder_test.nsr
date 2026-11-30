@@ -1,0 +1,24 @@
+package main
+import "fmt"
+import "nsoar/nir"
+fn main()
+{
+    val mut b := nir.NewBuilder()
+    val mut ok := false
+    val a := b.NewVR()
+    val c := b.NewVR()
+    val d := b.NewVR()
+    if a == 0 && c == 1 && d == 2
+    {
+        ok = true
+    }
+    if ok
+    {
+        fmt.Println("PASS builder")
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILED")
+    }
+}

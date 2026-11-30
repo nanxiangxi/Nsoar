@@ -1,0 +1,84 @@
+// 设计来源: docs/开发流程/内存管理/设计-批量追加.md
+// 设计要求: 证不出「定长、值可算、数组不可观察」时保持原 push 语义
+// 判定点: break、循环内读数组、索引先增后 push、上界变量被改写、continue
+
+package main
+import "fmt"
+
+fn main()
+{
+    // break：循环提前结束，长度必须按实际次数
+    val mut a := []i64{}
+    a.reserve(10)
+    val mut i := 0
+    for i < 10
+    {
+        if i == 3
+        {
+            break
+        }
+        a.push(i)
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(a.len()))
+    assume(a.len() > 2)
+    fmt.Println(fmt.ToString(a[2]))
+
+    // 循环内读刚 push 的元素：push 必须逐次更新长度
+    val mut b := []i64{}
+    val mut s := 0
+    val mut j := 0
+    for j < 4
+    {
+        b.push(j)
+        assume(j >= 0)
+        assume(j < b.len())
+        s = s + b[j]
+        j = j + 1
+    }
+    fmt.Println(fmt.ToString(s))
+    fmt.Println(fmt.ToString(b.len()))
+
+    // 索引先自增再 push：写入下标从 1 开始，不能按 0 起算
+    val mut c := []i64{}
+    c.reserve(10)
+    val mut k := 0
+    for k < 3
+    {
+        k = k + 1
+        c.push(k)
+    }
+    fmt.Println(fmt.ToString(c.len()))
+    assume(c.len() > 0)
+    fmt.Println(fmt.ToString(c[0]))
+
+    // 上界变量在循环内被改写：迭代次数不等于初始上界
+    val mut lim := 5
+    val mut d := []i64{}
+    val mut m := 0
+    for m < lim
+    {
+        d.push(m)
+        lim = lim - 1
+        m = m + 1
+    }
+    fmt.Println(fmt.ToString(d.len()))
+    assume(d.len() > 2)
+    fmt.Println(fmt.ToString(d[2]))
+
+    // continue：不是每次迭代都 push，长度按实际写入
+    val mut e := []i64{}
+    val mut q := 0
+    for q < 6
+    {
+        q = q + 1
+        if q == 3
+        {
+            continue
+        }
+        e.push(q)
+    }
+    fmt.Println(fmt.ToString(e.len()))
+    assume(e.len() > 2)
+    fmt.Println(fmt.ToString(e[2]))
+}

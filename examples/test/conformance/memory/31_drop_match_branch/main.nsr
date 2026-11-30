@@ -1,0 +1,39 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: match 命中分支结束时释放该分支的局部变量
+// 判定点: after match 之前出现 drop a，且不出现 drop b
+package main
+import "fmt"
+
+enum Kind
+{
+    A
+    B
+}
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn main()
+{
+    val k := Kind.A
+    match k
+    {
+        Kind.A => {
+            val r := Res{ name: "a" }
+        }
+        Kind.B => {
+            val r := Res{ name: "b" }
+        }
+    }
+    fmt.Println("after match")
+}

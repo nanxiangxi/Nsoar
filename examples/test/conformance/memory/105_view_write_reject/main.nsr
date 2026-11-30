@@ -1,0 +1,17 @@
+// 设计来源: docs/开发流程/内存管理/设计-借用视图句柄语义.md §2（§9.1 A/V3）
+// 设计要求: 只读视图（val）不能写穿透宿主。
+// 判定点: 编译错误「需要 val mut 视图 + 可变宿主」。
+package main
+
+struct Inner
+{
+    xs []i64
+}
+
+fn main()
+{
+    val mut a []Inner = []
+    a.push(Inner { xs: [1] })
+    val b := a[0]
+    b.xs = [9]
+}

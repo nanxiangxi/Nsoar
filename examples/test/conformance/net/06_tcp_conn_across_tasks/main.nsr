@@ -1,0 +1,54 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §6
+// 设计要求: Conn 是引用计数句柄，可以 `.clone()` 交给别的任务读写；
+//           最后一个引用释放时才真正关闭 socket
+// 判定点: 受理任务的连接交给 echo 任务读写，客户端拿到原样回显
+
+package main
+import "fmt"
+import "net"
+
+fn echo(c net.Conn)
+{
+    val data := c.Read(1024)!
+    if data.len() > 0
+    {
+        c.Write(data)!
+    }
+    c.Close()
+}
+
+fn acceptAndDispatch(l net.Listener)
+{
+    val c := l.Accept()!
+    if c.Valid()
+    {
+        spawn echo(c.clone())
+    }
+}
+
+fn main()
+{
+    val l := net.Listen(0)
+    val port := l.Port()
+    scope
+    {
+        spawn acceptAndDispatch(l.clone())
+        val c := net.Connect("127.0.0.1", port)!
+        if !c.Valid()
+        {
+            fmt.Println("connect-failed")
+            r>
+        }
+        c.Write("cross-task")!
+        val back := c.Read(1024)!
+        if back == "cross-task"
+        {
+            fmt.Println("cross-task-ok")
+        }
+        else
+        {
+            fmt.Println("cross-task-bad")
+        }
+        c.Close()
+    }
+}

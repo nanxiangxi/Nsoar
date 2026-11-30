@@ -1,0 +1,18 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.1、§2.2
+// 设计要求: 函数体是隐式根 scope，spawn 可直接出现在函数体中
+// 判定点: 不写显式 scope，spawn + wait()! 仍合法，输出 2
+
+package main
+import "fmt"
+
+fn work(x i64) : i64
+{
+    r> x + 1
+}
+
+fn main()
+{
+    val t := spawn work(1)
+    val v := t.wait()!
+    fmt.Println(fmt.ToString(v))
+}

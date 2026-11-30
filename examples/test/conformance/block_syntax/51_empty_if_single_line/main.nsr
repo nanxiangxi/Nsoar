@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §4
+// 设计要求: if 块支持整块单行写法；空块也写在一行内
+// 判定点: `if true { }` 合法，后续语句继续执行
+package main
+import "fmt"
+
+fn main()
+{
+    if true { }
+    fmt.Println("ok")
+}

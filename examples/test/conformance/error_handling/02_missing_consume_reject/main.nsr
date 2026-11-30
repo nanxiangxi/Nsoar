@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.2/§4.3（0 信任原则）
+// 设计要求: 返回 `!T` 的函数调用后面必须有 `!>`，否则编译报错
+// 判定点: 缺少 `!>` 的调用必须编译失败，报错信息指明签名未声明错误类型
+package main
+import "fmt"
+
+fn riskyOp(x i64) : i64 !AppError
+{
+    if x < 0
+    {
+        r> AppError::InvalidInput
+    }
+    r> x * 2
+}
+
+fn main()
+{
+    val result := riskyOp(3)
+    fmt.Println(fmt.ToString(result))
+}

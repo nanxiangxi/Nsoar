@@ -1,0 +1,86 @@
+package runtime
+
+// ============================================================================
+// Shared<T>：只读共享值（运行时自举 D226）
+//
+// 布局（S2-E3）：[refcount i64][value i64][slotdrop i64]
+//
+// 语义：
+//   - 创建时 value 已由调用方 move 进来（所有权转移给控制块）；
+//   - 跨任务/线程共享靠**原子引用计数**（mem.atomicAdd/Sub）；
+//   - 最后一个引用释放时调用**编译期生成的槽级析构**（0 = 惰性，无操作）。
+//     运行时不再保存/解释 desc——类型语义在编译期确定。
+// ============================================================================
+
+// 字段偏移（控制块 3 个 8 字节槽）
+fn rcSlot(s ptr) : ptr
+{
+    r> s
+}
+
+fn valueSlot(s ptr) : ptr
+{
+    r> s.offset(8)
+}
+
+fn dropSlot(s ptr) : ptr
+{
+    r> s.offset(16)
+}
+
+linkname("nsoar_shared_new")
+fn sharedNew(value i64, dropFn i64) : ptr
+{
+    val s := mem.zeroed(24)
+    if s.isNull()
+    {
+        r> s
+    }
+    mem.atomicStore(rcSlot(s), 1)
+    mem.storePtr(valueSlot(s), mem.intToPtr(value))
+    mem.storePtr(dropSlot(s), mem.intToPtr(dropFn))
+    r> s
+}
+
+linkname("nsoar_shared_clone")
+fn sharedClone(handle ptr) : ptr
+{
+    if handle.isNull()
+    {
+        r> handle
+    }
+    mem.atomicAdd(rcSlot(handle), 1)
+    r> handle
+}
+
+linkname("nsoar_shared_get")
+fn sharedGet(handle ptr) : i64
+{
+    if handle.isNull()
+    {
+        r> 0
+    }
+    r> mem.ptrToInt(mem.loadPtr(valueSlot(handle)))
+}
+
+linkname("nsoar_shared_drop")
+fn sharedDrop(handle ptr)
+{
+    if handle.isNull()
+    {
+        r>
+    }
+    val left := mem.atomicSub(rcSlot(handle), 1)
+    if left > 0
+    {
+        r>
+    }
+    val dropFn := mem.ptrToInt(mem.loadPtr(dropSlot(handle)))
+    if dropFn != 0
+    {
+        // 槽级析构：编译期生成，运行时只拿到函数指针（0 = 惰性）。
+        mem.call<void>(dropFn, valueSlot(handle))
+    }
+    // 控制块本体释放（函数指针是静态地址，不释放）。
+    mem.free(handle)
+}

@@ -1,0 +1,33 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = call i64 @nsoar_chan_new(8, c"i8", c"")
+    %ch = val_decl Chan<i64>, %v40
+    %v41 = struct.new Holder
+    struct.set %v41, o, 0
+    %h = val_decl i8*, %v41
+    %v42 = arr.new i64
+    %list = val_decl mut []Option<i64>, %v42
+    %v43 = val_ref %list
+    %v44 = arr.push %v43, 0
+    %a = val_decl i64, 0
+    %b = val_decl i64, 0
+    %v45 = call string @fmt.ToString_i64(0)
+    %v46 = str.concat %v45, @.str.0
+    %v47 = call string @fmt.ToString_i64(0)
+    %v48 = str.concat %v46, %v47
+    %v49 = str.concat %v48, @.str.0
+    %v50 = call string @fmt.ToString_i64(0)
+    %v51 = str.concat %v49, %v50
+    %v52 = str.concat %v51, @.str.0
+    %v53 = call string @fmt.ToString_i64(0)
+    %v54 = str.concat %v52, %v53
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    scope_end %fn_exit pops=1 vars=[ch h list a b]
+    ret void
+}
+

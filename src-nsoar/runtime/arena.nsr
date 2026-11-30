@@ -1,0 +1,882 @@
+package runtime
+
+// ============================================================================
+// Arena 分配器（运行时自举 D230）
+//
+// 词法作用域进入 arena_push（记录水位），退出 arena_pop（回滚）；分配为 bump
+// （~1-2ns/对象），回滚 = 一条指针赋值 + 按块释放整段。作用域所有权模型的
+// 兑现：作用域内生灭的对象零 malloc/free。
+//
+// 布局（与旧 C 版逐字节一致，编译器与调度器按此偏移读写）：
+//   块   : [next:8][cap:8][used:8][数据...]      头 24 字节
+//   标记 : [block:8][used:8]                      16 字节
+//   上下文: [head:8][mark_top:8][mark_cap:8][marks:8][spare:8][spare_count:8]
+//
+// 上下文是**线程局部**（thread_local，规范 01_语法/19_unsafe.md §5.5）：
+// 每个线程各有一份「当前 arena」，任务切换靠 swap 换指针 O(1)。
+// ============================================================================
+
+// 常量用不可变 val（Nsoar 无 const 关键字）
+
+// 当前线程的 arena 上下文。零 = 尚未创建。
+thread_local mut tArena ptr
+
+
+// 桥接 C 侧基础分配（尚未迁移的 malloc 系列）
+
+// panicMsg 报错并终止程序（运行时的统一 panic 入口）。
+// 参数收 string：调用点直接用字面量，避免每处都写 mem.dataOf。
+fn panicMsg(s string)
+{
+    unsafe
+    {
+        nsoar_panic(mem.dataOf(s))
+    }
+}
+
+// 上下文各字段槽位
+fn headSlot(a ptr) : ptr
+{
+    unsafe
+    {
+        r> a
+    }
+}
+
+fn markTopSlot(a ptr) : ptr
+{
+    unsafe
+    {
+        r> a.offset(8)
+    }
+}
+
+fn markCapSlot(a ptr) : ptr
+{
+    unsafe
+    {
+        r> a.offset(16)
+    }
+}
+
+fn marksSlot(a ptr) : ptr
+{
+    unsafe
+    {
+        r> a.offset(24)
+    }
+}
+
+fn spareSlot(a ptr) : ptr
+{
+    unsafe
+    {
+        r> a.offset(32)
+    }
+}
+
+fn spareCountSlot(a ptr) : ptr
+{
+    unsafe
+    {
+        r> a.offset(40)
+    }
+}
+
+// 块字段
+fn blockNext(b ptr) : ptr
+{
+    unsafe
+    {
+        r> b
+    }
+}
+
+fn blockCap(b ptr) : ptr
+{
+    unsafe
+    {
+        r> b.offset(8)
+    }
+}
+
+fn blockUsed(b ptr) : ptr
+{
+    unsafe
+    {
+        r> b.offset(16)
+    }
+}
+
+// 数据区起点（块头之后）
+fn blockData(b ptr) : ptr
+{
+    unsafe
+    {
+        r> b.offset(24)
+    }
+}
+
+// 标记槽
+fn markBlock(m ptr) : ptr
+{
+    unsafe
+    {
+        r> m
+    }
+}
+
+fn markUsed(m ptr) : ptr
+{
+    unsafe
+    {
+        r> m.offset(8)
+    }
+}
+
+fn loadI64(slot ptr) : i64
+{
+    unsafe
+    {
+        r> slot.cast<i64>().load()
+    }
+}
+
+fn storeI64(slot ptr, v i64)
+{
+    unsafe
+    {
+        slot.cast<i64>().store(v)
+    }
+}
+
+// arenaCurrent 取当前线程的上下文，首次访问时创建。
+fn arenaCurrent() : ptr
+{
+    if tArena.isNull()
+    {
+        unsafe
+        {
+            val a := mem.zeroed(48)
+            if a.isNull()
+            {
+                panicMsg("arena 上下文分配失败")
+            }
+            tArena = a
+        }
+    }
+    r> tArena
+}
+
+// ---------------------------------------------------------------------------
+// 对外 ABI
+// ---------------------------------------------------------------------------
+
+linkname("nsoar_arena_current")
+fn arenaCurrentExport() : ptr
+{
+    r> arenaCurrent()
+}
+
+// ---- 线程本地 arena 块缓存（D280）----
+//
+// 块的分配/归还在**同一线程**上最理想（任务通常在同线程跑完就回收），
+// 因此用线程本地链而不是全局池：取和还都不需要加锁，也不会让 32 个 worker
+// 在同一把 malloc arena 锁上排队。
+//
+// 上限按**总字节**而非块数计：一个 256KB 的块和 8KB 的块代价差 32 倍，
+// 按块数计会让缓存轻松吃掉几十 MB。超过上限时直接还给 libc。
+thread_local mut tBlockCache ptr
+thread_local mut tBlockCacheBytes i64
+
+val mut gBlockCacheMax i64 = 0
+val mut gBlockCacheInit i64 = 0
+
+fn blockCacheLimit() : i64
+{
+    if gBlockCacheInit == 0
+    {
+        unsafe
+        {
+            gBlockCacheMax = getenvInt(mem.dataOf("NSOAR_BLOCK_CACHE"), 1048576)
+        }
+        if gBlockCacheMax < 0
+        {
+            gBlockCacheMax = 0
+        }
+        gBlockCacheInit = 1
+    }
+    r> gBlockCacheMax
+}
+
+// blockCacheTake 取一块容量 >= need 的缓存块；没有则返回 nil。
+// 链表形态：tBlockCache → b0 → b1 …，每个节点的**首字**是下一个节点。
+fn blockCacheTake(need i64) : ptr
+{
+    unsafe
+    {
+        val mut prev := nilPtrValue()
+        val mut cur := tBlockCache
+        for !cur.isNull()
+        {
+            if loadI64(blockCap(cur)) >= need
+            {
+                if prev.isNull()
+                {
+                    tBlockCache = mem.loadPtr(blockNext(cur))
+                }
+                else
+                {
+                    mem.storePtr(blockNext(prev), mem.loadPtr(blockNext(cur)))
+                }
+                tBlockCacheBytes = tBlockCacheBytes - i64(loadI64(blockCap(cur))) - 24
+                mem.storePtr(blockNext(cur), arenaNil())
+                r> cur
+            }
+            prev = cur
+            cur = mem.loadPtr(blockNext(cur))
+        }
+        r> nilPtrValue()
+    }
+}
+
+// blockCachePut 把块放回线程本地缓存；缓存已满则直接 free。
+fn blockCachePut(b ptr)
+{
+    if b.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        val sz := i64(loadI64(blockCap(b))) + 24
+        if sz > blockCacheLimit() || tBlockCacheBytes + sz > blockCacheLimit()
+        {
+            mem.free(b)
+            r>
+        }
+        mem.storePtr(blockNext(b), tBlockCache)
+        tBlockCache = b
+        tBlockCacheBytes = tBlockCacheBytes + sz
+    }
+}
+
+linkname("nsoar_arena_create")
+fn arenaCreate() : ptr
+{
+    unsafe
+    {
+        r> mem.zeroed(48)
+    }
+}
+
+linkname("nsoar_arena_destroy")
+fn arenaDestroy(arena ptr)
+{
+    if arena.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        val mut cur := mem.loadPtr(headSlot(arena))
+        for !cur.isNull()
+        {
+            val next := mem.loadPtr(blockNext(cur))
+            blockCachePut(cur)
+            cur = next
+        }
+        cur = mem.loadPtr(spareSlot(arena))
+        for !cur.isNull()
+        {
+            val next := mem.loadPtr(blockNext(cur))
+            blockCachePut(cur)
+            cur = next
+        }
+        val marks := mem.loadPtr(marksSlot(arena))
+        if !marks.isNull()
+        {
+            mem.free(marks)
+        }
+        mem.free(arena)
+    }
+}
+
+linkname("nsoar_arena_reset")
+fn arenaReset(arena ptr)
+{
+    if arena.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        val mut cur := mem.loadPtr(headSlot(arena))
+        for !cur.isNull()
+        {
+            val next := mem.loadPtr(blockNext(cur))
+            blockCachePut(cur)
+            cur = next
+        }
+        mem.storePtr(headSlot(arena), arenaNil())
+        storeI64(markTopSlot(arena), 0)
+    }
+}
+
+linkname("nsoar_arena_swap")
+fn arenaSwap(arena ptr) : ptr
+{
+    // 纯指针交换：换入 arena，返回旧的。热路径（每任务两次），不要加任何
+    // 额外判断——原先这里有一段 `if tArena.isNull() { dummy := arenaCurrent() }`
+    // 的空操作残留，已删除。
+    val old := tArena
+    tArena = arena
+    r> old
+}
+
+linkname("nsoar_arena_push")
+fn arenaPush()
+{
+    val a := arenaCurrent()
+    unsafe
+    {
+        val mut top := loadI64(markTopSlot(a))
+        if top >= loadI64(markCapSlot(a))
+        {
+            if loadI64(markCapSlot(a)) >= 1048576
+            {
+                panicMsg("arena 作用域嵌套过深")
+            }
+            val mut cap := loadI64(markCapSlot(a))
+            if cap == 0
+            {
+                cap = 8
+            }
+            else
+            {
+                cap = cap * 2
+            }
+            if cap > 1048576
+            {
+                cap = 1048576
+            }
+            val grown := memRealloc(mem.loadPtr(marksSlot(a)), cap * 16)
+            if grown.isNull()
+            {
+                panicMsg("arena mark 栈扩容失败")
+            }
+            mem.storePtr(marksSlot(a), grown)
+            storeI64(markCapSlot(a), cap)
+        }
+        val b := mem.loadPtr(headSlot(a))
+        val slot := mem.loadPtr(marksSlot(a)).offset(top * 16)
+        mem.storePtr(markBlock(slot), b)
+        val mut used := 0
+        if !b.isNull()
+        {
+            used = loadI64(blockUsed(b))
+        }
+        storeI64(markUsed(slot), used)
+        storeI64(markTopSlot(a), top + 1)
+    }
+}
+
+linkname("nsoar_arena_pop")
+fn arenaPop()
+{
+    val a := tArena
+    if a.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        val mut top := loadI64(markTopSlot(a))
+        if top == 0
+        {
+            r>
+        }
+        top = top - 1
+        storeI64(markTopSlot(a), top)
+        val slot := mem.loadPtr(marksSlot(a)).offset(top * 16)
+        val b := mem.loadPtr(markBlock(slot))
+        val used := loadI64(markUsed(slot))
+        val mut cur := mem.loadPtr(headSlot(a))
+        for cur != b
+        {
+            val next := mem.loadPtr(blockNext(cur))
+            if loadI64(spareCountSlot(a)) < 16
+            {
+                mem.storePtr(blockNext(cur), mem.loadPtr(spareSlot(a)))
+                mem.storePtr(spareSlot(a), cur)
+                storeI64(spareCountSlot(a), loadI64(spareCountSlot(a)) + 1)
+            }
+            else
+            {
+                mem.free(cur)
+            }
+            cur = next
+        }
+        mem.storePtr(headSlot(a), b)
+        if !b.isNull()
+        {
+            storeI64(blockUsed(b), used)
+        }
+    }
+}
+
+linkname("nsoar_arena_rewind")
+fn arenaRewind()
+{
+    arenaPop()
+    arenaPush()
+}
+
+linkname("nsoar_arena_alloc")
+fn arenaAlloc(size0 i64) : ptr
+{
+    val a := arenaCurrent()
+    val neg8 := 0 - 8
+    val size := (size0 + 7) & neg8
+    unsafe
+    {
+        val mut b := mem.loadPtr(headSlot(a))
+        if b.isNull() || loadI64(blockUsed(b)) + size > loadI64(blockCap(b))
+        {
+            // 优先从 spare 复用链取容量足够的块
+            val mut sb := mem.loadPtr(spareSlot(a))
+            val mut sbPrev := arenaNil()
+            for !sb.isNull() && loadI64(blockCap(sb)) < size
+            {
+                sbPrev = sb
+                sb = mem.loadPtr(blockNext(sb))
+            }
+            if size <= 262144 && !sb.isNull()
+            {
+                if !sbPrev.isNull()
+                {
+                    mem.storePtr(blockNext(sbPrev), mem.loadPtr(blockNext(sb)))
+                }
+                else
+                {
+                    mem.storePtr(spareSlot(a), mem.loadPtr(blockNext(sb)))
+                }
+                storeI64(spareCountSlot(a), loadI64(spareCountSlot(a)) - 1)
+                b = sb
+                mem.storePtr(blockNext(b), arenaNil())
+                storeI64(blockUsed(b), 0)
+            }
+            else
+            {
+                val mut cap := 0
+                if mem.loadPtr(headSlot(a)).isNull()
+                {
+                    // 新 arena（典型：短生命周期任务）首块容量。
+                    //
+                    // 原先 512 太小（那是 D264 为峰值内存设的保守值）：任务里
+                    // 「两个百元素数组」一次就要 2×1KB，首块当场不足 → 后续块
+                    // 直接跳到 256KB，每任务都要走一次 malloc。实测 20000 个
+                    // 任务、每任务两个 100 元素数组：首块 512 时 73ms，8KB 时
+                    // 8.9ms（**8 倍**）。首块随任务一起释放/回池，峰值不受影响。
+                    if size <= 1024
+                    {
+                        cap = 8192
+                    }
+                    else
+                    {
+                        // 大对象：首块就按请求量给足，避免「先小块再跳大块」
+                        cap = size + 4095
+                    }
+                    if cap < size
+                    {
+                        cap = size
+                    }
+                }
+                else
+                {
+                    if 262144 > size
+                    {
+                        cap = 262144
+                    }
+                    else
+                    {
+                        cap = size + 4095
+                    }
+                }
+                // 先查线程本地块缓存（D280）：任务 arena 的首块也是从这里
+                // 来的，而「每任务一个新块」正是小任务风暴下的主要 malloc 流量。
+                val cached := blockCacheTake(cap)
+                if !cached.isNull()
+                {
+                    b = cached
+                    storeI64(blockCap(b), cap)
+                    storeI64(blockUsed(b), 0)
+                }
+                else
+                {
+                    b = memAlloc(24 + cap)
+                    if b.isNull()
+                    {
+                        panicMsg("arena 分配失败")
+                    }
+                    storeI64(blockCap(b), cap)
+                    storeI64(blockUsed(b), 0)
+                }
+            }
+            mem.storePtr(blockNext(b), mem.loadPtr(headSlot(a)))
+            mem.storePtr(headSlot(a), b)
+        }
+        val base := loadI64(blockUsed(b))
+        val p := blockData(b).offset(base)
+        storeI64(blockUsed(b), base + size)
+        r> p
+    }
+}
+
+linkname("nsoar_struct_arena")
+fn structArena(size i64) : ptr
+{
+    val mut n := size
+    if n <= 0
+    {
+        n = 8
+    }
+    val p := arenaAlloc(n)
+    // arenaAlloc 不复用块的字节：块可能来自 blockCacheTake 或上一轮 pop 后的
+    // 旧内容，不清零会让「字面量未提供的字段」拿到垃圾值——字符串/数组字段
+    // 尤其致命（垃圾指针被当数组头读 → 段错误；被当字符串 retain → 堆损坏）。
+    // 语义要求未提供的字段取零值（07_struct.md §2），因此这里按请求大小清零。
+    if !p.isNull()
+    {
+        memZero(p, n)
+    }
+    r> p
+}
+
+linkname("nsoar_array_arena")
+fn arrayArena(elemSize i64, count i64) : ptr
+{
+    val mut cap := count
+    if cap <= 0
+    {
+        // 空数组字面量的初始容量。4 太小：循环里 `[]i64{}` + 64 次 push
+        // 要经历 4→8→16→32→64 五轮扩容，每轮都是一次新分配加复制。
+        // 16 把常见的小数组缩到 1-2 轮。
+        cap = 16
+    }
+    unsafe
+    {
+        val hdr := arenaAlloc(16 + elemSize * cap)
+        storeI64(hdr, count)
+        storeI64(hdr.offset(8), cap)
+        r> hdr.offset(16)
+    }
+}
+
+// arrayArenaTailExclusive 同 arrayArena，但保证返回的数组独占块尾
+// （供扩容路径使用，使后续扩容能原地进行）。
+fn arrayArenaTailExclusive(elemSize i64, count i64) : ptr
+{
+    val mut cap := count
+    if cap <= 0
+    {
+        cap = 4
+    }
+    unsafe
+    {
+        val hdr := arenaAllocTailExclusive(16 + elemSize * cap)
+        storeI64(hdr, count)
+        storeI64(hdr.offset(8), cap)
+        r> hdr.offset(16)
+    }
+}
+
+// arenaAllocTailExclusive 分配一块**从块首开始**的内存，保证返回的对象
+// 独占块尾（块内 offset 0 → used == 16+elemSize*cap），后续可原地扩容。
+//
+// 与 arenaAlloc 的区别只在「是否复用当前块的中段」：这里强制开新块（或
+// 取 spare 中容量够的块），因此只有扩容的那一次付复制成本。
+fn arenaAllocTailExclusive(size0 i64) : ptr
+{
+    val a := arenaCurrent()
+    val neg8 := 0 - 8
+    val size := (size0 + 7) & neg8
+    unsafe
+    {
+        // 当前块若是空的，直接用它（它本身就是「块首」）
+        val cur := mem.loadPtr(headSlot(a))
+        if !cur.isNull() && loadI64(blockUsed(cur)) == 0 && loadI64(blockCap(cur)) >= size
+        {
+            storeI64(blockUsed(cur), size)
+            r> blockData(cur)
+        }
+        // 从 spare 里找一个容量够的空块
+        val mut sb := mem.loadPtr(spareSlot(a))
+        val mut sbPrev := arenaNil()
+        for !sb.isNull() && (loadI64(blockCap(sb)) < size || loadI64(blockCap(sb)) > 262144)
+        {
+            sbPrev = sb
+            sb = mem.loadPtr(blockNext(sb))
+        }
+        if !sb.isNull()
+        {
+            if !sbPrev.isNull()
+            {
+                mem.storePtr(blockNext(sbPrev), mem.loadPtr(blockNext(sb)))
+            }
+            else
+            {
+                mem.storePtr(spareSlot(a), mem.loadPtr(blockNext(sb)))
+            }
+            storeI64(spareCountSlot(a), loadI64(spareCountSlot(a)) - 1)
+            mem.storePtr(blockNext(sb), mem.loadPtr(headSlot(a)))
+            mem.storePtr(headSlot(a), sb)
+            storeI64(blockUsed(sb), size)
+            r> blockData(sb)
+        }
+        // 新开一块：先查线程本地块缓存（D280）。
+        //
+        // 任务 arena 的块原先每次都走 malloc/free。单线程下这没问题，但
+        // 32 个 worker 同时反复 malloc(20KB)+free 时，glibc 的 arena 锁
+        // 争用会把分配从「微秒级」拖成「毫秒级」——实测 1000 个任务、
+        // 每任务 18KB 的 workload：单线程等价工作 3.4ms，多线程反而 10.7ms
+        // （**并发比串行慢 3 倍**）。
+        //
+        // 缓存是线程本地的，所以取/还都不需要加锁；块在哪个线程归还就
+        // 进哪个线程的缓存，天然避免了跨核共享。容量超出时 normal free。
+        val mut cap := 262144
+        if cap < size
+        {
+            cap = size + 4095
+        }
+        val b := blockCacheTake(cap)
+        if b.isNull()
+        {
+            // 只 malloc 不 calloc：块里分配出去的每个对象都由自己负责初始化
+            // （数组写 len/cap 头、结构体由 structNew 逐字段写）。calloc 会
+            // 让每块都走一次全量清零，256KB 的块清零比分配本身还贵。
+            val fresh := mem.alloc(24 + cap)
+            if fresh.isNull()
+            {
+                panicMsg("arena 分配失败")
+            }
+            storeI64(blockCap(fresh), cap)
+            storeI64(blockUsed(fresh), size)
+            mem.storePtr(blockNext(fresh), mem.loadPtr(headSlot(a)))
+            mem.storePtr(headSlot(a), fresh)
+            r> blockData(fresh)
+        }
+        storeI64(blockCap(b), cap)
+        storeI64(blockUsed(b), size)
+        mem.storePtr(blockNext(b), mem.loadPtr(headSlot(a)))
+        mem.storePtr(headSlot(a), b)
+        r> blockData(b)
+    }
+}
+
+// arenaTryGrowTail 把「位于 arena 当前块尾部」的数组原地扩到 newCap，
+// 返回新的数组指针（可能因 realloc 搬家）；返回 nil 表示不适用。
+//
+// 判定全部基于偏移算术，不依赖任何额外登记：
+//   块布局 [next:8][cap:8][used:8][data ...]；数组本体自 arr-16 起，
+//   长度 16 + cap*elemSize。若 arr-16 正好是块尾的最后一段
+//   （used == (arr-16 - blockData) + 16 + cap*elemSize），就能原地长大，
+//   旧内存完全复用，不产生泄漏。
+fn arenaTryGrowTail(arr ptr, cap i64, newCap i64, elemSize i64) : ptr
+{
+    val a := tArena
+    if a.isNull()
+    {
+        r> nilPtrValue()
+    }
+    unsafe
+    {
+        val b := mem.loadPtr(headSlot(a))
+        if b.isNull()
+        {
+            r> nilPtrValue()
+        }
+        val base := blockData(b)
+        val hdr := arr.offset(0 - 16)
+        if mem.ptrToInt(hdr) < mem.ptrToInt(base)
+        {
+            r> nilPtrValue()
+        }
+        val off := mem.ptrToInt(hdr) - mem.ptrToInt(base)
+        val curEnd := off + 16 + cap * elemSize
+        if curEnd != i64(loadI64(blockUsed(b)))
+        {
+            r> nilPtrValue() // 后面还有别的分配，不能动
+        }
+        val need := off + 16 + newCap * elemSize
+        val blockCap0 := i64(loadI64(blockCap(b)))
+        if need <= blockCap0
+        {
+            // 块内还有余量：直接占用（无需 realloc，地址不变）
+            storeI64(blockUsed(b), need)
+            storeI64(hdr.offset(8), newCap)
+            r> hdr.offset(16)
+        }
+        // 块要长大：只有**这个数组独占整块**时才能 realloc。
+        //
+        // 为什么必须 off==0：realloc 会把块搬到新地址，块内**所有**已分配
+        // 对象的指针全部失效。调用方只能更新它自己那个数组的指针，块里其他
+        // 对象（例如 matmul 的 A/B/C 三个数组）就全悬垂了——实测 matmul
+        // n=300 100% 段错误。off==0 时块里只有这一个数组，搬家是安全的。
+        if off != 0
+        {
+            r> nilPtrValue()
+        }
+        val grown := memRealloc(b, 24 + need)
+        if grown.isNull()
+        {
+            r> nilPtrValue()
+        }
+        if grown != b
+        {
+            mem.storePtr(headSlot(a), grown)
+        }
+        storeI64(blockCap(grown), need)
+        storeI64(blockUsed(grown), need)
+        val newHdr := blockData(grown).offset(off)
+        storeI64(newHdr.offset(8), newCap)
+        r> newHdr.offset(16)
+    }
+}
+
+
+// arenaReclaimArrayBlock 把「数组独占的旧块」还回 spare 池（D374）。
+//
+// 背景：`[]T{}` 零容量起步 + 逐次 push 增长时，每次扩容都
+// `arrayArenaTailExclusive` 新开一块，旧块留在 arena 里直到作用域 pop。
+// 20 次扩容（100 万元素）累计浪费约 2× 最终容量。`matmul` 的 C 数组
+// 实测峰值 46.4MB（Go 29.9MB / Rust 26.6MB）。
+//
+// 安全条件（任一不满足就放弃，只泄漏不破坏）：
+//   1. 旧块必须**就是**当前 arena 块（headSlot），否则块里还有其他对象
+//   2. 旧数组必须独占整块（块首即数组头、块尾即数组数据末尾）
+//   3. spare 池未满（上限 16）
+//
+// 归还后块仍挂在 head 链上（spare 复用时会摘下），只是 used 归零，
+// 后续分配可以重新从块首开始——不改变任何对象地址。
+fn arenaReclaimArrayBlock(a ptr, hdr ptr, blockBytes i64)
+{
+    unsafe
+    {
+        if a.isNull() || hdr.isNull()
+        {
+            r>
+        }
+        val b := mem.loadPtr(headSlot(a))
+        if b.isNull()
+        {
+            r>
+        }
+        val base := blockData(b)
+        // 条件 1+2：数组头必须正好是块首，且整块只有它
+        if mem.ptrToInt(hdr) != mem.ptrToInt(base)
+        {
+            r>
+        }
+        if i64(loadI64(blockUsed(b))) != blockBytes
+        {
+            r>
+        }
+        // 条件 3：spare 未满
+        if loadI64(spareCountSlot(a)) >= 16
+        {
+            r>
+        }
+        // 归还：块留在 head 链上，used 归零即可（不摘链，避免改变 headSlot）
+        storeI64(blockUsed(b), 0)
+        storeI64(spareCountSlot(a), loadI64(spareCountSlot(a)) + 1)
+    }
+}
+
+linkname("nsoar_array_push_arena")
+fn arrayPushArena(arr0 ptr, v ptr, elemSize i64) : ptr
+{
+    val mut arr := arr0
+    if v.isNull()
+    {
+        r> arr
+    }
+    // 零值数组是 nil：语义上当空数组处理，先分配再 push（同 nsoar_array_push）。
+    if arr.isNull()
+    {
+        arr = arrayArena(elemSize, 0)
+        if arr.isNull()
+        {
+            r> arr
+        }
+    }
+    unsafe
+    {
+        val neg16 := 0 - 16
+        val neg8 := 0 - 8
+        val lenSlot := arr.offset(neg16)
+        val capSlot := arr.offset(neg8)
+        val len := loadI64(lenSlot)
+        val cap := loadI64(capSlot)
+        if len >= cap
+        {
+            val newCap := cap * 2
+            // ---- 原地扩展（D264）----
+            //
+            // 数组扩容原先一律「在 arena 里再分配一块新的、拷贝、丢掉旧的」。
+            // 旧块留在 arena 里直到作用域 pop 才回收——对循环体内反复 push
+            // 的数组，等于每轮泄漏 4+8+16+…+cap 个槽（实测 scopemem 基准
+            // n=50000 峰值 205MB，线性增长）。
+            //
+            // 关键观察：**刚分配的对象一定位于当前块的末尾**。若这块数组
+            // 就是当前 arena 块里最后分配的东西（arr+len*elemSize 正好等于
+            // 块尾），就能直接 realloc 该块原地长大，旧内存完全复用。
+            // 否则退回原路（新分配 + 拷贝）——语义不变，只是少一次浪费。
+            val grownArr := arenaTryGrowTail(arr, cap, newCap, elemSize)
+            if !grownArr.isNull()
+            {
+                arr = grownArr
+                storeI64(arr.offset(neg16), len)
+            }
+            else
+            {
+                // 非块尾数组扩容：新副本申请成「独占块尾」（D279）。
+                //
+                // 否则新数组会被塞进当前块的中段，**下一次扩容仍然不是块尾**
+                // → 每次扩容都要再分配再全量复制，于是「两个数组」比「一个
+                // 数组」慢 2.6 倍（实测 push 2000 元素：单数组 1.3ms，
+                // 双数组 3.5ms）。申请成块尾后只有第一次付复制，后续全部
+                // 走上面的原地扩展。
+                // 归还旧块（D374）：只在不影响其他对象时生效
+                arenaReclaimArrayBlock(tArena, arr.offset(neg16), 16 + cap * elemSize)
+                val fresh := arrayArenaTailExclusive(elemSize, newCap)
+                storeI64(fresh.offset(neg16), len)
+                mem.copy(fresh, arr, elemSize * len)
+                arr = fresh
+            }
+        }
+        mem.copy(arr.offset(len * elemSize), v, elemSize)
+        storeI64(arr.offset(neg16), len + 1)
+    }
+    r> arr
+}
+
+linkname("nsoar_struct_new")
+fn structNew(size i64) : ptr
+{
+    val mut n := size
+    if n <= 0
+    {
+        n = 8
+    }
+    unsafe
+    {
+        r> mem.zeroed(n)
+    }
+}
+
+fn arenaNil() : ptr
+{
+    val p ptr
+    r> p
+}

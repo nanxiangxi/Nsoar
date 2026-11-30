@@ -1,0 +1,105 @@
+// Package hex —— 十六进制编解码（对应 Go 的 encoding/hex）
+package hex
+
+import "strlib"
+
+// digitByte 0–15 → ASCII 十六进制字符；upper=true 用 A–F。
+fn digitByte(d i64, upper bool) : i64 {
+    if d < 10
+    {
+        r> 48 + d
+    }
+    if upper
+    {
+        r> 55 + d
+    }
+    r> 87 + d
+}
+
+// encodeTo 一次分配 2n 字节输出缓冲，避免逐字符拼接的 O(n²)。
+fn encodeTo(data string, upper bool) : string {
+    val n := data.len()
+    if n == 0
+    {
+        r> ""
+    }
+    val buf := mem.alloc(2 * n + 1)
+    if buf.isNull()
+    {
+        r> ""
+    }
+    val mut i := 0
+    for i < n
+    {
+        val b := strlib.ByteAt(data, i)
+        buf.offset(2 * i).cast<u8>().store(u8(digitByte(b / 16, upper)))
+        buf.offset(2 * i + 1).cast<u8>().store(u8(digitByte(b % 16, upper)))
+        i = i + 1
+    }
+    val out := mem.stringFrom(buf, 2 * n)
+    mem.free(buf)
+    r> out
+}
+
+// Encode 把字节串编码为小写十六进制字符串（对应 Go 的 hex.EncodeToString）。
+fn Encode(data string) : string {
+    r> encodeTo(data, false)
+}
+
+// EncodeUpper 与 Encode 相同，但输出大写十六进制（对应 fmt %X 风格）。
+fn EncodeUpper(data string) : string {
+    r> encodeTo(data, true)
+}
+
+// Decode 把小写/大写十六进制字符串解码为字节串。
+// 非法字符或奇数长度返回 (空串, false)。
+//
+// 必须按**原始字节**写入缓冲区：FromRune 会把 >=0x80 的值按 UTF-8 编码成
+// 两个字节（实测 "fafb" 被解成 C3BA C3BB）。
+fn Decode(s string) : (string, bool) {
+    if s.len() % 2 != 0
+    {
+        r> "", false
+    }
+    val n := s.len() / 2
+    val buf := mem.alloc(n + 1)
+    if buf.isNull()
+    {
+        r> "", false
+    }
+    val mut oi := 0
+    val mut i := 0
+    for i < s.len()
+    {
+        val hi := hexVal(strlib.ByteAt(s, i))
+        val lo := hexVal(strlib.ByteAt(s, i + 1))
+        if hi < 0 || lo < 0
+        {
+            mem.free(buf)
+            r> "", false
+        }
+        buf.offset(oi).cast<u8>().store(u8(hi * 16 + lo))
+        oi = oi + 1
+        i = i + 2
+    }
+    val out := mem.stringFrom(buf, oi)
+    mem.free(buf)
+    r> out, true
+}
+
+// hexVal 单字符十六进制值（非法返回 -1）。
+fn hexVal(c i64) : i64 {
+    if c >= 48 && c <= 57
+    {
+        r> c - 48
+    }
+    if c >= 97 && c <= 102
+    {
+        r> c - 87
+    }
+    if c >= 65 && c <= 70
+    {
+        r> c - 55
+    }
+    r> 0 - 1
+}

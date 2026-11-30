@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4.3
+// 设计要求: 赋值目标的类型注解可作为泛型结构体的类型实参来源
+// 判定点: `val r Result<i64> = Result { value: 42, ok: true }` 合法且字段类型为 i64
+
+package main
+import "fmt"
+
+struct Result<T>
+{
+    value T
+    ok    bool
+}
+
+fn main()
+{
+    val r Result<i64> = Result { value: 42, ok: true }
+    fmt.Println(fmt.ToString(r.value))
+}

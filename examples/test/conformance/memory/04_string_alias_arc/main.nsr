@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §4
+// 设计要求: 字符串引用计数，赋值产生别名而非移动
+// 判定点: s1 赋给 s2 后两者都可用，拼接结果正确
+package main
+import "fmt"
+
+fn main()
+{
+    val s1 := "hello"
+    val s2 := s1
+    val s3 := s1 + " " + s2
+    fmt.Println(s1)
+    fmt.Println(s2)
+    fmt.Println(s3)
+}

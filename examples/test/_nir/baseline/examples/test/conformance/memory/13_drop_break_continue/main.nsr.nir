@@ -1,0 +1,47 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 4
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v44 = val_ref %i
+    %v45 = icmp slt %v44, 5
+    br %v45, label %bb2, label %bb4
+  bb2: [for.body]
+    %v46 = struct.new Res
+    struct.set %v46, name, @.str.1
+    %a = val_decl i8*, %v46
+    %v47 = val_ref %i
+    %v48 = add %v47, 1
+    write %i, %v48
+    %v50 = val_ref %i
+    %v51 = icmp eq %v50, 2
+    br %v51, label %bb5, label %bb6
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v55 = call void @fmt.Println_string(@.str.3)
+    <nil> = call void @nsoar_string_release(@.str.3)
+    scope_end %fn_exit pops=0 vars=[i a]
+    ret void
+  bb5: [if.then]
+    br label %bb3
+  bb6: [if.else]
+    br label %bb7
+  bb7: [if.merge]
+    %v52 = val_ref %i
+    %v53 = icmp eq %v52, 3
+    br %v53, label %bb8, label %bb9
+  bb8: [if.then]
+    br label %bb4
+  bb9: [if.else]
+    br label %bb10
+  bb10: [if.merge]
+    %v54 = call void @fmt.Println_string(@.str.2)
+    <nil> = call void @nsoar_string_release(@.str.2)
+    br label %bb3
+}
+

@@ -1,0 +1,28 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5.1
+// 设计要求: close 会唤醒等待该通道的 select，返回 None
+// 判定点: 子任务关闭通道后 select 解除挂起，输出 closed
+
+package main
+import "fmt"
+
+fn closer(ch Chan<i64>)
+{
+    ch.close()
+}
+
+fn main()
+{
+    val a Chan<i64> = chan.new(2)
+    scope {
+        spawn closer(a.clone())
+        select {
+        case m := a: {
+            if m.ok {
+                fmt.Println("data")
+            } else {
+                fmt.Println("closed")
+            }
+        }
+        }
+    }
+}

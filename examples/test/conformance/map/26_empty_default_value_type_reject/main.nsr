@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §2
+// 设计要求: 无标注空 Map 默认值类型 i64
+// 判定点: 默认空 Map 上 set 字符串必须编译失败
+
+package main
+
+fn main()
+{
+    val mut m := {}
+    m.set("k", "s")
+}

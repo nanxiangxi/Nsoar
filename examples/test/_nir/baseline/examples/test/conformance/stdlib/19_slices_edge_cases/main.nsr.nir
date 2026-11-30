@@ -1,0 +1,97 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    %v41 = call void @slices.Sum(%v40)
+    %v42 = call string @fmt.ToString_i64(<nil>)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = arr.new i64
+    %v45 = call void @slices.Contains(%v44, 1)
+    %v46 = call string @fmt.ToString_i64(<nil>)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = arr.new i64
+    arr.set %v48, 0, 4
+    arr.set %v48, 1, 2
+    arr.set %v48, 2, 8
+    %v49 = call void @slices.Contains(%v48, 8)
+    %v50 = call string @fmt.ToString_i64(<nil>)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = arr.new i64
+    %v53 = call void @slices.Index(%v52, 1)
+    %v54 = call string @fmt.ToString_i64(<nil>)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = arr.new i64
+    arr.set %v56, 0, 4
+    arr.set %v56, 1, 2
+    arr.set %v56, 2, 8
+    %v57 = call void @slices.Index(%v56, 2)
+    %v58 = call string @fmt.ToString_i64(<nil>)
+    %v59 = call void @fmt.Println_string(%v58)
+    <nil> = call void @nsoar_string_release(%v58)
+    %v60 = arr.new i64
+    arr.set %v60, 0, 4
+    arr.set %v60, 1, 2
+    arr.set %v60, 2, 8
+    %v61 = call void @slices.Index(%v60, 9)
+    %v62 = call string @fmt.ToString_i64(<nil>)
+    %v63 = call void @fmt.Println_string(%v62)
+    <nil> = call void @nsoar_string_release(%v62)
+    %v64 = arr.new i64
+    arr.set %v64, 0, 1
+    arr.set %v64, 1, 2
+    %v65 = arr.new i64
+    arr.set %v65, 0, 1
+    arr.set %v65, 1, 2
+    %v66 = call void @slices.Equal(%v64, %v65)
+    %v67 = call string @fmt.ToString_i64(<nil>)
+    %v68 = call void @fmt.Println_string(%v67)
+    <nil> = call void @nsoar_string_release(%v67)
+    %v69 = arr.new i64
+    arr.set %v69, 0, 1
+    arr.set %v69, 1, 2
+    %v70 = arr.new i64
+    arr.set %v70, 0, 1
+    arr.set %v70, 1, 3
+    %v71 = call void @slices.Equal(%v69, %v70)
+    %v72 = call string @fmt.ToString_i64(<nil>)
+    %v73 = call void @fmt.Println_string(%v72)
+    <nil> = call void @nsoar_string_release(%v72)
+    %v74 = arr.new i64
+    arr.set %v74, 0, 4
+    arr.set %v74, 1, 2
+    arr.set %v74, 2, 8
+    %v75 = call void @slices.Min(%v74)
+    %v76 = call string @fmt.ToString_i64(<nil>)
+    %v77 = call void @fmt.Println_string(%v76)
+    <nil> = call void @nsoar_string_release(%v76)
+    %v78 = arr.new i64
+    arr.set %v78, 0, 4
+    arr.set %v78, 1, 2
+    arr.set %v78, 2, 8
+    %v79 = call void @slices.Max(%v78)
+    %v80 = call string @fmt.ToString_i64(<nil>)
+    %v81 = call void @fmt.Println_string(%v80)
+    <nil> = call void @nsoar_string_release(%v80)
+    %v82 = call string @fmt.ToString_i64(0)
+    %v83 = call void @fmt.Println_string(%v82)
+    <nil> = call void @nsoar_string_release(%v82)
+    %v84 = arr.new i64
+    arr.set %v84, 0, 1
+    arr.set %v84, 1, 2
+    arr.set %v84, 2, 3
+    %v85 = call void @slices.Reverse(%v84)
+    %v86 = arr.get <nil>, 0
+    %v87 = call string @fmt.ToString_i64(%v86)
+    %v88 = call void @fmt.Println_string(%v87)
+    <nil> = call void @nsoar_string_release(%v87)
+    scope_end %fn_exit pops=1 vars=[]
+    ret void
+}
+

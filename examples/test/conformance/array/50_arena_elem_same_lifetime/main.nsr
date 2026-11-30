@@ -1,0 +1,81 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3.2.1（D366）
+// 设计要求: push 进作用域 arena 数组的结构体字面量，其本体也必须分配在
+//           同一个 arena 里，随作用域一次性回滚回收 —— 不得用独立 malloc
+//           分配（否则作用域结束要逐个 free，且 arena 回滚后成悬垂）。
+// 判定点:
+//   1. 大量 push 后元素字段全部正确（分配路径改变不得影响内容）；
+//   2. 作用域结束后整个数组随 arena 回收，无 bad-free（ASan 必须干净）；
+//   3. 元素赋值 `xs[0] = xs[1]` 仍是值语义（释放旧值不得 free arena 内存）。
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+    y i64
+    label string
+}
+
+// 递归构建：mut 数组形参在函数体内 push 也必须走 arena 路径，
+// 且**不得**每层递归深克隆整个数组（否则 O(n²)）。
+fn build(mut xs []Point, depth i64) : i64
+{
+    if depth == 0
+    {
+        val idx := xs.len()
+        xs.push(Point { x: idx, y: idx * 2, label: "leaf" })
+        r> idx
+    }
+    val l := build(xs, depth - 1)
+    val r := build(xs, depth - 1)
+    val idx := xs.len()
+    xs.push(Point { x: l, y: r, label: "node" })
+    r> idx
+}
+
+fn main()
+{
+    // 1) 递归构建 + 遍历（arena 分配路径的核心场景）
+    scope
+    {
+        val mut xs []Point = []
+        val root := build(xs, 12)
+        fmt.Println(fmt.ToString(root))
+        fmt.Println(fmt.ToString(xs.len()))
+        assume(root >= 0)
+        assume(root < xs.len())
+        fmt.Println(xs[root].label)
+        assume(xs.len() > 0)
+        fmt.Println(fmt.ToString(xs[0].x))
+    }
+
+    // 2) 元素赋值仍是值语义（释放旧值不碰 arena 本体）
+    scope
+    {
+        val mut ys []Point = []
+        ys.push(Point { x: 1, y: 10, label: "a" })
+        ys.push(Point { x: 2, y: 20, label: "b" })
+        assume(ys.len() > 0)
+        assume(ys.len() > 1)
+        ys[0] = ys[1].clone()
+        assume(ys.len() > 0)
+        fmt.Println(ys[0].label + " " + fmt.ToString(ys[0].x))
+        assume(ys.len() > 0)
+        ys[0].label = "c"
+        assume(ys.len() > 1)
+        fmt.Println(ys[1].label)
+        assume(ys.len() > 0)
+        fmt.Println(ys[0].label)
+    }
+
+    // 3) 出容器的借用视图：宿主只读 → 可用；内容正确
+    scope
+    {
+        val mut zs []Point = []
+        zs.push(Point { x: 7, y: 70, label: "z" })
+        assume(zs.len() > 0)
+        val p := zs[0]
+        fmt.Println(fmt.ToString(p.x) + " " + p.label)
+    }
+    fmt.Println("done")
+}

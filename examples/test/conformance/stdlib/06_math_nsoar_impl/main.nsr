@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §math
+//           + docs/语言文档/09_编译器/05_运行时与并发架构.md §10（运行时自举）
+// 设计要求: math.Abs/Min/Max 由 Nsoar 实现（D211），语义与 C 版逐项等价。
+// 判定点: 正/负/零；Min/Max 含负数与相等；**Abs(INT_MIN) 取负溢出回绕为自身**
+//          （与 C 版 `return x < 0 ? -x : x;` 一致，不能变成 panic 或别的值）。
+package main
+import "fmt"
+import "math"
+
+fn main()
+{
+    // Abs：正数原样、负数取反、零为 0
+    fmt.Println(fmt.ToString(math.Abs(-5)))
+    fmt.Println(fmt.ToString(math.Abs(7)))
+    fmt.Println(fmt.ToString(math.Abs(0)))
+
+    // Min / Max：含负数与相等的边界
+    fmt.Println(fmt.ToString(math.Min(3, 9)))
+    fmt.Println(fmt.ToString(math.Max(3, 9)))
+    fmt.Println(fmt.ToString(math.Min(-2, -8)))
+    fmt.Println(fmt.ToString(math.Max(-2, -8)))
+    fmt.Println(fmt.ToString(math.Min(4, 4)))
+    fmt.Println(fmt.ToString(math.Max(4, 4)))
+
+    // Abs(INT_MIN)：取负溢出，按回绕语义返回自身
+    val mut minv i64 = 0 - 9223372036854775807
+    minv = minv - 1
+    fmt.Println(fmt.ToString(minv))
+    fmt.Println(fmt.ToString(math.Abs(minv)))
+}

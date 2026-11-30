@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §5.1（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: 结构体实例化单行用逗号分隔（用户文档 §6.1）
+// 判定点: 单行字面量 Point { x: 1, y: 2 } 可读字段，输出 3
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+fn main()
+{
+    val p := Point { x: 1, y: 2 }
+    fmt.Println(fmt.ToString(p.x + p.y))
+}

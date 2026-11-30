@@ -1,0 +1,12 @@
+package main
+import "fmt"
+import "big"
+
+fn main()
+{
+    val x, _ := big.SetString("12345")
+    fmt.Println("x=" + big.String(x))
+    val y, _ := big.SetString("170141183460469231731687303715884105727")
+    fmt.Println("y=" + big.String(y))
+    fmt.Println("len(y)=" + fmt.ToString(big.String(y).len()))
+}

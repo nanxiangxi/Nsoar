@@ -1,0 +1,43 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5 + §9（元素克隆 / 值语义）
+// 设计要求: `val e := xs[i]`（xs 为结构体元素数组）必须做**深克隆**，
+//           读出的副本与数组里那一个互不影响；数组元素本身不受影响。
+// 判定点: 历史缺陷有两处，本用例同时覆盖：
+//           1) 数组槽内容被扩容慢路径写坏 → 克隆时把标量当指针读（ASan: read at 0x4）；
+//           2) 值类型结构体（字段全为标量）被错误判定为「需要按结构体克隆」，
+//              克隆按 desc 走 '@N' 分支，字段本身是标量却按指针解引用。
+//           修好后 8 个元素（两次扩容：4→8→16）全部可读，且副本修改不回写。
+
+package main
+import "fmt"
+
+struct Cell
+{
+    v i64
+    w i64
+}
+
+fn main()
+{
+    val mut xs []Cell = []
+    val mut i := i64(0)
+    for i < 8
+    {
+        xs.push(Cell { v: i, w: i * 2 })
+        i = i + 1
+    }
+    val mut acc := i64(0)
+    val mut j := i64(0)
+    for j < xs.len()
+    {
+        val e := xs[j]
+        acc = acc + e.v * 100 + e.w
+        j = j + 1
+    }
+    fmt.Println(fmt.ToString(acc))
+    assume(xs.len() > 0)
+    val e0 := xs[0]
+    val mut m := e0
+    m.v = 999
+    assume(xs.len() > 0)
+    fmt.Println(fmt.ToString(xs[0].v) + "/" + fmt.ToString(m.v))
+}

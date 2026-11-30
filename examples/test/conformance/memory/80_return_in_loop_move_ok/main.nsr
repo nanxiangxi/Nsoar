@@ -1,0 +1,49 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.3（路径敏感）+ §2.5（D381）
+// 设计要求: 循环体内 `r>`（停止并返回整个函数）之后转移循环外变量的所有权是
+//           安全的（该路径终止函数、循环不会进入下一轮，不存在「第二轮读到已
+//           释放值」）——此前被误报为「不能在循环内转移循环外声明的变量」。
+// 判定点: 循环内的 `r>` 把形参 move 进返回值，编译通过，输出形参字符串
+package main
+import "fmt"
+
+struct P
+{
+    s string
+    n i64
+}
+
+struct Box
+{
+    inner P
+}
+
+// wrap 把形参 p 存进返回值 → p 逃逸（move）
+fn wrap(p P) : Box
+{
+    r> Box { inner: p }
+}
+
+// readLoop：循环体内 `r>`（终止函数）之后 move 形参 pos（安全）；循环后还有一次 move。
+fn readLoop(pos P) : Box
+{
+    val mut i := 0
+    for
+    {
+        if pos.n > 100
+        {
+            r> wrap(pos)
+        }
+        if i > 3
+        {
+            break
+        }
+        i = i + 1
+    }
+    r> wrap(pos)
+}
+
+fn main()
+{
+    val r := readLoop(P { s: "ok", n: 5 })
+    fmt.Println(r.inner.s)
+}

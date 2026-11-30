@@ -1,0 +1,33 @@
+// 闭包存入结构体字段并反复替换：字段旧闭包必须被释放，捕获值按值复制。
+// 内存循环不可构造（捕获是副本、Shared 只读），这里验证字段赋值/替换
+// 的 ARC 平衡。
+package main
+import "fmt"
+
+struct Holder
+{
+    f fn() : i64
+}
+
+fn one() : i64
+{
+    r> 1
+}
+
+fn main()
+{
+    val base := 41
+    val mut h := Holder{ f: one }
+    val mut i := 0
+    val mut last := 0
+    for i < 1000000
+    {
+        h.f = fn() : i64
+        {
+            r> base + 1
+        }
+        last = h.f()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(last))
+}

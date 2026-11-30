@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §10.22
+// 设计要求: 浮点转字符串由 Nsoar 实现，语义与 C 的 printf("%g") 一致
+//           （6 位有效数字、十进制指数 ∈ [-4,6) 用科学计数法、去尾零、
+//           恰好一半时银行家舍入）。
+// 判定点: 定点/科学计数法/边界指数/舍入/负数/零 全部与 %g 输出一致。
+//         差分对照：200,000 个 (i*1.5) 的输出与 glibc %g 逐字节相同。
+
+package main
+import "fmt"
+
+fn main()
+{
+    // 定点表示
+    fmt.Println(fmt.ToString(0.0))
+    fmt.Println(fmt.ToString(1.0))
+    fmt.Println(fmt.ToString(2.5))
+    fmt.Println(fmt.ToString(0.1))
+    fmt.Println(fmt.ToString(1.23456789))
+    fmt.Println(fmt.ToString(100.0))
+    fmt.Println(fmt.ToString(123456.0))
+    fmt.Println(fmt.ToString(999999.0))
+    // 科学计数法（指数 >= 6）
+    fmt.Println(fmt.ToString(1000000.0 * 1000000.0))
+    fmt.Println(fmt.ToString(1000000000000000.0))
+    // 指数下界（< -4 用科学计数法）
+    fmt.Println(fmt.ToString(0.0001))
+    fmt.Println(fmt.ToString(1.0 / 1000000.0))
+    // 舍入
+    fmt.Println(fmt.ToString(2.0 / 3.0))
+    fmt.Println(fmt.ToString(3.14159265358979))
+    // 负数与整数零
+    fmt.Println(fmt.ToString(0.0 - 2.5))
+    fmt.Println(fmt.ToString(0.0 - 0.0))
+}

@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §1
+// 设计要求: 浮点与 bool 也可作键
+// 判定点: 浮点键按位相等、bool 键两个取值独立
+package main
+import "fmt"
+
+fn main()
+{
+    val mut fm map[f64]string = {}
+    fm.set(1.5, "a")
+    fm.set(2.5, "b")
+    fmt.Println(fmt.ToString(fm.len()))
+    fmt.Println(fm.get(1.5))
+
+    val mut bm map[bool]i64 = {}
+    bm.set(true, 1)
+    bm.set(false, 0)
+    fmt.Println(fmt.ToString(bm.len()))
+    fmt.Println(fmt.ToString(bm.get(true)))
+    fmt.Println(fmt.ToString(bm.get(false)))
+}

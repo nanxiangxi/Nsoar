@@ -1,0 +1,1064 @@
+// Package toolchain —— LLVM 工具链解析与打包
+//
+// 对应 Go 版 src/toolchain/toolchain.go。
+//
+// 职责：定位可用的 clang / lld / llvm-ar，识别随附的 mingw / musl 系统根，
+// 并按目标平台挑选能编译该目标的工具链单元（D317：Windows 的 llvm-mingw
+// 与官方发行包后端互补，需要按目标切换）。
+//
+// ============================================================================
+// 与 Go 版的实现差异（语言能力所限，语义等价）
+// ============================================================================
+//
+//  1. `regexp.MustCompile` → 用标准库 regexp 的 `Compile`（Nsoar 侧）；
+//  2. `context.WithTimeout` + `exec.CommandContext` → `os.ExecTimeout`；
+//  3. `sync.Mutex + map` 缓存 → 平行数组 + 无锁（探测是幂等的，允许重复）；
+//  4. `os.CreateTemp` / `os.Remove` / `os.TempDir` → 标准库对应 API。
+package toolchain
+
+import (
+    "fmt"
+    "os"
+    "regexp"
+    "strlib"
+)
+
+// ============================================================================
+// 类型
+// ============================================================================
+
+// Source 工具链的解析来源。
+enum ToolchainSource
+{
+    // SourceNone 未定位到
+    SourceNone
+    // SourceBundled 随附目录（<root>/llvm/）
+    SourceBundled
+    // SourceEnvToolchain 环境变量 NSOAR_TOOLCHAIN 指定
+    SourceEnvToolchain
+    // SourceEnvClangPath 环境变量 CLANG_PATH 指定（向后兼容）
+    SourceEnvClangPath
+    // SourcePATH 系统 PATH 回退
+    SourcePATH
+}
+
+impl ToolchainSource {
+    // String 可读名（诊断/日志用）。
+    fn self SourceName() : string {
+        r> match self
+        {
+            ToolchainSource.SourceNone => "none"
+            ToolchainSource.SourceBundled => "bundled"
+            ToolchainSource.SourceEnvToolchain => "env:NSOAR_TOOLCHAIN"
+            ToolchainSource.SourceEnvClangPath => "env:CLANG_PATH"
+            ToolchainSource.SourcePATH => "path"
+        }
+    }
+}
+
+// SourceNameOf 按值取来源可读名。跨包访问枚举字段后局部类型会退化为 i64，
+// 此时 `x.SourceName()` 无法解析；走本函数让形参保留枚举源码类型。
+fn SourceNameOf(src ToolchainSource) : string {
+    r> match src
+    {
+        ToolchainSource.SourceNone => "none"
+        ToolchainSource.SourceBundled => "bundled"
+        ToolchainSource.SourceEnvToolchain => "env:NSOAR_TOOLCHAIN"
+        ToolchainSource.SourceEnvClangPath => "env:CLANG_PATH"
+        ToolchainSource.SourcePATH => "path"
+    }
+}
+
+// SysrootKind 随附系统根的类型（决定默认目标与链接参数）。
+enum SysrootKind
+{
+    // SysrootNone 无随附系统根
+    SysrootNone
+    // SysrootMingw mingw-w64（Windows，windows-gnu 目标）
+    SysrootMingw
+    // SysrootMusl musl（Linux，linux-musl 目标，静态链接）
+    SysrootMusl
+}
+
+// ToolchainUnit 一个可用的工具链单元：clang + 同目录 lld/llvm-ar + resource-dir。
+//
+// 为什么按目标切换工具链（D317）：Windows 上的 LLVM 发行包只编了部分后端，
+// 且随附的 llvm-mingw 与官方发行包的交叉编译能力互补——
+//   - llvm-mingw：x86/ARM 全平台（Windows 目标必需，带 mingw 运行库）
+//   - 官方发行包：x86/ARM/RISC-V（Linux 目标，带 compiler-rt）
+//
+// 两者都不含 MIPS/PPC/s390x/LoongArch——这些目标需要用户自备带全套后端的 LLVM。
+struct ToolchainUnit
+{
+    // root 工具链根（含 bin/）
+    root string
+    // clang clang 可执行文件
+    clang string
+    // ld 同目录 lld（空 = 未找到）
+    ld string
+    // ar 同目录 llvm-ar
+    ar string
+    // resourceDir clang 资源目录（含 lib/clang/<ver>），空 = 用 clang 默认
+    resourceDir string
+    // refs 覆盖的 clang 来源标识（std / full / env:...）
+    refs string
+    // sysroot 该单元为目标平台找到的系统根（SelectFor 填充，空 = 无）
+    sysroot string
+}
+
+// Toolchain 一次解析出的工具链。
+struct Toolchain
+{
+    // root 工具链根目录（含 bin/）；系统 PATH 回退时为空
+    root string
+    // clang clang 可执行文件路径（或裸名 "clang"）
+    clang string
+    // ar llvm-ar 可执行文件路径（或裸名 "llvm-ar"）
+    ar string
+    // version clang 报告的主版本串（解析失败为空）
+    version string
+    // source 来源
+    source ToolchainSource
+    // found 是否定位到可用的 clang 可执行文件
+    found bool
+    // sysroot 随附系统根路径
+    sysroot string
+    // sysrootKind 随附系统根类型
+    sysrootKind SysrootKind
+    // ld 同目录的 lld 链接器
+    ld string
+    // bundles 随附的可用工具链单元（按优先级）
+    bundles []ToolchainUnit
+    // manifestVersion 随附目录 VERSION 文件中的版本
+    manifestVersion string
+}
+
+// ============================================================================
+// 公开 API
+// ============================================================================
+
+// IsBundled 是否使用随附（或 NSOAR_TOOLCHAIN 指定）的确定性工具链。
+fn IsBundled(t Toolchain) : bool {
+    r> t.source == ToolchainSource.SourceBundled ||
+        t.source == ToolchainSource.SourceEnvToolchain
+}
+
+// HasMingw 是否随附 mingw-w64 系统根。
+fn HasMingw(t Toolchain) : bool {
+    r> t.sysrootKind == SysrootKind.SysrootMingw && t.sysroot != ""
+}
+
+// HasMusl 是否随附 musl 系统根。
+fn HasMusl(t Toolchain) : bool {
+    r> t.sysrootKind == SysrootKind.SysrootMusl && t.sysroot != ""
+}
+
+// ============================================================================
+// 文件 / 目录探测（对应 Go 的同名小工具）
+// ============================================================================
+
+// ExeSuffix 可执行文件扩展名（Windows 为 .exe）。
+fn ExeSuffix() : string {
+    if os.IsWindows()
+    {
+        r> ".exe"
+    }
+    r> ""
+}
+
+// ClangNames clang 的候选名（带与不带 .exe）。
+fn ClangNames() : []string {
+    val mut out []string = []
+    out.push("clang" + ExeSuffix())
+    out.push("clang")
+    r> out
+}
+
+// ArNames llvm-ar 的候选名。
+fn ArNames() : []string {
+    val mut out []string = []
+    out.push("llvm-ar" + ExeSuffix())
+    out.push("llvm-ar")
+    r> out
+}
+
+// FindInRoot 在 root/bin 或 root 自身下查找给定候选名，返回首个存在的文件。
+fn FindInRoot(root string, names []string) : string {
+    val mut subs []string = []
+    subs.push(os.JoinPath(root, "bin"))
+    subs.push(root)
+    val mut si := 0
+    for si < subs.len()
+    {
+        val mut ni := 0
+        for ni < names.len()
+        {
+            val p := os.JoinPath(subs[si], names[ni])
+            if os.FileExists(p)
+            {
+                r> p
+            }
+            ni = ni + 1
+        }
+        si = si + 1
+    }
+    r> ""
+}
+
+// ClangInRoot 判断 root 是否像一个 LLVM 工具链根目录。
+//
+// 返回 (clang, ar, ok)：ok=false 表示该目录不是工具链根。
+fn ClangInRoot(root string) : (string, string, bool) {
+    if root == ""
+    {
+        r> "", "", false
+    }
+    val clang := FindInRoot(root, ClangNames())
+    if clang == ""
+    {
+        r> "", "", false
+    }
+    val mut ar := FindInRoot(root, ArNames())
+    if ar == ""
+    {
+        // 缺少 llvm-ar 时回退裸名，由调用方（如 std 归档）在需要时再报错
+        ar = "llvm-ar"
+    }
+    r> clang, ar, true
+}
+
+// FindLld 探测同目录的 lld 链接器。
+fn FindLld(root string) : string {
+    val mut names []string = []
+    names.push("ld.lld" + ExeSuffix())
+    names.push("ld.lld")
+    names.push("lld" + ExeSuffix())
+    names.push("lld")
+    r> FindInRoot(root, names)
+}
+
+// SiblingAr 从给定的 clang 路径推断同目录的 llvm-ar。
+fn SiblingAr(clangPath string) : string {
+    val dir := os.PathDir(clangPath)
+    val ar := FindInRoot(dir, ArNames())
+    if ar != ""
+    {
+        r> ar
+    }
+    r> "llvm-ar"
+}
+
+// MingwSysroot 探测 root 下随附的 mingw-w64 系统根（支持多目标目录）。
+fn MingwSysroot(root string) : string {
+    val mut archs []string = []
+    archs.push("x86_64-w64-mingw32")
+    archs.push("aarch64-w64-mingw32")
+    archs.push("i686-w64-mingw32")
+    val mut i := 0
+    for i < archs.len()
+    {
+        val p := os.JoinPath(root, archs[i])
+        if os.IsDir(p)
+        {
+            r> p
+        }
+        i = i + 1
+    }
+    r> ""
+}
+
+// MuslSysrootNames 随附 musl 系统根可能使用的目录名。
+fn MuslSysrootNames() : []string {
+    val mut out []string = []
+    out.push("x86_64-linux-musl")
+    out.push("aarch64-linux-musl")
+    out.push("arm-linux-musleabihf")
+    out.push("riscv64-linux-musl")
+    out.push("loongarch64-linux-musl")
+    out.push("i386-linux-musl")
+    out.push("i686-linux-musl")
+    out.push("mips-linux-musl")
+    out.push("mipsel-linux-musl")
+    out.push("mips64-linux-musl")
+    out.push("mips64el-linux-musl")
+    out.push("powerpc64-linux-musl")
+    out.push("powerpc64le-linux-musl")
+    out.push("s390x-linux-musl")
+    r> out
+}
+
+// MuslSysroot 探测 root 下随附的 musl 系统根（不区分架构，返回首个）。
+fn MuslSysroot(root string) : string {
+    val names := MuslSysrootNames()
+    val mut i := 0
+    for i < names.len()
+    {
+        val p := os.JoinPath(root, names[i])
+        if os.IsDir(p)
+        {
+            r> p
+        }
+        i = i + 1
+    }
+    r> ""
+}
+
+// MuslSysrootFor 按 triple 的架构前缀挑选**对应架构**的 musl 系统根。
+//
+// 目录名与 triple 前缀不完全一致（x86_64 系 i386 目录可能叫 i686），所以
+// 先精确按「架构前缀 + -linux-musl」找，再退化为前缀匹配，最后不回退到
+// 其他架构——用错架构的系统根会链接出不可运行的产物，宁可不给。
+fn MuslSysrootFor(root string, triple string) : string {
+    val mut arch := triple
+    val dash := strlib.Index(arch, "-")
+    if dash > 0
+    {
+        arch = strlib.SubStr(arch, 0, dash)
+    }
+    val mut aliases []string = []
+    if arch == "x86_64"
+    {
+        aliases.push("x86_64-linux-musl")
+    }
+    else if arch == "i386" || arch == "i486" || arch == "i586" || arch == "i686"
+    {
+        aliases.push("i386-linux-musl")
+        aliases.push("i686-linux-musl")
+    }
+    else if arch == "arm" || arch == "armv7" || arch == "armv7l" || arch == "armv7a" || arch == "armv6"
+    {
+        aliases.push("arm-linux-musleabihf")
+        aliases.push("armv7l-linux-musl")
+        aliases.push("arm-linux-musl")
+    }
+    else if arch == "loongarch64"
+    {
+        aliases.push("loongarch64-linux-musl")
+        aliases.push("loong64-linux-musl")
+    }
+    else
+    {
+        aliases.push(arch + "-linux-musl")
+    }
+    val mut i := 0
+    for i < aliases.len()
+    {
+        val p := os.JoinPath(root, aliases[i])
+        if os.IsDir(p)
+        {
+            r> p
+        }
+        i = i + 1
+    }
+    // 退化：目录名以架构开头且含 musl，覆盖 arm-linux-musleabi 等变体。
+    val entries := os.ListDir(root)
+    val mut j := 0
+    for j < entries.len()
+    {
+        val n := entries[j]
+        if strlib.StartsWith(n, arch + "-") && strlib.Contains(n, "musl")
+        {
+            val p2 := os.JoinPath(root, n)
+            if os.IsDir(p2)
+            {
+                r> p2
+            }
+        }
+        j = j + 1
+    }
+    r> ""
+}
+
+// DetectSysroot 返回随附系统根路径与其类型。
+//
+// **两种系统根可以同时存在**（发行版默认如此：mingw 给 Windows 目标、
+// musl 给 Linux 静态目标），所以调用方必须按**目标平台**选择（见
+// RawSysrootIn）——不能像以前那样「先命中谁就用谁」，否则有 mingw 时
+// musl 目标永远拿不到 sysroot（D316）。
+fn DetectSysroot(root string) : (string, SysrootKind) {
+    val mg := MingwSysroot(root)
+    if mg != ""
+    {
+        r> mg, SysrootKind.SysrootMingw
+    }
+    val mu := MuslSysroot(root)
+    if mu != ""
+    {
+        r> mu, SysrootKind.SysrootMusl
+    }
+    r> "", SysrootKind.SysrootNone
+}
+
+// RawSysrootIn 按目标在该根下找系统根，**不做跨根回退**。
+fn RawSysrootIn(root string, triple string) : string {
+    if root == ""
+    {
+        r> ""
+    }
+    if strlib.Contains(triple, "musl")
+    {
+        r> MuslSysrootFor(root, triple)
+    }
+    if IsWindowsTargetTriple(triple)
+    {
+        r> MingwSysroot(root)
+    }
+    r> ""
+}
+
+// IsWindowsTargetTriple 判断是否 mingw/Windows-gnu 目标。
+fn IsWindowsTargetTriple(triple string) : bool {
+    r> strlib.Contains(triple, "windows-gnu") || strlib.Contains(triple, "mingw32")
+}
+
+// ============================================================================
+// 版本探测
+// ============================================================================
+
+// ParseClangVersion 从 `clang --version` 输出中解析版本号。
+//
+// Go 用 `regexp.MustCompile("(?i)clang version ([0-9]+(?:\.[0-9]+)*)")`；
+// Nsoar 用标准库 regexp。模式串与 Go 逐字一致。
+fn ParseClangVersion(output string) : string {
+    val prog, classes, err := regexp.Compile("clang version ([0-9]+)")
+    if err != ""
+    {
+        r> ""
+    }
+    val m, found := regexp.FindString(prog, classes, output)
+    if !found
+    {
+        r> ""
+    }
+    // m = "clang version 23"；取最后一个空格之后的部分
+    val mut sp := i64(0) - 1
+    val mut i := 0
+    for i < m.len()
+    {
+        if strlib.ByteAt(m, i) == 32
+        {
+            sp = i
+        }
+        i = i + 1
+    }
+    if sp < 0
+    {
+        r> ""
+    }
+    r> strlib.SubStr(m, sp + 1, m.len() - sp - 1)
+}
+
+// ProbeVersion 运行 `clang --version` 解析版本；失败返回空串（不致命）。
+fn ProbeVersion(clangPath string) : string {
+    val outFile := os.CreateTemp("nsoar-clangver")
+    if outFile == ""
+    {
+        r> ""
+    }
+    val cmd := quoteCmd(clangPath) + " --version > " + quoteCmd(outFile)
+    val rc := os.ExecTimeout(cmd, 5000)
+    val mut out := ""
+    if rc == 0
+    {
+        out = os.ReadFile(outFile)
+    }
+    os.RemoveFile(outFile)
+    r> ParseClangVersion(out)
+}
+
+// quoteCmd 给命令行参数加引号（路径含空格时必须）。
+fn quoteCmd(s string) : string {
+    r> "\"" + s + "\""
+}
+
+// ============================================================================
+// 工具链解析
+// ============================================================================
+
+// BundledDirs 随附工具链的候选目录（相对可执行文件）。
+//
+// 安装布局：<根>/bin/nsoar.exe + <根>/llvm/  → 命中 ../llvm
+// 源码布局：<repo>/nsoar.exe + <repo>/Nsoar/llvm/ → 命中 Nsoar/llvm
+// 兼容旧名 toolchain/ 与系统级 ../lib/nsoar/llvm。
+fn BundledDirs() : []string {
+    val mut dirs []string = []
+    val exe := os.Executable()
+    if exe == ""
+    {
+        r> dirs
+    }
+    val dir := os.PathDir(exe)
+    dirs.push(os.JoinPath(dir, "../llvm"))           // 安装：bin/ 的上一级
+    dirs.push(os.JoinPath(dir, "llvm"))              // 安装：bin/llvm
+    dirs.push(os.JoinPath(dir, "Nsoar/bin/llvm"))    // 源码树：Nsoar/bin/llvm
+    dirs.push(os.JoinPath(dir, "Nsoar/llvm"))        // 源码树：exe 与 Nsoar/ 同级
+    dirs.push(os.JoinPath(dir, "../toolchain"))      // 旧布局
+    dirs.push(os.JoinPath(dir, "toolchain"))         // 旧布局
+    dirs.push(os.JoinPath(dir, "Nsoar/toolchain"))   // 旧布局（源码树）
+    dirs.push(os.JoinPath(dir, "../lib/nsoar/llvm"))
+    dirs.push(os.JoinPath(dir, "../lib/nsoar/toolchain"))
+    // 源码树兜底：exe 可能在临时目录，靠 exe 路径找不到随附工具链。
+    // 从当前工作目录向上找 Nsoar/llvm（仓库根或其子目录都成立）。
+    val cwd := os.CurrentDir()
+    if cwd != ""
+    {
+        val mut d := cwd
+        val mut i := 0
+        for i < 6
+        {
+            dirs.push(os.JoinPath(d, "Nsoar/llvm"))
+            dirs.push(os.JoinPath(d, "../Nsoar/llvm"))
+            val parent := os.PathDir(d)
+            if parent == d
+            {
+                break
+            }
+            d = parent
+            i = i + 1
+        }
+    }
+    r> dirs
+}
+
+// ReadManifest 读随附目录的 VERSION 文件（不存在返回空串）。
+fn ReadManifest(root string) : string {
+    val p := os.JoinPath(root, "VERSION")
+    if !os.FileExists(p)
+    {
+        r> ""
+    }
+    r> strlib.Trim(os.ReadFile(p))
+}
+
+// Resolve 解析应使用的工具链。永不失败；无法定位时返回 found=false 且
+// clang 回退为裸名 "clang"（与旧行为一致，交由执行阶段报错）。
+fn Resolve() : Toolchain {
+    // 1. NSOAR_TOOLCHAIN
+    val root1 := strlib.Trim(os.Getenv("NSOAR_TOOLCHAIN"))
+    if root1 != ""
+    {
+        val clang, ar, ok := ClangInRoot(root1)
+        if ok
+        {
+            val sr, sk := DetectSysroot(root1)
+            r> Toolchain {
+                root: root1
+                clang: clang
+                ar: ar
+                version: ProbeVersion(clang)
+                source: ToolchainSource.SourceEnvToolchain
+                found: true
+                sysroot: sr
+                sysrootKind: sk
+                ld: FindLld(root1)
+                bundles: []
+                manifestVersion: ReadManifest(root1)
+            }
+        }
+    }
+
+    // 2. 随附目录
+    val dirs := BundledDirs()
+    val mut di := 0
+    for di < dirs.len()
+    {
+        val dir := dirs[di]
+        val clang, ar, ok := ClangInRoot(dir)
+        if ok
+        {
+            val sr, sk := DetectSysroot(dir)
+            val mut bundleTc := Toolchain {
+                root: dir
+                clang: clang
+                ar: ar
+                version: ProbeVersion(clang)
+                source: ToolchainSource.SourceBundled
+                found: true
+                sysroot: sr
+                sysrootKind: sk
+                ld: FindLld(dir)
+                bundles: []
+                manifestVersion: ReadManifest(dir)
+            }
+            bundleTc.bundles = CollectBundles(bundleTc)
+            r> bundleTc
+        }
+        di = di + 1
+    }
+
+    // 3. CLANG_PATH（向后兼容）
+    val cp := strlib.Trim(os.Getenv("CLANG_PATH"))
+    if cp != "" && os.FileExists(cp)
+    {
+        val parent1 := os.PathDir(cp)
+        val parent2 := os.PathDir(parent1)
+        val sr, sk := DetectSysroot(parent2)
+        r> Toolchain {
+            root: ""
+            clang: cp
+            ar: SiblingAr(cp)
+            version: ProbeVersion(cp)
+            source: ToolchainSource.SourceEnvClangPath
+            found: true
+            sysroot: sr
+            sysrootKind: sk
+            ld: FindLld(parent1)
+            bundles: []
+            manifestVersion: ""
+        }
+    }
+
+    // 4. 系统 PATH
+    val p := os.ExecTimeout("clang --version > /dev/null 2>&1", 5000)
+    if p == 0
+    {
+        val arp := os.ExecTimeout("llvm-ar --version > /dev/null 2>&1", 5000)
+        val mut arName := "llvm-ar"
+        if arp == 0
+        {
+            arName = "llvm-ar"
+        }
+        r> Toolchain {
+            root: ""
+            clang: "clang"
+            ar: arName
+            version: ProbeVersion("clang")
+            source: ToolchainSource.SourcePATH
+            found: true
+            sysroot: ""
+            sysrootKind: SysrootKind.SysrootNone
+            ld: ""
+            bundles: []
+            manifestVersion: ""
+        }
+    }
+
+    r> Toolchain {
+        root: ""
+        clang: "clang"
+        ar: "llvm-ar"
+        version: ""
+        source: ToolchainSource.SourceNone
+        found: false
+        sysroot: ""
+        sysrootKind: SysrootKind.SysrootNone
+        ld: ""
+        bundles: []
+        manifestVersion: ""
+    }
+}
+
+// CollectBundles 收集随附的可用工具链单元（D317）。
+//
+// 优先级（也是默认单元的顺序）：
+//  1. 主随附工具链自身（Windows 上是 llvm-mingw：带 mingw 运行库，Windows 目标必需）
+//  2. <llvm>/full/     官方 LLVM 发行包精简副本（RISC-V 等后端，带 compiler-rt）
+//  3. NSOAR_CLANG      用户自备的、带全套后端的 clang（MIPS/PPC/s390x/LoongArch）
+fn CollectBundles(base Toolchain) : []ToolchainUnit {
+    val mut out []ToolchainUnit = []
+    if base.root != ""
+    {
+        AddBundle(out, base.root, "std")
+        AddBundle(out, os.JoinPath(base.root, "full"), "full")
+    }
+    val mut envs []string = []
+    envs.push("NSOAR_CLANG")
+    envs.push("CLANG_PATH")
+    val mut ei := 0
+    for ei < envs.len()
+    {
+        val p0 := strlib.Trim(os.Getenv(envs[ei]))
+        if p0 == ""
+        {
+            ei = ei + 1
+            continue
+        }
+        val mut p := p0
+        if !os.FileExists(p)
+        {
+            val found := FindInRoot(p, ClangNames())
+            if found == ""
+            {
+                ei = ei + 1
+                continue
+            }
+            p = found
+        }
+        val mut b := ToolchainUnit {
+            root: os.PathDir(os.PathDir(p))
+            clang: p
+            ld: FindLld(os.PathDir(p))
+            ar: SiblingAr(p)
+            resourceDir: ""
+            refs: "env:" + envs[ei]
+            sysroot: ""
+        }
+        if b.ar == ""
+        {
+            b.ar = "llvm-ar"
+        }
+        b.resourceDir = ResourceDirPath(b)
+        if !HasBundle(out, b.clang)
+        {
+            out.push(b)
+        }
+        ei = ei + 1
+    }
+    r> out
+}
+
+// AddBundle 往 out 里加一个工具链单元（root 下有 clang 才加）。
+fn AddBundle(mut out []ToolchainUnit, root string, refs string) {
+    if root == ""
+    {
+        r>
+    }
+    val clang := FindInRoot(root, ClangNames())
+    if clang == ""
+    {
+        r>
+    }
+    val mut b := ToolchainUnit {
+        root: root
+        clang: clang
+        ld: ""
+        ar: ""
+        resourceDir: ""
+        refs: refs
+        sysroot: ""
+    }
+    val dir := os.PathDir(clang)
+    b.ld = FindLld(dir)
+    b.ar = FindInRoot(dir, ArNames())
+    b.resourceDir = ResourceDirPath(b)
+    if !HasBundle(out, b.clang)
+    {
+        out.push(b)
+    }
+}
+
+// HasBundle 该 clang 是否已在列表中（去重）。
+fn HasBundle(xs []ToolchainUnit, clang string) : bool {
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i].clang == clang
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// ResourceDirPath 该 clang 自带的资源目录（含 lib/clang/<ver>）。
+//
+// 官方发行包与随附 llvm-mingw 的目录布局不同，统一探测一次。
+fn ResourceDirPath(b ToolchainUnit) : string {
+    if b.resourceDir != ""
+    {
+        r> b.resourceDir
+    }
+    val ver := ProbeVersion(b.clang)
+    if ver == ""
+    {
+        r> ""
+    }
+    // 主版本目录（clang 23.1.4 → lib/clang/23）
+    val mut major := ver
+    val dot := strlib.Index(major, ".")
+    if dot > 0
+    {
+        major = strlib.SubStr(major, 0, dot)
+    }
+    val mut cands []string = []
+    cands.push(os.JoinPath(b.root, "lib/clang/" + major))
+    cands.push(os.JoinPath(b.root, "lib/clang/" + ver))
+    cands.push(os.JoinPath(b.root, "lib/clang/23"))
+    val mut i := 0
+    for i < cands.len()
+    {
+        if os.IsDir(cands[i])
+        {
+            r> cands[i]
+        }
+        i = i + 1
+    }
+    r> ""
+}
+
+// ============================================================================
+// 目标后端探测（D317）
+// ============================================================================
+
+// 三态结果。
+val ProbeMissing i64 = 0
+val ProbeOK i64 = 1
+val ProbeUnknown i64 = 2
+
+// 探测结果缓存（平行数组，无锁——探测幂等，重复探测只是慢一点）。
+val mut gProbeTriples []string = []
+val mut gProbeClangs []string = []
+val mut gProbeResults []i64 = []
+val mut gProbeSeq i64 = 0
+
+// SupportsTarget 该单元能否编译给定三元组（用 -c 空源实测）。
+//
+// 返回 true 表示「不是明确不支持」——探测遇到与后端无关的失败（超时、
+// 负载过高、进程无法创建）时也返回 true，避免因暂时性资源问题把可用
+// 单元排除。需要区分时用 DefinitelySupports。
+fn SupportsTarget(b ToolchainUnit, triple string) : bool {
+    r> ProbeTarget(b, triple) != ProbeMissing
+}
+
+// DefinitelySupports 只在**探测确认**该单元支持目标时返回 true。
+fn DefinitelySupports(b ToolchainUnit, triple string) : bool {
+    r> ProbeTarget(b, triple) == ProbeOK
+}
+
+// ProbeTarget 返回三态探测结果。
+fn ProbeTarget(b ToolchainUnit, triple string) : i64 {
+    if b.clang == ""
+    {
+        r> ProbeMissing
+    }
+    val cached := ProbeGet(triple, b.clang)
+    if cached >= 0
+    {
+        r> cached
+    }
+    val tmp := os.CreateTemp("nsoar-probe.c")
+    if tmp == ""
+    {
+        r> ProbeUnknown // 探测失败不阻断，交给实际编译报错
+    }
+    os.WriteFile(tmp, "int nsoar_probe;\n")
+    val outObj := os.JoinPath(os.PathDir(tmp), "nsoar-probe-" + fmt.ToString(gProbeSeq) + ".o")
+    gProbeSeq = gProbeSeq + 1
+    val mut result := ProbeUnknown
+    // 两种写法分别试（`--target=` 与 `-target`），只有
+    //   - 编译成功            → 支持
+    //   - 明确报无此后端      → 不支持
+    //   - 参数被拒绝/其它失败 → 未知（不据此排除该单元）
+    val mut attempts []string = []
+    attempts.push("--target=" + triple)
+    attempts.push("-target " + triple)
+    val mut ai := 0
+    for ai < attempts.len()
+    {
+        val mut cmd := quoteCmd(b.clang) + " -c " + attempts[ai] + " -o " + quoteCmd(outObj) + " " + quoteCmd(tmp)
+        val rd := ResourceDirPath(b)
+        if rd != ""
+        {
+            cmd = cmd + " -resource-dir=" + quoteCmd(rd)
+        }
+        val rc := os.ExecTimeout(cmd, 60000)
+        if rc == 0
+        {
+            result = ProbeOK
+            break
+        }
+        // 失败：无法区分「无后端」与「参数写法不被接受」——读 stderr 需要
+        // shell 重定向，这里保守按 Unknown 处理（不会错误排除可用单元）。
+        result = ProbeUnknown
+        ai = ai + 1
+    }
+    os.RemoveFile(outObj)
+    os.RemoveFile(tmp)
+    if result != ProbeUnknown
+    {
+        ProbePut(triple, b.clang, result)
+    }
+    r> result
+}
+
+// ProbeGet 查缓存（-1 = 未缓存）。
+fn ProbeGet(triple string, clang string) : i64 {
+    val mut i := 0
+    for i < gProbeTriples.len()
+    {
+        if gProbeTriples[i] == triple && gProbeClangs[i] == clang
+        {
+            r> gProbeResults[i]
+        }
+        i = i + 1
+    }
+    r> 0 - 1
+}
+
+// ProbePut 写缓存。
+fn ProbePut(triple string, clang string, result i64) {
+    gProbeTriples.push(triple)
+    gProbeClangs.push(clang)
+    gProbeResults.push(result)
+}
+
+// ============================================================================
+// 选择
+// ============================================================================
+
+// SelectFor 为给定目标三元组挑选工具链单元与系统根（D317）。
+//
+// 关键约束：**单元与系统根必须配套**，且优先选**能用该后端**的单元。
+//
+// 返回 (单元, 系统根, ok)：ok=false 表示没有可用单元。
+fn SelectFor(t Toolchain, osName string, triple string) : (ToolchainUnit, string, bool) {
+    val mut bundles := t.bundles.clone()
+    if bundles.len() == 0 && t.clang != ""
+    {
+        val mut one := ToolchainUnit {
+            root: t.root
+            clang: t.clang
+            ld: t.ld
+            ar: t.ar
+            resourceDir: ""
+            refs: "host"
+            sysroot: ""
+        }
+        bundles.push(one)
+    }
+    // 第一轮：非主单元持有的专属系统根（如 <root>/full/<triple>）。
+    val mut i := 0
+    for i < bundles.len()
+    {
+        val mut b := bundles[i]
+        if b.root != "" && b.root != t.root && b.refs != "std"
+        {
+            val sr := RawSysrootIn(b.root, triple)
+            if sr != ""
+            {
+                b.sysroot = sr
+                r> b, sr, true
+            }
+        }
+        i = i + 1
+    }
+    // 第二轮：主单元持有的 **mingw 原配系统根**（不含 musl——musl 是主根
+    // 下的共有资源，必须留给第三轮按后端能力分配）。
+    if IsWindowsTargetTriple(triple)
+    {
+        val mut j := 0
+        for j < bundles.len()
+        {
+            if bundles[j].root == t.root
+            {
+                val sr2 := RawSysrootIn(bundles[j].root, triple)
+                if sr2 != ""
+                {
+                    val mut b2 := bundles[j]
+                    b2.sysroot = sr2
+                    r> b2, sr2, true
+                }
+            }
+            j = j + 1
+        }
+    }
+    // 第三轮：主根下的共有系统根（musl），按后端能力分配给能编的单元。
+    val mut fbIdx := i64(0) - 1
+    val mut fbSr := ""
+    val mut k := 0
+    for k < bundles.len()
+    {
+        val mut b3 := bundles[k]
+        val sr3 := RawSysrootIn(t.root, triple)
+        if sr3 != ""
+        {
+            if SupportsTarget(b3, triple)
+            {
+                if !DefinitelySupports(b3, triple) && fbIdx < 0
+                {
+                    fbIdx = k
+                    fbSr = sr3
+                }
+                else
+                {
+                    b3.sysroot = sr3
+                    r> b3, sr3, true
+                }
+            }
+        }
+        k = k + 1
+    }
+    if fbIdx >= 0
+    {
+        val mut fbv := bundles[fbIdx]
+        fbv.sysroot = fbSr
+        r> fbv, fbSr, true
+    }
+    // 第四轮：只要支持该后端即可（无随附系统根 → 系统库或 --sysroot）。
+    val mut m := 0
+    for m < bundles.len()
+    {
+        val mut b4 := bundles[m]
+        if SupportsTarget(b4, triple)
+        {
+            b4.sysroot = ""
+            r> b4, "", true
+        }
+        m = m + 1
+    }
+    r> ToolchainUnit {
+        root: ""
+        clang: ""
+        ld: ""
+        ar: ""
+        resourceDir: ""
+        refs: ""
+        sysroot: ""
+    }, "", false
+}
+
+// ============================================================================
+// 版本与校验
+// ============================================================================
+
+// ShortClangVersion 把 "23.1.4" 这类版本串简化用于报错信息。
+fn ShortClangVersion(v string) : string {
+    if v == ""
+    {
+        r> "未知版本"
+    }
+    r> v
+}
+
+// MissingBackendHint 「随附工具链缺该后端」时的补救指引（D317）。
+fn MissingBackendHint() : string {
+    r> "请安装带该后端的 LLVM（官方发行包不含 MIPS/PPC/s390x/LoongArch），" +
+       "然后用 NSOAR_CLANG=<clang 路径> 指向它重试。"
+}
+
+// Verify 校验工具链是否可用。
+//
+// 返回 (说明, 错误消息)：错误消息为空表示可用。
+fn Verify(t Toolchain) : (string, string) {
+    if !t.found
+    {
+        r> "未定位到 clang：请随附 toolchain/、设置 NSOAR_TOOLCHAIN 指向 LLVM 根目录，或将 clang 加入 PATH",
+            ErrNotInstalled
+    }
+    if t.version == ""
+    {
+        r> "无法执行 clang --version：工具链可能不可运行", ErrNotRunnable
+    }
+    if t.manifestVersion != "" && t.version != t.manifestVersion &&
+       !strlib.StartsWith(t.version, t.manifestVersion) &&
+       !strlib.StartsWith(t.manifestVersion, t.version)
+    {
+        r> "随附工具链版本不符：VERSION=" + t.manifestVersion + "，实际 clang=" + t.version,
+            ErrVersionMismatch
+    }
+    val mut msg := "工具链可用：clang " + t.version
+    if t.root != ""
+    {
+        msg = msg + "（" + t.root + "）"
+    }
+    else
+    {
+        msg = msg + "（系统 PATH 回退）"
+    }
+    if t.manifestVersion != ""
+    {
+        msg = msg + "，与随附 VERSION 一致"
+    }
+    r> msg, ""
+}

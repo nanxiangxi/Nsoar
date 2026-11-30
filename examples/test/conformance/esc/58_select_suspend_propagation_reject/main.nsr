@@ -1,0 +1,19 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5.1
+// 设计要求: 含 select 的函数对调用方视为可能挂起，调用点必须写 !
+// 判定点: waitOne 内无 ! 但含 select，main 裸调用报错「调用可能挂起」
+
+package main
+
+fn waitOne(ch Chan<i64>)
+{
+    select {
+    case m := ch: {
+    }
+    }
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(2)
+    waitOne(ch)
+}

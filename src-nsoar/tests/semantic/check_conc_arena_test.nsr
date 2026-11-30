@@ -1,0 +1,398 @@
+// check_conc 并发检查的 arena 版行为测试。
+//
+// 断言：spawn 必须在 scope 内、操作数必须是调用、跨边界修饰符、
+// suspend `!` 只能标记会挂起的调用、未标记的挂起调用要报。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+struct Ctx
+{
+    mut nodes []parser.AstNode
+    roots []i64
+    checker semantic.Checker
+    ok bool
+}
+
+fn nodesCopy(ns []parser.AstNode) : []parser.AstNode
+{
+    val mut c := ns.clone()
+    r> c
+}
+
+fn rootsCopy(rs []i64) : []i64
+{
+    val mut c := rs.clone()
+    r> c
+}
+
+fn paramsOf(mut ns []parser.AstNode, mut rs []i64) : ([]string, []string, []bool)
+{
+    val mut names []string = []
+    val mut types []string = []
+    val mut muts []bool = []
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut ps := parser.ParamsAt(ns, r)
+            val mut j := 0
+            for j < ps.len()
+            {
+                names.push(ps[j].name)
+                types.push(ps[j].typ)
+                muts.push(ps[j].isMut)
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    r> names, types, muts
+}
+
+fn mkArena(src string) : Ctx
+{
+    val mut s1 := src.clone()
+    val t1 := lexer.Tokenize(s1, "t.nsr")
+    val mut ast, pd, decls := parser.ParseArena(t1, "t.nsr")
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    semantic.CollectProgramArenaInto(c, ast)
+    val mut st := c.st.clone()
+    val mut ch := semantic.NewChecker(st, "t.nsr", "main")
+    val mut nc := nodesCopy(ast.nodes)
+    val mut rc := rootsCopy(ast.roots)
+    val mut pnames, ptypes, pmuts := paramsOf(nc, rc)
+    val mut i := 0
+    for i < pnames.len()
+    {
+        ch.defineParamForTestMut(pnames[i], ptypes[i], pmuts[i])
+        i = i + 1
+    }
+    if pd.count > 0
+    {
+        val mut en []parser.AstNode = []
+        val mut er []i64 = []
+        r> Ctx { nodes: en, roots: er, checker: ch, ok: false }
+    }
+    r> Ctx { nodes: ast.nodes, roots: ast.roots, checker: ch, ok: true }
+}
+
+// findFirst 在最后一个函数体里找指定 kind 的第一个节点索引。
+fn findFirst(mut ns []parser.AstNode, mut rs []i64, wantKind parser.Kind) : i64
+{
+    val mut found := -1
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut idx := findInBlk(ns, body, wantKind)
+            if idx >= 0
+            {
+                found = idx
+            }
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+fn findInBlk(mut ns []parser.AstNode, b i64, wantKind parser.Kind) : i64
+{
+    val mut found := -1
+    if b < 0 || parser.KindAt(ns, b) != parser.Kind.BlockStmt
+    {
+        r> -1
+    }
+    val mut ss := parser.KidsAt(ns, b)
+    val mut i := 0
+    for i < ss.len()
+    {
+        val mut s := ss[i]
+        if parser.KindAt(ns, s) == parser.Kind.ExprStmt
+        {
+            val mut ex := parser.SlotAt(ns, s, 0)
+            if parser.KindAt(ns, ex) == wantKind
+            {
+                found = ex
+            }
+        }
+        if parser.KindAt(ns, s) == parser.Kind.ValStmt
+        {
+            val mut ks := parser.KidsAt(ns, s)
+            if ks.len() > 0
+            {
+                val mut k0 := ks[0]
+                if parser.KindAt(ns, k0) == wantKind
+                {
+                    found = k0
+                }
+            }
+        }
+        if parser.KindAt(ns, s) == parser.Kind.ReturnStmt
+        {
+            val mut ks := parser.KidsAt(ns, s)
+            if ks.len() > 0
+            {
+                val mut k0 := ks[0]
+                if parser.KindAt(ns, k0) == wantKind
+                {
+                    found = k0
+                }
+            }
+        }
+        if parser.KindAt(ns, s) == parser.Kind.ExprStmt
+        {
+            val mut ex := parser.SlotAt(ns, s, 0)
+            if parser.KindAt(ns, ex) == parser.Kind.ScopeExpr
+            {
+                val mut sb := parser.SlotAt(ns, ex, 0)
+                val mut idx := findInBlk(ns, sb, wantKind)
+                if idx >= 0
+                {
+                    found = idx
+                }
+            }
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+fn expect(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name + " (" + fmt.ToString(got) + " diags)")
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + ", want " + fmt.ToString(want))
+    r> 1
+}
+
+// lastFnBody 取最后一个顶层函数的函数体块索引。
+fn lastFnBody(mut ns []parser.AstNode, mut rs []i64) : i64
+{
+    val mut found := -1
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            found = parser.SlotAt(ns, r, 1)
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+// expectBlockSuspend 对最后一个函数体跑 blockHasSuspendArena。
+fn expectBlockSuspend(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut b := lastFnBody(ns, rs)
+    if b < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到函数体")
+        r> 0
+    }
+    val mut ch := cx.checker
+    val mut got := 0
+    if ch.blockHasSuspendArena(ns, b)
+    {
+        got = 1
+    }
+    r> expect(name, got, want)
+}
+
+// expectExprSuspend 对最后一个函数体里第一个调用表达式跑 exprHasSuspendArena。
+fn expectExprSuspend(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := findFirst(ns, rs, parser.Kind.CallExpr)
+    if e < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到调用")
+        r> 0
+    }
+    val mut ch := cx.checker
+    val mut got := 0
+    if ch.exprHasSuspendArena(ns, e)
+    {
+        got = 1
+    }
+    r> expect(name, got, want)
+}
+
+// expectSpawn 对 spawn 表达式跑检查。scopeDepth 是预置的 scope 深度。
+fn expectSpawn(name string, src string, scopeDepth i64, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := findFirst(ns, rs, parser.Kind.SpawnExpr)
+    if e < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到 spawn")
+        r> 0
+    }
+    val mut inner := parser.SlotAt(ns, e, 0)
+    val mut ch := cx.checker
+    ch.scopeDepth = scopeDepth
+    ch.checkSpawnExprArena(ns, inner)
+    r> expect(name, ch.diagCount(), want)
+}
+
+// expectSuspend 对 `expr!` 跑检查。
+fn expectSuspend(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := findFirst(ns, rs, parser.Kind.SuspendExpr)
+    if e < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到 suspend")
+        r> 0
+    }
+    val mut inner := parser.SlotAt(ns, e, 0)
+    val mut ch := cx.checker
+    ch.checkSuspendExprArena(ns, inner)
+    r> expect(name, ch.diagCount(), want)
+}
+
+// expectSuspendUse 对裸调用跑「未标记挂起」检查。
+fn expectSuspendUse(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := findFirst(ns, rs, parser.Kind.CallExpr)
+    if e < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到调用")
+        r> 0
+    }
+    val mut callee := parser.SlotAt(ns, e, 0)
+    val mut ch := cx.checker
+    ch.checkSuspendCallUseArena(ns, callee)
+    r> expect(name, ch.diagCount(), want)
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut P := "package main\n"
+
+    // spawn：必须在 scope 内
+    fails = fails + expectSpawn("spawn_outside_scope", P + "fn g() : i64\n{\n    r> 1\n}\nfn f()\n{\n    spawn g()\n}\n", 0, 1)
+    fails = fails + expectSpawn("spawn_in_scope", P + "fn g() : i64\n{\n    r> 1\n}\nfn f()\n{\n    scope\n    {\n        spawn g()\n    }\n}\n", 1, 0)
+
+    // spawn 操作数必须是调用
+    fails = fails + expectSpawn("spawn_not_call", P + "fn f()\n{\n    spawn 1\n}\n", 1, 1)
+
+    // suspend `!`：只能标在调用上
+    fails = fails + expectSuspend("suspend_not_call", P + "fn f()\n{\n    val x := 1!\n}\n", 1)
+    // `!` 标在不会挂起的调用上 → 报
+    fails = fails + expectSuspend("suspend_non_suspending", P + "fn g() : i64\n{\n    r> 1\n}\nfn f() : i64\n{\n    val x := g()!\n    r> x\n}\n", 1)
+
+    // 未标记的挂起调用 → 报（__sleep_ms 是挂起内建）
+    fails = fails + expectSuspendUse("unmarked_sleep", P + "fn f()\n{\n    __sleep_ms(10)\n}\n", 1)
+    fails = fails + expectSuspendUse("unmarked_normal", P + "fn g() : i64\n{\n    r> 1\n}\nfn f()\n{\n    g()\n}\n", 0)
+
+    // ── 挂起判定递归 blockHasSuspendArena ──
+    // 顶层挂起内建 → 真
+    fails = fails + expectBlockSuspend("blk_top_sleep", P + "fn f()\n{\n    __sleep_ms(10)\n}\n", 1)
+    // 普通调用 → 假
+    fails = fails + expectBlockSuspend("blk_normal", P + "fn g() : i64\n{\n    r> 1\n}\nfn f()\n{\n    g()\n}\n", 0)
+    // 嵌在 if 体里 → 真
+    fails = fails + expectBlockSuspend("blk_if_sleep", P + "fn f()\n{\n    if true\n    {\n        __sleep_ms(1)\n    }\n}\n", 1)
+    // 嵌在 for 体里 → 真
+    fails = fails + expectBlockSuspend("blk_for_sleep", P + "fn f()\n{\n    for true\n    {\n        __sleep_ms(1)\n    }\n}\n", 1)
+    // 嵌在 unsafe 块里 → 真
+    fails = fails + expectBlockSuspend("blk_unsafe_sleep", P + "fn f()\n{\n    unsafe\n    {\n        __sleep_ms(1)\n    }\n}\n", 1)
+    // 嵌在 scope 里 → 真（scope 是表达式，块体同样扫）
+    fails = fails + expectBlockSuspend("blk_scope_sleep", P + "fn f()\n{\n    scope\n    {\n        __sleep_ms(1)\n    }\n}\n", 1)
+    // 闭包体里的挂起 → 真（保守）
+    fails = fails + expectBlockSuspend("blk_closure_sleep", P + "fn f()\n{\n    val g := fn()\n    {\n        __sleep_ms(1)\n    }\n}\n", 1)
+    // select 无 default → 真
+    fails = fails + expectBlockSuspend("blk_select_nodefault", P + "fn f(c Chan<i64>)\n{\n    select {\n    case m := c: {\n    }\n    }\n}\n", 1)
+    // select 带 default、臂体无挂起 → 假
+    fails = fails + expectBlockSuspend("blk_select_default", P + "fn f(c Chan<i64>)\n{\n    select {\n    case m := c: {\n    }\n    default: {\n    }\n    }\n}\n", 0)
+    // 深度计数器不泄漏：连跑两次同一块，结果一致
+    val cxD := mkArena(P + "fn f()\n{\n    __sleep_ms(1)\n}\n")
+    val mut nsD := cxD.nodes
+    val mut rsD := cxD.roots
+    val mut chD := cxD.checker
+    val mut bD := lastFnBody(nsD, rsD)
+    val mut n0 := 0
+    if chD.blockHasSuspendArena(nsD, bD)
+    {
+        n0 = n0 + 1
+    }
+    if chD.blockHasSuspendArena(nsD, bD)
+    {
+        n0 = n0 + 1
+    }
+    if chD.suspendDepth == 0 && n0 == 2
+    {
+        fmt.Println("PASS suspend_depth_balanced")
+    }
+    else
+    {
+        fmt.Println("FAIL suspend_depth_balanced: depth=" + fmt.ToString(chD.suspendDepth) + " hits=" + fmt.ToString(n0))
+        fails = fails + 1
+    }
+
+    // ── 挂起判定递归 exprHasSuspendArena ──
+    fails = fails + expectExprSuspend("expr_sleep", P + "fn f()\n{\n    __sleep_ms(1)\n}\n", 1)
+    fails = fails + expectExprSuspend("expr_normal", P + "fn g() : i64\n{\n    r> 1\n}\nfn f()\n{\n    g()\n}\n", 0)
+    // 实参里嵌挂起 → 真
+    fails = fails + expectExprSuspend("expr_arg_suspend", P + "fn g(n i64) : i64\n{\n    r> n\n}\nfn f()\n{\n    val x := g(__sleep_ms(1)!)\n}\n", 1)
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}

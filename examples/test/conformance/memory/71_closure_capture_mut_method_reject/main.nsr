@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §6（捕获是函数期不可变借用）
+// 设计要求: 闭包体内对捕获变量调用 `fn self mut` 方法同样是修改捕获值——
+//           闭包对象持有的是捕获时刻的副本，修改不会写回外层，必须编译期报错
+// 判定点: `c.inc()` 在闭包内被拒绝
+package main
+import "fmt"
+
+struct Counter
+{
+    n i64
+}
+
+impl Counter
+{
+    fn self mut inc()
+    {
+        self.n = self.n + 1
+    }
+}
+
+fn main()
+{
+    val mut c := Counter { n: 0 }
+    val f := fn () { c.inc() }
+    f()
+    fmt.Println(fmt.ToString(c.n))
+}

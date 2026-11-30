@@ -1,0 +1,394 @@
+// Package nir —— 指令（Instruction）枚举
+//
+// 对应 src/nir/instructions.go 的 81 种指令。Go 里用 interface + 多 struct，
+// 这里统一成一个带载荷枚举 Inst，渲染由 RenderInst 分派。
+//
+// 可选 Result（Go 的 *VirtualRegister 可为 nil）用 Option<Value> 表达：
+// None 时不打印 "%v = " 前缀。BasicBlock（控制流/状态机）另行建模。
+package nir
+
+import "fmt"
+
+
+// CancelDefer 取消清理时需执行的 defer 调用（供无栈状态机发清理链）。
+struct CancelDefer
+{
+    Func string
+    Args []string
+    ArgTypes []string
+    RetType string
+}
+
+// CancelDrop 取消清理时对单个局部变量的释放描述（语义同 Drop）。
+struct CancelDrop
+{
+    Name string
+    Desc string
+    Table string
+    Kind string
+    DropperFn string
+    PooledFree bool
+}
+
+// Inst 一条 NIR 指令。
+enum Inst
+{
+    // None 空指令/无终结哨兵：对应 Go 里可为 nil 的 Terminator。渲染为空串。
+    None
+    // ── 算术（Result, LHS, RHS, Typ）──
+    Add(res Value, lhs Value, rhs Value, typ string)
+    Sub(res Value, lhs Value, rhs Value, typ string)
+    Mul(res Value, lhs Value, rhs Value, typ string)
+    Div(res Value, lhs Value, rhs Value, typ string)
+    Mod(res Value, lhs Value, rhs Value, typ string)
+
+    // ── 比较（Result, Cond, LHS, RHS, Typ）──
+    ICmp(res Value, cond string, lhs Value, rhs Value, typ string)
+    FCmp(res Value, cond string, lhs Value, rhs Value, typ string)
+
+    // ── 逻辑 / 位运算 ──
+    And(res Value, lhs Value, rhs Value)
+    Or(res Value, lhs Value, rhs Value)
+    Not(res Value, v Value)
+    BitAnd(res Value, lhs Value, rhs Value, typ string)
+    BitOr(res Value, lhs Value, rhs Value, typ string)
+    BitXor(res Value, lhs Value, rhs Value, typ string)
+    BitNot(res Value, v Value, typ string)
+    Shl(res Value, lhs Value, rhs Value, typ string)
+    Shr(res Value, lhs Value, rhs Value, typ string)
+
+    // ── 内存 ──
+    Alloca(res Value, typ string)
+    Load(res Value, typ string, ptr Value)
+    Store(v Value, ptr Value, typ string)
+
+    // ── 转换 ──
+    Bitcast(res Value, v Value, from string, to string)
+    Trunc(res Value, v Value, to string)
+    SExt(res Value, v Value, to string)
+    ZExt(res Value, v Value, to string)
+    SitToFp(res Value, v Value, from string, to string)
+    FPToSi(res Value, v Value, from string, to string)
+    FPExt(res Value, v Value, to string)
+    FPTrunc(res Value, v Value, to string)
+    IntToPtr(res Value, intVal Value, typ string)
+    PtrToInt(res Value, ptr Value, typ string)
+
+    // ── 调用 ──
+    // Call 直调：包含挂起/取消清理的元信息（对应 Go CallInst 全部字段）。
+    Call(res Value, fname string, args []Value, retType string, suspend bool, activeVars []string, cancelDrops []CancelDrop, cancelDefers []CancelDefer, boundsProven bool, tail bool)
+    // CallIndirect 函数指针间接调用。
+    CallIndirect(res Value, fnPtr Value, args []Value, retType string, argTypes []string)
+
+    // ── 变参辅助（可选字段后续随 Call 主体补）──
+    StrNew(res Value, lit string)
+    StrConcat(res Value, lhs Value, rhs Value)
+    StrLen(res Value, s Value)
+
+    // ── 数组 ──
+    ArrNew(res Value, elemType string, size Value, arena bool)
+    ArrGet(res Value, arr Value, index Value, elemType string, boundsProven bool)
+    ArrSet(arr Value, index Value, v Value, elemType string, boundsProven bool)
+    ArrLen(res Value, arr Value)
+    ArrPush(res Value, arr Value, v Value, elemType string, arena bool)
+    ArrReserve(res Value, arr Value, n Value, elemType string, arena bool)
+    ArrPop(res Value, arr Value, elemType string)
+    ArrRemove(res Value, arr Value, index Value, elemType string)
+
+    // ── Map ──
+    MapNew(res Value, keyType string, valType string)
+    MapGet(res Value, m Value, key Value, keyType string, valType string)
+    MapSet(m Value, key Value, v Value, keyType string, valType string)
+    MapDel(m Value, key Value, keyType string, valType string, desc string)
+    MapHas(res Value, m Value, key Value, keyType string, valType string)
+    MapLen(res Value, m Value)
+    MapKeys(res Value, m Value, valType string)
+    MapValues(res Value, m Value, valType string)
+
+    // ── 结构体 ──
+    StructNew(res Value, name string, fields []Value, fieldTypes []string, arena bool)
+    StructGet(res Value, obj Value, field string, fieldType string, fieldIndex i64, fieldOffset i64)
+    StructSet(obj Value, field string, v Value, fieldType string, fieldIndex i64, fieldOffset i64)
+
+    // ── 字符串（StrNew/Concat/Len 已在上）──
+
+    // ── 声明 / 引用 / 写 / 全局 ──
+    ValDecl(name string, typ string, init Value, isMut bool, line i64)
+    ValRef(res Value, name string, typ string)
+    Write(name string, v Value)
+    GlobalLoad(res Value, name string, typ string)
+    GlobalStore(name string, typ string, v Value)
+    GlobalAddr(res Value, name string, typ string)
+
+    // ── 作用域 / 释放 ──
+    ScopeBegin(label string, arena bool)
+    ScopeEnd(label string, vars []string, pops i64)
+    Drop(v Value, varName string, kind string, desc string, table string, dropperFn string, pooledFree bool)
+
+    // ── 栈 / 元组 / 地址 ──
+    StackAlloc(res Value, size i64)
+    FrameAlloc(res Value, size i64)
+    TupleSet(buffer Value, index i64, v Value, typ string)
+    TupleGet(res Value, buffer Value, index i64, typ string)
+    ValAddr(res Value, name string, asMutArg bool)
+    // ElemAddr 取「子对象的存储地址」：结构体字段 / 数组元素 / 全局变量。
+    // 用于 mut 参数按引用传递（D309）：调用点必须交出**实参自身的槽地址**。
+    // Base 为 VNone 表示全局变量（Symbol 有效）；Index 非 VNone 表示数组元素。
+    ElemAddr(res Value, base Value, symbol string, offset i64, index Value, elemSize i64, asMutArg bool)
+    Atomic(op string, res Value, ptr Value, a Value, b Value)
+
+    // ── 控制流（用 block ID 引用，避免 Inst↔BasicBlock 循环内联）──
+    Branch(targetId i64)
+    CondBranch(cond Value, thenId i64, elseId i64)
+    Return(v Value)
+
+    // ── 无栈状态机（协程 lowering）──
+    // StateDispatch 的 resumes/cancelTargets 用 block ID；cancelTargets 用 map[ID]ID。
+    Suspend(state i64)
+    StateReturn(v Value)
+    StateCall(res Value, status Value, fname string, args []Value, retType string, argTypes []string, frame Value, frameSize i64)
+    FrameFree(frame Value)
+    StateDispatch(startId i64, resumeIds []i64, cancelKeys []i64, cancelTargets []i64)
+    CancelReturn
+    CancelDeferInst(d CancelDefer)
+    CancelDropsInst(d CancelDrop)
+    CancelStateCall(fname string, frame Value)
+}
+
+// RenderInst 渲染成 IR 文本，对照 Go 版各 String()。
+fn RenderInst(i Inst) : string
+{
+    r> match i
+    {
+        Inst.None => ""
+        Inst.Add(res, lhs, rhs, typ) => Render(res) + " = add " + Render(lhs) + ", " + Render(rhs)
+        Inst.Sub(res, lhs, rhs, typ) => Render(res) + " = sub " + Render(lhs) + ", " + Render(rhs)
+        Inst.Mul(res, lhs, rhs, typ) => Render(res) + " = mul " + Render(lhs) + ", " + Render(rhs)
+        Inst.Div(res, lhs, rhs, typ) => Render(res) + " = div " + Render(lhs) + ", " + Render(rhs)
+        Inst.Mod(res, lhs, rhs, typ) => Render(res) + " = mod " + Render(lhs) + ", " + Render(rhs)
+        Inst.ICmp(res, cond, lhs, rhs, typ) => Render(res) + " = icmp " + cond + " " + Render(lhs) + ", " + Render(rhs)
+        Inst.FCmp(res, cond, lhs, rhs, typ) => Render(res) + " = fcmp " + cond + " " + Render(lhs) + ", " + Render(rhs)
+        Inst.And(res, lhs, rhs) => Render(res) + " = and " + Render(lhs) + ", " + Render(rhs)
+        Inst.Or(res, lhs, rhs) => Render(res) + " = or " + Render(lhs) + ", " + Render(rhs)
+        Inst.Not(res, v) => Render(res) + " = not " + Render(v)
+        Inst.BitAnd(res, lhs, rhs, typ) => Render(res) + " = bitand " + Render(lhs) + ", " + Render(rhs)
+        Inst.BitOr(res, lhs, rhs, typ) => Render(res) + " = bitor " + Render(lhs) + ", " + Render(rhs)
+        Inst.BitXor(res, lhs, rhs, typ) => Render(res) + " = bitxor " + Render(lhs) + ", " + Render(rhs)
+        Inst.BitNot(res, v, typ) => Render(res) + " = bitnot " + Render(v)
+        Inst.Shl(res, lhs, rhs, typ) => Render(res) + " = shl " + Render(lhs) + ", " + Render(rhs)
+        Inst.Shr(res, lhs, rhs, typ) => Render(res) + " = shr " + Render(lhs) + ", " + Render(rhs)
+        Inst.Alloca(res, typ) => Render(res) + " = alloca " + typ
+        Inst.Load(res, typ, ptr) => Render(res) + " = load " + typ + ", " + Render(ptr)
+        Inst.Store(v, ptr, typ) => "store " + Render(v) + ", " + Render(ptr)
+        // 转换指令：Go 打的是**目标类型** `i.To`（不是源值），见
+        // src/nir/instructions.go 的 Trunc/SExt/ZExt/FPExt/FPTrunc String()。
+        // 打 Render(v) 会输出 `%v1 = trunc %v0`，与 Go 的 `%v1 = trunc i32`
+        // 逐字节不一致。
+        Inst.Bitcast(res, v, from, to) => Render(res) + " = bitcast " + from + " to " + to
+        Inst.Trunc(res, v, to) => Render(res) + " = trunc " + to
+        Inst.SExt(res, v, to) => Render(res) + " = sext " + to
+        Inst.ZExt(res, v, to) => Render(res) + " = zext " + to
+        Inst.SitToFp(res, v, from, to) => Render(res) + " = sitofp " + Render(v) + " to " + to
+        Inst.FPToSi(res, v, from, to) => Render(res) + " = fptosi " + Render(v) + " to " + to
+        Inst.FPExt(res, v, to) => Render(res) + " = fpext " + to
+        Inst.FPTrunc(res, v, to) => Render(res) + " = fptrunc " + to
+        Inst.IntToPtr(res, intVal, typ) => Render(res) + " = inttoptr " + Render(intVal) + " to " + typ
+        Inst.PtrToInt(res, ptr, typ) => Render(res) + " = ptrtoint " + Render(ptr) + " to " + typ
+        Inst.Call(res, fname, args, retType, suspend, activeVars, cancelDrops, cancelDefers, boundsProven, tail) => renderCall(res, fname, args, retType)
+        Inst.CallIndirect(res, fnPtr, args, retType, argTypes) => renderCallIndirect(res, fnPtr, args, retType)
+        Inst.StrNew(res, lit) => Render(res) + " = str.new \"" + lit + "\""
+        Inst.StrConcat(res, lhs, rhs) => Render(res) + " = str.concat " + Render(lhs) + ", " + Render(rhs)
+        Inst.StrLen(res, s) => Render(res) + " = str.len " + Render(s)
+        Inst.ArrNew(res, et, size, arena) => Render(res) + " = arr.new " + et
+        Inst.ArrGet(res, arr, index, et, bp) => Render(res) + " = arr.get " + Render(arr) + ", " + Render(index)
+        Inst.ArrSet(arr, index, v, et, bp) => "arr.set " + Render(arr) + ", " + Render(index) + ", " + Render(v)
+        Inst.ArrLen(res, arr) => Render(res) + " = arr.len " + Render(arr)
+        Inst.ArrPush(res, arr, v, et, arena) => Render(res) + " = arr.push " + Render(arr) + ", " + Render(v)
+        Inst.ArrReserve(res, arr, n, et, arena) => Render(res) + " = arr.reserve " + Render(arr) + ", " + Render(n)
+        Inst.ArrPop(res, arr, et) => Render(res) + " = arr.pop " + Render(arr)
+        Inst.ArrRemove(res, arr, index, et) => Render(res) + " = arr.remove " + Render(arr) + ", " + Render(index)
+        Inst.MapNew(res, kt, vt) => Render(res) + " = map.new " + kt + ", " + vt
+        Inst.MapGet(res, m, key, kt, vt) => Render(res) + " = map.get " + Render(m) + ", " + Render(key)
+        Inst.MapSet(m, key, v, kt, vt) => "map.set " + Render(m) + ", " + Render(key) + ", " + Render(v)
+        Inst.MapDel(m, key, kt, vt, desc) => "map.del " + Render(m) + ", " + Render(key)
+        Inst.MapHas(res, m, key, kt, vt) => Render(res) + " = map.has " + Render(m) + ", " + Render(key)
+        Inst.MapLen(res, m) => Render(res) + " = map.len " + Render(m)
+        Inst.MapKeys(res, m, vt) => Render(res) + " = map.keys " + Render(m)
+        Inst.MapValues(res, m, vt) => Render(res) + " = map.values " + Render(m)
+        Inst.StructNew(res, name, fields, fts, arena) => Render(res) + " = struct.new " + name
+        Inst.StructGet(res, obj, field, ft, fi, fo) => Render(res) + " = struct.get " + Render(obj) + ", " + field
+        Inst.StructSet(obj, field, v, ft, fi, fo) => "struct.set " + Render(obj) + ", " + field + ", " + Render(v)
+        Inst.ValDecl(name, typ, init, isMut, line) => renderValDecl(name, typ, init, isMut)
+        Inst.ValRef(res, name, typ) => Render(res) + " = val_ref %" + name
+        Inst.Write(name, v) => "write %" + name + ", " + Render(v)
+        Inst.GlobalLoad(res, name, typ) => Render(res) + " = global_load @" + name + " : " + typ
+        Inst.GlobalStore(name, typ, v) => "global_store @" + name + " = " + Render(v) + " : " + typ
+        Inst.GlobalAddr(res, name, typ) => Render(res) + " = global_addr @" + name
+        Inst.ScopeBegin(label, arena) => renderScopeBegin(label, arena)
+        Inst.ScopeEnd(label, vars, pops) => renderScopeEnd(label, vars, pops)
+        Inst.Drop(v, varName, kind, desc, table, dropperFn, pooledFree) => renderDrop(varName, desc)
+        Inst.StackAlloc(res, size) => Render(res) + " = stackalloc " + fmt.ToString(size)
+        Inst.FrameAlloc(res, size) => Render(res) + " = frame_alloc " + fmt.ToString(size)
+        Inst.TupleSet(buffer, index, v, typ) => "tuple.set " + Render(buffer) + "[" + fmt.ToString(index) + "], " + Render(v) + " : " + typ
+        Inst.TupleGet(res, buffer, index, typ) => Render(res) + " = tuple.get " + Render(buffer) + "[" + fmt.ToString(index) + "] : " + typ
+        Inst.ValAddr(res, name, asMutArg) => Render(res) + " = val_addr %" + name
+        // ElemAddr 三种形态（Go: ElemAddrInst.String）：全局 / 数组元素 / 字段偏移
+        Inst.ElemAddr(res, base, symbol, offset, index, elemSize, asMutArg) => renderElemAddr(res, base, symbol, offset, index)
+        Inst.Atomic(op, res, ptr, a, b) => "atomic." + op + " " + Render(ptr)
+        Inst.Branch(targetId) => "br label %bb" + fmt.ToString(targetId)
+        Inst.CondBranch(cond, thenId, elseId) => "br " + Render(cond) + ", label %bb" + fmt.ToString(thenId) + ", label %bb" + fmt.ToString(elseId)
+        Inst.Return(v) => renderReturn(v)
+        Inst.Suspend(state) => "suspend state=" + fmt.ToString(state)
+        Inst.StateReturn(v) => "state_ret"
+        Inst.StateCall(res, status, f, args, retType, argTypes, frame, frameSize) => Render(res) + ", " + Render(status) + " = state_call " + f
+        Inst.FrameFree(frame) => "frame_free " + Render(frame)
+        // Go: fmt.Sprintf("state_dispatch start=bb%d resumes=%d", ...) —— 无点号。
+        Inst.StateDispatch(startId, resumeIds, cancelKeys, cancelTargets) => "state_dispatch start=bb" + fmt.ToString(startId) + " resumes=" + fmt.ToString(resumeIds.len())
+        Inst.CancelReturn => "cancel_ret"
+        Inst.CancelDeferInst(d) => "cancel_defer " + d.Func
+        Inst.CancelDropsInst(d) => renderCancelDrop(d)
+        Inst.CancelStateCall(f, frame) => "cancel_state_call " + f
+    }
+}
+
+fn renderCancelDrop(d CancelDrop) : string
+{
+    r> "cancel_drop %" + d.Name + " (" + d.Kind + ")"
+}
+
+// renderReturn 有值 "ret X"，空 "ret void"。
+fn renderReturn(v Value) : string
+{
+    if IsNone(v)
+    {
+        r> "ret void"
+    }
+    r> "ret " + Render(v)
+}
+
+fn renderValDecl(name string, typ string, init Value, isMut bool) : string
+{
+    val mut mutPfx := ""
+    if isMut
+    {
+        mutPfx = "mut "
+    }
+    if IsNone(init)
+    {
+        r> "%" + name + " = val_decl " + mutPfx + typ
+    }
+    r> "%" + name + " = val_decl " + mutPfx + typ + ", " + Render(init)
+}
+
+fn renderScopeBegin(label string, arena bool) : string
+{
+    if arena
+    {
+        r> "scope_begin %" + label
+    }
+    r> "scope_begin %" + label + " (no-arena)"
+}
+
+fn renderScopeEnd(label string, vars []string, pops i64) : string
+{
+    r> "scope_end %" + label + " pops=" + fmt.ToString(pops) + " vars=" + renderStrSlice(vars)
+}
+
+fn renderDrop(varName string, desc string) : string
+{
+    if desc != ""
+    {
+        r> "drop %" + varName + " : " + desc
+    }
+    r> "drop %" + varName
+}
+
+// renderStrSlice 复刻 Go 的 %v 对 []string 的输出 "[a b c]"。
+fn renderStrSlice(xs []string) : string
+{
+    val mut b := "[" 
+    val mut i := 0
+    for i < xs.len()
+    {
+        if i > 0
+        {
+            b = b + " "
+        }
+        b = b + xs[i]
+        i = i + 1
+    }
+    r> b + "]"
+}
+
+// IsNoneInst 是否为无终结哨兵。
+fn IsNoneInst(i Inst) : bool
+{
+    r> match i
+    {
+        Inst.None => true
+        _ => false
+    }
+}
+
+// Terminated 判断指令是否为终结指令（分支/返回/状态机返回/分发）。
+fn Terminated(i Inst) : bool
+{
+    r> match i
+    {
+        Inst.Branch(_) => true
+        Inst.CondBranch(_, _, _) => true
+        Inst.Return(_) => true
+        Inst.StateReturn(_) => true
+        Inst.StateDispatch(_, _, _, _) => true
+        Inst.CancelReturn => true
+        _ => false
+    }
+}
+
+// renderArgs 渲染调用实参列表 "a, b, c"。
+fn renderArgs(args []Value) : string
+{
+    val mut b := ""
+    val mut i := 0
+    for i < args.len()
+    {
+        if i > 0
+        {
+            b = b + ", "
+        }
+        b = b + Render(args[i])
+        i = i + 1
+    }
+    r> b
+}
+
+// renderCall 直调：`<res> = call <ret> @<fn>(args)`。
+fn renderCall(res Value, fname string, args []Value, retType string) : string
+{
+    r> Render(res) + " = call " + retType + " @" + fname + "(" + renderArgs(args) + ")"
+}
+
+// renderCallIndirect 间接调用：`<res> = call <ret> <fnptr>(args)`。
+fn renderCallIndirect(res Value, fnPtr Value, args []Value, retType string) : string
+{
+    r> Render(res) + " = call " + retType + " " + Render(fnPtr) + "(" + renderArgs(args) + ")"
+}
+
+// renderElemAddr 子对象地址渲染（Go: ElemAddrInst.String）。
+//
+// 三种形态：
+//   - Base 为空（全局）：`%vN = elem_addr @sym`
+//   - Index 非空（数组元素）：`%vN = elem_addr %base[%idx]`
+//   - 其余（结构体字段）：`%vN = elem_addr %base+offset`
+fn renderElemAddr(res Value, base Value, symbol string, offset i64, index Value) : string
+{
+    if IsNone(base)
+    {
+        r> Render(res) + " = elem_addr @" + symbol
+    }
+    if !IsNone(index)
+    {
+        r> Render(res) + " = elem_addr " + Render(base) + "[" + Render(index) + "]"
+    }
+    r> Render(res) + " = elem_addr " + Render(base) + "+" + fmt.ToString(offset)
+}

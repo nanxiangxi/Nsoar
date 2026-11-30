@@ -1,0 +1,31 @@
+// 自举语义层回归用例（2026-11-25 定位）：
+//
+// 触发条件：函数返回**结构体字面量**（→ 区域继承 IsFuncInherited），
+//          调用点把返回值**绑定到变量**（`val y := f()`），且程序导入了
+//          标准库（任一 std 包都会让检查器进入该路径）。
+// 现象：自举 arena 检查器崩溃（segfault）；Go 版 semdiff 对本文件报 0。
+// 已定位路径：Checker.recordCallAllocRef → DropDescOfType，
+//          把非空 desc/table 写入 marker 后，后续 inferIdentArena 克隆
+//          符号时读到损坏字符串（ASan: 0xfffffffffffffff7 in
+//          nsoar_string_retain ← structclone ← inferIdentArena）。
+// 对照：把 recordCallAllocRef 的整段跳过、或只跳过 DropDescOfType，均不再崩溃；
+//      调用作为语句（`f()` 不绑定）也不崩溃。
+package main
+
+import "fmt"
+
+struct Record
+{
+    score i64
+}
+
+fn makeRecord(id i64) : Record
+{
+    r> Record { score: id }
+}
+
+fn main()
+{
+    val y := makeRecord(1)
+    fmt.ToString(y.score)
+}

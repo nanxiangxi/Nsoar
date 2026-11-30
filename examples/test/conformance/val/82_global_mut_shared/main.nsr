@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局 Shared 变量由常量结构体 .share() 初始化
+// 判定点: 子任务只读访问全局共享值
+
+package main
+import "fmt"
+
+struct Config
+{
+    name string
+}
+val CFG Config = Config{ name: "srv" }
+val mut SH Shared<Config> = CFG.share()
+
+fn worker(c Shared<Config>)
+{
+    fmt.Println(c.name)
+}
+
+fn main()
+{
+    scope {
+        spawn worker(SH.clone())
+    }
+}

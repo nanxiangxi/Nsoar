@@ -1,0 +1,67 @@
+package handlers
+
+import (
+    "fmt"
+    "strlib"
+    "webapp/http"
+    "webapp/platform"
+)
+
+// ============================================================================
+// HTML 页面
+//
+// 页面用 strlib.Builder 增量拼接：字符串在 Nsoar 里是 ARC，用 `+` 反复
+// 拼接会产生 O(n²) 的中间字符串（D310 实测：10 万次拼接 81 秒 vs 15 毫秒）。
+// ============================================================================
+
+// Home 首页。
+fn Home(req http.Request, hits i64) : string {
+    val mut sb := strlib.NewBuilder()
+    sb.Push("<!DOCTYPE html><html><head><meta charset=\"utf-8\">")
+    sb.Push("<title>Nsoar Web Server</title>")
+    sb.Push("<style>")
+    sb.Push("body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;")
+    sb.Push("max-width:780px;margin:40px auto;padding:0 20px;line-height:1.7;color:#222}")
+    sb.Push("h1{font-size:1.9em;margin-bottom:.2em}")
+    sb.Push(".badge{display:inline-block;background:#0b7285;color:#fff;")
+    sb.Push("padding:2px 10px;border-radius:99px;font-size:.8em;vertical-align:middle}")
+    sb.Push("code{background:#f1f3f5;padding:2px 6px;border-radius:4px;font-size:.92em}")
+    sb.Push(".card{border:1px solid #dee2e6;border-radius:10px;padding:16px 20px;margin:16px 0}")
+    sb.Push("a{color:#0b7285}")
+    sb.Push("</style></head><body>")
+
+    sb.Push("<h1>Nsoar Web Server <span class=\"badge\">running</span></h1>")
+    sb.Push("<p>这个页面由一个 <strong>完全用 Nsoar 写的 HTTP 服务器</strong>提供。")
+
+    sb.Push("<div class=\"card\"><h3>运行信息</h3><ul>")
+    sb.Push("<li>编译目标系统：<code>")
+    sb.Push(http.EscapeHTML(platform.OS()))
+    sb.Push("</code></li>")
+    sb.Push("<li>本次启动以来处理请求数：<code>")
+    sb.Push(fmt.ToString(hits))
+    sb.Push("</code></li>")
+    sb.Push("</ul></div>")
+
+    sb.Push("<div class=\"card\"><h3>可用接口</h3><ul>")
+    sb.Push("<li><a href=\"/api/health\">/api/health</a> — 健康检查（JSON）</li>")
+    sb.Push("<li><a href=\"/api/time\">/api/time</a> — 服务器时间（JSON）</li>")
+    sb.Push("<li><a href=\"/api/echo?msg=hello\">/api/echo?msg=hello</a> — 回显查询串（JSON）</li>")
+    sb.Push("<li><a href=\"/api/fib?n=30\">/api/fib?n=30</a> — 递归斐波那契（JSON）</li>")
+    sb.Push("<li><a href=\"/api/headers\">/api/headers</a> — 回显请求行（JSON）</li>")
+    sb.Push("</ul></div>")
+    sb.Push("</body></html>")
+    r> http.BuildHTML(200, sb.Build())
+}
+
+// Static 静态资源占位：演示前缀路由。真实项目里这里读文件并回传。
+fn Static(req http.Request, hits i64) : string {
+    val mut sb := strlib.NewBuilder()
+    sb.Push("<!DOCTYPE html><html><head><meta charset=\"utf-8\">")
+    sb.Push("<title>static</title></head><body>")
+    sb.Push("<p>前缀路由命中：<code>")
+    sb.Push(http.EscapeHTML(req.path))
+    sb.Push("</code></p>")
+    sb.Push("<p><a href=\"/\">返回首页</a></p>")
+    sb.Push("</body></html>")
+    r> http.BuildHTML(200, sb.Build())
+}

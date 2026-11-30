@@ -1,0 +1,84 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 13
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_205 = val_decl i64
+    scope_begin %fn region=1
+    %total = val_decl mut i64, 0
+    %r = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v1561 = val_ref %r
+    %v1562 = icmp slt %v1561, 10
+    br %v1562, label %bb2, label %bb4
+  bb2: [for.body]
+    %__nsoar_rmark_206 = val_decl i64
+    scope_begin %loop region=2
+    %v1563 = map.new string, []string
+    %v1564 = arr.new string
+    %v1567 = val_ref %r
+    %v1568 = call string @fmt.ToString_i64(%v1567)
+    %v1569 = str.concat @.str.7, %v1568
+    <nil> = call void @nsoar_string_release(%v1568)
+    arr.set %v1564, 0, %v1569
+    arr.set %v1564, 1, @.str.8
+    %v1570 = alloca i64
+    store %v1564, %v1570
+    %v1571 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1563, @.str.6, %v1571, desc, 8)
+    <nil> = call void @nsoar_string_release(@.str.6)
+    %m = val_decl map[string][]string, %v1563
+    %v1572 = struct.new Bag
+    %v1573 = arr.new string
+    %v1575 = call string @fmt.ToString_i64(%v1567)
+    %v1576 = str.concat @.str.9, %v1575
+    <nil> = call void @nsoar_string_release(%v1575)
+    arr.set %v1573, 0, %v1576
+    struct.set %v1572, items : []string, %v1573
+    %b = val_decl Bag, %v1572
+    %v1577 = arr.new []string
+    %outer = val_decl mut [][]string, %v1577
+    %v1578 = val_ref %outer
+    %v1579 = arr.new string
+    arr.set %v1579, 0, @.str.10
+    %v1581 = call string @fmt.ToString_i64(%v1567)
+    %v1582 = str.concat @.str.11, %v1581
+    <nil> = call void @nsoar_string_release(%v1581)
+    arr.set %v1579, 1, %v1582
+    %v1583 = arr.push %v1578, %v1579
+    %v1585 = arr.len %v1578
+    %v1586 = icmp sgt %v1585, 0
+    assume %v1586
+    %v1587 = val_ref %total
+    %v1588 = val_ref %m
+    %v1589 = map.len %v1588
+    %v1590 = add %v1587, %v1589
+    %v1591 = val_ref %b
+    %v1593 = struct.get %v1591, items
+    %v1594 = arr.len %v1593
+    %v1595 = add %v1590, %v1594
+    %v1597 = arr.get %v1578, 0
+    %v1598 = arr.len %v1597
+    %v1599 = add %v1595, %v1598
+    write %total, %v1599
+    %v1601 = add %v1567, 1
+    write %r, %v1601
+    drop %outer : stack
+    drop %b : struct
+    drop %m : stack
+    %v1609 = val_ref %__nsoar_rmark_206
+    <nil> = call void @nsoar_region_release(%v1609)
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v1606 = val_ref %total
+    %v1607 = call string @fmt.ToString_i64(%v1606)
+    %v1608 = call void @fmt.Println_string(%v1607)
+    <nil> = call void @nsoar_string_release(%v1607)
+    %v1610 = val_ref %__nsoar_rmark_205
+    <nil> = call void @nsoar_region_release(%v1610)
+    ret void
+}
+

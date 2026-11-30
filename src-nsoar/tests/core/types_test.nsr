@@ -1,0 +1,125 @@
+// 类型系统单元测试：验证构造、判定、字符串化。
+package main
+
+import "fmt"
+import "nsoar/core"
+
+fn check(name string, got bool, want bool) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " want " + fmt.ToString(want))
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // 原始类型
+    val i := core.Prim(core.Kind.I64)
+    fails = fails + check("i64 isPrimitive", i.isPrimitive(), true)
+    fails = fails + check("i64 isInteger", i.isInteger(), true)
+    fails = fails + check("i64 isSigned", i.isSigned(), true)
+    fails = fails + check("i64 isFloat", i.isFloat(), false)
+    fails = fails + check("i64 isMoveType", i.isMoveType(), false)
+
+    val f := core.Prim(core.Kind.F64)
+    fails = fails + check("f64 isFloat", f.isFloat(), true)
+    fails = fails + check("f64 isInteger", f.isInteger(), false)
+
+    val u := core.Prim(core.Kind.U32)
+    fails = fails + check("u32 isSigned", u.isSigned(), false)
+    fails = fails + check("u32 isInteger", u.isInteger(), true)
+
+    // 动态切片是移动类型
+    val arr := core.NewArray(i)
+    fails = fails + check("[]i64 isMoveType", arr.isMoveType(), true)
+    fails = fails + check("[]i64 isFixedArray", arr.isFixedArray(), false)
+    fails = fails + check("[]i64 isPrimitive", arr.isPrimitive(), false)
+    fails = fails + check("[]i64 elemOr", arr.elemOr(core.Prim(core.Kind.Bool)).kind == core.Kind.I64, true)
+
+    // 定长数组是值类型
+    val fixed := core.NewFixedArray(3, core.NewArray(core.Prim(core.Kind.I64)))
+    fails = fails + check("[3][]i64 isFixedArray", fixed.isFixedArray(), true)
+    fails = fails + check("[3][]i64 isMoveType", fixed.isMoveType(), false)
+    fails = fails + check("[3][]i64 nested elem", fixed.elem[0].kind == core.Kind.Array, true)
+
+    // 嵌套类型：[]Arr 的元素还是数组
+    val nested := core.NewArray(core.NewArray(core.Prim(core.Kind.I64)))
+    fails = fails + check("[][]i64 elem is array", nested.elem[0].kind == core.Kind.Array, true)
+    fails = fails + check("[][]i64 inner elem is i64", nested.elem[0].elem[0].kind == core.Kind.I64, true)
+
+    // Map
+    val m := core.NewMap(core.Prim(core.Kind.String), core.NewArray(core.Prim(core.Kind.I64)))
+    fails = fails + check("map isMoveType", m.isMoveType(), true)
+    fails = fails + check("map value is array", m.value[0].kind == core.Kind.Array, true)
+
+    // 裸指针无元素类型
+    val barePtr := core.NewPtr([])
+    fails = fails + check("bare ptr elem empty", barePtr.elem.len() == 0, true)
+    fails = fails + check("bare ptr isMoveType", barePtr.isMoveType(), false)
+
+    // 枚举
+    val mut vs []core.EnumVariant = []
+    vs.push(core.EnumVariant { name: "Red", index: 0, fields: [] })
+    val e := core.NewEnum("Color", vs)
+    fails = fails + check("enum isMoveType", e.isMoveType(), true)
+    fails = fails + check("enum no payload", e.enumHasPayload(), false)
+    fails = fails + check("enum variant found", e.enumVariant("Red").len() == 1, true)
+    fails = fails + check("enum variant missing", e.enumVariant("Blue").len() == 0, true)
+
+    // 字符串化（诊断消息用源码写法）
+    fails = fails + check("i64 toString", core.Prim(core.Kind.I64).toString() == "i64", true)
+    fails = fails + check("f64 toString", core.Prim(core.Kind.F64).toString() == "f64", true)
+    val mut arrT := core.NewArray(core.Prim(core.Kind.I64))
+    fails = fails + check("[]i64 toString", arrT.toString() == "[]i64", true)
+    val mut fixedT := core.NewFixedArray(3, core.Prim(core.Kind.I64))
+    fails = fails + check("[3]i64 toString", fixedT.toString() == "[3]i64", true)
+    val mut mapT := core.NewMap(core.Prim(core.Kind.String), core.Prim(core.Kind.I64))
+    fails = fails + check("map toString", mapT.toString() == "{string: i64}", true)
+    fails = fails + check("ptr toString", core.NewPtr([]).toString() == "ptr", true)
+    val mut chanT := core.NewChan(core.Prim(core.Kind.I64))
+    fails = fails + check("Chan<i64> toString", chanT.toString() == "Chan<i64>", true)
+
+    // 相等性
+    fails = fails + check("i64 == i64", core.Prim(core.Kind.I64).equals(core.Prim(core.Kind.I64)), true)
+    fails = fails + check("i64 != f64", core.Prim(core.Kind.I64).equals(core.Prim(core.Kind.F64)), false)
+    val mut a1 := core.NewArray(core.Prim(core.Kind.I64))
+    val mut a2 := core.NewArray(core.Prim(core.Kind.I64))
+    fails = fails + check("[]i64 == []i64", a1.equals(a2), true)
+    val mut a3 := core.NewArray(core.Prim(core.Kind.I64))
+    val mut a4 := core.NewArray(core.Prim(core.Kind.F64))
+    fails = fails + check("[]i64 != []f64", a3.equals(a4), false)
+    val mut f3 := core.NewFixedArray(3, core.Prim(core.Kind.I64))
+    val mut f4 := core.NewFixedArray(4, core.Prim(core.Kind.I64))
+    fails = fails + check("[3]i64 != [4]i64", f3.equals(f4), false)
+    val mut sl := core.NewArray(core.Prim(core.Kind.I64))
+    val mut fx := core.NewFixedArray(3, core.Prim(core.Kind.I64))
+    fails = fails + check("[]i64 != [3]i64", sl.equals(fx), false)
+    val mut ptrU8 []core.DataType = []
+    ptrU8.push(core.Prim(core.Kind.U8))
+    val mut bp := core.NewPtr([])
+    fails = fails + check("bare ptr == ptr<u8>", bp.equals(core.NewPtr(ptrU8)), true)
+
+    // 内置类型解析
+    fails = fails + check("resolve i64", core.ResolveTypeName("i64").len() == 1, true)
+    val mut rInt := core.ResolveTypeName("i64")
+    fails = fails + check("resolve i64 is i64", rInt[0].kind == core.Kind.I64, true)
+    val mut rByte := core.ResolveTypeName("u8")
+    fails = fails + check("resolve u8 is u8", rByte[0].kind == core.Kind.U8, true)
+    fails = fails + check("resolve unknown", core.ResolveTypeName("MyStruct").len() == 0, true)
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

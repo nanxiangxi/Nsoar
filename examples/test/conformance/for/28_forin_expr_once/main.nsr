@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: 遍历表达式只求值一次
+// 判定点: 函数只被调用一次
+
+package main
+import "fmt"
+
+val mut Calls := 0
+
+fn items() : []i64
+{
+    Calls = Calls + 1
+    r> [1, 2]
+}
+
+fn main()
+{
+    for x in items()
+    {
+        fmt.Println(fmt.ToString(x))
+    }
+    fmt.Println(fmt.ToString(Calls))
+}

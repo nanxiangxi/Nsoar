@@ -1,0 +1,258 @@
+// 类型推断 arena 版 vs enum 版对照测试。
+//
+// 每个用例同时用两版推断，断言结果文本完全相同。
+// 这是迁移的正确性硬标准：换数据访问层不改行为。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+import "nsoar/core"
+
+fn typeText(t []core.DataType) : string
+{
+    if t.len() == 0
+    {
+        r> "<none>"
+    }
+    r> t[0].toString()
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // 字面量
+    fails = fails + cmpLit("int", "1", true)
+    fails = fails + cmpLit("float", "1.5", true)
+    fails = fails + cmpLit("string", "\"x\"", true)
+    fails = fails + cmpLit("bool", "true", true)
+
+    // 标识符（全局变量）
+    fails = fails + cmpIdent("int_var", "val g := 42\n", "g")
+    fails = fails + cmpIdent("str_var", "val s string = \"x\"\n", "s")
+    fails = fails + cmpIdent("unknown", "val g := 42\n", "nope")
+
+    // 二元运算
+    fails = fails + cmpExpr("add_int", "val a := 1\nval b := 2\n", "a + b")
+    fails = fails + cmpExpr("cmp", "val a := 1\n", "a < 3")
+    fails = fails + cmpExpr("logic", "val a := 1\nval b := 2\n", "a > 0 && b > 0")
+    fails = fails + cmpExpr("strcat", "val s string = \"a\"\n", "s + s")
+
+    // 前缀
+    fails = fails + cmpExpr("not", "val a := 1\n", "!true")
+    fails = fails + cmpExpr("neg", "val a := 3\n", "-a")
+
+    // 数组 / Map / 结构体字面量
+    fails = fails + cmpExpr("arr", "val a := 1\n", "[a, a]")
+    fails = fails + cmpExpr("map", "val a := 1\n", "{\"k\": a}")
+    fails = fails + cmpStruct("struct_lit", "struct P\n{\n    x i64\n}\n", "P")
+
+    // 函数调用返回类型
+    fails = fails + cmpExpr("call", "fn f() : i64 {\n    r> 1\n}\n", "f()")
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}
+
+// cmpLit 字面量推断对照。
+fn cmpLit(name string, lit string, wantOK bool) : i64
+{
+    r> cmpExpr(name, "", lit)
+}
+
+// cmpIdent 标识符推断对照。
+fn cmpIdent(name string, decl string, ident string) : i64
+{
+    r> cmpExpr(name, decl, ident)
+}
+
+// cmpStruct 结构体字面量类型对照（用符号表直接查，不经表达式）。
+fn cmpStruct(name string, decl string, tyname string) : i64
+{
+    val src := "package main\n" + decl
+    val a := inferBoth(name, src, tyname, true)
+    r> a
+}
+
+// cmpExpr 对同一表达式跑两版推断并比对。
+//
+// slot 是声明部分（可为空），expr 是待推断表达式；拼成完整源码后
+// 额外加一行 `val __probe := <expr>`，让两边都能找到该表达式节点。
+fn cmpExpr(name string, slot string, expr string) : i64
+{
+    val src := "package main\n" + slot + "\nval __probe := " + expr + "\n"
+    r> inferBoth(name, src, expr, false)
+}
+
+// inferBoth 解析 src，建符号表，用两版推断同一表达式，比对结果文本。
+//
+// exprText 可以是表达式源码（asType=false）或类型名（asType=true）。
+fn inferBoth(name string, src string, exprText string, asType bool) : i64
+{
+    // ① enum 版：解析出语句，collect 建表，再找目标表达式节点
+    val mut srcA := src.clone()
+    val toksA := lexer.Tokenize(srcA, "t.nsr")
+    val stmtsA, impA, pdA, declsA := parser.ParseFull(toksA, "t.nsr")
+    val mut c1 := semantic.NewCollector("t.nsr", "main")
+    val mut sA := stmtsA
+    c1.collect(sA)
+
+    // ② arena 版：解析成 Ast，collect 建同样的表
+    val mut srcB := src.clone()
+    val toksB := lexer.Tokenize(srcB, "t.nsr")
+    val mut ast, pdB, declsB := parser.ParseArena(toksB, "t.nsr")
+    val mut c2 := semantic.NewCollector("t.nsr", "main")
+    semantic.CollectProgramArenaInto(c2, ast)
+
+    // 表必须一致（先决条件）
+    val mut n1 := c1.symbolNamesCopy()
+    val mut n2 := c2.symbolNamesCopy()
+    if joinSorted(n1) != joinSorted(n2)
+    {
+        fmt.Println("FAIL " + name + ": 符号表不一致（用例前提就不成立）")
+        r> 1
+    }
+
+    if asType
+    {
+        // 直接推断类型名
+        val mut st1 := c1.st.clone()
+        val mut inf1 := semantic.NewInferrer("t.nsr", "main")
+        val mut st2 := c2.st.clone()
+        val mut inf2 := semantic.NewInferrer("t.nsr", "main")
+        val mut tn := exprText
+        val oldT := typeText(inf1.resolveTypeName(st1, tn))
+        val newT := typeText(inf2.resolveTypeName(st2, tn))
+        r> compareText(name, oldT, newT)
+    }
+
+    // 表达式：在完整源码里找最后一个 Val 的初始值节点
+    val mut exprSrc := src.clone()
+    val tA := lexer.Tokenize(exprSrc, "t.nsr")
+    val stA, ia, pa, da := parser.ParseFull(tA, "t.nsr")
+    if pa.count > 0
+    {
+        fmt.Println("SKIP " + name + ": 用例源码有语法错误")
+        r> 0
+    }
+    val tB := lexer.Tokenize(exprSrc, "t.nsr")
+    val mut astB, pb, db := parser.ParseArena(tB, "t.nsr")
+
+    // enum 版：找最后一个 ValStmt 的首个初始值
+    // 取**最后一个** ValStmt（就是 __probe）：底下的 Val 是声明部分
+    val mut eNode := parser.Node.Empty
+    val mut foundA := false
+    val mut vi := 0
+    for vi < stA.len()
+    {
+        val mut one := stA[vi].clone()
+        match one
+        {
+            parser.Node.Val(names, types, values, isM, isE, isTL, isTLA, _) =>
+            {
+                if values.len() > 0
+                {
+                    val mut v := values[0].clone()
+                    eNode = v
+                    foundA = true
+                }
+            }
+            _ =>
+            {
+            }
+        }
+        vi = vi + 1
+    }
+    if !foundA
+    {
+        fmt.Println("SKIP " + name + ": 没找到待测表达式")
+        r> 0
+    }
+
+    // arena 版：找最后一个 ValStmt 的首个初始值索引
+    val mut eIdx := -1
+    val mut ri := 0
+    for ri < astB.roots.len()
+    {
+        val mut rnode := astB.roots[ri]
+        if parser.KindAt(astB.nodes, rnode) == parser.Kind.ValStmt
+        {
+            val mut ks := parser.KidsAt(astB.nodes, rnode)
+            if ks.len() > 0
+            {
+                eIdx = ks[0]
+            }
+        }
+        ri = ri + 1
+    }
+    if eIdx < 0
+    {
+        fmt.Println("SKIP " + name + ": arena 没找到待测表达式")
+        r> 0
+    }
+
+    // 用同一份符号表跑两版推断
+    val mut st1 := c1.st.clone()
+    val mut inf1 := semantic.NewInferrer("t.nsr", "main")
+    val mut en := eNode
+    val oldT := typeText(inf1.inferExpr(st1, en))
+
+    val mut st2 := c2.st.clone()
+    val mut inf2 := semantic.NewInferrer("t.nsr", "main")
+    val mut ns := astB.nodes
+    val newT := typeText(inf2.inferExprArena(st2, ns, eIdx))
+
+    r> compareText(name, oldT, newT)
+}
+
+fn compareText(name string, oldT string, newT string) : i64
+{
+    fmt.Println("  " + name + ": enum=[" + oldT + "] arena=[" + newT + "]")
+    if oldT != newT
+    {
+        fmt.Println("FAIL " + name)
+        r> 1
+    }
+    fmt.Println("PASS " + name)
+    r> 0
+}
+
+fn joinSorted(mut xs []string) : string
+{
+    val mut i := 0
+    for i < xs.len()
+    {
+        val mut j := i + 1
+        for j < xs.len()
+        {
+            if xs[j] < xs[i]
+            {
+                val mut t := xs[i]
+                xs[i] = xs[j]
+                xs[j] = t
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    val mut out := ""
+    val mut k := 0
+    for k < xs.len()
+    {
+        if k > 0
+        {
+            out = out + ","
+        }
+        out = out + xs[k]
+        k = k + 1
+    }
+    r> out
+}

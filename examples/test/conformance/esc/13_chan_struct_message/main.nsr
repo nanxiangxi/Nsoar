@@ -1,0 +1,23 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: 通道元素可为结构体，消息按 T 访问字段
+// 判定点: Chan<Msg> 发送结构体，recv 后读到 text == hi
+
+package main
+import "fmt"
+
+struct Msg
+{
+    text string
+    n i64
+}
+
+fn main()
+{
+    val ch Chan<Msg> = chan.new(4)
+    ch.send(Msg{ text: "hi", n: 1 })!
+    val m := ch.recv()!
+    if m.ok {
+        fmt.Println(m.value.text)
+    }
+    ch.close()
+}

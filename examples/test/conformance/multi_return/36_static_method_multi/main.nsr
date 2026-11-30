@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §2
+// 设计要求: 静态方法（无接收者）与普通函数一样支持多返回值
+// 判定点: P.split(4) 返回 (4, 5)，解包求和为 9
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+impl P
+{
+    fn split(v i64) : (i64, i64) { r> v, v + 1 }
+}
+
+fn main()
+{
+    val a, b := P.split(4)
+    fmt.Println(fmt.ToString(a + b))
+}

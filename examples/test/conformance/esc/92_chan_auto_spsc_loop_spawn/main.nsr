@@ -1,0 +1,52 @@
+// 设计来源: docs/语言设计/并发/架构设计.md（编译期零成本 SPSC 判定）
+// 设计要求: 循环体内的 spawn 会在运行期派生出多个任务，源码里只出现一次的
+//           clone 不能当作「唯一发送者」→ 必须保持通用 MPMC
+// 判定点: 循环内 spawn 3 个发送任务 + 1 个接收任务，源码 clone 恰为 2 次；
+//         若误判 SPSC，第二个发送者身份会 panic
+
+package main
+import "fmt"
+
+fn sender(ch Chan<i64>, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        ch.send(i)!
+        i = i + 1
+    }
+}
+
+fn receiver(ch Chan<i64>, n i64) : i64
+{
+    val mut sum := 0
+    val mut got := 0
+    for got < n
+    {
+        val m := ch.recv()!
+        if m.ok
+        {
+            sum = sum + m.value
+        }
+        got = got + 1
+    }
+    r> sum
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(1024)
+    val mut total := 0
+    scope
+    {
+        val mut k := 0
+        for k < 3
+        {
+            spawn sender(ch.clone(), 10)
+            k = k + 1
+        }
+        val c := spawn receiver(ch.clone(), 30)
+        total = c.wait()!
+    }
+    fmt.Println(fmt.ToString(total))
+}

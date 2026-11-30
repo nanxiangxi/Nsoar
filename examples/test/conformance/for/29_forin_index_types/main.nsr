@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: 数组双变量为 (下标 i64, 元素 T)
+// 判定点: 下标从 0 开始，类型可按整数使用
+
+package main
+import "fmt"
+
+fn main()
+{
+    val xs := ["a", "b"]
+    for i, x in xs
+    {
+        fmt.Println(fmt.ToString(i) + ":" + x)
+    }
+}

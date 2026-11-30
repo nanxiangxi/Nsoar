@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §1（2026-10-27 用户确认）
+// 设计要求: 源码禁止 void 类型，不能声明 void 变量
+// 判定点: val v void 编译失败
+
+package main
+
+fn main()
+{
+    val v void = 0
+}

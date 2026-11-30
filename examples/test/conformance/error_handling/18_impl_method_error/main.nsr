@@ -1,0 +1,37 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §6
+// 设计要求: impl 方法与普通函数规则相同，`!>` 的消费/传播要求不变
+// 判定点: 返回 `!LookupError` 的方法可被处理块消费并给出回退值
+package main
+import "fmt"
+
+struct Store
+{
+    n i64
+}
+
+impl Store
+{
+    fn self get(id i64) : i64 !LookupError
+    {
+        if id == 0
+        {
+            r> LookupError::NotFound
+        }
+        r> 5
+    }
+}
+
+fn main()
+{
+    val s := Store { n: 5 }
+    val x := s.get(0) !> {
+        fmt.Println("err " + error)
+        r> -1
+    }
+    val y := s.get(1) !> {
+        fmt.Println("unexpected " + error)
+        r> -1
+    }
+    fmt.Println(fmt.ToString(x))
+    fmt.Println(fmt.ToString(y))
+}

@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.1、§6
+// 设计要求: 多返回值 !> 的处理块用多个 r> 提供回退值，error 可读
+// 判定点: f(false) 进入处理块，打印错误并得到两个回退值
+
+package main
+import "fmt"
+
+fn f(ok bool) : (i64, string) !E
+{
+    if !ok
+    {
+        r> E::Bad
+    }
+    r> 7, "ok"
+}
+
+fn main()
+{
+    val a, b := f(false) !> {
+        fmt.Println("handled " + error)
+        r> 0, "fallback"
+    }
+    fmt.Println(fmt.ToString(a) + " " + b)
+}

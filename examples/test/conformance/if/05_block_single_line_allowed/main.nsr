@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §4
+// 设计要求: struct/impl 定义强制多行；if / else 块允许单行写法
+// 判定点: 单行 if 与 else 正常编译并执行
+package main
+import "fmt"
+
+fn main() {
+    val value := 1
+    if value > 0 { fmt.Println("positive") }
+    else { fmt.Println("other") }
+}

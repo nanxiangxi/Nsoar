@@ -1,0 +1,72 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §10.21（D239 S3a）
+// 设计要求: sync 同步原语在多任务争用下保持互斥性——N 个任务各增 M 次，
+//           结果必须精确等于 N*M（无丢失更新）；Atomic 的原子加同样精确
+// 判定点: ① Mutex 保护共享计数 ② Atomic.FetchAdd 并发精确 ③ Semaphore 许可计数
+package main
+import "fmt"
+import "sync"
+
+fn workerMutex(m sync.Mutex, c sync.Atomic, rounds i64)
+{
+    val mut i := 0
+    for i < rounds
+    {
+        m.Lock()!
+        c.Store(c.Load() + 1)
+        m.Unlock()
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    // ① Mutex 保护：8 任务 × 500 次 = 4000
+    val mut m := sync.Mutex.New()
+    val mut counter := sync.Atomic.New(0)
+    scope
+    {
+        val mut t := 0
+        for t < 8
+        {
+            spawn workerMutex(m.clone(), counter.clone(), 500)
+            t = t + 1
+        }
+    }
+    fmt.Println(fmt.ToString(counter.Load()))
+    m.Free()
+
+    // ② Atomic.FetchAdd：8 任务 × 1000 次 = 8000
+    val mut acc := sync.Atomic.New(0)
+    scope
+    {
+        val mut t := 0
+        for t < 8
+        {
+            spawn workerAtomic(acc.clone(), 1000)
+            t = t + 1
+        }
+    }
+    fmt.Println(fmt.ToString(acc.Load()))
+    counter.Free()
+    acc.Free()
+
+    // ③ Semaphore：初始 3 个许可，Acquire 3 次后计数为 0 仍可继续（Release 补回）
+    val mut sem := sync.Semaphore.New(3)
+    sem.Acquire()!
+    sem.Acquire()!
+    fmt.Println("sem ok")
+    sem.Release()
+    sem.Release()
+    sem.Release()
+    sem.Free()
+}
+
+fn workerAtomic(a sync.Atomic, rounds i64)
+{
+    val mut i := 0
+    for i < rounds
+    {
+        a.FetchAdd(1)
+        i = i + 1
+    }
+}

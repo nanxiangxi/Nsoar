@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: 全参数 impl 允许重命名类型参数，只要数量与位置对应
+// 判定点: impl<X, Y> Pair<X, Y> 正常编译并输出 1
+
+package main
+import "fmt"
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+impl<X, Y> Pair<X, Y>
+{
+    fn self firstVal() : X
+    {
+        r> self.first
+    }
+}
+
+fn main()
+{
+    val p Pair<i64, string> = Pair<i64, string> { first: 1, second: "a" }
+    fmt.Println(fmt.ToString(p.firstVal()))
+}

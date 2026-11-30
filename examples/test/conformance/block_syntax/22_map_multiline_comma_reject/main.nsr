@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §5.2（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: 多行 Map 条目之间不写逗号（用户文档 §6.2）
+// 判定点: 多行 Map 条目写逗号必须被拒绝
+package main
+import "fmt"
+
+fn main()
+{
+    val m := {
+        "a": 1,
+        "b": 2
+    }
+    fmt.Println(fmt.ToString(m["a"]))
+}

@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5（参数在函数内是可变绑定）
+// 设计要求: 字符串参数可以重新赋值，且不修改调用方绑定
+// 判定点: shout("hi") 返回 "hi!"，调用方 x 仍为 "hi"
+
+package main
+import "fmt"
+
+fn shout(s string) : string
+{
+    s = s + "!"
+    r> s
+}
+
+fn main()
+{
+    val x := "hi"
+    fmt.Println(shout(x))
+    fmt.Println(x)
+}

@@ -1,0 +1,674 @@
+package runtime
+
+// ============================================================================
+// 任务切片 S17：派生（spawn）（D247）
+//
+// 本文件职责：任务派生、等待、Parker 的 wait/wake。
+// 覆盖切片：S17–S19
+//
+// 调度器/通道/任务代码原在单个 sched.nsr（9000+ 行）里，现按 D239–D257 的
+// 切片边界拆分。同一 package runtime，跨文件符号直接可见。
+//
+// spawn 做四件事：取任务对象 → 填字段（入口/闭包/错误标记/结果描述）→
+// 挂进当前 scope（或作为自由任务投入聚合队列）→ 投递给 worker。
+//
+// 两个后端的差别只在入口形态：
+//   · 无栈状态机：预留帧、把闭包写进参数槽 0、记下 resume 地址；
+//   · 有栈 Fiber：直接记 fn(closure)，帧由 Fiber 栈承担。
+//
+// 「自由任务」（detached）是编译器给出的优化：结果被丢弃、无错误、标量/void
+// 返回，且当前 scope 不是 try_scope。它们不进 scope 链表，只计 pending，
+// 完成当下即回收对象——否则 1M 任务会攒下 400MB 无法复用。
+// ============================================================================
+
+extern fn nsoar_runtime_ensure()
+extern fn nsoar_rt_trace_spawn(id i64, ownerId i64, hasError i64)
+extern fn nsoar_frame_alloc(size i64) : ptr
+extern fn nsoar_scope_add(t ptr, s ptr)
+extern fn nsoar_inject_push(t ptr)
+extern fn nsoar_rt_scope_pending_inc(s ptr)
+
+intrinsic fn __task_off_result_drop() : i64
+intrinsic fn __task_off_result_clone() : i64
+intrinsic fn __task_off_result_arena() : i64
+
+// spawnPickOwner 选定投递目标：任务上下文用当前 worker；否则按轮转取一个
+// **已启动**的 worker。
+//
+// 只分配给已启动线程的 worker：worker 数组是预分配容量（含尚未创建的阻塞
+// 补偿线程），按容量取模会把任务投进没有线程消费的队列 → 永远不执行。
+fn spawnPickOwner() : ptr
+{
+    val mut live := __workers_live()
+    if live <= 0
+    {
+        live = 1
+    }
+    val idx := __rr_next_atomic()
+    val rr := __workers_base().offset((idx % live) * __worker_sizeof())
+    if gCurWorker.isNull()
+    {
+        r> rr
+    }
+    // 任务内 spawn 的投递目标（D262）。
+    //
+    // 原先一律投给 gCurWorker（本地队列，类似 Go 的 runqput）。这在
+    // 「spawn 风暴 + 当前任务并不等待」时确实最优（缓存局部性）。但
+    // 有两个病理场景：
+    //   · 立即 join：主任务 spawn 后立刻 wait → 挂起的正是拥有队列的
+    //     那个 worker，它手上的任务只能串行跑完，多核完全用不上
+    //     （实测 8 worker 406ms vs 1 worker 47ms，慢 8.6 倍）；
+    //   · 多生产者：每个生产者 spawn 出的任务都堆在自己队列，负载不均。
+    // 因此「当前 worker 本地队列已有积压」或「处在一个宽 scope 里」时
+    // 改投轮转目标，让空闲 worker 能立刻接手。本地队列空时仍沿用本地
+    // 投递（保住缓存局部性这个主要收益）。
+    // 任务内 spawn 投给当前 worker：缓存局部性，且立即 join 时
+    // 任务与等待者在同一 worker，唤醒不必跨核。
+    r> gCurWorker
+}
+
+linkname("nsoar_task_spawn_ex")
+fn taskSpawnEx(
+    closure ptr
+    dropClosureFn i64
+    hasError i64
+    resultDropFn i64
+    resultCloneFn i64
+    resultArena i64
+    discard i64
+) : i64
+{
+    if closure.isNull()
+    {
+        chanPanic("spawn: 空任务")
+    }
+    nsoar_runtime_ensure()
+    val fnbits := mem.loadPtr(closure) // 闭包首字是入口地址
+    val t := taskAlloc()
+    // 初始引用 1：有句柄时是句柄引用，丢弃句柄时是 scope 成员引用。
+    // 快照另加 1；taskFinish 在完成尾部期间临时加 1（见 sched_task）。
+    taskRefsStore(t, 1)
+    mem.storePtr(t.offset(__task_off_fn()), fnbits)
+    mem.storePtr(t.offset(__task_off_closure()), closure)
+    storeF64(t, __task_off_drop_closure_fn(), dropClosureFn)
+    val mut he := 0
+    if hasError != 0
+    {
+        he = 1
+    }
+    setTField(t, __task_off_has_error(), he)
+    // 函数指针必须 8 字节存储：setTField 是 32 位写，会截断指针（P0 崩溃）。
+    storeF64(t, __task_off_result_drop(), resultDropFn)
+    storeF64(t, __task_off_result_clone(), resultCloneFn)
+    val mut ra := 0
+    if resultArena != 0
+    {
+        ra = 1
+    }
+    setTField(t, __task_off_result_arena(), ra)
+    if !gScope.isNull()
+    {
+        nsoar_scope_add(t, gScope)
+        // 句柄被丢弃（独立 spawn 语句）：初始引用代表等待者句柄，
+        // 无人 wait 时由 scope 收尾额外释放一次（见 taskFreeScoped）。
+        if discard != 0
+        {
+            setTField(t, __task_off_discard_handle(), 1)
+        }
+    }
+    val owner := spawnPickOwner()
+    if traceOn() != 0
+    {
+        val id := nsoar_rt_trace_new_id()
+        storeF64(t, __task_off_trace_id(), id)
+        nsoar_rt_trace_spawn(id, loadI32(owner, __worker_off_id()), he)
+    }
+    nsoar_task_enqueue(owner, t)
+    r> mem.ptrToInt(t)
+}
+
+linkname("nsoar_task_spawn_st")
+fn taskSpawnSt(
+    closure ptr
+    dropClosureFn i64
+    hasError i64
+    resultDropFn i64
+    resultCloneFn i64
+    resumeFn i64
+    frameSize i64
+    resultArena i64
+    detached i64
+    discard i64
+) : i64
+{
+    if closure.isNull()
+    {
+        chanPanic("spawn: 空任务")
+    }
+    nsoar_runtime_ensure()
+    val t := taskAlloc()
+    // 初始引用 1：有句柄时是句柄引用，丢弃句柄时是 scope 成员引用。
+    // 快照另加 1；taskFinish 在完成尾部期间临时加 1（见 sched_task）。
+    taskRefsStore(t, 1)
+    setTField(t, __task_off_stateless(), 1)
+    mem.storePtr(t.offset(__task_off_closure()), closure)
+    storeF64(t, __task_off_drop_closure_fn(), dropClosureFn)
+    val mut he := 0
+    if hasError != 0
+    {
+        he = 1
+    }
+    setTField(t, __task_off_has_error(), he)
+    // 函数指针必须 8 字节存储：setTField 是 32 位写，会截断指针（P0 崩溃）。
+    storeF64(t, __task_off_result_drop(), resultDropFn)
+    storeF64(t, __task_off_result_clone(), resultCloneFn)
+    val mut ra := 0
+    if resultArena != 0
+    {
+        ra = 1
+    }
+    setTField(t, __task_off_result_arena(), ra)
+    if frameSize > 0
+    {
+        storeF64(t, __task_off_frame_size(), frameSize)
+        val frame := nsoar_frame_alloc(frameSize)
+        mem.storePtr(t.offset(__task_off_frame()), frame)
+        // 任务入口闭包是唯一参数（参数槽 0，见 nir/framelayout.go）
+        mem.storePtr(frame.offset(24), closure)
+        storeF64(t, __task_off_resume(), resumeFn)
+    }
+    else
+    {
+        mem.storePtr(t.offset(__task_off_fn()), mem.intToPtr(resumeFn))
+    }
+    // 自由任务：结果丢弃 + 无错误 + 标量/void 返回，且当前 scope 不是
+    // try_scope（后者要按链表取消兄弟任务，语义不能丢）。
+    //
+    // **不再要求 frameSize == 0**（D272）。原先这条限制把「闭包捕获了
+    // 参数 → 需要状态机帧」的任务全部排除在快路径之外，代价是 2 倍：
+    // 200k 个「捕获通道后什么都不做」的任务，走 detached 22ms、走
+    // scope 追踪 63ms。帧与作用域追踪是正交的两件事——detached 语义
+    // 只关心「没人能 wait 我、没有可释放的结果」，而 taskFinish 的
+    // detached 分支本来就会经 taskFree 释放帧。
+    val mut det := 0
+    if detached != 0 && gCurTask.isNull() && !gScope.isNull() &&
+        loadI32(gScope, __scope_off_is_try()) == 0
+    {
+        det = 1
+    }
+    if det != 0
+    {
+        // 必须置 detached 标志：taskFinish 靠它决定「完成当下减 pending
+        // 计数并回收对象」。漏设会让收尾方永远等不到 pending 归零。
+        setTField(t, __task_off_detached(), 1)
+        mem.storePtr(t.offset(__task_off_scope()), gScope)
+        setTField(gScope, __scope_off_has_detached(), 1)
+        nsoar_rt_scope_pending_inc(gScope)
+        // 自由任务投递到全局聚合队列：主线程只碰一条热队列（一次加锁），
+        // worker 空闲时按批取走，避免每任务在 N 条 worker 队列间往返。
+        mem.storePtr(t.offset(__task_off_owner()), nilPtrValue())
+        nsoar_inject_push(t)
+        r> mem.ptrToInt(t)
+    }
+    else if !gScope.isNull()
+    {
+        nsoar_scope_add(t, gScope)
+        if discard != 0
+        {
+            setTField(t, __task_off_discard_handle(), 1)
+        }
+    }
+    // 主线程（协调线程）派生：一律走全局聚合队列（D270）。
+    //
+    // 原先这里对**所有非 detached 任务**做 spawnPickOwner 轮转投递：
+    // 每任务锁一条不同的 worker 队列，且目标 worker 在 park 时还要
+    // 一次 cond_signal（内核调用）。结果是「任务数 × worker 数」次
+    // 跨核缓存行往返，worker 越多越慢——实测 20000 个状态机任务：
+    // 4 worker 10.1ms、8 worker 10.9ms、16 worker 30.9ms、32 worker 29.3ms。
+    //
+    // detached 任务早就避开了这一点（无锁 CAS 栈 + 按 stride 批量
+    // 唤醒），所以同样的 20000 个任务只要 3.1ms，且对 worker 数不敏感。
+    // 这里把同一条投递路径推广到全部主线程派生：scope 追踪、挂起帧、
+    // wait 语义都留在任务对象里，与「怎么入队」无关。
+    //
+    // 任务内派生仍投给当前 worker（spawnPickOwner 的下半段）——那是
+    // 本地队列，加的是自己的锁，没有跨核代价，还有缓存局部性收益。
+    if gCurTask.isNull()
+    {
+        mem.storePtr(t.offset(__task_off_owner()), nilPtrValue())
+        nsoar_inject_push(t)
+        r> mem.ptrToInt(t)
+    }
+    val owner := spawnPickOwner()
+    nsoar_task_enqueue(owner, t)
+    r> mem.ptrToInt(t)
+}
+
+// 兼容旧 ABI（C 运行时测试）：不释放闭包。
+linkname("nsoar_task_spawn")
+fn taskSpawn(closure ptr) : i64
+{
+    r> taskSpawnEx(closure, 0, 0, 0, 0, 0, 0)
+}
+
+// ============================================================================
+// 任务切片 S18：等待（wait）（D247）
+//
+// wait 把「目标任务完成」伪装成一次挂起：把当前任务登记到 target 的
+// fiber_waiters 链上，然后按上下文让出。完成方（taskFinish）摘链并唤醒。
+//
+// 等待前要先 scopeRemove：任务一旦被 wait 取走，就不再属于原 scope 的
+// 收尾快照（否则同一对象会被释放两次）。
+// ============================================================================
+
+
+extern fn nsoar_scope_remove(t ptr)
+
+// taskWaitRaw 等待任务完成并取回结果（消耗句柄）。
+fn taskWaitRaw(h i64) : i64
+{
+    r> taskWaitRawCore(h, nilPtrValue())
+}
+
+// taskWaitRawWide 等待任务并取回 **128 位结果**（D378）。
+//
+// 结果槽是「双字槽」：低 64 位经返回值给出，高 64 位写入 outHi。
+// 与标量路径完全同构——不装箱、不额外堆分配，只多一次 8 字节拷贝。
+fn taskWaitRawWide(h i64, outHi ptr) : i64
+{
+    r> taskWaitRawCore(h, outHi)
+}
+
+// taskWaitRawCore 等待并取回结果；outHi 非空时额外拷出高 64 位（128 位结果用）。
+fn taskWaitRawCore(h i64, outHi ptr) : i64
+{
+    val t := mem.intToPtr(h)
+    if t.isNull()
+    {
+        r> 0
+    }
+    nsoar_scope_remove(t)
+    // 立即 join（spawn 后马上 wait）的常见形态：任务在别的 worker 上
+    // 跑，通常几微秒就完成。直接 park 意味着「park → 对方完成 →
+    // 跨核 enqueue 唤醒」，实测 8 worker 下比单 worker 慢 4 倍
+    // （47ms → 406ms）。先短自旋等它完成，几乎总能命中，完全不碰
+    // 调度器（与通道 park 前的自旋同理，D261）。
+    // 注意：**不要求** gCurTask 非空——main 协调线程是最典型的立即
+    // join 调用方（spawn 后马上 wait），它的 owner 不在任何 worker 上，
+    // 一 park 就得靠别的 worker 完成后再跨核唤醒。
+    // 自旋期间**主动偷一个就绪任务来跑**（Go 的 findrunnable 同款）：
+    // 立即 join 场景下，主线程被阻塞的时间正好可以推进别的任务，
+    // 而不是空转等对端。
+    if loadI32(t, __task_off_done()) == 0 && __workers_live() > 1 && waitSpinBudget() > 0
+    {
+        val mut sb := 0
+        for sb < waitSpinBudget()
+        {
+            if loadI32(t, __task_off_done()) != 0
+            {
+                break
+            }
+            nsoar_plat_pause()
+            sb = sb + 1
+        }
+    }
+    __lock_lock(t.offset(__task_off_lock()))
+    val mut blocked := 0
+    for loadI32(t, __task_off_done()) == 0
+    {
+        if !gCurTask.isNull() && loadI32(gCurTask, __task_off_stateless()) != 0
+        {
+            // 无栈：登记为等待者后返回；恢复时重新进入本函数，若目标
+            // 仍未完成则再次登记（重复唤醒/取消路径安全）。
+            val self := gCurTask
+            val wnext := mem.loadPtr(t.offset(__task_off_fiber_waiters()))
+            mem.storePtr(self.offset(__task_off_wait_next()), wnext)
+            mem.storePtr(t.offset(__task_off_fiber_waiters()), self)
+            mem.storePtr(self.offset(__task_off_block_obj()), t)
+            setTField(self, __task_off_block_kind(), 3)
+            setTField(self, __task_off_state(), 2)
+            setTField(self, __task_off_suspend_flag(), 1)
+            __lock_unlock(t.offset(__task_off_lock()))
+            r> 0
+        }
+        if !gCurTask.isNull() && !gCurWorker.isNull()
+        {
+            // 在 worker 任务内等待：挂起当前 Fiber（不阻塞线程）
+            val self := gCurTask
+            if loadI32(self, __task_off_cancel_requested()) != 0
+            {
+                __lock_unlock(t.offset(__task_off_lock()))
+                nsoar_task_abort(self) // 不返回
+            }
+            val wnext := mem.loadPtr(t.offset(__task_off_fiber_waiters()))
+            mem.storePtr(self.offset(__task_off_wait_next()), wnext)
+            mem.storePtr(t.offset(__task_off_fiber_waiters()), self)
+            mem.storePtr(self.offset(__task_off_block_obj()), t)
+            setTField(self, __task_off_block_kind(), 3)
+            setTField(self, __task_off_state(), 2)
+            __lock_unlock(t.offset(__task_off_lock()))
+            nsoar_rt_fiber_switch_out()
+            __lock_lock(t.offset(__task_off_lock()))
+            setTField(self, __task_off_state(), 1)
+            mem.storePtr(self.offset(__task_off_block_obj()), nilPtrValue())
+            setTField(self, __task_off_block_kind(), 0)
+            if loadI32(self, __task_off_cancel_requested()) != 0
+            {
+                __lock_unlock(t.offset(__task_off_lock()))
+                nsoar_task_abort(self) // 不返回
+            }
+        }
+        else
+        {
+            // 非任务上下文：阻塞在 target 的 cv 上
+            if blocked == 0
+            {
+                nsoar_worker_block_begin()
+                blocked = 1
+            }
+            setTField(t, __task_off_cv_waiters(), loadI32(t, __task_off_cv_waiters()) + 1)
+            nsoar_cond_wait(t.offset(__task_off_cv()), t.offset(__task_off_lock()))
+            setTField(t, __task_off_cv_waiters(), loadI32(t, __task_off_cv_waiters()) - 1)
+        }
+    }
+    if blocked != 0
+    {
+        nsoar_worker_block_end()
+    }
+    val result := mem.loadPtr(t.offset(__task_off_result()))
+    // 128 位结果：高 64 位必须在 task_free 之前拷出（结果槽随任务对象回收）。
+    if !outHi.isNull()
+    {
+        outHi.cast<i64>().store(t.offset(__task_off_result_hi()).cast<i64>().load())
+    }
+    // 结果本体已在任务完成时提升到静态 region（见 promoteArenaResult），
+    // 这里只需移交所有权。
+    // 所有权移交给等待方：task_free 不再释放
+    mem.storePtr(t.offset(__task_off_result()), nilPtrValue())
+    setTField(t, __task_off_error_consumed(), 1)
+    __lock_unlock(t.offset(__task_off_lock()))
+    nsoar_task_free(t)
+    r> mem.ptrToInt(result)
+}
+
+linkname("nsoar_task_wait")
+fn taskWait(h i64) : i64
+{
+    r> taskWaitRaw(h)
+}
+
+// taskWaitWide 等待任务并取回 128 位结果：返回低 64 位，高 64 位写入 outHi（D378）。
+linkname("nsoar_task_wait_wide")
+fn taskWaitWide(h i64, outHi ptr) : i64
+{
+    r> taskWaitRawWide(h, outHi)
+}
+
+// taskWaitEx 等待「带错误类型」的任务：结果是指向元组 {value@0, error@8}
+// 的指针。返回 value，并把错误标签写入 outErr（i16）。
+linkname("nsoar_task_wait_ex")
+fn taskWaitEx(h i64, outErr ptr) : i64
+{
+    // waitRaw 会把任务从 scope 链表摘走；若错误随后才被这里消费，任务
+    // 收尾时已无法通过 scope 触发 try_scope 的兄弟取消。因此在摘链前
+    // 记住 try_scope，错误取回后补一次取消（并发规范 §2.6）。
+    val waited := mem.intToPtr(h)
+    val mut errScope := nilPtrValue()
+    if !waited.isNull()
+    {
+        val sc := mem.loadPtr(waited.offset(__task_off_scope()))
+        if !sc.isNull() && loadI32(sc, __scope_off_is_try()) != 0
+        {
+            errScope = sc
+        }
+    }
+    val raw := taskWaitRaw(h)
+    val tuple := mem.intToPtr(raw)
+    if tuple.isNull()
+    {
+        storeI32(outErr, 0, 0)
+        r> 0
+    }
+    // 元组：[value:8][error:2]
+    val value := tuple.cast<i64>().load()
+    val err := i64(tuple.offset(8).cast<i16>().load())
+    if !outErr.isNull()
+    {
+        outErr.cast<i16>().store(i16(err))
+    }
+    // 元组归静态 region，不单独 free（MAL：没有堆）
+    // 错误已由调用方接管（不会重复上报），只补兄弟取消
+    if err != 0 && !errScope.isNull()
+    {
+        scopeCancelSiblings(errScope, nilPtrValue(), 0, err)
+    }
+    r> i64(value)
+}
+
+// taskWaitOrPanic 等待任务并在有错误时 panic（无错误类型的函数用）。
+linkname("nsoar_task_wait_or_panic")
+fn taskWaitOrPanic(h i64) : i64
+{
+    val raw := taskWaitRaw(h)
+    val tuple := mem.intToPtr(raw)
+    if tuple.isNull()
+    {
+        r> 0
+    }
+    val value := tuple.cast<i64>().load()
+    val err := i64(tuple.offset(8).cast<i16>().load())
+    if err != 0
+    {
+        // 元组归静态 region，不单独 free（MAL：没有堆）
+        chanPanic("未处理的任务错误")
+    }
+    // 元组归静态 region，不单独 free
+    r> i64(value)
+}
+
+// taskCancel 请求取消一个任务（协作式：任务在下一个挂起点放弃任务体）。
+linkname("nsoar_task_cancel")
+fn taskCancel(h i64)
+{
+    val t := mem.intToPtr(h)
+    if t.isNull()
+    {
+        r>
+    }
+    __lock_lock(t.offset(__task_off_lock()))
+    setTField(t, __task_off_cancel_requested(), 1)
+    cancelEpochBump()
+    taskRefInc(t)
+    __lock_unlock(t.offset(__task_off_lock()))
+    taskCancelWake(t)
+    nsoar_task_free(t)
+}
+
+// ============================================================================
+// 同步原语切片 S19：Parker 的 wait / wake（D247）
+//
+// FIFO 等待链 + 许可计数，是 sync 标准库（Mutex/Cond/WaitGroup）的底座。
+// 语义：Post 时有等待者则许可直接交给队首（不累计）；无则 permit++。
+// 因此「先 Post 后 Wait」「先 Wait 后 Post」都不丢唤醒。
+//
+// 三种执行上下文的分支与通道一致（无栈 / 有栈 / 非任务）。
+// ============================================================================
+
+intrinsic fn __park_off_permit() : i64
+intrinsic fn __park_off_waiters_tail() : i64
+intrinsic fn __park_off_cv() : i64
+intrinsic fn __park_off_cv_waiters() : i64
+
+extern fn nsoar_park_of(h i64) : ptr
+extern fn nsoar_task_wake(t ptr)
+
+fn parkLink(p ptr, self ptr)
+{
+    mem.storePtr(self.offset(__task_off_wait_next()), nilPtrValue())
+    val tail := mem.loadPtr(p.offset(__park_off_waiters_tail()))
+    if !tail.isNull()
+    {
+        mem.storePtr(tail.offset(__task_off_wait_next()), self)
+    }
+    else
+    {
+        mem.storePtr(p.offset(__park_off_waiters_head()), self)
+    }
+    mem.storePtr(p.offset(__park_off_waiters_tail()), self)
+}
+
+fn parkBlockKind() : i64
+{
+    // 7 = park 等待（taskCancelWake 按此从 FIFO 链摘除）
+    r> 7
+}
+
+linkname("nsoar_park_wait")
+fn parkWait(h i64)
+{
+    val p := nsoar_park_of(h)
+    __lock_lock(p.offset(__park_off_lock()))
+    for true
+    {
+        if chanField(p, __park_off_permit()) > 0
+        {
+            setChanField(p, __park_off_permit(), chanField(p, __park_off_permit()) - 1)
+            __lock_unlock(p.offset(__park_off_lock()))
+            r>
+        }
+        if !gCurTask.isNull() && loadI32(gCurTask, __task_off_stateless()) != 0
+        {
+            // 无栈：登记 FIFO 后返回；wake 会 permit++ 并摘链
+            //（先许可后唤醒，恢复后重新进入本函数时消费该许可）。
+            // 误唤醒则重新登记。
+            val self := gCurTask
+            if loadI32(self, __task_off_cancel_requested()) != 0
+            {
+                __lock_unlock(p.offset(__park_off_lock()))
+                setTField(self, __task_off_suspend_flag(), 1)
+                setTField(self, __task_off_state(), 2)
+                setTField(self, __task_off_wake_pending(), 1)
+                r>
+            }
+            parkLink(p, self)
+            mem.storePtr(self.offset(__task_off_block_obj()), p)
+            setTField(self, __task_off_block_kind(), parkBlockKind())
+            setTField(self, __task_off_state(), 2)
+            setTField(self, __task_off_suspend_flag(), 1)
+            __lock_unlock(p.offset(__park_off_lock()))
+            r>
+        }
+        if !gCurTask.isNull() && !gCurWorker.isNull()
+        {
+            val self := gCurTask
+            if loadI32(self, __task_off_cancel_requested()) != 0
+            {
+                __lock_unlock(p.offset(__park_off_lock()))
+                nsoar_task_abort(self) // 不返回
+            }
+            parkLink(p, self)
+            mem.storePtr(self.offset(__task_off_block_obj()), p)
+            setTField(self, __task_off_block_kind(), parkBlockKind())
+            setTField(self, __task_off_state(), 2)
+            __lock_unlock(p.offset(__park_off_lock()))
+            nsoar_rt_fiber_switch_out()
+            __lock_lock(p.offset(__park_off_lock()))
+            setTField(self, __task_off_state(), 1)
+            mem.storePtr(self.offset(__task_off_block_obj()), nilPtrValue())
+            setTField(self, __task_off_block_kind(), 0)
+            // 唤醒方已把本任务摘链；若被取消则在此丢弃任务体
+            if loadI32(self, __task_off_cancel_requested()) != 0
+            {
+                __lock_unlock(p.offset(__park_off_lock()))
+                nsoar_task_abort(self) // 不返回
+            }
+        }
+        else
+        {
+            // 非任务上下文：条件变量阻塞（配合 wake 里的广播）
+            setChanI32F(p, __park_off_cv_waiters(), chanI32(p, __park_off_cv_waiters()) + 1)
+            nsoar_cond_wait(p.offset(__park_off_cv()), p.offset(__park_off_lock()))
+            setChanI32F(p, __park_off_cv_waiters(), chanI32(p, __park_off_cv_waiters()) - 1)
+        }
+    }
+}
+
+linkname("nsoar_park_wake")
+fn parkWake(h i64)
+{
+    val p := nsoar_park_of(h)
+    val mut waiter := nilPtrValue()
+    __lock_lock(p.offset(__park_off_lock()))
+    setChanField(p, __park_off_permit(), chanField(p, __park_off_permit()) + 1)
+    val head := mem.loadPtr(p.offset(__park_off_waiters_head()))
+    if !head.isNull()
+    {
+        waiter = head
+        val nx := mem.loadPtr(head.offset(__task_off_wait_next()))
+        mem.storePtr(p.offset(__park_off_waiters_head()), nx)
+        if nx.isNull()
+        {
+            mem.storePtr(p.offset(__park_off_waiters_tail()), nilPtrValue())
+        }
+        mem.storePtr(head.offset(__task_off_wait_next()), nilPtrValue())
+    }
+    if chanI32(p, __park_off_cv_waiters()) > 0
+    {
+        nsoar_cond_broadcast(p.offset(__park_off_cv()))
+    }
+    __lock_unlock(p.offset(__park_off_lock()))
+    if !waiter.isNull()
+    {
+        nsoar_task_wake(waiter)
+    }
+}
+
+linkname("nsoar_park_wake_all")
+fn parkWakeAll(h i64)
+{
+    val p := nsoar_park_of(h)
+    __lock_lock(p.offset(__park_off_lock()))
+    val head := mem.loadPtr(p.offset(__park_off_waiters_head()))
+    mem.storePtr(p.offset(__park_off_waiters_head()), nilPtrValue())
+    mem.storePtr(p.offset(__park_off_waiters_tail()), nilPtrValue())
+    if chanI32(p, __park_off_cv_waiters()) > 0
+    {
+        nsoar_cond_broadcast(p.offset(__park_off_cv()))
+    }
+    __lock_unlock(p.offset(__park_off_lock()))
+    val mut w := head
+    for !w.isNull()
+    {
+        val nx := mem.loadPtr(w.offset(__task_off_wait_next()))
+        mem.storePtr(w.offset(__task_off_wait_next()), nilPtrValue())
+        nsoar_task_wake(w)
+        w = nx
+    }
+}
+
+
+// ============================================================================
+// 128 位任务结果（D378）
+//
+// 闭包 ABI 是 long long，装不下 16 字节。任务入口把 128 位结果直接写进
+// 任务对象的 result / result_hi 两个 8 字节字段（不装箱、不额外堆分配），
+// 等待侧用 nsoar_task_wait_wide 按 16 字节读回。
+// ============================================================================
+
+// curTaskPtr 返回当前任务对象（TLS）；无任务上下文时为空。
+linkname("nsoar_rt_cur_task")
+fn curTaskPtr() : ptr
+{
+    r> gCurTask
+}
+
+// taskStoreResultHi 写入结果高 64 位（128 位结果）。
+linkname("nsoar_task_store_result_hi")
+fn taskStoreResultHi(t ptr, v i64)
+{
+    if t.isNull()
+    {
+        r>
+    }
+    t.offset(__task_off_result_hi()).cast<i64>().store(v)
+}

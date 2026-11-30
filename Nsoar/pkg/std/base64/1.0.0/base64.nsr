@@ -1,0 +1,278 @@
+package base64
+
+// ============================================================================
+// base64 —— RFC 4648 编解码（纯 Nsoar）
+//
+//   val s := base64.Encode("hello")        // "aGVsbG8="
+//   val d, ok := base64.Decode(s)          // "hello", true
+//
+// 提供标准字母表（+/）与 URL 安全字母表（-_），各有带/不带填充两组：
+//   Encode / Decode               标准，带 '=' 填充
+//   EncodeRaw / DecodeRaw         标准，不带填充
+//   EncodeURL / DecodeURL         URL 安全，带填充
+//   EncodeURLRaw / DecodeURLRaw   URL 安全，不带填充
+//
+// 解码是严格的：长度非法、字符非法、填充位置/数量错误、尾部非零
+// 比特（非规范编码）都返回 ok=false。
+// ============================================================================
+
+import "strlib"
+
+// alphabet 返回字母表前 64 个字符（按 6 位值索引）。
+fn alphabet(url bool) : string
+{
+    if url
+    {
+        r> "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    }
+    r> "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+}
+
+// valOf 字符 → 6 位值；不属于该字母表返回 -1。
+fn valOf(c i64, url bool) : i64
+{
+    if c >= 65 && c <= 90
+    {
+        r> c - 65
+    }
+    if c >= 97 && c <= 122
+    {
+        r> c - 97 + 26
+    }
+    if c >= 48 && c <= 57
+    {
+        r> c - 48 + 52
+    }
+    if url
+    {
+        if c == 45
+        {
+            r> 62
+        }
+        if c == 95
+        {
+            r> 63
+        }
+        r> 0 - 1
+    }
+    if c == 43
+    {
+        r> 62
+    }
+    if c == 47
+    {
+        r> 63
+    }
+    r> 0 - 1
+}
+
+// pushChar 把字母表第 v 个字符追加到构建器。
+fn pushChar(mut b strlib.Builder, url bool, v i64)
+{
+    val ab := alphabet(url)
+    b.Push(strlib.SubStr(ab, v, 1))
+}
+
+// encode 编码核心。pad=false 表示省略 '=' 填充。
+fn encodeCore(s string, url bool, pad bool) : string
+{
+    val mut b := strlib.NewBuilder()
+    val n := s.len()
+    val mut i := 0
+    for i + 2 < n
+    {
+        val b0 := strlib.ByteAt(s, i)
+        val b1 := strlib.ByteAt(s, i + 1)
+        val b2 := strlib.ByteAt(s, i + 2)
+        pushChar(b, url, b0 >> 2)
+        pushChar(b, url, ((b0 & 3) << 4) | (b1 >> 4))
+        pushChar(b, url, ((b1 & 15) << 2) | (b2 >> 6))
+        pushChar(b, url, b2 & 63)
+        i = i + 3
+    }
+    val rem := n - i
+    if rem == 1
+    {
+        val b0 := strlib.ByteAt(s, i)
+        pushChar(b, url, b0 >> 2)
+        pushChar(b, url, (b0 & 3) << 4)
+        if pad
+        {
+            b.Push("==")
+        }
+    }
+    else if rem == 2
+    {
+        val b0 := strlib.ByteAt(s, i)
+        val b1 := strlib.ByteAt(s, i + 1)
+        pushChar(b, url, b0 >> 2)
+        pushChar(b, url, ((b0 & 3) << 4) | (b1 >> 4))
+        pushChar(b, url, (b1 & 15) << 2)
+        if pad
+        {
+            b.Push("=")
+        }
+    }
+    r> b.Build()
+}
+
+// Encode 标准 base64（带 '=' 填充）。
+fn Encode(s string) : string
+{
+    r> encodeCore(s, false, true)
+}
+
+// EncodeRaw 标准 base64（不带填充）。
+fn EncodeRaw(s string) : string
+{
+    r> encodeCore(s, false, false)
+}
+
+// EncodeURL URL 安全 base64（带 '=' 填充）。
+fn EncodeURL(s string) : string
+{
+    r> encodeCore(s, true, true)
+}
+
+// EncodeURLRaw URL 安全 base64（不带填充）。
+fn EncodeURLRaw(s string) : string
+{
+    r> encodeCore(s, true, false)
+}
+
+// decode 解码核心。requirePad=true 时长度必须是 4 的倍数，且只允许
+// 末尾出现 1–2 个 '='；requirePad=false 时禁止 '='。
+fn decodeCore(s string, url bool, requirePad bool) : (string, bool)
+{
+    val n := s.len()
+    if n == 0
+    {
+        r> "", true
+    }
+    // 计算有效数据长度与填充数；同时拒绝数据区内的 '='。
+    val mut dataLen := n
+    if requirePad
+    {
+        if n % 4 != 0
+        {
+            r> "", false
+        }
+        if strlib.ByteAt(s, n - 1) == 61
+        {
+            dataLen = dataLen - 1
+            if n >= 2 && strlib.ByteAt(s, n - 2) == 61
+            {
+                dataLen = dataLen - 1
+            }
+            // 填充必须恰好补齐到 4 的倍数。
+            val rem := dataLen % 4
+            if n - dataLen != (4 - rem) % 4
+            {
+                r> "", false
+            }
+        }
+    }
+    else if strlib.IndexByte(s, 61) >= 0
+    {
+        r> "", false
+    }
+    if dataLen % 4 == 1
+    {
+        r> "", false
+    }
+    // 先算出输出字节数，一次分配，避免每个三元组都新建字符串。
+    val full := dataLen / 4
+    val rem := dataLen % 4
+    val mut outLen := full * 3
+    if rem == 2
+    {
+        outLen = outLen + 1
+    }
+    else if rem == 3
+    {
+        outLen = outLen + 2
+    }
+    val buf := mem.alloc(outLen + 1)
+    if buf.isNull()
+    {
+        r> "", false
+    }
+    val mut oi := 0
+    val mut i := 0
+    for i + 4 <= dataLen
+    {
+        val c0 := valOf(strlib.ByteAt(s, i), url)
+        val c1 := valOf(strlib.ByteAt(s, i + 1), url)
+        val c2 := valOf(strlib.ByteAt(s, i + 2), url)
+        val c3 := valOf(strlib.ByteAt(s, i + 3), url)
+        if c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0
+        {
+            mem.free(buf)
+            r> "", false
+        }
+        buf.offset(oi).cast<u8>().store(u8((c0 << 2) | (c1 >> 4)))
+        buf.offset(oi + 1).cast<u8>().store(u8(((c1 & 15) << 4) | (c2 >> 2)))
+        buf.offset(oi + 2).cast<u8>().store(u8(((c2 & 3) << 6) | c3))
+        oi = oi + 3
+        i = i + 4
+    }
+    if rem == 2
+    {
+        val c0 := valOf(strlib.ByteAt(s, i), url)
+        val c1 := valOf(strlib.ByteAt(s, i + 1), url)
+        // 非规范尾部（低 4 位必须为 0）。
+        if c0 < 0 || c1 < 0 || (c1 & 15) != 0
+        {
+            mem.free(buf)
+            r> "", false
+        }
+        buf.offset(oi).cast<u8>().store(u8((c0 << 2) | (c1 >> 4)))
+        oi = oi + 1
+    }
+    else if rem == 3
+    {
+        val c0 := valOf(strlib.ByteAt(s, i), url)
+        val c1 := valOf(strlib.ByteAt(s, i + 1), url)
+        val c2 := valOf(strlib.ByteAt(s, i + 2), url)
+        // 非规范尾部（低 2 位必须为 0）。
+        if c0 < 0 || c1 < 0 || c2 < 0 || (c2 & 3) != 0
+        {
+            mem.free(buf)
+            r> "", false
+        }
+        buf.offset(oi).cast<u8>().store(u8((c0 << 2) | (c1 >> 4)))
+        buf.offset(oi + 1).cast<u8>().store(u8(((c1 & 15) << 4) | (c2 >> 2)))
+        oi = oi + 2
+    }
+    val out := mem.stringFrom(buf, oi)
+    mem.free(buf)
+    r> out, true
+}
+
+// Decode 标准 base64（带填充）。
+fn Decode(s string) : (string, bool)
+{
+    val a, ok := decodeCore(s, false, true)
+    r> a, ok
+}
+
+// DecodeRaw 标准 base64（不带填充）。
+fn DecodeRaw(s string) : (string, bool)
+{
+    val a, ok := decodeCore(s, false, false)
+    r> a, ok
+}
+
+// DecodeURL URL 安全 base64（带填充）。
+fn DecodeURL(s string) : (string, bool)
+{
+    val a, ok := decodeCore(s, true, true)
+    r> a, ok
+}
+
+// DecodeURLRaw URL 安全 base64（不带填充）。
+fn DecodeURLRaw(s string) : (string, bool)
+{
+    val a, ok := decodeCore(s, true, false)
+    r> a, ok
+}

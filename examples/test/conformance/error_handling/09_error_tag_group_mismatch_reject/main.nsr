@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §2
+// 设计要求: 返回的错误值必须属于签名声明的错误组
+// 判定点: 声明 `!AppError` 却返回 `DBError::Bad` 必须编译失败
+package main
+
+fn f() : i64 !AppError
+{
+    r> DBError::Bad
+}
+
+fn main()
+{
+    f() !> { r> 0 }
+}

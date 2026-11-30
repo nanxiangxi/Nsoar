@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §6（用户文档 docs/语言文档/02_类型系统/README.md）
+// 设计要求: 有符号整数沿 i8→i16→i32→i64→i128 隐式拓宽；
+//           无符号整数沿 u8→u16→u32→u64 隐式拓宽
+// 判定点: 逐级拓宽的赋值均可编译，值保持不变
+package main
+import "fmt"
+
+fn main() {
+    val a i8 = 100
+    val b i16 = a
+    val c i32 = b
+    val d i64 = c
+    val e i128 = d
+    fmt.Println(fmt.ToString(i64(e)))
+
+    val u u8 = 200
+    val v u16 = u
+    val w u32 = v
+    val x u64 = w
+    fmt.Println(fmt.ToString(i64(x)))
+}

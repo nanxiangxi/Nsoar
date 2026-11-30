@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md（D382）
+// 设计要求: 局部变量名 `bb` / `bb2` / `bb3` 不能与编译器内部 LLVM 基本块标签
+//           冲突。此前用 `bb2` 等变量名会让 codegen 生成 `%bb2` 值名撞上内部
+//           块标签 `bb2:`，clang 报「'%bb2' is not a basic block」。
+//           修复：内部块标签改为 `bb.N` 前缀，用户变量名空间不受影响。
+// 判定点: bb/bb2/bb3 作局部变量 + 控制流，正常编译运行
+package main
+import "fmt"
+
+fn main()
+{
+    val bb := 10
+    val bb2 := 20
+    val mut bb3 := 0
+    if bb2 > bb
+    {
+        bb3 = bb + bb2
+    }
+    else
+    {
+        bb3 = bb2 - bb
+    }
+    fmt.Println(fmt.ToString(bb3))
+}

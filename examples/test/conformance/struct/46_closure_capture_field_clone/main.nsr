@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5.1
+// 设计要求: 闭包捕获的变量是借用（不归闭包体所有），返回其字段容器时深拷贝
+// 判定点: 返回值与原捕获变量同时可用（ys[0] + b.items[1] = 7）
+package main
+import "fmt"
+
+struct Box
+{
+    items []i64
+}
+
+fn main()
+{
+    val b := Box { items: [3, 4] }
+    val g := fn() : []i64 { r> b.items }
+    val ys := g()
+    assume(ys.len() > 0)
+    assume(b.items.len() > 1)
+    fmt.Println(fmt.ToString(ys[0] + b.items[1]))
+}

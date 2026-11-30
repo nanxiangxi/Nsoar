@@ -1,0 +1,1584 @@
+// Package semantic —— 控制流检查（**arena 版**）
+//
+// 与 check_control.nsr 逐条对应，只换数据访问层。
+// 覆盖 if / for / match / switch / select / return，以及值位置分支的
+// y> 语义（数量、类型一致、else/default 必须存在）。
+package semantic
+
+import (
+    "nsoar/core"
+    "nsoar/parser"
+)
+
+
+// ============================================================================
+// 合并自 check_control_arena.nsr
+// ============================================================================
+
+impl Checker {
+    // ══════════════════════════════════════════════════════════════════════
+    // 值位置 yield 的收集与拒绝
+    // ══════════════════════════════════════════════════════════════════════
+
+    // directBlockYieldsArena 返回块顶层直接 `y>` 的值表达式索引列表（arena 版）。
+    fn self directBlockYieldsArena(mut nodes []parser.AstNode, block i64) : []i64 {
+        val mut out []i64 = []
+        if block < 0 || parser.KindAt(nodes, block) != parser.Kind.BlockStmt
+        {
+            r> out
+        }
+        val mut ss := parser.KidsAt(nodes, block)
+        val mut i := 0
+        for i < ss.len()
+        {
+            val mut s := ss[i]
+            if parser.KindAt(nodes, s) == parser.Kind.ExprStmt
+            {
+                val mut inner := parser.SlotAt(nodes, s, 0)
+                if parser.KindAt(nodes, inner) == parser.Kind.YieldExpr
+                {
+                    val mut v := parser.SlotAt(nodes, inner, 0)
+                    out.push(v)
+                }
+            }
+            i = i + 1
+        }
+        r> out
+    }
+
+    // rejectStatementYieldsArena 语句位置块：顶层直接出现的 y> 报错（arena 版）。
+    fn self mut rejectStatementYieldsArena(mut nodes []parser.AstNode, block i64) {
+        if block < 0 || parser.KindAt(nodes, block) != parser.Kind.BlockStmt
+        {
+            r>
+        }
+        val mut ss := parser.KidsAt(nodes, block)
+        val mut i := 0
+        for i < ss.len()
+        {
+            val mut s := ss[i]
+            self.rejectStatementYieldNodeArena(nodes, s)
+            i = i + 1
+        }
+    }
+
+    // rejectStatementYieldNodeArena 单条语句：顶层 y> 表达式语句 → 报错（arena 版）。
+    fn self mut rejectStatementYieldNodeArena(mut nodes []parser.AstNode, stmt i64) {
+        if stmt < 0 || parser.KindAt(nodes, stmt) != parser.Kind.ExprStmt
+        {
+            r>
+        }
+        val mut inner := parser.SlotAt(nodes, stmt, 0)
+        if parser.KindAt(nodes, inner) == parser.Kind.YieldExpr
+        {
+            self.addDiag(self.here(), "y> 只能用于值位置的 if/switch/match 分支")
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // if / for
+    // ══════════════════════════════════════════════════════════════════════
+
+    // checkIfArena 检查 if 语句（arena 版）。
+    fn self mut checkIfArena(mut nodes []parser.AstNode, cond i64, body i64, alt i64) {
+        val mut cn := cond
+        self.requireBoolArena(nodes, cn, "if 条件")
+        // 语句位置 if：分支内不能直接写 y>。
+        val mut bn := body
+        self.rejectStatementYieldsArena(nodes, bn)
+        if alt >= 0
+        {
+            val mut an := alt
+            self.rejectStatementYieldNodeArena(nodes, an)
+            // 分支所有权状态合并（Go: analyzeBranch + finishBranches）。
+            // 每个分支从基线快照出发单独分析，再把终态合并回来：任一路径
+            // 转移了变量，合流后即视为已转移；已退出分支不参与合并，但其
+            // move 仍计入 everMoved（D339）。
+            val mut base := self.bc.snapshot()
+            val mut results []BranchResult = []
+            val bodyLine := parser.LineAt(nodes, bn)
+            val bodyCol := parser.ColAt(nodes, bn)
+            self.analyzeBranchBegin()
+            val mut bn2 := body
+            self.checkStmtArena(nodes, bn2)
+            results.push(self.analyzeBranchEnd(base, bodyLine, bodyCol, false))
+            self.bc.restore(base)
+            val altLine := parser.LineAt(nodes, an)
+            val altCol := parser.ColAt(nodes, an)
+            self.analyzeBranchBegin()
+            val mut an2 := alt
+            self.checkStmtArena(nodes, an2)
+            results.push(self.analyzeBranchEnd(base, altLine, altCol, false))
+            self.finishBranches(base, results)
+            r>
+        }
+        self.enterScope("")
+        val mut bn3 := body
+        self.checkStmtArena(nodes, bn3)
+        self.exitScope()
+    }
+
+    // checkForArena 检查 for 语句（arena 版）。
+    fn self mut checkForArena(
+        mut nodes []parser.AstNode
+        init i64
+        cond i64
+        update i64
+        indexVar string
+        iterVar string
+        iterExpr i64
+        body i64
+    ) {
+        self.enterScope("")
+        if iterVar != "" || indexVar != ""
+        {
+            val mut iex := iterExpr
+            val collType := self.inf.inferExprArena(self.st, nodes, iex)
+            // 迭代源只能是数组、Map 或字符串（06_for.md §5）。
+            if collType.len() > 0
+            {
+                val ck := collType[0].kind
+                if ck != core.Kind.Array && ck != core.Kind.Map && ck != core.Kind.String
+                {
+                    val mut badT := collType[0].clone()
+                    if badT.kind != core.Kind.Void && badT.kind != core.Kind.Never
+                    {
+                        self.addDiag(self.here(), "for-in 只能遍历数组、Map 或字符串，得到 '" + badT.toString() + "'")
+                    }
+                }
+            }
+            val mut elemType []core.DataType = []
+            val mut isMap := false
+            if collType.len() > 0
+            {
+                elemType = elementTypeOf(collType[0])
+                if collType[0].kind == core.Kind.Map
+                {
+                    isMap = true
+                }
+                // 字符串遍历产出**字节值**（0–255 的 i64），与 strlib.ByteAt
+                // 一致（06_for.md §5 / D312）。elementTypeOf 对 String 返回空，
+                // 不补这一步迭代变量就没有类型，`ToString(c)` 会误报推断失败。
+                if collType[0].kind == core.Kind.String
+                {
+                    elemType.push(core.Prim(core.Kind.I64))
+                }
+            }
+            // 迭代变量类型：Map 单变量 → 键；Map 双变量 → 键/值；其它 → 元素。
+            if iterVar != "" && iterVar != "_"
+            {
+                if isMap && indexVar == ""
+                {
+                    val mut kt []core.DataType = []
+                    if collType.len() > 0
+                    {
+                        val mut ci := 0
+                        for ci < collType[0].key.len()
+                        {
+                            kt.push(collType[0].key[ci])
+                            ci = ci + 1
+                        }
+                    }
+                    self.defineIterVar(iterVar, kt)
+                }
+                else
+                {
+                    self.defineIterVar(iterVar, elemType)
+                }
+            }
+            if indexVar != "" && indexVar != "_"
+            {
+                val mut idxType []core.DataType = []
+                if isMap
+                {
+                    val mut ci := 0
+                    for ci < collType[0].key.len()
+                    {
+                        idxType.push(collType[0].key[ci])
+                        ci = ci + 1
+                    }
+                }
+                else
+                {
+                    idxType.push(core.Prim(core.Kind.I64))
+                }
+                self.defineIterVar(indexVar, idxType)
+            }
+        }
+        else
+        {
+            if init >= 0
+            {
+                val mut in0 := init
+                self.checkStmtArena(nodes, in0)
+            }
+            if cond >= 0
+            {
+                val mut cn := cond
+                self.requireBoolArena(nodes, cn, "for 条件")
+            }
+            if update >= 0
+            {
+                // update 槽位是 **ExprStmt 包装**（`index = index + 1`），
+                // 必须走语句分派才能解到内层 AssignExpr。
+                val mut un := update
+                self.checkStmtArena(nodes, un)
+            }
+        }
+        self.loopDepth = self.loopDepth + 1
+        self.bc.enterLoop()
+        self.enterScope("")
+        val mut bn := body
+        self.checkStmtArena(nodes, bn)
+        self.exitScope()
+        self.bc.exitLoop()
+        self.loopDepth = self.loopDepth - 1
+        self.exitScope()
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // match
+    // ══════════════════════════════════════════════════════════════════════
+
+    // checkMatchArena 检查 match（arena 版）。
+    //
+    // 三条规则（16_enum.md §5）：subject 必须是枚举；带载荷变体的分支
+    // 必须写绑定括号且个数匹配；必须覆盖全部变体或有 `_` 通配。
+    fn self mut checkMatchArena(mut nodes []parser.AstNode, subject i64, cases []parser.AstCase, wildcard i64) {
+        // 语句位置 match：分支内不能直接写 y>。
+        val mut ri := 0
+        for ri < cases.len()
+        {
+            val mut cb := cases[ri].body
+            self.rejectStatementYieldsArena(nodes, cb)
+            ri = ri + 1
+        }
+        if wildcard >= 0
+        {
+            val mut wn := wildcard
+            self.rejectStatementYieldsArena(nodes, wn)
+        }
+        val mut subj := subject
+        val st := self.inf.inferExprArena(self.st, nodes, subj)
+        if st.len() == 0
+        {
+            // 推不出类型（未知标识符等）——那些错误在别处报，这里只查分支体
+            self.checkMatchBodiesArena(nodes, cases, wildcard, core.Prim(core.Kind.Void))
+            r>
+        }
+        if st[0].kind != core.Kind.Enum
+        {
+            val msg := "match 必须匹配枚举，得到 '" + st[0].toString() + "'（简单类型请用 switch）"
+            self.addDiag(self.here(), msg)
+            self.checkMatchBodiesArena(nodes, cases, wildcard, core.Prim(core.Kind.Void))
+            r>
+        }
+        val enumType := st[0]
+        val mut covered []string = []
+        val mut i := 0
+        for i < cases.len()
+        {
+            val mut pat := cases[i].pattern
+            val variantName := caseVariantNameA(nodes, pat)
+            // 模式限定的枚举类型必须与 subject 一致（`match c` 用 `Direction.Up`
+            // 应报「模式类型不匹配」）。
+            val patEnum := casePatternEnumNameA(nodes, pat)
+            if patEnum != "" && patEnum != enumType.name
+            {
+                // 文案带上变体名：同一 match 里多个错误分支的其余文案相同，
+                // 会被 addDiag 的同位置+同文案去重吞掉。
+                self.addDiag(self.here(), "match 模式类型不匹配: 期望 'enum " + enumType.name + "'，得到 'enum " + patEnum + "." + variantName + "'")
+            }
+            if variantName != ""
+            {
+                if containsStr(covered, variantName)
+                {
+                    self.addDiag(self.here(), "match 模式 '" + enumType.name + "." + variantName + "' 重复")
+                }
+                covered.push(variantName)
+                if enumType.enumVariant(variantName).len() == 0
+                {
+                    val msg := "枚举 '" + enumType.name + "' 没有变体 '" + variantName + "'"
+                    self.addDiag(self.here(), msg)
+                }
+                else
+                {
+                    val v := enumType.enumVariant(variantName)
+                    if v.len() > 0 && v[0].hasPayload() && !cases[i].hasBindings
+                    {
+                        val msg := "变体 '" + variantName + "' 携带载荷，分支必须写成 '" + variantName + "(...)' 绑定载荷"
+                        self.addDiag(self.here(), msg)
+                    }
+                    // 绑定个数必须等于载荷字段个数（56）。
+                    if v.len() > 0 && cases[i].hasBindings && cases[i].bindings.len() != v[0].fields.len()
+                    {
+                        self.addDiag(self.here(), "枚举选项 '" + enumType.name + "." + variantName + "' 有 " + intToString(v[0].fields.len()) + " 个载荷字段，模式绑定了 " + intToString(cases[i].bindings.len()) + " 个")
+                    }
+                }
+            }
+            i = i + 1
+        }
+        if wildcard < 0
+        {
+            // 未覆盖的变体逐条列出（Go 版把缺少的全部拼进一条诊断）。
+            val mut missing []string = []
+            val mut k := 0
+            for k < enumType.variants.len()
+            {
+                if !containsStr(covered, enumType.variants[k].name)
+                {
+                    missing.push(enumType.name + "." + enumType.variants[k].name)
+                }
+                k = k + 1
+            }
+            if missing.len() > 0
+            {
+                self.addDiag(self.here(), "match 未覆盖所有枚举选项：缺少 " + joinCommaArena(missing))
+            }
+        }
+        self.checkMatchBodiesArena(nodes, cases, wildcard, enumType)
+    }
+
+    // checkMatchBodiesArena 检查各分支体（绑定变量先登记，arena 版）。
+    //
+    // enumType 用于把载荷绑定变量登记成**载荷字段的真实类型**：留空会让
+    // `Shape.Circle(r, l) => fmt.ToString(r)` 里的 r 推不出类型，外层泛型
+    // 调用报「无法推断类型参数 T」。
+    fn self mut checkMatchBodiesArena(mut nodes []parser.AstNode, cases []parser.AstCase, wildcard i64, enumType core.DataType) {
+        // 分支所有权状态合并（Go: analyzeBranch + finishBranchesWithBase）。
+        // 有通配 `_` 分支时所有路径都覆盖；没有则基线路径也可达。
+        val mut mBase := self.bc.snapshot()
+        val mut mResults []BranchResult = []
+        val mut i := 0
+        for i < cases.len()
+        {
+            self.analyzeBranchBegin()
+            val mut b := 0
+            for b < cases[i].bindings.len()
+            {
+                val mut btype []core.DataType = []
+                if enumType.kind == core.Kind.Enum
+                {
+                    val mut pn := cases[i].pattern
+                    val mut vn := caseVariantNameA(nodes, pn)
+                    if vn != ""
+                    {
+                        val vs := enumType.enumVariant(vn)
+                        if vs.len() > 0 && b < vs[0].fields.len()
+                        {
+                            val mut ft := vs[0].fields[b].typ.clone()
+                            btype.push(ft)
+                        }
+                    }
+                }
+                self.defineLocal(cases[i].bindings[b], btype, false)
+                b = b + 1
+            }
+            val mut cb := cases[i].body
+            val cLine := parser.LineAt(nodes, cb)
+            val cCol := parser.ColAt(nodes, cb)
+            self.checkStmtArena(nodes, cb)
+            mResults.push(self.analyzeBranchEnd(mBase, cLine, cCol, false))
+            self.bc.restore(mBase)
+            i = i + 1
+        }
+        if wildcard >= 0
+        {
+            val mut wn := wildcard
+            val wLine := parser.LineAt(nodes, wn)
+            val wCol := parser.ColAt(nodes, wn)
+            self.analyzeBranchBegin()
+            val mut wn2 := wildcard
+            self.checkStmtArena(nodes, wn2)
+            mResults.push(self.analyzeBranchEnd(mBase, wLine, wCol, false))
+            self.finishBranchesWithBase(mBase, mResults, false)
+        }
+        else
+        {
+            self.finishBranchesWithBase(mBase, mResults, true)
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 值位置分支的 y> 检查
+    // ══════════════════════════════════════════════════════════════════════
+
+    // checkYieldsInBlockArena 一个分支块的 y> 数量与类型检查（arena 版）。
+    fn self mut checkYieldsInBlockArena(mut nodes []parser.AstNode, body i64, firstName string, firstKind i64) {
+        val mut bn := body
+        val ys := self.directBlockYieldsArena(nodes, bn)
+        if ys.len() != 1
+        {
+            self.addDiag(self.here(), "if 分支必须有且仅有一个 y>，发现 " + intToString(ys.len()) + " 个")
+            r>
+        }
+        val mut y0 := ys[0]
+        val t := self.inf.inferExprArena(self.st, nodes, y0)
+        if t.len() > 0 && firstKind >= 0 && kindCode(t[0].kind) != firstKind
+        {
+            self.addDiag(self.here(), "if 分支的 y> 类型不一致: '" + firstName + "' 与 '" + t[0].toString() + "'")
+        }
+    }
+
+    // checkIfAltYieldArena else/else-if 分支的 y> 检查（arena 版）。
+    fn self mut checkIfAltYieldArena(mut nodes []parser.AstNode, alt i64, firstKind i64, firstName string) {
+        if alt < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, alt)
+        if k == parser.Kind.IfStmt
+        {
+            val mut body := parser.SlotAt(nodes, alt, 1)
+            val mut alt2 := parser.SlotAt(nodes, alt, 2)
+            self.checkYieldsInBlockArena(nodes, body, firstName, firstKind)
+            if alt2 >= 0
+            {
+                val mut a2 := alt2
+                self.checkIfAltYieldArena(nodes, a2, firstKind, firstName)
+            }
+            r>
+        }
+        if k == parser.Kind.BlockStmt
+        {
+            val mut an := alt
+            self.checkYieldsInBlockArena(nodes, an, firstName, firstKind)
+        }
+    }
+
+    // checkIfExprYieldArena 值位置 if 的 y> 检查（arena 版）。
+    fn self mut checkIfExprYieldArena(mut nodes []parser.AstNode, body i64, alt i64) {
+        if alt < 0
+        {
+            self.addDiag(self.here(), "值位置的 if 必须包含 else 分支")
+        }
+        val mut firstKind := -1
+        val mut firstName := ""
+        val mut bn := body
+        val ys := self.directBlockYieldsArena(nodes, bn)
+        if ys.len() != 1
+        {
+            self.addDiag(self.here(), "if 分支必须有且仅有一个 y>，发现 " + intToString(ys.len()) + " 个")
+        }
+        else
+        {
+            val mut y0 := ys[0]
+            val t := self.inf.inferExprArena(self.st, nodes, y0)
+            if t.len() > 0
+            {
+                firstKind = kindCode(t[0].kind)
+                firstName = t[0].toString()
+            }
+        }
+        if alt >= 0
+        {
+            val mut an := alt
+            self.checkIfAltYieldArena(nodes, an, firstKind, firstName)
+        }
+    }
+
+    // checkMatchExprYieldArena 值位置 match 的 y> 检查（arena 版）。
+    fn self mut checkMatchExprYieldArena(mut nodes []parser.AstNode, cases []parser.AstCase, wildcard i64) {
+        val mut firstKind := -1
+        val mut firstName := ""
+        val mut i := 0
+        for i < cases.len()
+        {
+            val mut cb := cases[i].body
+            val ys := self.directBlockYieldsArena(nodes, cb)
+            // 无块简写 `模式 => 表达式` 本身已是在产出值；若写 `模式 => y> 表达式`，
+            // 那个 `y>` 的值节点又是 YieldExpr —— 「产出套产出」（Go 的
+            // checkMatchBranchYield 用 Shorthand 标记判定同一件事）。
+            val mut sh := 0
+            for sh < ys.len()
+            {
+                if parser.KindAt(nodes, ys[sh]) == parser.Kind.YieldExpr
+                {
+                    self.addDiag(self.here(), "match 的无块简写中不能再写 y>")
+                }
+                sh = sh + 1
+            }
+            if ys.len() != 1
+            {
+                self.addDiag(self.here(), "match 分支必须有且仅有一个 y>，发现 " + intToString(ys.len()) + " 个")
+            }
+            else
+            {
+                val mut y0 := ys[0]
+                val t := self.inf.inferExprArena(self.st, nodes, y0)
+                if t.len() > 0
+                {
+                    val k := kindCode(t[0].kind)
+                    if firstKind < 0
+                    {
+                        firstKind = k
+                        firstName = t[0].toString()
+                    }
+                    else if k != firstKind
+                    {
+                        self.addDiag(self.here(), "match 分支的 y> 类型不一致: '" + firstName + "' 与 '" + t[0].toString() + "'")
+                    }
+                }
+            }
+            i = i + 1
+        }
+        if wildcard >= 0
+        {
+            val mut wn := wildcard
+            self.checkYieldsInBlockArena(nodes, wn, firstName, firstKind)
+        }
+    }
+
+    // checkSwitchExprYieldArena 值位置 switch 的 y> 检查（arena 版）。
+    fn self mut checkSwitchExprYieldArena(mut nodes []parser.AstNode, cases []parser.AstSwitchCase, defaultBody i64) {
+        if defaultBody < 0
+        {
+            self.addDiag(self.here(), "值位置的 switch 必须包含 default 分支")
+        }
+        val mut firstKind := -1
+        val mut firstName := ""
+        val mut i := 0
+        for i < cases.len()
+        {
+            val mut cb := cases[i].body
+            val ys := self.directBlockYieldsArena(nodes, cb)
+            if ys.len() != 1
+            {
+                self.addDiag(self.here(), "switch 分支必须有且仅有一个 y>，发现 " + intToString(ys.len()) + " 个")
+            }
+            else
+            {
+                val mut y0 := ys[0]
+                val t := self.inf.inferExprArena(self.st, nodes, y0)
+                if t.len() > 0
+                {
+                    val k := kindCode(t[0].kind)
+                    if firstKind < 0
+                    {
+                        firstKind = k
+                        firstName = t[0].toString()
+                    }
+                    else if k != firstKind
+                    {
+                        self.addDiag(self.here(), "switch 分支的 y> 类型不一致: '" + firstName + "' 与 '" + t[0].toString() + "'")
+                    }
+                }
+            }
+            i = i + 1
+        }
+        if defaultBody >= 0
+        {
+            val mut dn := defaultBody
+            self.checkYieldsInBlockArena(nodes, dn, firstName, firstKind)
+        }
+    }
+
+    // checkValuePositionBranchArena 值位置的 if/switch/match 分支检查（arena 版）。
+    fn self mut checkValuePositionBranchArena(mut nodes []parser.AstNode, v i64) {
+        // 赋值是语句不是表达式（运算符规范 §8）：出现在值位置/链式位置报错。
+        if self.hasNestedAssignArena(nodes, v)
+        {
+            self.addDiag(self.here(), "赋值只能作为独立语句使用（不能出现在表达式中）")
+        }
+        if v < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, v)
+        if k == parser.Kind.IfStmt
+        {
+            val mut body := parser.SlotAt(nodes, v, 1)
+            val mut alt := parser.SlotAt(nodes, v, 2)
+            self.checkIfExprYieldArena(nodes, body, alt)
+            r>
+        }
+        if k == parser.Kind.SwitchStmt
+        {
+            val mut cases := parser.SwitchCasesAt(nodes, v)
+            val mut db := parser.SlotAt(nodes, v, 2)
+            self.checkSwitchExprYieldArena(nodes, cases, db)
+            r>
+        }
+        if k == parser.Kind.MatchStmt
+        {
+            val mut cases := parser.CasesAt(nodes, v)
+            val mut wildcard := parser.SlotAt(nodes, v, 2)
+            self.checkMatchExprYieldArena(nodes, cases, wildcard)
+            r>
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // switch / select / break / continue
+    // ══════════════════════════════════════════════════════════════════════
+
+    // checkCaseValueArena switch case 值类型检查（arena 版）。
+    fn self mut checkCaseValueArena(mut nodes []parser.AstNode, cv i64, condMode bool, subjKind i64, subjName string) {
+        // case 值必须是编译期常量（运算符规范：case 标签不可依赖运行期变量）。
+        // 条件 switch（`switch { case cond: }`）的 case 是 bool 表达式，不适用。
+        if !condMode
+        {
+            self.checkCaseIsConstArena(nodes, cv)
+        }
+        val mut cvn := cv
+        val ct := self.inf.inferExprArena(self.st, nodes, cvn)
+        if ct.len() == 0
+        {
+            r>
+        }
+        if condMode
+        {
+            if ct[0].kind != core.Kind.Bool
+            {
+                self.addDiag(self.here(), "条件 switch 的 case 必须是 bool 类型，得到 '" + ct[0].toString() + "'")
+            }
+            r>
+        }
+        if subjKind < 0
+        {
+            r>
+        }
+        val ck := kindCode(ct[0].kind)
+        // 整数字面量：检查目标类型范围
+        if isIntKind(subjKind) && isIntLitNodeA(nodes, cv)
+        {
+            val mut lit := cv
+            if !literalFitsKindA(nodes, lit, subjKind)
+            {
+                self.addDiag(self.here(), "case 值与 switch 类型 '" + subjName + "' 不兼容: 常量超出类型表示范围")
+            }
+            r>
+        }
+        // 类型兼容：同 kind，或整数→浮点
+        if ck == subjKind
+        {
+            r>
+        }
+        if isIntKind(ck) && isFloatKind(subjKind)
+        {
+            r>
+        }
+        self.addDiag(self.here(), "case 值与 switch 类型 '" + subjName + "' 不兼容: 不能将 '" + ct[0].toString() + "' 常量转换为 '" + subjName + "'")
+    }
+
+    // checkSwitchArena 检查 switch（arena 版）。
+    fn self mut checkSwitchArena(mut nodes []parser.AstNode, subject i64, cases []parser.AstSwitchCase, defaultBody i64) {
+        // 条件 switch：subject 为空（`switch { case cond: }`）。
+        // 条件 switch：subject 为空（`switch { case cond: }`）或字面量 true
+        // （`switch true { case x > 0: }`）——case 都是 bool 表达式。
+        val mut condMode := subject < 0
+        if !condMode && parser.KindAt(nodes, subject) == parser.Kind.BoolLit
+        {
+            if parser.BvalAt(nodes, subject)
+            {
+                condMode = true
+            }
+        }
+        val mut subjKind := -1
+        val mut subjName := ""
+        if !condMode
+        {
+            val mut sc := subject
+            val st := self.inf.inferExprArena(self.st, nodes, sc)
+            if st.len() > 0
+            {
+                if !isSwitchableKind(st[0].kind)
+                {
+                    self.addDiag(self.here(), "switch 的匹配表达式类型不支持: '" + st[0].toString() + "'（枚举请用 match）")
+                }
+                else
+                {
+                    subjKind = kindCode(st[0].kind)
+                    subjName = st[0].toString()
+                }
+            }
+        }
+        // case 值类型检查
+        val mut ci := 0
+        for ci < cases.len()
+        {
+            val mut vi := 0
+            for vi < cases[ci].values.len()
+            {
+                val mut cv := cases[ci].values[vi]
+                self.checkCaseValueArena(nodes, cv, condMode, subjKind, subjName)
+                vi = vi + 1
+            }
+            ci = ci + 1
+        }
+        self.switchDepth = self.switchDepth + 1
+        // 分支所有权状态合并（Go: analyzeBranch + finishBranchesWithBase）。
+        // 没有 default 时基线路径可达（baseReachable=true）：可能一个分支
+        // 都不命中，那条路径的状态就是基线本身，也要参与合并。
+        val mut swBase := self.bc.snapshot()
+        val mut swResults []BranchResult = []
+        val mut i := 0
+        for i < cases.len()
+        {
+            val mut cb := cases[i].body
+            self.rejectStatementYieldsArena(nodes, cb)
+            val cLine := parser.LineAt(nodes, cb)
+            val cCol := parser.ColAt(nodes, cb)
+            self.analyzeBranchBegin()
+            val mut cb2 := cases[i].body
+            self.checkStmtArena(nodes, cb2)
+            swResults.push(self.analyzeBranchEnd(swBase, cLine, cCol, false))
+            self.bc.restore(swBase)
+            i = i + 1
+        }
+        if defaultBody >= 0
+        {
+            val mut dn := defaultBody
+            self.rejectStatementYieldsArena(nodes, dn)
+            val dLine := parser.LineAt(nodes, dn)
+            val dCol := parser.ColAt(nodes, dn)
+            self.analyzeBranchBegin()
+            val mut dn2 := defaultBody
+            self.checkStmtArena(nodes, dn2)
+            swResults.push(self.analyzeBranchEnd(swBase, dLine, dCol, false))
+            self.finishBranchesWithBase(swBase, swResults, false)
+        }
+        else
+        {
+            self.finishBranchesWithBase(swBase, swResults, true)
+        }
+        self.switchDepth = self.switchDepth - 1
+    }
+
+    // checkSelectArena 检查 select 各分支（arena 版）。
+    fn self mut checkSelectArena(mut nodes []parser.AstNode, arms []parser.AstSelectArm, defaultBody i64) {
+        // 分支所有权状态合并（Go: analyzeBranch + finishBranchesWithBase）。
+        val mut slBase := self.bc.snapshot()
+        val mut slResults []BranchResult = []
+        val mut i := 0
+        for i < arms.len()
+        {
+            self.analyzeBranchBegin()
+            if arms[i].varName != ""
+            {
+                val mut elem []core.DataType = []
+                // `case m := ch.recv():` 的接收者通道是 `ch`（recv 由运行时
+                // select 完成，Go 版 parser 同样把 chanExpr 归一成 `ch`）。
+                val mut ce := self.selectChanExprArena(nodes, arms[i].chanExpr)
+                val ct := self.inf.inferExprArena(self.st, nodes, ce)
+                if ct.len() > 0
+                {
+                    elem = elementTypeOf(ct[0])
+                }
+                // 接收分支的绑定变量是 Option<T>（与 chan.recv() 一致，
+                // Go 版 analyzeSelect 同款）：`case m := ch:` 之后
+                // `m.ok` / `m.value` 才成立。发送分支没有接收值，保持原类型。
+                if arms[i].sendValue < 0 && elem.len() > 0
+                {
+                    val mut opt []core.DataType = []
+                    val mut e0 := elem[0].clone()
+                    opt.push(core.NewOption(e0))
+                    self.defineLocal(arms[i].varName, opt, false)
+                }
+                else
+                {
+                    self.defineLocal(arms[i].varName, elem, false)
+                }
+            }
+            val mut ab := arms[i].body
+            val aLine := parser.LineAt(nodes, ab)
+            val aCol := parser.ColAt(nodes, ab)
+            self.checkStmtArena(nodes, ab)
+            slResults.push(self.analyzeBranchEnd(slBase, aLine, aCol, false))
+            self.bc.restore(slBase)
+            i = i + 1
+        }
+        if defaultBody >= 0
+        {
+            val mut dn := defaultBody
+            val dLine := parser.LineAt(nodes, dn)
+            val dCol := parser.ColAt(nodes, dn)
+            self.analyzeBranchBegin()
+            val mut dn2 := defaultBody
+            self.checkStmtArena(nodes, dn2)
+            slResults.push(self.analyzeBranchEnd(slBase, dLine, dCol, false))
+            self.finishBranchesWithBase(slBase, slResults, false)
+        }
+        else
+        {
+            self.finishBranchesWithBase(slBase, slResults, true)
+        }
+    }
+
+    // selectChanExprArena 把 `ch.recv()` 归一成接收者 `ch`（其它形态原样返回）。
+    fn self selectChanExprArena(mut nodes []parser.AstNode, e i64) : i64 {
+        if parser.KindAt(nodes, e) != parser.Kind.CallExpr
+        {
+            r> e
+        }
+        val mut ca := parser.KidsAt(nodes, e)
+        if ca.len() != 0
+        {
+            r> e
+        }
+        val mut f := parser.SlotAt(nodes, e, 0)
+        if parser.KindAt(nodes, f) != parser.Kind.InfixExpr || parser.OpAt(nodes, f) != "."
+        {
+            r> e
+        }
+        val mut mn := parser.SlotAt(nodes, f, 1)
+        if parser.KindAt(nodes, mn) != parser.Kind.Identifier || parser.NameAt(nodes, mn) != "recv"
+        {
+            r> e
+        }
+        val mut rn := parser.SlotAt(nodes, f, 0)
+        r> rn
+    }
+
+    // checkBreakArena break 只能出现在循环或 switch 内（arena 版，与节点无关）。
+    fn self mut checkBreakArena() {
+        if self.loopDepth == 0 && self.switchDepth == 0
+        {
+            self.addDiag(self.here(), "break 只能出现在循环或 switch 内")
+        }
+    }
+
+    // checkContinueArena continue 只能出现在循环内（arena 版，与节点无关）。
+    fn self mut checkContinueArena() {
+        if self.loopDepth == 0
+        {
+            self.addDiag(self.here(), "continue 只能出现在循环内")
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // return
+    // ══════════════════════════════════════════════════════════════════════
+
+    // checkReturnArena 检查 r> 的返回数量与类型（arena 版）。
+    fn self mut checkReturnArena(mut nodes []parser.AstNode, values []i64) {
+        if self.currentFn == ""
+        {
+            self.addDiag(self.posOf(""), "return 只能出现在函数内")
+            r>
+        }
+        val mut actuals []core.DataType = []
+        val mut i := 0
+        for i < values.len()
+        {
+            // 错误值 `组::标签` 只能由声明了该错误组的函数返回（08/09）。
+            val mut tagGroup := ""
+            val vk := parser.KindAt(nodes, values[i])
+            if vk == parser.Kind.ErrorTagExpr
+            {
+                tagGroup = parser.NameAt(nodes, values[i])
+            }
+            if tagGroup != ""
+            {
+                val mut vn := values[i]
+                self.checkErrorTagReturnFullArena(nodes, tagGroup, vn)
+            }
+            // 返回值里的调用同样受错误组规则约束（未写 !> 必须报）。
+            val mut rv := values[i]
+            self.checkErrorGroupUseArena(nodes, rv)
+            val mut vin := values[i]
+            val t := self.inf.inferExprArena(self.st, nodes, vin)
+            if t.len() > 0
+            {
+                val mut one := t[0].clone()
+                actuals.push(one)
+            }
+            else
+            {
+                // 推不出（未定义标识符等）——占位，别处已报
+                actuals.push(core.Prim(core.Kind.Void))
+            }
+            val mut rvn := values[i]
+            self.revokeMovedValueArena(nodes, rvn)
+            i = i + 1
+        }
+        // 返回 arena 派生值 → 区域继承：本函数退出不回收 arena 帧，
+        // 对象由调用方作用域回收（递归构建树/数组的前提）。
+        // 除字面量外还包括：转发另一个继承函数的调用结果（`r> make(x)`）
+        // 与转发 AllocRef 变量（`val y := make(x); r> y`）。缺少后两者时，
+        // 调用方会把 arena 值当堆值 drop → free 非 malloc 内存（堆损坏）。
+        // 对应 Go analyzer_effect.go 的 `if a.exprIsArenaDerived(value) { ... }`。
+        val mut rvi := values.clone()
+        self.recordReturnInherit(nodes, rvi)
+        val shortName := self.fnShortName()
+        if self.retTypes.len() == 0
+        {
+            // 有错误组时，`r> 错误值` 是合法错误返回；否则 `r> 值` 非法。
+            if values.len() > 0 && !self.hasErrorType
+            {
+                val msg := "函数 '" + shortName + "' 没有返回类型，但 r> 提供了 " + intToString(values.len()) + " 个值"
+                self.addDiag(self.here(), msg)
+            }
+            r>
+        }
+        if values.len() != self.retTypes.len()
+        {
+            // 有错误组时，`r> E::Bad`（只给错误、不给正常值）合法，计数可少。
+            if self.hasErrorType && values.len() < self.retTypes.len()
+            {
+                r>
+            }
+            val msg := "函数 '" + shortName + "' 声明返回 " + intToString(self.retTypes.len()) + " 个值，但 r> 提供了 " + intToString(values.len()) + " 个"
+            self.addDiag(self.here(), msg)
+            r>
+        }
+        val mut k := 0
+        for k < values.len()
+        {
+            val mut rt := self.retTypes[k]
+            val want := self.inf.resolveTypeName(self.st, rt)
+            // 任一侧是推断占位（Never：解析不出的泛型形参 / 跨包类型）→ 跳过。
+            if want.len() > 0 && actuals[k].kind != core.Kind.Void &&
+               want[0].kind != core.Kind.Never && actuals[k].kind != core.Kind.Never
+            {
+                val toKind := kindCode(want[0].kind)
+                val mut wantT := want[0].clone()
+                val mut gotT := actuals[k].clone()
+                val mut ok := checkAssignable(wantT, gotT)
+                // 字面量常量可隐式转换到返回类型（含范围检查）。
+                if !ok && isConstLiteralA(nodes, values[k])
+                {
+                    val mut vb := values[k]
+                    ok = literalFitsKindA(nodes, vb, toKind)
+                }
+                // 数组字面量 → 定长数组/切片返回类型。
+                if !ok && isArrayLiteralNodeA(nodes, values[k]) && isArrayOrFixedKind(toKind)
+                {
+                    ok = true
+                }
+                if !ok
+                {
+                    val msg := "返回值 " + intToString(k + 1) + " 类型不匹配: 期望 '" + want[0].toString() + "', 得到 '" + actuals[k].toString() + "'"
+                    self.addDiag(self.here(), msg)
+                }
+            }
+            k = k + 1
+        }
+        // 泛型函数的模板体：返回值类型是类型参数（`T`），逐值比对会因
+        // resolveTypeName 折叠成 Never 而全部跳过。此时按「同一类型参数
+        // 的多个返回值必须是同一具体类型」判定——`fn pair<T>(a T, b T) :
+        // (T, T) { r> a, "x" }` 里 T 同时被推断成 i64 和 string，冲突。
+        // （Go 在泛型特化后用绑定环境逐个 r> 比对，效果等价。）
+        if self.inGenericBody > 0
+        {
+            val mut seenParam []string = []
+            val mut seenKind []i64 = []
+            val mut sk := 0
+            for sk < self.retTypes.len()
+            {
+                if sk < actuals.len()
+                {
+                    val mut rp := self.retTypes[sk].clone()
+                    val mut isTp := false
+                    if rp.len() == 1
+                    {
+                        val mut c0 := strlib.ByteAt(rp, 0)
+                        if c0 >= 65 && c0 <= 90
+                        {
+                            isTp = true
+                        }
+                    }
+                    // 形参 `a T` 在模板体里推不出具体类型（Void/Never）：
+                    // 这类返回值不参与比较，但也不能挡住后续同参数的具体值。
+                    if isTp
+                    {
+                        val mut ak := kindCode(actuals[sk].kind)
+                        val mut known := ak >= 0 && actuals[sk].kind != core.Kind.Void && actuals[sk].kind != core.Kind.Never
+                        val mut found := -1
+                        val mut si := 0
+                        for si < seenParam.len()
+                        {
+                            if seenParam[si] == rp
+                            {
+                                found = si
+                            }
+                            si = si + 1
+                        }
+                        if !known
+                        {
+                            if found < 0
+                            {
+                                seenParam.push(rp)
+                                seenKind.push(-1)
+                            }
+                        }
+                        else if found < 0
+                        {
+                            seenParam.push(rp)
+                            seenKind.push(ak)
+                        }
+                        else if seenKind[found] < 0
+                        {
+                            seenKind[found] = ak
+                        }
+                        else if seenKind[found] != ak
+                        {
+                            val mut gotT2 := actuals[sk].clone()
+                            self.addDiag(self.here(), "返回值 " + intToString(sk + 1) + " 类型不匹配: 类型参数 '" + rp + "' 在先前返回值中已确定为另一类型，此处得到 '" + gotT2.toString() + "'")
+                        }
+                    }
+                }
+                sk = sk + 1
+            }
+        }
+    }
+}
+
+impl Checker {
+    // requireBoolArena 条件必须是 bool（arena 版）。
+    fn self mut requireBoolArena(mut nodes []parser.AstNode, cond i64, what string) {
+        if cond < 0
+        {
+            r>
+        }
+        // 条件里的二元运算也要做操作数类型检查（如 `a == b` 的容器/类型规则）。
+        val mut cc := cond
+        self.checkBinaryTypesArena(nodes, cc)
+        val mut cn := cond
+        val t := self.inf.inferExprArena(self.st, nodes, cn)
+        if t.len() == 0
+        {
+            r>
+        }
+        if t[0].kind != core.Kind.Bool
+        {
+            val msg := what + "必须是 bool 类型，得到 '" + t[0].toString() + "'"
+            self.addDiag(self.here(), msg)
+        }
+    }
+
+    // revokeMovedValueArena 若表达式是移动类型变量则标记已转移（arena 版）。
+    fn self mut revokeMovedValueArena(mut nodes []parser.AstNode, e i64) {
+        if e < 0
+        {
+            r>
+        }
+        val name := expNameOfA(nodes, e)
+        if name == ""
+        {
+            r>
+        }
+        val found := self.st.lookup(name)
+        if found.len() == 0
+        {
+            r>
+        }
+        if found[0].typ.len() == 0
+        {
+            r>
+        }
+        // Shared<T> 由引用计数管理：不能整体 move 给别的绑定
+        //（`val u := s` 报「被共享引用持有」；共享引用请显式 .clone()）。
+        if found[0].typ[0].kind == core.Kind.Shared
+        {
+            self.bc.moveVar(name, 0, 0)
+            r>
+        }
+        if found[0].typ[0].isMoveType()
+        {
+            // 已转移过也仍走 moveVar：Go 版在「读了已转移变量又试图转移」时
+            // 报两条（「无法使用」+「所有权已被转移」），moveVar 内部会报后者。
+            self.bc.moveVar(name, 0, 0)
+        }
+    }
+}
+
+impl Checker {
+    // checkStmtArena 语句分派（arena 版）。
+    //
+    // 这是整个 Checker 的枢纽：控制流 / 声明 / 表达式语句都从这里分流。
+    // 已迁移的方法直接调用自己的 arena 版；尚未迁移的先留空并注明——
+    // 它们由对应的 check_*.nsr 迁移时逐个补上。
+    fn self mut checkStmtArena(mut nodes []parser.AstNode, s i64) {
+        if s < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, s)
+        if k == parser.Kind.IfStmt
+        {
+            val mut cond := parser.SlotAt(nodes, s, 0)
+            val mut body := parser.SlotAt(nodes, s, 1)
+            val mut alt := parser.SlotAt(nodes, s, 2)
+            self.checkIfArena(nodes, cond, body, alt)
+            r>
+        }
+        if k == parser.Kind.ForStmt
+        {
+            val mut init := parser.SlotAt(nodes, s, 0)
+            val mut cond := parser.SlotAt(nodes, s, 1)
+            val mut update := parser.SlotAt(nodes, s, 2)
+            val mut indexVar := parser.NameAt(nodes, s)
+            val mut iterVar := parser.Name2At(nodes, s)
+            val mut iterExpr := parser.SlotAt(nodes, s, 3)
+            val mut body := parser.SlotAt(nodes, s, 4)
+            self.checkForArena(nodes, init, cond, update, indexVar, iterVar, iterExpr, body)
+            r>
+        }
+        if k == parser.Kind.ReturnStmt
+        {
+            val mut values := parser.KidsAt(nodes, s)
+            self.checkReturnArena(nodes, values)
+            r>
+        }
+        if k == parser.Kind.BreakStmt
+        {
+            self.checkBreakArena()
+            r>
+        }
+        if k == parser.Kind.ContinueStmt
+        {
+            self.checkContinueArena()
+            r>
+        }
+        if k == parser.Kind.MatchStmt
+        {
+            val mut subject := parser.SlotAt(nodes, s, 0)
+            val mut cases := parser.CasesAt(nodes, s)
+            val mut wildcard := parser.SlotAt(nodes, s, 2)
+            self.checkMatchArena(nodes, subject, cases, wildcard)
+            r>
+        }
+        if k == parser.Kind.SwitchStmt
+        {
+            val mut subject := parser.SlotAt(nodes, s, 0)
+            val mut cases := parser.SwitchCasesAt(nodes, s)
+            val mut dflt := parser.SlotAt(nodes, s, 2)
+            self.checkSwitchArena(nodes, subject, cases, dflt)
+            r>
+        }
+        if k == parser.Kind.SelectStmt
+        {
+            val mut arms := parser.SelectArmsAt(nodes, s)
+            val mut dflt := parser.SlotAt(nodes, s, 2)
+            self.checkSelectArena(nodes, arms, dflt)
+            r>
+        }
+        if k == parser.Kind.BlockStmt
+        {
+            self.enterScope("")
+            val mut stmts := parser.KidsAt(nodes, s)
+            val mut i := 0
+            for i < stmts.len()
+            {
+                val mut one := stmts[i]
+                self.checkStmtArena(nodes, one)
+                i = i + 1
+            }
+            self.exitScope()
+            r>
+        }
+        // 其余语句（value / fn / impl / 表达式语句）由对应 check_*.nsr 迁移时补上。
+        if k == parser.Kind.ValStmt
+        {
+            self.checkValDeclArena(nodes, s)
+            r>
+        }
+        if k == parser.Kind.FnStmt
+        {
+            self.checkFnDeclArena(nodes, s)
+            r>
+        }
+        if k == parser.Kind.ImplStmt
+        {
+            val mut tn := parser.NameAt(nodes, s)
+            val mut iface := parser.Name2At(nodes, s)
+            val mut methods := parser.KidsAt(nodes, s)
+            self.checkImplIfaceArena(nodes, tn, methods, iface)
+            // 泛型 impl：方法体里的 `A`/`B` 是类型参数，推断必然失败，
+            // 进入时打标记跳过「必须显式指定」的误报。
+            val mut tpList := parser.NamesAt(nodes, s)
+            val mut wasGeneric := false
+            if tpList.len() > 0
+            {
+                self.inGenericBody = self.inGenericBody + 1
+                wasGeneric = true
+            }
+            val mut methods2 := parser.KidsAt(nodes, s)
+            self.checkImplArena(nodes, tn, methods2)
+            if wasGeneric
+            {
+                self.inGenericBody = self.inGenericBody - 1
+            }
+            r>
+        }
+        if k == parser.Kind.ExprStmt || k == parser.Kind.DeferStmt
+        {
+            val mut ex := parser.SlotAt(nodes, s, 0)
+            self.checkExprStmtArena(nodes, ex)
+            r>
+        }
+        if k == parser.Kind.UnsafeStmt
+        {
+            self.unsafeDepth = self.unsafeDepth + 1
+            val mut ub := parser.SlotAt(nodes, s, 0)
+            self.checkStmtArena(nodes, ub)
+            self.unsafeDepth = self.unsafeDepth - 1
+            r>
+        }
+    }
+}
+
+impl Checker {
+    // checkExprStmtArena 表达式语句检查（arena 版）。
+    //
+    // 覆盖：赋值表达式 / 裸标识符读取 / 中缀两侧使用。
+    // 完整的调用与所有权规则随 check_call / check_own 迁移时补全。
+    fn self mut checkExprStmtArena(mut nodes []parser.AstNode, e i64) {
+        if e < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, e)
+        // 赋值只能作为独立语句：作为子表达式出现（`a = b = 1`、`val x := (a = 1)`）
+        // 都是编译错误。**外层赋值本身合法**，但它的右值里不能再嵌赋值。
+        if k == parser.Kind.AssignExpr
+        {
+            val mut rr := parser.SlotAt(nodes, e, 1)
+            if self.hasNestedAssignArena(nodes, rr)
+            {
+                self.addDiag(self.here(), "赋值只能作为独立语句使用（不能出现在表达式中）")
+            }
+        }
+        else if self.hasNestedAssignArena(nodes, e)
+        {
+            self.addDiag(self.here(), "赋值只能作为独立语句使用（不能出现在表达式中）")
+        }
+        if k == parser.Kind.AssignExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut r := parser.SlotAt(nodes, e, 1)
+            val mut opv := parser.OpAt(nodes, e)
+            self.checkAssignArena(nodes, l, opv, r)
+            r>
+        }
+        if k == parser.Kind.Identifier
+        {
+            val mut nm := parser.NameAt(nodes, e)
+            self.checkIdentUse(nm)
+            r>
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            // 二元运算的操作数类型检查（比较/逻辑/位/算术/模/移位、链式比较）。
+            val mut bce := e
+            self.checkBinaryTypesArena(nodes, bce)
+            // 读左右两侧（字段访问/算术都算一次使用）
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut r0 := parser.SlotAt(nodes, e, 1)
+            self.checkUseExprArena(nodes, l)
+            val mut r2 := parser.SlotAt(nodes, e, 1)
+            self.checkUseExprArena(nodes, r2)
+            // 左侧递归（嵌套赋值/调用的读检查）
+            val mut l3 := parser.SlotAt(nodes, e, 0)
+            self.checkExprStmtArena(nodes, l3)
+            // 右值若是移动类型的变量，所有权转移出去
+            val mut r4 := parser.SlotAt(nodes, e, 1)
+            self.revokeMovedValueArena(nodes, r4)
+            r>
+        }
+        if k == parser.Kind.BlockExpr
+        {
+            self.enterScope("")
+            val mut blk := parser.SlotAt(nodes, e, 0)
+            self.checkStmtArena(nodes, blk)
+            self.exitScope()
+            r>
+        }
+        if k == parser.Kind.CallExpr
+        {
+            // 多返回值函数调用作为语句（未解包）→ 必须解包。
+            val mut mr := e
+            if self.multiReturnArityArena(nodes, mr) > 1
+            {
+                self.addDiag(self.here(), "多返回值函数必须解包：val a, b := swap(...)")
+            }
+            // 挂起效果强制：语句位置没有 `!` 包裹，一律按「未标记」处理。
+            val mut sc := parser.SlotAt(nodes, e, 0)
+            self.checkSuspendCallUseArena(nodes, sc)
+            val mut callee := parser.SlotAt(nodes, e, 0)
+            val mut args := parser.KidsAt(nodes, e)
+            val mut tas := parser.NamesAt(nodes, e)
+            self.checkCallArena(nodes, callee, args, tas)
+            r>
+        }
+        if k == parser.Kind.YieldExpr
+        {
+            val mut v := parser.SlotAt(nodes, e, 0)
+            self.checkExprStmtArena(nodes, v)
+            r>
+        }
+        if k == parser.Kind.SuspendExpr
+        {
+            // `expr!`：被标记的这一层调用不再报「可能挂起」。
+            val mut sv := parser.SlotAt(nodes, e, 0)
+            self.checkSuspendExprArena(nodes, sv)
+            r>
+        }
+        if k == parser.Kind.SpawnExpr
+        {
+            val mut sc := parser.SlotAt(nodes, e, 0)
+            self.checkSpawnExprArena(nodes, sc)
+            r>
+        }
+        if k == parser.Kind.ScopeExpr
+        {
+            val mut body := parser.SlotAt(nodes, e, 0)
+            val isTry := parser.IsTryAt(nodes, e)
+            self.checkScopeExprArena(nodes, body, isTry)
+            r>
+        }
+        // 其余表达式：把移动类型的变量标记为已转移。
+        val mut ev := e
+        self.revokeMovedValueArena(nodes, ev)
+    }
+}
+
+impl Checker {
+    // hasNestedAssignArena 表达式中是否**嵌套**了赋值（赋值本身不算）。
+    //
+    // 赋值是语句不是表达式（运算符规范 §8）：`val x := (a = 1)`、`a = b = 1`
+    // 都是编译错误。只看直接子表达式，命中即报一次。
+    fn self hasNestedAssignArena(mut nodes []parser.AstNode, e i64) : bool {
+        if e < 0
+        {
+            r> false
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.BlockExpr
+        {
+            r> false
+        }
+        // 赋值出现在**子表达式位置**就是非法。本函数由调用方在
+        // 「外层语句已是赋值」的前提下对右值调用，因此这里命中 AssignExpr
+        // 即表示「赋值套赋值」（`a = b = 1`）；在其它位置（`val x := (a=1)`）
+        // 则由 `checkExprStmtArena` 的 else 分支传入整棵表达式，同样命中。
+        if k == parser.Kind.AssignExpr
+        {
+            r> true
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut rr := parser.SlotAt(nodes, e, 1)
+            if parser.KindAt(nodes, l) == parser.Kind.AssignExpr
+            {
+                r> true
+            }
+            if parser.KindAt(nodes, rr) == parser.Kind.AssignExpr
+            {
+                r> true
+            }
+            if self.hasNestedAssignArena(nodes, l)
+            {
+                r> true
+            }
+            r> self.hasNestedAssignArena(nodes, rr)
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut r0 := parser.SlotAt(nodes, e, 0)
+            r> self.hasNestedAssignArena(nodes, r0)
+        }
+        if k == parser.Kind.CallExpr
+        {
+            val mut args := parser.KidsAt(nodes, e)
+            val mut i := 0
+            for i < args.len()
+            {
+                val mut a := args[i]
+                if parser.KindAt(nodes, a) == parser.Kind.AssignExpr
+                {
+                    r> true
+                }
+                if self.hasNestedAssignArena(nodes, a)
+                {
+                    r> true
+                }
+                i = i + 1
+            }
+            r> false
+        }
+        if k == parser.Kind.IndexExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut ix := parser.SlotAt(nodes, e, 1)
+            if self.hasNestedAssignArena(nodes, l)
+            {
+                r> true
+            }
+            r> self.hasNestedAssignArena(nodes, ix)
+        }
+        if k == parser.Kind.ArrayLit || k == parser.Kind.StructLit
+        {
+            val mut elems := parser.KidsAt(nodes, e)
+            val mut i := 0
+            for i < elems.len()
+            {
+                val mut a := elems[i]
+                if parser.KindAt(nodes, a) == parser.Kind.AssignExpr
+                {
+                    r> true
+                }
+                if self.hasNestedAssignArena(nodes, a)
+                {
+                    r> true
+                }
+                i = i + 1
+            }
+            r> false
+        }
+        if k == parser.Kind.MapLit
+        {
+            val mut vs := parser.Kids2At(nodes, e)
+            val mut i := 0
+            for i < vs.len()
+            {
+                val mut a := vs[i]
+                if parser.KindAt(nodes, a) == parser.Kind.AssignExpr
+                {
+                    r> true
+                }
+                if self.hasNestedAssignArena(nodes, a)
+                {
+                    r> true
+                }
+                i = i + 1
+            }
+            r> false
+        }
+        r> false
+    }
+}
+
+// casePatternEnumNameA 取 match 模式的枚举限定名（`Direction.Up` → "Direction"）。
+fn casePatternEnumNameA(mut nodes []parser.AstNode, pat i64) : string {
+    if pat < 0
+    {
+        r> ""
+    }
+    // `Enum.Variant` 或 `Enum.Variant(bindings)`
+    val mut p := pat
+    if parser.KindAt(nodes, p) == parser.Kind.CallExpr
+    {
+        p = parser.SlotAt(nodes, p, 0)
+    }
+    if parser.KindAt(nodes, p) != parser.Kind.InfixExpr
+    {
+        r> ""
+    }
+    if parser.OpAt(nodes, p) != "."
+    {
+        r> ""
+    }
+    val mut l := parser.SlotAt(nodes, p, 0)
+    r> expNameOfA(nodes, l)
+}
+
+// joinCommaArena 用 ", " 连接字符串列表（诊断文案）。
+fn joinCommaArena(names []string) : string {
+    val mut s := ""
+    val mut i := 0
+    for i < names.len()
+    {
+        if i > 0
+        {
+            s = s + ", "
+        }
+        s = s + names[i]
+        i = i + 1
+    }
+    r> s
+}
+
+impl Checker {
+    // checkCaseIsConstArena switch case 标签必须是编译期常量（arena 版）。
+    //
+    // 允许：字面量、已求值为常量的顶层 `val`（不可变）、一元/二元常量运算。
+    // 拒绝：可变变量、调用结果、运行期才能确定的值。
+    fn self mut checkCaseIsConstArena(mut nodes []parser.AstNode, cv i64) {
+        if cv < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, cv)
+        if k == parser.Kind.IntLit || k == parser.Kind.FloatLit ||
+           k == parser.Kind.StringLit || k == parser.Kind.BoolLit
+        {
+            r>
+        }
+        if k == parser.Kind.Identifier
+        {
+            val nm := parser.NameAt(nodes, cv)
+            val found := self.st.lookup(nm)
+            if found.len() == 0
+            {
+                // 未定义由别处负责
+                r>
+            }
+            // 只有**顶层**不可变 val 才是编译期常量。函数内的 `val limit := 2`
+            // 虽然绑定不可变，但不是编译期常量（运行期才初始化），
+            // 不能作 case 标签——Go 版同样报「'limit' 不是编译期常量」。
+            if self.isLocalBinding(nm)
+            {
+                self.addDiag(self.here(), "'" + nm + "' 不是编译期常量")
+            }
+            r>
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut r0 := parser.SlotAt(nodes, cv, 0)
+            self.checkCaseIsConstArena(nodes, r0)
+            r>
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            val mut l := parser.SlotAt(nodes, cv, 0)
+            val mut rr := parser.SlotAt(nodes, cv, 1)
+            self.checkCaseIsConstArena(nodes, l)
+            self.checkCaseIsConstArena(nodes, rr)
+            r>
+        }
+        if k == parser.Kind.CastExpr
+        {
+            val mut v := parser.SlotAt(nodes, cv, 0)
+            self.checkCaseIsConstArena(nodes, v)
+            r>
+        }
+        // 调用 / 复合字面量等：不是编译期常量。
+        self.addDiag(self.here(), "该表达式不是编译期常量表达式")
+    }
+}
+
+impl Checker {
+    // isLocalBinding 名字是否绑定在函数内（局部 value / 形参 / 迭代变量）。
+    //
+    // 判据：符号表当前层级 > 1 说明一定在函数体里；否则若当前有名函数
+    // 且作用域内（非包级）能找到该名字，也算局部。
+    fn self isLocalBinding(name string) : bool {
+        // 包级（scopes[0]）作用域里有同名 → 是顶层常量，任何深度都算常量。
+        if self.st.scopes.len() > 0
+        {
+            val mut k := 0
+            for k < self.st.scopes[0].symbols.len()
+            {
+                if self.st.scopes[0].symbols[k].name == name
+                {
+                    r> false
+                }
+                k = k + 1
+            }
+        }
+        r> true
+    }
+    // fnShortName 当前函数名去掉类型前缀（诊断消息用短名）。
+    fn self fnShortName() : string {
+        val dot := lastDotIndex(self.currentFn)
+        if dot < 0
+        {
+            r> self.currentFn
+        }
+        r> strlib.SubStr(self.currentFn, dot + 1, self.currentFn.len() - dot - 1)
+    }
+
+}

@@ -1,0 +1,27 @@
+// 带载荷枚举的跨包定义 + 构造 + impl 方法（D333）
+package ev
+
+import "fmt"
+
+enum Ev
+{
+    Click(x i64, y i64)
+    Quit
+}
+
+fn Make(x i64) : Ev
+{
+    r> Ev.Click(x, 0)
+}
+
+impl Ev
+{
+    fn self describe() : string
+    {
+        r> match self
+        {
+            Ev.Click(x, y) => "click " + fmt.ToString(x)
+            Ev.Quit => "quit"
+        }
+    }
+}

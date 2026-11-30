@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §3/§4
+// 设计要求: 类型别名属于包级声明，名称参与三级可见性判定
+// 判定点: type Bad_Alias i64 编译报错（导出/包共享名不得含下划线）
+
+package main
+
+type Bad_Alias i64
+
+fn main()
+{
+}

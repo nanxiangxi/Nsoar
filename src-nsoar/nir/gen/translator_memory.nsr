@@ -1,0 +1,1817 @@
+// Package nir —— 内存与返回（作用域收尾）
+//
+// 对应 src/nir/gen/translator_memory.go。
+package gen
+
+import (
+    "nsoar/nir"
+    "strlib"
+    "nsoar/parser"
+)
+impl Gen {
+
+    // genReturnArena 翻译 return（arena 版）。
+    // genReturn 翻译 return 语句
+    // （Go: translateReturn，translator_memory.go:290 行）。
+    //
+    // 分支顺序（与 Go 完全一致）：
+    //   1. 多返回值 !> 处理块内 → 逐个 TupleSet + br 汇合块
+    //   2. 单返回值 !> 处理块内 → write 结果槽 + br 汇合块
+    //   3. 裸 r> → 错误型函数走 emitErrorReturn / 其它 setFnReturn
+    //   4. 多返回值（sret ABI）→ 逐个 TupleSet
+    //   5. 返回闭包 → 直接对象
+    //   6. 单返回值：区域继承判定 / arena 深度 / 字段搬移 / 错误元组打包 /
+    //      标量打包 / 128 位结果 / 类型对齐
+    fn self mut genReturn(fi i64, bi i64, mut nodes []parser.AstNode, values []i64) {
+        // 返回位置是 Option.None 的元素类型来源之一（D303）。
+        val mut savedOptHint := self.optionElemHint
+        self.optionElemHint = ""
+        val mut fnRetType := self.module.Functions[fi].ReturnType
+        if strlib.StartsWith(fnRetType, "Option_")
+        {
+            self.optionElemHint = OptionElemNIRType(fnRetType)
+        }
+        // 泛型枚举实例作返回类型（D380）：`r> Maybe.Some(x)` 无类型实参，
+        // 靠函数返回类型注解 `Maybe<i64>` 推断 T。设 enumInstanceHint。
+        // 带错误组时 fn.ReturnType 是元组名 `__tuple_Box<i64>_i16`——先取出
+        // 成功值类型 `Box<i64>` 再判断，否则 base 截成 `__tuple_Box` 匹配不到。
+        val mut savedEnumHint := self.enumInstanceHint
+        val mut retTypeForHint := fnRetType
+        if strlib.StartsWith(retTypeForHint, "__tuple_")
+        {
+            retTypeForHint = TupleValueTypeName(retTypeForHint)
+        }
+        if strlib.Index(retTypeForHint, "<") >= 0
+        {
+            val mut base := retTypeForHint
+            val mut li := strlib.Index(base, "<")
+            if li >= 0
+            {
+                base = strlib.SubStr(base, 0, li)
+            }
+            if self.genericEnums.has(base)
+            {
+                self.enumInstanceHint = retTypeForHint
+            }
+        }
+        // 1) 多返回值 !> 处理块内：逐个写入 sret 缓冲，再跳到汇合块
+        if self.errHandlerMultiBuf >= 0
+        {
+            val mut i := 0
+            for i < values.len()
+            {
+                if i >= self.errHandlerMultiTypes.len()
+                {
+                    i = values.len()
+                }
+                else
+                {
+                    val mut v := self.genExpr(fi, bi, nodes, values[i])
+                    val mut srcT := self.inferTypeFromExprWithContext(nodes, values[i])
+                    v = self.coerceNumeric(fi, bi, v, srcT, self.errHandlerMultiTypes[i])
+                    self.module.AddInst(fi, bi, nir.Inst.TupleSet(nir.Value.VReg(self.errHandlerMultiBuf), i, v, self.errHandlerMultiTypes[i]))
+                    i = i + 1
+                }
+            }
+            if self.errHandlerJoin >= 0
+            {
+                self.module.SetTerminator(fi, bi, nir.Inst.Branch(self.errHandlerJoin))
+            }
+            self.optionElemHint = savedOptHint
+            self.enumInstanceHint = savedEnumHint
+            r>
+        }
+        // 2) !> { ... } 块内的 r> 是处理块的值：写入结果槽后跳到汇合块，
+        //    绝不能再按函数返回处理（否则会提前结束外层函数）。
+        if self.errHandlerResult != ""
+        {
+            if values.len() > 0
+            {
+                val mut v := self.genExpr(fi, bi, nodes, values[0])
+                val mut src := self.inferTypeFromExprWithContext(nodes, values[0])
+                if src == ""
+                {
+                    src = self.errHandlerType
+                }
+                v = self.coerceNumeric(fi, bi, v, src, self.errHandlerType)
+                self.module.AddInst(fi, bi, nir.Inst.Write(self.errHandlerResult, v))
+            }
+            if self.errHandlerJoin >= 0
+            {
+                self.module.SetTerminator(fi, bi, nir.Inst.Branch(self.errHandlerJoin))
+            }
+            self.optionElemHint = savedOptHint
+            self.enumInstanceHint = savedEnumHint
+            r>
+        }
+        // 3) 裸 r>
+        if values.len() == 0
+        {
+            self.retArenaDepth = -1 // 无返回值：不持有 arena 值，内层作用域可全部回卷
+            val mut fnErrorType := self.module.Functions[fi].ErrorType
+            if fnErrorType != ""
+            {
+                // 纯失败函数（fn f() !E）的裸 r> 表示成功：按 ABI 返回错误 0
+                val mut hasErr, errVal := self.emitScopeEndToErr(fi, bi)
+                self.emitErrorReturn(fi, bi, hasErr, errVal)
+                self.optionElemHint = savedOptHint
+                self.enumInstanceHint = savedEnumHint
+                r>
+            }
+            self.setFnReturn(fi, bi, nir.Inst.Return(nir.Value.VNone))
+            self.optionElemHint = savedOptHint
+            self.enumInstanceHint = savedEnumHint
+            r>
+        }
+        // 4) 多返回值（sret ABI）
+        val mut mts := self.module.Functions[fi].MultiRetTypes
+        if mts.len() > 0
+        {
+            // 失败返回：`r> E::X` 只写错误索引（0 之外的值），成功值不写入。
+            if values.len() == 1
+            {
+                if parser.KindAt(nodes, values[0]) == parser.Kind.ErrorTagExpr
+                {
+                    val mut tag := self.translateErrorTag(nodes, values[0])
+                    tag = self.coerceNumeric(fi, bi, tag, "i64", "i16")
+                    self.retArenaDepth = -1
+                    self.setFnReturn(fi, bi, nir.Inst.Return(tag))
+                    self.optionElemHint = savedOptHint
+                    self.enumInstanceHint = savedEnumHint
+                    r>
+                }
+            }
+            val mut inherited := self.isFuncInheritedOf(self.module.Functions[fi].Name)
+            // 通过 ValRef 取 __retptr 的**值**：状态机函数里参数是帧槽，
+            // 直接引用变量名会拿到槽地址而不是缓冲指针。
+            val mut retPtrVR := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ValRef(nir.Value.VReg(retPtrVR), "__retptr", "i8*"))
+            val mut movedFields map[string]bool = {}
+            val mut fieldZeros []FieldMoveAction = []
+            val mut i2 := 0
+            for i2 < values.len()
+            {
+                if i2 >= mts.len()
+                {
+                    i2 = values.len()
+                }
+                else
+                {
+                    if inherited
+                    {
+                        val mut k := parser.KindAt(nodes, values[i2])
+                        if k == parser.Kind.StructLit || k == parser.Kind.ArrayLit || k == parser.Kind.MapLit
+                        {
+                            self.pendingArena = true
+                        }
+                    }
+                    // 字符串别名按 ARC 规则 retain（与单返回值路径一致）；
+                    // 容器/结构体已由语义标记 move，作用域结束不再 drop。
+                    val mut v2 := self.retainExprValue(fi, bi, nodes, values[i2])
+                    // 返回结构体字段容器：按源所有权自动搬移或深拷贝
+                    val mut zaOK, za, v3 := self.adjustFieldReturnValue(fi, bi, nodes, values[i2], v2, movedFields)
+                    if zaOK
+                    {
+                        fieldZeros.push(za)
+                    }
+                    // 每个返回值按声明位置对齐类型（窄整数扩展、整数→浮点等
+                    // 规范允许的隐式拓宽），与单返回值路径一致。
+                    val mut v4 := v3
+                    val mut fxN, fxFixed := fixedArrayNIRLen(mts[i2])
+                    if fxFixed && !self.isFreshFixedArrayExpr(nodes, values[i2])
+                    {
+                        v4 = self.cloneFixedArrayValue(fi, bi, v4, mts[i2])
+                    }
+                    else
+                    {
+                        val mut srcT2 := self.inferTypeFromExprWithContext(nodes, values[i2])
+                        v4 = self.coerceNumeric(fi, bi, v4, srcT2, mts[i2])
+                    }
+                    self.module.AddInst(fi, bi, nir.Inst.TupleSet(nir.Value.VReg(retPtrVR), i2, v4, mts[i2]))
+                    i2 = i2 + 1
+                }
+            }
+            // 所有返回值翻译完毕后再置零源字段（同一字段被重复返回时，
+            // 其余出现已克隆，置零不会影响它们）
+            val mut zi := 0
+            for zi < fieldZeros.len()
+            {
+                self.emitFieldZero(fi, bi, fieldZeros[zi])
+                zi = zi + 1
+            }
+            // 多返回值不做精确 arena 回卷（泄漏安全）
+            self.retArenaDepth = -2
+            val mut fnErrorType2 := self.module.Functions[fi].ErrorType
+            if fnErrorType2 != ""
+            {
+                // 成功：返回错误索引 0；根 scope / 错误型任务等待的失败
+                // 仍沿本函数 !E 传播（与单返回值路径一致）。
+                val mut errVal := nir.Value.CInt(0, "")
+                if self.taskErrSlot >= 0
+                {
+                    val mut loadID := self.builder.NewVR()
+                    self.module.AddInst(fi, bi, nir.Inst.Load(nir.Value.VReg(loadID), "i16", nir.Value.VReg(self.taskErrSlot)))
+                    errVal = nir.Value.VReg(loadID)
+                }
+                else
+                {
+                    val mut hasSE, se := self.emitScopeEndToErr(fi, bi)
+                    if hasSE
+                    {
+                        errVal = se
+                    }
+                }
+                self.setFnReturn(fi, bi, nir.Inst.Return(errVal))
+                self.optionElemHint = savedOptHint
+                self.enumInstanceHint = savedEnumHint
+                r>
+            }
+            self.setFnReturn(fi, bi, nir.Inst.Return(nir.Value.VNone))
+            self.optionElemHint = savedOptHint
+            self.enumInstanceHint = savedEnumHint
+            r>
+        }
+        // 5) 返回闭包：genExpr(ClosureExpr) 直接产出闭包对象 [fnptr, captures...]
+        if parser.KindAt(nodes, values[0]) == parser.Kind.ClosureExpr
+        {
+            self.retArenaDepth = -1 // 闭包对象走堆分配，不持有 arena 本体
+            val mut valC := self.genExpr(fi, bi, nodes, values[0])
+            self.setFnReturn(fi, bi, nir.Inst.Return(valC))
+            self.optionElemHint = savedOptHint
+            self.enumInstanceHint = savedEnumHint
+            r>
+        }
+        // 6) 单返回值
+        // 区域继承：返回字面量且函数退出不回收帧 → 字面量分配进作用域 arena
+        // （对象由调用方作用域回收——递归构建树/数组的前提）
+        val mut inheritedFn := self.isFuncInheritedOf(self.module.Functions[fi].Name)
+        if inheritedFn
+        {
+            val mut k2 := parser.KindAt(nodes, values[0])
+            if k2 == parser.Kind.StructLit || k2 == parser.Kind.ArrayLit || k2 == parser.Kind.MapLit
+            {
+                self.pendingArena = true
+            }
+        }
+        // 记录返回值 arena 分配深度（提前 return 的安全回卷边界；非继承函数不用）
+        if inheritedFn
+        {
+            self.retArenaDepth = self.arenaExprDepthOf(nodes, values[0])
+        }
+        else
+        {
+            self.retArenaDepth = -1
+        }
+        // 返回值本体生于作用域 d 的 arena 区域 → [0..d] 各层都不能 push：
+        // 这些层的 mark 必然无法在 return 处配对回收（回收=释放返回值）。
+        // 更深的层（>d）与返回值无关，照常 push，由 return 精确 pop。
+        if inheritedFn && self.retArenaDepth >= 0
+        {
+            val mut mi := 0
+            for mi <= self.retArenaDepth && mi < self.declScopes.len()
+            {
+                self.declScopes[mi].mustNotPush = true
+                mi = mi + 1
+            }
+        }
+        val mut curBi := bi
+        val mut value := self.genExpr(fi, curBi, nodes, values[0])
+        // if/switch 表达式在合流块产值：后续 return 必须发射到合流块
+        curBi = self.consumeMergeBlock(curBi)
+        self.switchMergeBlock = -1
+        // 函数值别名返回：早于任何 error 元组/作用域收尾路径 retain 一个引用
+        // （本函数返回后局部变量会被释放，调用方必须持有独立引用）。
+        val mut v0T := self.inferTypeFromExprWithContext(nodes, values[0])
+        if isFnNIRType(v0T) && !self.isFnFreshExpr(nodes, values[0])
+        {
+            val mut vc := value.clone()
+            self.emitClosureRetain(fi, curBi, vc)
+        }
+        // 定长数组返回值是值类型：复制给调用方，源变量保持可用
+        // （数组字面量是新建对象，直接转移）。
+        val mut fxN2, fxFixed2 := fixedArrayNIRLen(self.module.Functions[fi].ReturnType)
+        if fxFixed2 && !self.isFreshFixedArrayExpr(nodes, values[0])
+        {
+            val mut vc2 := value.clone()
+            value = self.cloneFixedArrayValue(fi, curBi, vc2, self.module.Functions[fi].ReturnType)
+        }
+        // 返回形态无法静态定位 arena 分配点（BlockExpr / 带 handler 的错误处理等）：
+        // 把返回值深克隆到堆，之后即可安全回卷全部内层作用域。
+        // 若不克隆而留下无法配对的 mark，后续 LIFO pop 会错误回滚调用方的活对象
+        // （不只是泄漏，而是悬垂）。desc 来自语义层 dropDescOfType（递归类型经 @N）。
+        if inheritedFn && self.retArenaDepth == -2
+        {
+            val mut hOK, hd := self.inheritedReturnDescOf(self.module.Functions[fi].Name)
+            if hOK && hd.Desc != "" && hd.Desc != "i"
+            {
+                val mut vc3 := value.clone()
+                value = self.emitArenaClone(fi, curBi, vc3, hd)
+                self.retArenaDepth = -1
+            }
+        }
+        // 返回结构体字段容器：按源所有权自动搬移（源字段置零）或深拷贝
+        val mut emptyMoved := MovedFieldsEmpty()
+        val mut za2OK, za2, adjusted := self.adjustFieldReturnValue(fi, curBi, nodes, values[0], value, emptyMoved)
+        value = adjusted
+        if za2OK
+        {
+            self.emitFieldZero(fi, curBi, za2)
+        }
+        // 如果函数有错误类型，需要将返回值包装为元组 {value, error}
+        val mut fnErrorType3 := self.module.Functions[fi].ErrorType
+        if fnErrorType3 != ""
+        {
+            // 检查是否是错误返回（ErrorTagExpr）
+            if parser.KindAt(nodes, values[0]) == parser.Kind.ErrorTagExpr
+            {
+                // 错误返回：按 ABI 返回错误索引（多返回值 + !E 时为裸 i16）
+                self.emitErrorReturn(fi, curBi, true, value)
+                self.optionElemHint = savedOptHint
+                self.enumInstanceHint = savedEnumHint
+                r>
+            }
+            // 普通返回：创建 {value, 0} 元组
+            val mut tupleVR := self.builder.NewVR()
+            val mut valueTypeName := TupleValueTypeName(self.module.Functions[fi].ReturnType)
+            // value 槽类型：**默认 i64**（所有非 128 位值都打包/ptrtoint 成
+            // 8 字节存），只有 128 位成功类型用 i128（占两字槽，D378）。
+            val mut valueSlotType := "i64"
+            if nir.IsWideSlot(valueTypeName)
+            {
+                valueSlotType = "i128"
+            }
+            val mut nilF []nir.Value = []
+            nilF.push(nir.Value.VNone)
+            nilF.push(nir.Value.VNone)
+            val mut ftList []string = []
+            ftList.push(valueSlotType)
+            ftList.push("i16")
+            self.module.AddInst(fi, curBi, nir.Inst.StructNew(nir.Value.VReg(tupleVR), self.module.Functions[fi].ReturnType, nilF, ftList, false))
+            // 错误元组的 value 槽：按声明的成功类型打包
+            // （指针 ptrtoint、f64 位模式保留、窄整数扩展、128 位原样），取回时对称还原。
+            val mut srcT3 := self.inferTypeFromExprWithContext(nodes, values[0])
+            val mut val2 := self.coerceNumeric(fi, curBi, value, srcT3, valueTypeName)
+            val mut valueField := self.packErrorTupleValue(fi, curBi, val2, valueTypeName)
+            self.module.AddInst(fi, curBi, nir.Inst.StructSet(nir.Value.VReg(tupleVR), "value", valueField, valueSlotType, 0, self.structFieldOffset(self.module.Functions[fi].ReturnType, "value")))
+            // 等待错误型任务时写入的错误槽随本次返回传播（默认 0）
+            val mut errField := nir.Value.CInt(0, "")
+            if self.taskErrSlot >= 0
+            {
+                val mut loadID2 := self.builder.NewVR()
+                self.module.AddInst(fi, curBi, nir.Inst.Load(nir.Value.VReg(loadID2), "i16", nir.Value.VReg(self.taskErrSlot)))
+                errField = nir.Value.VReg(loadID2)
+            }
+            else
+            {
+                val mut hasSE2, se2 := self.emitScopeEndToErr(fi, curBi)
+                if hasSE2
+                {
+                    errField = se2
+                }
+            }
+            self.module.AddInst(fi, curBi, nir.Inst.StructSet(nir.Value.VReg(tupleVR), "error", errField, "i16", 1, self.structFieldOffset(self.module.Functions[fi].ReturnType, "error")))
+            self.setFnReturn(fi, curBi, nir.Inst.Return(nir.Value.VReg(tupleVR)))
+            self.optionElemHint = savedOptHint
+            self.enumInstanceHint = savedEnumHint
+            r>
+        }
+        // 字符串别名返回：保留引用（转移所有权给调用方）
+        if v0T == "string" && !self.isFreshStringExpr(nodes, values[0])
+        {
+            val mut vc4 := value.clone()
+            self.emitRetain(fi, curBi, vc4)
+        }
+        // 任务入口闭包的标量结果：按位模式/符号扩展打包进 i64 结果槽。
+        // 必须在通用类型转换之前——f64→i64 的 coerceNumeric 是 fptosi，
+        // 会丢失位型（等待侧按 bitcast 还原）。
+        if self.closurePackResults.has(self.module.Functions[fi].Name)
+        {
+            val mut packType := self.closurePackResults[self.module.Functions[fi].Name]
+            val mut pv := self.packErrorTupleValue(fi, curBi, value, packType)
+            self.setFnReturn(fi, curBi, nir.Inst.Return(pv))
+            self.optionElemHint = savedOptHint
+            self.enumInstanceHint = savedEnumHint
+            r>
+        }
+        // 任务入口闭包的 **128 位结果**：闭包 ABI 仍是 long long，装不下 16 字节。
+        // 直接把值写进当前任务对象的结果槽（低半 result / 高半 result_hi），
+        // 返回 0。等待侧用 nsoar_task_wait_wide 按 16 字节读回（D378）。
+        if self.closureWideResults.has(self.module.Functions[fi].Name)
+        {
+            val mut lo := self.emitStoreWideTaskResult(fi, curBi, value)
+            self.setFnReturn(fi, curBi, nir.Inst.Return(lo))
+            self.optionElemHint = savedOptHint
+            self.enumInstanceHint = savedEnumHint
+            r>
+        }
+        // 返回值按函数声明的返回类型对齐位宽（如 `: int8`、`: float32`）
+        val mut finalRetType := self.module.Functions[fi].ReturnType
+        if finalRetType != ""
+        {
+            val mut srcT4 := self.inferTypeFromExprWithContext(nodes, values[0])
+            value = self.coerceNumeric(fi, curBi, value, srcT4, finalRetType)
+        }
+        self.setFnReturn(fi, curBi, nir.Inst.Return(value))
+        self.optionElemHint = savedOptHint
+        self.enumInstanceHint = savedEnumHint
+    }
+
+}
+
+impl Gen {
+    // isStringFreshExpr 判断表达式是否「产生新的字符串引用」。
+    // 逐条对应 Go 的 isStringFreshExpr（translator_memory.go:17）。
+    // fresh = 不需要 retain；别名（变量/下标/字段/方法调用）需要 retain。
+    fn self mut isStringFreshExpr(mut nodes []parser.AstNode, e i64) : bool {
+        if self.inferTypeFromExprWithContext(nodes, e) != "string"
+        {
+            r> false
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.StringLit
+        {
+            r> true
+        }
+        if k == parser.Kind.CallExpr
+        {
+            val mut callee := parser.SlotAt(nodes, e, 0)
+            if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+            {
+                if parser.OpAt(nodes, callee) == "."
+                {
+                    val mut l := parser.SlotAt(nodes, callee, 0)
+                    if parser.KindAt(nodes, l) == parser.Kind.Identifier
+                    {
+                        // 左标识符不是已知局部变量 → 包限定调用 → fresh
+                        if !self.varTypes.has(parser.NameAt(nodes, l))
+                        {
+                            r> true
+                        }
+                    }
+                    // 方法调用（string.toString 返回 self）→ 别名
+                    r> false
+                }
+            }
+            // 纯函数调用 → 新引用
+            r> true
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            r> parser.OpAt(nodes, e) == "+"
+        }
+        if k == parser.Kind.YieldExpr
+        {
+            val mut yv := parser.SlotAt(nodes, e, 0)
+            r> self.isStringFreshExpr(nodes, yv)
+        }
+        if k == parser.Kind.IfStmt || k == parser.Kind.SwitchStmt || k == parser.Kind.MatchStmt
+        {
+            // 经隐藏结果槽读出，槽拥有该引用
+            r> true
+        }
+        r> false
+    }
+
+    // emitRetain 插入字符串保留指令（引用计数 +1）。
+    // 对应 Go 的 emitRetain（translator_memory.go:54）。
+    fn self mut emitRetain(fi i64, bi i64, v nir.Value) {
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut args []nir.Value = []
+        args.push(v)
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_string_retain", args, "void", false, av, cd, cf, false, false))
+    }
+
+    // emitRelease 插入字符串释放指令（引用计数 -1，归零时释放）。
+    // 对应 Go 的 emitRelease（translator_memory.go:63）。
+    fn self mut emitRelease(fi i64, bi i64, v nir.Value) {
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut args []nir.Value = []
+        args.push(v)
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_string_release", args, "void", false, av, cd, cf, false, false))
+    }
+
+    // emitClosureRetain / emitClosureRelease：函数值/闭包对象的 ARC（+1 / -1）。
+    // 对应 Go 的同名函数（translator_memory.go:72/:81）。
+    fn self mut emitClosureRetain(fi i64, bi i64, v nir.Value) {
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut args []nir.Value = []
+        args.push(v)
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_closure_retain", args, "void", false, av, cd, cf, false, false))
+    }
+
+    fn self mut emitClosureRelease(fi i64, bi i64, v nir.Value) {
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut args []nir.Value = []
+        args.push(v)
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_closure_release", args, "void", false, av, cd, cf, false, false))
+    }
+
+    // isFnFreshExpr 判断表达式是否产生「新拥有」的函数值对象（无需 retain）。
+    // 逐条对应 Go 的 isFnFreshExpr（translator_memory.go:99）。
+    fn self mut isFnFreshExpr(mut nodes []parser.AstNode, e i64) : bool {
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.ClosureExpr || k == parser.Kind.YieldExpr ||
+           k == parser.Kind.IfStmt || k == parser.Kind.SwitchStmt ||
+           k == parser.Kind.MatchStmt
+        {
+            r> true
+        }
+        if k == parser.Kind.CallExpr
+        {
+            val mut callee := parser.SlotAt(nodes, e, 0)
+            if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+            {
+                if parser.OpAt(nodes, callee) == "."
+                {
+                    val mut l := parser.SlotAt(nodes, callee, 0)
+                    if parser.KindAt(nodes, l) == parser.Kind.Identifier
+                    {
+                        // 包限定 → 新引用；方法调用（可能借用）→ 别名
+                        if !self.varTypes.has(parser.NameAt(nodes, l))
+                        {
+                            r> true
+                        }
+                    }
+                    r> false
+                }
+            }
+            r> true
+        }
+        if k == parser.Kind.Identifier
+        {
+            val mut nm := parser.NameAt(nodes, e)
+            // 局部 fn 变量 / 全局 fn 变量都是借用别名
+            if self.varTypes.has(nm) || self.globalNames.has(nm)
+            {
+                r> false
+            }
+            // 其余标识符为具名函数值（新对象）
+            r> true
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            if parser.OpAt(nodes, e) != "."
+            {
+                r> false
+            }
+            val mut l2 := parser.SlotAt(nodes, e, 0)
+            if parser.KindAt(nodes, l2) == parser.Kind.Identifier
+            {
+                // pkg.func / Type.method（左不是局部变量）→ 新引用
+                if !self.varTypes.has(parser.NameAt(nodes, l2))
+                {
+                    r> true
+                }
+            }
+            // obj.method → 绑定方法值（新对象）；obj.field（fn 字段）→ 借用别名
+            val mut recvType := self.inferTypeFromExprWithContext(nodes, l2)
+            if strlib.StartsWith(recvType, "shared_")
+            {
+                recvType = strlib.SubStr(recvType, 7, recvType.len() - 7)
+            }
+            if self.structs.has(recvType)
+            {
+                val mut r2 := parser.SlotAt(nodes, e, 1)
+                if parser.KindAt(nodes, r2) == parser.Kind.Identifier
+                {
+                    val mut fnm := parser.NameAt(nodes, r2)
+                    val mut found, _ := self.findField(recvType, fnm)
+                    if found
+                    {
+                        r> false
+                    }
+                }
+            }
+            r> true
+        }
+        r> false
+    }
+
+    // retainAliasValue 按 ARC 规则为「别名值」增加一个引用（字符串/函数值）。
+    // 对应 Go 的 retainAliasValue（translator_memory.go:156）。
+    fn self mut retainAliasValue(fi i64, bi i64, mut nodes []parser.AstNode, e i64, v nir.Value) : bool {
+        val mut typ := self.inferTypeFromExprWithContext(nodes, e)
+        if typ == "string"
+        {
+            if !self.isStringFreshExpr(nodes, e)
+            {
+                self.emitRetain(fi, bi, v)
+                r> true
+            }
+            r> false
+        }
+        if isFnNIRType(typ)
+        {
+            if !self.isFnFreshExpr(nodes, e)
+            {
+                self.emitClosureRetain(fi, bi, v)
+                r> true
+            }
+            r> false
+        }
+        r> false
+    }
+}
+
+// isFnNIRType 判断 NIR 类型串是否为函数值类型（fn_<n>_<ret>）。
+// 对应 Go 的同名包级函数（translator_memory.go:88）。
+fn isFnNIRType(typ string) : bool
+{
+    r> strlib.StartsWith(typ, "fn_")
+}
+
+// mapKeyKindChar Map 键的描述字符（desc 串里 `m<键种类><值描述>` 的键位）。
+// 对应 Go mapKeyKindChar（translator_memory.go:548）。
+fn mapKeyKindChar(nirKeyType string) : string
+{
+    if nirKeyType == "string"
+    {
+        r> "s"
+    }
+    if nirKeyType == "f32" || nirKeyType == "f64"
+    {
+        r> "f"
+    }
+    if nirKeyType == "i1"
+    {
+        r> "b"
+    }
+    if nirKeyType == "ptr" || strlib.StartsWith(nirKeyType, "ptr_")
+    {
+        r> "p"
+    }
+    // 纯标签枚举在 NIR 里是 i64；带载荷枚举是 Xxx_tagged。
+    // 两者都按 tag 比较，释放时同样不需要 release。
+    r> "i"
+}
+
+// ArenaDesc arena 晋升/克隆的描述（desc + 类型表）。
+// 对应 Go 的 arenaDesc（translator_memory.go）。
+struct ArenaDesc
+{
+    Desc string
+    Table string
+}
+
+impl Gen {
+    // isFieldValueHeapType 类型是否为「字段位置需深克隆」的堆类型
+    // （容器/结构体/带载荷枚举；string 有 ARC 不在此列）。
+    // 对应 Go isFieldValueHeapType（translator_memory.go:480）。
+    fn self mut isFieldValueHeapType(typ string) : bool {
+        if typ == "" || typ == "string"
+        {
+            r> false
+        }
+        if isArrayNIRType(typ) || strlib.StartsWith(typ, "map[")
+        {
+            r> true
+        }
+        if typ == "array" || typ == "map"
+        {
+            r> true
+        }
+        if self.enumNameFromNIRType(typ) != ""
+        {
+            // 只有带载荷枚举会被 enumNameFromNIRType 认出来
+            r> true
+        }
+        r> self.structs.has(typ)
+    }
+
+    // isBorrowedElemExpr 右值是否为「借用视图」：下标读取或结构体字段
+    // 读取——不拥有堆对象，写入拥有所有权的宿主前必须深克隆。
+    // 对应 Go isBorrowedElemExpr（translator_memory.go:636）。
+    // 自举差异：Go 还排除「包限定名 pkg.X」（loadedPkgNames），自举暂无
+    // 跨包限定名机制 → 点访问一律算借用视图（单包场景等价）。
+    fn self mut isBorrowedElemExpr(mut nodes []parser.AstNode, e i64) : bool {
+        if e < 0
+        {
+            r> false
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.IndexExpr
+        {
+            r> true
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            if parser.OpAt(nodes, e) != "."
+            {
+                r> false
+            }
+            r> true
+        }
+        r> false
+    }
+
+    // emitArenaClone 发射深克隆调用（desc + 类型表）。
+    // 对应 Go emitArenaClone（translator_memory.go:371）。
+    fn self mut emitArenaClone(fi i64, bi i64, v nir.Value, d ArenaDesc) : nir.Value {
+        val rid := self.builder.NewVR()
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut args []nir.Value = []
+        args.push(v)
+        args.push(nir.Value.CCStr(d.Desc))
+        args.push(nir.Value.CCStr(d.Table))
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(rid), "nsoar_clone_desc", args, "i8*", false, av, cd, cf, false, false))
+        r> nir.Value.VReg(rid)
+    }
+}
+
+impl Gen {
+    // releaseFreshValue 释放「表达式产生的临时字符串引用」
+    // （Go: releaseFreshValue，translator_memory.go）。
+    //
+    // 表达式类型是 string 且是「新鲜」的（字面量/拼接/ToString 等，
+    // 见 isStringFreshExpr）→ 发射 release；别名（局部/字段/下标）不动。
+    fn self mut releaseFreshValue(fi i64, bi i64, mut nodes []parser.AstNode, expr i64, value nir.Value) {
+        if self.inferTypeFromExprWithContext(nodes, expr) != "string"
+        {
+            r>
+        }
+        if !self.isStringFreshExpr(nodes, expr)
+        {
+            r>
+        }
+        val mut v := value
+        self.emitRelease(fi, bi, v)
+    }
+}
+impl Gen {
+    // cloneDescWithTable 生成「克隆描述 + 递归类型表」
+    // （Go: cloneDescWithTable，translator_memory.go）。
+    //
+    // 返回 (desc, table)。table 是若干片段用 \x01 连接（Go: strings.Join(frags, "\x01")）。
+    // 与 nirDescIn（drop 路径）的区别：这里用 index+frags 生成 `@N-` 类型表
+    // 引用，而不是简单用 visiting 集合截断——递归类型必须靠类型表才能完整表达。
+    fn self mut cloneDescWithTable(nirType string) : (bool, string, string)
+    {
+        val mut frags []string = []
+        val mut index map[string]i64 = {}
+        val mut desc := self.cloneDescTableIn(nirType, frags, index)
+        r> true, desc, JoinSOH(frags)
+    }
+
+    // cloneDescTableIn 递归生成克隆描述（Go: cloneDescTableIn）。
+    //
+    // frags/index 是 mut 参数（Go 用指针 + map）：遇到递归类型时先占位
+    // `@N-`，填完再把 frags[N] 补上。
+    fn self mut cloneDescTableIn(nirType string, mut frags []string, mut index map[string]i64) : string
+    {
+        if nirType == "string"
+        {
+            r> "s"
+        }
+        if nirType == "i128" || nirType == "u128"
+        {
+            // 128 位宽标量：两字槽 POD（D378）。必须与 nirDescIn（drop 路径）
+            // 及语义层 dropDescOf 一致——漏了会让 []i128 的克隆按 8 字节拷贝，
+            // 高 64 位丢失（此前踩过：map[string][]i128 取值截断）。
+            r> "w"
+        }
+        if strlib.StartsWith(nirType, "fn_")
+        {
+            r> "f"
+        }
+        if isArrayNIRType(nirType)
+        {
+            r> "a" + self.cloneDescTableIn(arrayElemNIRType(nirType), frags, index)
+        }
+        if strlib.StartsWith(nirType, "map[")
+        {
+            // 与语义层 dropDescOf 同格式：`m<键种类><值描述>`。
+            // 键种类决定释放时是否释放键本体（字符串要 release，其余是值）。
+            val mut keyType, valType := splitMapNIRType(nirType)
+            if keyType != ""
+            {
+                r> "m" + mapKeyKindChar(keyType) + self.cloneDescTableIn(valType, frags, index)
+            }
+            r> "mi"
+        }
+        if nirType == "array"
+        {
+            r> "ai"
+        }
+        if nirType == "map"
+        {
+            r> "mi"
+        }
+        // 带载荷枚举（D337）：'T' 描述（按 tag 分派），经类型表引用防递归
+        val mut enumName := self.enumNameFromNIRType(nirType)
+        if enumName != ""
+        {
+            if self.enumDecls.has(enumName)
+            {
+                if index.has(nirType)
+                {
+                    r> "@" + fmt.ToString(index[nirType]) + "-"
+                }
+                val mut id := frags.len()
+                index[nirType] = id
+                frags.push("")
+                val mut d := self.enumDescClone(enumName, frags, index)
+                frags[id] = d
+                r> "@" + fmt.ToString(id) + "-"
+            }
+        }
+        if !self.structFields.has(nirType)
+        {
+            r> "i" // 标量/未知：无所有权
+        }
+        if index.has(nirType)
+        {
+            r> "@" + fmt.ToString(index[nirType]) + "-"
+        }
+        val mut id2 := frags.len()
+        index[nirType] = id2
+        frags.push("")
+        val mut fm := self.structFields[nirType]
+        // 字段按声明顺序拼接（Go 用 structFieldIndices 排序）
+        val mut names := self.structFieldKeysOf(nirType)
+        // 按索引升序排序
+        val mut im := self.structFieldIndices[nirType]
+        val mut a := 1
+        for a < names.len()
+        {
+            val mut curS := names[a]
+            val mut b := a - 1
+            val mut going := true
+            for b >= 0 && going
+            {
+                val mut leftIdx := i64(0)
+                if im.has(names[b])
+                {
+                    leftIdx = im[names[b]]
+                }
+                val mut curIdx := i64(0)
+                if im.has(curS)
+                {
+                    curIdx = im[curS]
+                }
+                if leftIdx > curIdx
+                {
+                    names[b + 1] = names[b]
+                    b = b - 1
+                }
+                else
+                {
+                    going = false
+                }
+            }
+            names[b + 1] = curS
+            a = a + 1
+        }
+        val mut b2 := "{" + fmt.ToString(names.len()) + ":"
+        val mut si := 0
+        for si < names.len()
+        {
+            val mut ft := ""
+            if fm.has(names[si])
+            {
+                ft = fm[names[si]]
+            }
+            if si > 0
+            {
+                b2 = b2 + ","
+            }
+            b2 = b2 + self.cloneDescTableIn(ft, frags, index)
+            si = si + 1
+        }
+        b2 = b2 + "}"
+        frags[id2] = b2
+        r> "@" + fmt.ToString(id2) + "-"
+    }
+
+    // enumDescClone 带载荷枚举的克隆描述（Go: enumDesc 传给 cloneDescTableIn 的闭包）。
+    fn self mut enumDescClone(enumName string, mut frags []string, mut index map[string]i64) : string
+    {
+        val mut d := self.enumDescValue(enumName, frags, index)
+        r> d
+    }
+
+    // cloneBoolBodyForContainer 内建 Option<T> 本体克隆（Go: cloneBoolBodyForContainer）。
+    //
+    // Option<T> 的 ok 字段是 bool（i1），按 8 字节槽整块拷贝会带上垃圾位；
+    // 必须走运行时专用克隆入口。
+    fn self mut cloneBoolBodyForContainer(fi i64, bi i64, value nir.Value, typ string) : nir.Value
+    {
+        if !strlib.StartsWith(typ, "Option_")
+        {
+            r> value
+        }
+        val vr := self.builder.NewVR()
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut args []nir.Value = []
+        args.push(value)
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(vr), "nsoar_option_clone", args, "i8*", false, av, cd, cf, false, false))
+        r> nir.Value.VReg(vr)
+    }
+}
+
+// JoinSOH 用 \x01 连接片段（Go: strings.Join(frags, "\x01")）。
+fn JoinSOH(xs []string) : string
+{
+    val mut b := ""
+    val mut i := 0
+    for i < xs.len()
+    {
+        if i > 0
+        {
+            b = b + "\x01"
+        }
+        b = b + xs[i]
+        i = i + 1
+    }
+    r> b
+}
+impl Gen {
+    // enumDescValue 带载荷枚举的 'T' 描述串（Go: enumDesc）。
+    //
+    // 格式（与 semantic 的 enumPayloadDropDesc 严格一致）：
+    //   T<bodySlots>-<变体数>-{<字段数>-<字段描述>...}...
+    // 每个数字后必带 `-` 分隔符：相邻数字会被解析端连读（`T2-21i0` 里
+    // 变体数会被读成 21；`0` 与下一变体的 `1` 连读成 `01`）→ 变体边界错位
+    // → 释放/克隆读错变体字段 → 崩溃。
+    //
+    // 递归保护：整个枚举展开期间都标记 visiting——只标单字段会让跨字段递归
+    // （A 的字段引用 B、B 的字段引用 A）失去保护，desc 指数展开（实测 48
+    // 变体互相引用时编译器栈溢出）。
+    fn self mut enumDescValue(enumName string, mut frags []string, mut index map[string]i64) : string
+    {
+        if !self.enumDecls.has(enumName)
+        {
+            r> ""
+        }
+        val mut decls := self.enumDecls[enumName]
+        val mut bodySlots := self.enumBodySlots[enumName]
+        if bodySlots <= 0
+        {
+            bodySlots = 1
+        }
+        val mut sb := "T" + fmt.ToString(bodySlots) + "-"
+        sb = sb + fmt.ToString(decls.len()) + "-"
+        val mut di := 0
+        for di < decls.len()
+        {
+            val mut parts := SplitSOH(decls[di])
+            if parts.len() <= 1
+            {
+                // 无载荷变体：字段数 0
+                sb = sb + "0-"
+            }
+            else
+            {
+                val mut nFields := parts.len() - 1
+                sb = sb + fmt.ToString(nFields) + "-"
+                val mut fi := 1
+                for fi < parts.len()
+                {
+                    val mut ftSrc := parts[fi]
+                    val mut ft := "i64"
+                    if ftSrc != ""
+                    {
+                        ft = self.nirTypeOfSource(ftSrc)
+                    }
+                    sb = sb + self.cloneDescTableIn(ft, frags, index)
+                    fi = fi + 1
+                }
+            }
+            di = di + 1
+        }
+        r> sb
+    }
+
+    // promoteArenaArgForMut 把 mut 参数位置的 arena 值晋升成堆副本
+    // （Go: promoteArenaArgForMut，translator_memory.go）。
+    //
+    // `mut` 数组形参在函数体内已被标记为 arena 来源，以便 push 走 bump 路径。
+    // 但那只是「本函数内 push 用哪个入口」的局部决定，**不代表实参是 arena
+    // 分配**——调用方可能是任意来源（堆数组、另一个 mut 形参、真正的局部 arena）。
+    //
+    // 若不排除，递归函数 `fn build(mut nodes []Node, d i64)` 的每次递归调用
+    // 都会判定「arena 值传给 mut 参数 → 必须晋升」→ 每个递归层深克隆整个
+    // 数组 → O(n²)。实测 depth=14（3.2 万节点）就要 44 秒（正常 <10ms）。
+    //
+    // 自举差异：Go 还查 t.isMutParam(funcName, idx) 与 semantic.MemoryMarkers；
+    // 自举用 mutParamNames（当前函数的 mut 形参名集合），语义等价。
+    fn self mut promoteArenaArgForMut(fi i64, bi i64, mut nodes []parser.AstNode, expr i64, value nir.Value) : (bool, nir.Value)
+    {
+        if expr < 0 || parser.KindAt(nodes, expr) != parser.Kind.Identifier
+        {
+            r> false, value
+        }
+        val mut idv := parser.NameAt(nodes, expr)
+        if self.mutParamNames.has(idv)
+        {
+            r> false, value
+        }
+        // arena 值有两个来源，必须都覆盖：
+        //   1. 作用域 arena 分配的字面量（varRegion）——数组/Map 字面量；
+        //   2. 区域继承函数的返回值（arenaDescs）——数组/Map/结构体都可能。
+        // 只看 varRegion 会漏掉第 2 类：`val e := make()` 返回的结构体经
+        // `mut` 参数存进容器后，容器按堆描述 free 它 → ASan bad-free。
+        val mut isArena := self.varRegion.has(idv)
+        if !isArena
+        {
+            isArena = self.arenaDescs.has(idv)
+        }
+        if !isArena
+        {
+            r> false, value
+        }
+        if !self.varTypes.has(idv)
+        {
+            r> false, value
+        }
+        val mut vt := self.varTypes[idv]
+        // **数组不再晋升**：mut 数组形参在函数体内走 push_arena（bump 路径），
+        // 对 arena 内存是安全的。留在 arena 让整棵树随作用域一次性回收——
+        // 这正是 trees 从 6991ms 降到 5278ms 的关键。
+        //
+        // 结构体/Map 仍必须晋升：被调方把它们存进容器后按**堆描述** free 本体，
+        // 而 arena 本体不能 free（ASan bad-free）。
+        if isArrayNIRType(vt)
+        {
+            r> false, value
+        }
+        // 优先用语义层随标记带来的完整描述（含递归类型表 @N 展开）；
+        // 缺失时退回按 NIR 类型生成。
+        if self.arenaDescs.has(idv)
+        {
+            val mut d := self.arenaDescs[idv]
+            if d.Desc != "" && d.Desc != "i"
+            {
+                val mut vc := value.clone()
+                r> true, self.emitArenaClone(fi, bi, vc, d)
+            }
+        }
+        val mut desc := self.nirTypeToDropDesc(vt)
+        if desc == "" || desc == "i"
+        {
+            r> false, value
+        }
+        val mut d2 := ArenaDesc { Desc: desc, Table: "" }
+        val mut vc2 := value.clone()
+        r> true, self.emitArenaClone(fi, bi, vc2, d2)
+    }
+}
+
+// SplitSOH 按 \x1f 切分（enumDecls 的编码串解析）。
+fn SplitSOH(s string) : []string
+{
+    val mut out []string = []
+    val mut cur := ""
+    val mut i := 0
+    for i < s.len()
+    {
+        val mut c := strlib.ByteAt(s, i)
+        if c == 31
+        {
+            out.push(cur)
+            cur = ""
+        }
+        else
+        {
+            cur = cur + strlib.SubStr(s, i, 1)
+        }
+        i = i + 1
+    }
+    out.push(cur)
+    r> out
+}
+
+impl Gen {
+    // retainExprValue 翻译表达式并对其结果做别名 retain
+    // （Go: retainExprValue，translator_memory.go）。
+    //
+    // 字符串别名写进容器/字段后归容器所有，析构会 release；若实参是借用的
+    // 字符串（字段读取 / 字面量），必须 retain——否则析构会释放全局字面量段
+    // （ASan: attempting free on address which was not malloc()-ed）。
+    fn self mut retainExprValue(fi i64, bi i64, mut nodes []parser.AstNode, expr i64) : nir.Value
+    {
+        val mut v := self.genExpr(fi, bi, nodes, expr)
+        val mut vc := v.clone()
+        self.retainAliasValue(fi, bi, nodes, expr, vc)
+        r> v
+    }
+
+
+    // isFreshFixedArrayExpr 定长数组字面量是否「新鲜」（可转移所有权）
+    // （Go: isFreshFixedArrayExpr，fixed_array.go）。
+    fn self mut isFreshFixedArrayExpr(mut nodes []parser.AstNode, e i64) : bool
+    {
+        if e < 0
+        {
+            r> false
+        }
+        val k := parser.KindAt(nodes, e)
+        r> k == parser.Kind.ArrayLit || k == parser.Kind.CallExpr
+    }
+
+    // cloneFixedArrayValue 定长数组值语义：克隆出独立副本
+    // （Go: cloneFixedArrayValue，fixed_array.go）。
+    fn self mut cloneFixedArrayValue(fi i64, bi i64, value nir.Value, typ string) : nir.Value
+    {
+        val mut cdOK, desc, table := self.cloneDescWithTable(typ)
+        if desc == ""
+        {
+            r> value
+        }
+        val mut d := ArenaDesc { Desc: desc, Table: table }
+        val mut vc := value.clone()
+        r> self.emitArenaClone(fi, bi, vc, d)
+    }
+
+    // promoteArenaArg arena 值写入宿主（字段/容器/传参）时晋升成堆副本
+    // （Go: promoteArenaArg，translator_memory.go）。
+    //
+    // 三种来源：
+    //   1. 已声明的 arena 变量（AllocRef，查 arenaDescs）
+    //   2. 容器取出的结构体元素 `arr[i]`（借用指针，数组析构仍会 free 它）
+    //   3. 内联继承调用 `a.push(build(12))`（返回值本体落在调用方帧）
+    fn self mut promoteArenaArg(fi i64, bi i64, mut nodes []parser.AstNode, expr i64, value nir.Value) : (bool, nir.Value)
+    {
+        if expr < 0
+        {
+            r> false, value
+        }
+        val k := parser.KindAt(nodes, expr)
+        // 1) 标识符：已声明的 arena 变量（AllocRef）
+        if k == parser.Kind.Identifier
+        {
+            val mut idv := parser.NameAt(nodes, expr)
+            if self.arenaDescs.has(idv)
+            {
+                val mut d := self.arenaDescs[idv]
+                if d.Desc != "" && d.Desc != "i"
+                {
+                    val mut vc := value.clone()
+                    r> true, self.emitArenaClone(fi, bi, vc, d)
+                }
+            }
+            r> false, value
+        }
+        // 2) 下标：从容器取出的结构体元素（借用指针）
+        if k == parser.Kind.IndexExpr
+        {
+            val mut typ := self.inferTypeFromExprWithContext(nodes, expr)
+            if self.isFieldValueHeapType(typ)
+            {
+                val mut cdOK, desc, table := self.cloneDescWithTable(typ)
+                if cdOK && desc != "" && desc != "i"
+                {
+                    val mut d2 := ArenaDesc { Desc: desc, Table: table }
+                    val mut vc2 := value.clone()
+                    r> true, self.emitArenaClone(fi, bi, vc2, d2)
+                }
+            }
+            r> false, value
+        }
+        // 3) 调用：内联继承调用（返回值本体落在调用方帧）
+        if k == parser.Kind.CallExpr
+        {
+            // 语义层已在调用节点上打好 AllocRef 标记并携带 dropDescOfType
+            // 生成的完整 desc+类型表（递归类型经 @N 正确展开）。自举按名字查
+            // markers（arena 节点索引与名字节点的对应见 markerOf 注释）。
+            // 自举的 arena 索引就是节点身份：expr 本身即可作为 markers 的键。
+            // （Go 用 e.GetID() 取 NodeID；自举的 arena 下标与之等价。）
+            val mut m := self.markers.Get(expr)
+            if m.AllocRef
+            {
+                if m.DropDesc != "" && m.DropDesc != "i"
+                {
+                    val mut d3 := ArenaDesc { Desc: m.DropDesc, Table: m.DropTable }
+                    val mut vc3 := value.clone()
+                    r> true, self.emitArenaClone(fi, bi, vc3, d3)
+                }
+            }
+            // 兜底：标记缺失时按被调函数返回类型生成 desc
+            // （Go: `if id, ok := e.Func.(*parser.Identifier); ok && t.isFuncInherited != nil`）
+            val mut callee := parser.SlotAt(nodes, expr, 0)
+            if parser.KindAt(nodes, callee) == parser.Kind.Identifier
+            {
+                val mut cname := parser.NameAt(nodes, callee)
+                val mut inh := self.isFuncInheritedOf(cname)
+                if !inh && self.currentPkg != ""
+                {
+                    inh = self.isFuncInheritedOf(self.currentPkg + "." + cname)
+                }
+                if inh
+                {
+                    val mut retType := self.inferTypeFromExprWithContext(nodes, expr)
+                    if retType != ""
+                    {
+                        val mut desc := self.nirTypeToDropDesc(retType)
+                        if desc != "" && desc != "i"
+                        {
+                            val mut d4 := ArenaDesc { Desc: desc, Table: "" }
+                            val mut vc4 := value.clone()
+                            r> true, self.emitArenaClone(fi, bi, vc4, d4)
+                        }
+                    }
+                }
+            }
+            r> false, value
+        }
+        r> false, value
+    }
+}
+
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 memoryaux.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— 返回路径的辅助（arena 深度 / 字段搬移 / 打包）
+//
+// 对应 src/nir/gen/translator_memory.go 的：
+//   arenaExprDepth / callExprArenaDepth / inheritedReturnDesc
+//   isFreshStringExpr / emitStoreWideTaskResult / emitFieldZero / fieldZeroAction
+//   adjustFieldReturnValue / structFieldChain / returnRootIsOwned / borrowViewNoClone
+// 与 translator_fn.go 的 packErrorTupleValue。
+
+
+// FieldMoveAction 一次「返回字段容器 → 源字段置零」的待执行动作
+// （Go: fieldMoveAction，translator_memory.go）。
+//
+// Go 是 `*fieldMoveAction`（含 obj/field/typ）；自举存节点索引 + 类型。
+struct FieldMoveAction
+{
+    objNode i64
+    field string
+    typ string
+}
+
+// MovedFieldsEmpty 空集合（Go: 单返回值路径传 nil）。
+fn MovedFieldsEmpty() : map[string]bool
+{
+    val mut m map[string]bool = {}
+    r> m
+}
+
+impl Gen
+{
+    // arenaExprDepth 表达式的 arena 分配深度
+    // （Go: arenaExprDepth，translator_memory.go）。
+    //
+    // 返回 -1 = 非 arena（可全回卷）；-2 = 形态未知（保守不回卷）；
+    // >=0 = 分配所在作用域深度（回卷更深层）。
+    fn self mut arenaExprDepthOf(mut nodes []parser.AstNode, e i64) : i64
+    {
+        if e < 0
+        {
+            r> -1
+        }
+        val mut k := parser.KindAt(nodes, e)
+        if k == parser.Kind.Identifier
+        {
+            val mut vn := parser.NameAt(nodes, e)
+            if self.arenaValDepth.has(vn)
+            {
+                r> self.arenaValDepth[vn]
+            }
+            r> -1
+        }
+        if k == parser.Kind.StructLit || k == parser.Kind.ArrayLit || k == parser.Kind.MapLit
+        {
+            // 继承函数的 return 字面量由 genReturn 标记 pendingArena，
+            // 分配在当前作用域顶部
+            r> self.declScopes.len() - 1
+        }
+        if k == parser.Kind.CallExpr
+        {
+            r> self.callExprArenaDepthOf(nodes, e)
+        }
+        if k == parser.Kind.IndexExpr || k == parser.Kind.SliceExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            r> self.arenaExprDepthOf(nodes, l)
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            if parser.OpAt(nodes, e) == "."
+            {
+                val mut l2 := parser.SlotAt(nodes, e, 0)
+                r> self.arenaExprDepthOf(nodes, l2) // 字段访问：根对象所在层
+            }
+            r> -1 // 算术/比较等结果为标量或字符串
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut r2 := parser.SlotAt(nodes, e, 0)
+            r> self.arenaExprDepthOf(nodes, r2)
+        }
+        if k == parser.Kind.YieldExpr
+        {
+            val mut yv := parser.SlotAt(nodes, e, 0)
+            r> self.arenaExprDepthOf(nodes, yv)
+        }
+        if k == parser.Kind.AssignExpr
+        {
+            val mut ar := parser.SlotAt(nodes, e, 1)
+            r> self.arenaExprDepthOf(nodes, ar)
+        }
+        if k == parser.Kind.ErrorHandlerExpr
+        {
+            // 传播形态（无 handler）的结果来自内部表达式；带 handler 时
+            // 失败路径的返回值可能来自 handler 块 → 形态未知
+            val mut h := parser.SlotAt(nodes, e, 1)
+            if h < 0
+            {
+                val mut inner := parser.SlotAt(nodes, e, 0)
+                r> self.arenaExprDepthOf(nodes, inner)
+            }
+            r> -2
+        }
+        r> -1
+    }
+
+    // callExprArenaDepth 调用表达式的 arena 深度
+    // （Go: callExprArenaDepth，translator_memory.go）。
+    fn self mut callExprArenaDepthOf(mut nodes []parser.AstNode, e i64) : i64
+    {
+        val mut callee := parser.SlotAt(nodes, e, 0)
+        if parser.KindAt(nodes, callee) == parser.Kind.Identifier
+        {
+            val mut nm := parser.NameAt(nodes, callee)
+            // 局部变量/参数调用（函数指针、闭包）：目标不可静态确定
+            if self.varTypes.has(nm)
+            {
+                r> -2
+            }
+            if self.isFuncInheritedOf(nm)
+            {
+                r> self.declScopes.len() - 1
+            }
+            if self.currentPkg != ""
+            {
+                if self.isFuncInheritedOf(self.currentPkg + "." + nm)
+                {
+                    r> self.declScopes.len() - 1
+                }
+            }
+            r> -1
+        }
+        if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+        {
+            if parser.OpAt(nodes, callee) != "."
+            {
+                r> -2
+            }
+            val mut lnode := parser.SlotAt(nodes, callee, 0)
+            val mut rnode := parser.SlotAt(nodes, callee, 1)
+            if parser.KindAt(nodes, rnode) != parser.Kind.Identifier
+            {
+                r> -2
+            }
+            if parser.KindAt(nodes, lnode) != parser.Kind.Identifier
+            {
+                r> -2
+            }
+            val mut lv := parser.NameAt(nodes, lnode)
+            val mut rv := parser.NameAt(nodes, rnode)
+            // 包限定调用：模块中已有同名函数（pkg.Func 注册键）
+            if self.module.GetFunction(lv + "." + rv) >= 0
+            {
+                if self.isFuncInheritedOf(lv + "." + rv)
+                {
+                    r> self.declScopes.len() - 1
+                }
+                r> -1
+            }
+            // 方法调用：按接收者类型解析 Type.method
+            if self.varTypes.has(lv)
+            {
+                val mut rt := self.varTypes[lv]
+                if self.isFuncInheritedOf(rt + "." + rv)
+                {
+                    r> self.declScopes.len() - 1
+                }
+            }
+            r> -1
+        }
+        r> -2
+    }
+
+    // inheritedReturnDesc 继承函数返回类型的 (dropDesc, 类型表)
+    // （Go: inheritedReturnDesc，translator_memory.go）。
+    fn self mut inheritedReturnDescOf(funcName string) : (bool, ArenaDesc)
+    {
+        val mut none := ArenaDesc { Desc: "", Table: "" }
+        if self.inheritedReturnDescs.has(funcName)
+        {
+            val mut v := self.inheritedReturnDescs[funcName]
+            if v.len() >= 2
+            {
+                r> true, ArenaDesc { Desc: v[0], Table: v[1] }
+            }
+            if v.len() == 1
+            {
+                r> true, ArenaDesc { Desc: v[0], Table: "" }
+            }
+        }
+        // 后缀匹配（semantic 侧函数名可能非限定）
+        val mut keys := self.inheritedReturnDescs.keys()
+        val mut i := 0
+        for i < keys.len()
+        {
+            if strlib.EndsWith(funcName, "." + keys[i])
+            {
+                val mut v2 := self.inheritedReturnDescs[keys[i]]
+                if v2.len() >= 2
+                {
+                    r> true, ArenaDesc { Desc: v2[0], Table: v2[1] }
+                }
+                if v2.len() == 1
+                {
+                    r> true, ArenaDesc { Desc: v2[0], Table: "" }
+                }
+            }
+            i = i + 1
+        }
+        r> false, none
+    }
+
+    // isFreshStringExpr 字符串表达式是否「新鲜」（Go: isFreshStringExpr）。
+    fn self mut isFreshStringExpr(mut nodes []parser.AstNode, e i64) : bool
+    {
+        r> self.isStringFreshExpr(nodes, e)
+    }
+
+    // packErrorTupleValue 把返回值打包进错误元组的 i64 value 槽
+    // （Go: packErrorTupleValue，translator_fn.go）。
+    fn self mut packErrorTupleValue(fi i64, bi i64, value nir.Value, typ string) : nir.Value
+    {
+        if nir.IsNone(value)
+        {
+            r> nir.Value.CInt(0, "")
+        }
+        if typ == "" || typ == "i64" || typ == "u64" || typ == "i128" || typ == "u128"
+        {
+            // i128/u128：错误元组 value 槽本身就是 i128（槽宽 16，D378），原样存。
+            r> value
+        }
+        if typ == "void"
+        {
+            r> nir.Value.CInt(0, "")
+        }
+        if typ == "i1" || typ == "bool"
+        {
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ZExt(nir.Value.VReg(vr), value, "i64"))
+            r> nir.Value.VReg(vr)
+        }
+        if typ == "f64"
+        {
+            val vr2 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Bitcast(nir.Value.VReg(vr2), value, "f64", "i64"))
+            r> nir.Value.VReg(vr2)
+        }
+        if typ == "f32"
+        {
+            val v32 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Bitcast(nir.Value.VReg(v32), value, "f32", "i32"))
+            val vr3 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ZExt(nir.Value.VReg(vr3), nir.Value.VReg(v32), "i64"))
+            r> nir.Value.VReg(vr3)
+        }
+        val mut kOK, k := parseNirNumeric(typ)
+        if kOK && !k.IsFloat && k.Bits < 64
+        {
+            val vr4 := self.builder.NewVR()
+            if k.Unsigned
+            {
+                self.module.AddInst(fi, bi, nir.Inst.ZExt(nir.Value.VReg(vr4), value, "i64"))
+            }
+            else
+            {
+                self.module.AddInst(fi, bi, nir.Inst.SExt(nir.Value.VReg(vr4), value, "i64"))
+            }
+            r> nir.Value.VReg(vr4)
+        }
+        // 指针型（string / 结构体 / 容器 / 闭包 / 句柄）
+        val vr5 := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.PtrToInt(nir.Value.VReg(vr5), value, "i64"))
+        r> nir.Value.VReg(vr5)
+    }
+
+    // emitStoreWideTaskResult 把 128 位结果写进任务对象结果槽
+    // （Go: emitStoreWideTaskResult，translator_memory.go）。
+    //
+    // 闭包 ABI 仍是 long long，装不下 16 字节。低半截断返回，
+    // 高半逻辑右移 64 位后截断写 result_hi。等待侧 nsoar_task_wait_wide 读回。
+    fn self mut emitStoreWideTaskResult(fi i64, bi i64, value nir.Value) : nir.Value
+    {
+        // 低 64 位：截断
+        val lo := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.Trunc(nir.Value.VReg(lo), value.clone(), "i64"))
+        // 高 64 位：128 位逻辑右移 64 位后截断
+        val taskVR := self.builder.NewVR()
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut emptyArgs []nir.Value = []
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(taskVR), "nsoar_rt_cur_task", emptyArgs, "i8*", false, av, cd, cf, false, false))
+        val hi := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.Shr(nir.Value.VReg(hi), value, nir.Value.CInt(64, ""), "i128"))
+        val hi64 := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.Trunc(nir.Value.VReg(hi64), nir.Value.VReg(hi), "i64"))
+        val mut av2 []string = []
+        val mut cd2 []nir.CancelDrop = []
+        val mut cf2 []nir.CancelDefer = []
+        val mut args2 []nir.Value = []
+        args2.push(nir.Value.VReg(taskVR))
+        args2.push(nir.Value.VReg(hi64))
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_task_store_result_hi", args2, "void", false, av2, cd2, cf2, false, false))
+        r> nir.Value.VReg(lo)
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 fieldmove.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— 返回结构体字段容器的所有权调整
+//
+// 对应 src/nir/gen/translator_memory.go 的：
+//   structFieldChain / returnRootIsOwned / fieldZeroAction / emitFieldZero /
+//   adjustFieldReturnValue / borrowViewNoClone
+//
+// 核心问题：`r> self.items`（返回字段容器）时，字段本身是借用视图——
+// 宿主（结构体）随后会在作用域收尾时释放同一块 → 双重释放。
+// 解决：能证明「根对象归本函数所有」时**搬移**（读完把源字段置零），
+// 否则**深拷贝**。
+
+
+impl Gen
+{
+    // structFieldChain 把纯字段链（a.b.c）解析成 (根名, 字段路径)
+    // （Go: structFieldChain，translator_memory.go）。
+    fn self mut structFieldChain(mut nodes []parser.AstNode, e i64) : (bool, string, []string)
+    {
+        val mut empty []string = []
+        if e < 0
+        {
+            r> false, "", empty
+        }
+        val mut k := parser.KindAt(nodes, e)
+        if k == parser.Kind.Identifier
+        {
+            r> true, parser.NameAt(nodes, e), empty
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            if parser.OpAt(nodes, e) != "."
+            {
+                r> false, "", empty
+            }
+            val mut rnode := parser.SlotAt(nodes, e, 1)
+            if parser.KindAt(nodes, rnode) != parser.Kind.Identifier
+            {
+                r> false, "", empty
+            }
+            val mut lnode := parser.SlotAt(nodes, e, 0)
+            val mut okC, root, path := self.structFieldChain(nodes, lnode)
+            if !okC
+            {
+                r> false, "", empty
+            }
+            val mut np := path.clone()
+            np.push(parser.NameAt(nodes, rnode))
+            r> true, root, np
+        }
+        r> false, "", empty
+    }
+
+    // returnRootIsOwned 返回值的根对象是否归本函数所有
+    // （Go: returnRootIsOwned，translator_memory.go）。
+    //
+    // 闭包捕获 → 借用（捕获值归外层/闭包对象所有）；闭包形参 → 拥有；
+    // 普通形参按效果表判定（只读=借用）。
+    fn self mut returnRootIsOwned(fi i64, root string) : bool
+    {
+        // 闭包捕获：翻译闭包体时外层函数的作用域仍在栈上，捕获名会命中
+        // 外层的局部声明——但捕获值归外层/闭包对象所有，必须按借用克隆。
+        if self.varAliases.has(root)
+        {
+            val mut alias := self.varAliases[root]
+            if strlib.StartsWith(alias, "__cap_")
+            {
+                r> false
+            }
+        }
+        val mut i := 0
+        for i < self.declScopes.len()
+        {
+            val mut names := self.declScopes[i].names
+            val mut k := 0
+            for k < names.len()
+            {
+                if names[k] == root
+                {
+                    r> true
+                }
+                k = k + 1
+            }
+            i = i + 1
+        }
+        // 闭包形参：闭包调用点按 move 传参 → 形参拥有所有权
+        val mut fnName := self.module.Functions[fi].Name
+        if self.closureOwnedParams.has(fnName)
+        {
+            val mut owned := self.closureOwnedParams[fnName]
+            if owned.has(root)
+            {
+                r> true
+            }
+        }
+        if self.fnParamNames.has(fnName)
+        {
+            val mut ps := self.fnParamNames[fnName]
+            val mut pi := 0
+            for pi < ps.len()
+            {
+                if ps[pi] == root
+                {
+                    val mut src := ""
+                    if self.fnSourceNames.has(fnName)
+                    {
+                        src = self.fnSourceNames[fnName]
+                    }
+                    if src == ""
+                    {
+                        r> false // 效果未知：按借用处理（克隆安全）
+                    }
+                    if self.isReadOnlyParamOf(src, pi)
+                    {
+                        r> false
+                    }
+                    r> true
+                }
+                pi = pi + 1
+            }
+        }
+        r> false
+    }
+
+    // fieldZeroAction 构造「字段置零」动作
+    // （Go: fieldZeroAction，translator_memory.go）。
+    fn self mut fieldZeroAction(mut nodes []parser.AstNode, parent i64, fieldName string) : (bool, FieldMoveAction)
+    {
+        val mut none := FieldMoveAction { objNode: -1, field: "", typ: "" }
+        val mut parentType := self.inferTypeFromExprWithContext(nodes, parent)
+        if !self.structFields.has(parentType)
+        {
+            r> false, none
+        }
+        val mut fields := self.structFields[parentType]
+        if !fields.has(fieldName)
+        {
+            r> false, none
+        }
+        val mut fieldType := fields[fieldName]
+        if fieldType == ""
+        {
+            r> false, none
+        }
+        if !self.structFieldIndices.has(parentType)
+        {
+            r> false, none
+        }
+        val mut idxMap := self.structFieldIndices[parentType]
+        if !idxMap.has(fieldName)
+        {
+            r> false, none
+        }
+        r> true, FieldMoveAction { objNode: parent, field: fieldName, typ: fieldType }
+    }
+
+    // emitFieldZero 发射「字段置零」（源字段搬移后清零，避免双重释放）
+    // （Go: emitFieldZero，translator_memory.go）。
+    fn self mut emitFieldZero(fi i64, bi i64, act FieldMoveAction)
+    {
+        if act.objNode < 0
+        {
+            r>
+        }
+        val mut parentType := self.inferTypeFromExprWithContext(self.astNodes, act.objNode)
+        val mut obj := self.genExpr(fi, bi, self.astNodes, act.objNode)
+        val mut fieldIdx := i64(0)
+        if self.structFieldIndices.has(parentType)
+        {
+            val mut im := self.structFieldIndices[parentType]
+            if im.has(act.field)
+            {
+                fieldIdx = im[act.field]
+            }
+        }
+        self.module.AddInst(fi, bi, nir.Inst.StructSet(obj, act.field, nir.Value.CInt(0, ""), act.typ, fieldIdx, self.structFieldOffset(parentType, act.field)))
+    }
+
+    // adjustFieldReturnValue 返回值是结构体字段容器时调整所有权
+    // （Go: adjustFieldReturnValue，translator_memory.go）。
+    //
+    // 返回 (是否有待执行的置零动作, 动作, 调整后的值)。
+    fn self mut adjustFieldReturnValue(fi i64, bi i64, mut nodes []parser.AstNode, expr i64, value nir.Value, mut moved map[string]bool) : (bool, FieldMoveAction, nir.Value)
+    {
+        val mut none := FieldMoveAction { objNode: -1, field: "", typ: "" }
+        val mut okC, root, path := self.structFieldChain(nodes, expr)
+        if !okC || path.len() == 0
+        {
+            // 容器下标读取（`r> a[0]` / `r> m[k]`）与字段一样是借用视图：
+            // 宿主随后释放同一元素 → 返回前深拷贝，返回值拥有独立所有权。
+            if parser.KindAt(nodes, expr) == parser.Kind.IndexExpr
+            {
+                val mut typ := self.inferTypeFromExprWithContext(nodes, expr)
+                if self.isFieldValueHeapType(typ)
+                {
+                    val mut cdOK, desc, table := self.cloneDescWithTable(typ)
+                    if cdOK && desc != "" && desc != "i"
+                    {
+                        val mut vc := value.clone()
+                        val mut d := ArenaDesc { Desc: desc, Table: table }
+                        r> false, none, self.emitArenaClone(fi, bi, vc, d)
+                    }
+                }
+            }
+            // 数组元素/嵌套链的字段访问（`arr[0].xs` / `m[k].field`）：
+            // structFieldChain 无法把「带下标/嵌套的基」解析成干净的拥有链，
+            // 返回值是宿主元素字段的借用视图 → 宿主析构后悬垂（双重释放）。
+            // 统一深拷贝出独立所有权。
+            if parser.KindAt(nodes, expr) == parser.Kind.InfixExpr && parser.OpAt(nodes, expr) == "."
+            {
+                val mut typ2 := self.inferTypeFromExprWithContext(nodes, expr)
+                if self.isFieldValueHeapType(typ2)
+                {
+                    val mut cdOK2, desc2, table2 := self.cloneDescWithTable(typ2)
+                    if cdOK2 && desc2 != "" && desc2 != "i"
+                    {
+                        val mut vc2 := value.clone()
+                        val mut d2 := ArenaDesc { Desc: desc2, Table: table2 }
+                        r> false, none, self.emitArenaClone(fi, bi, vc2, d2)
+                    }
+                }
+            }
+            r> false, none, value
+        }
+        val mut typ3 := self.inferTypeFromExprWithContext(nodes, expr)
+        if !self.isFieldValueHeapType(typ3)
+        {
+            r> false, none, value
+        }
+        val mut key := root + "." + JoinDot(path)
+        val mut movable := self.returnRootIsOwned(fi, root)
+        if movable && moved.has(key)
+        {
+            movable = false
+        }
+        if movable
+        {
+            val mut parent := expr
+            if parser.KindAt(nodes, expr) == parser.Kind.InfixExpr
+            {
+                parent = parser.SlotAt(nodes, expr, 0)
+            }
+            val mut lastField := path[path.len() - 1]
+            val mut zaOK, act := self.fieldZeroAction(nodes, parent, lastField)
+            if zaOK
+            {
+                moved[key] = true // 仅成功登记搬移后去重
+                r> true, act, value
+            }
+        }
+        // 借用源 / 无法置零：深拷贝，返回值拥有独立所有权
+        val mut cdOK3, desc3, table3 := self.cloneDescWithTable(typ3)
+        if !cdOK3 || desc3 == "" || desc3 == "i"
+        {
+            r> false, none, value
+        }
+        val mut vc3 := value.clone()
+        val mut d3 := ArenaDesc { Desc: desc3, Table: table3 }
+        r> false, none, self.emitArenaClone(fi, bi, vc3, d3)
+    }
+
+    // borrowViewNoClone 该表达式是否「借用视图且宿主任内只读」
+    // （Go: borrowViewNoClone，translator_memory.go）。
+    //
+    // 语义层 borrowHostIsReadOnly 判定后记在 marker.BorrowViewNoClone 上。
+    fn self mut borrowViewNoClone(mut nodes []parser.AstNode, e i64) : bool
+    {
+        if e < 0
+        {
+            r> false
+        }
+        val mut m := self.markers.Get(e)
+        r> m.BorrowViewNoClone
+    }
+}

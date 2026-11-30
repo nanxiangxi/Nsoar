@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §2
+// 设计要求: 泛型函数可返回嵌套数组字面量，返回值由调用方作用域安全持有
+// 判定点: grid 返回 [][]i64，g[0][1] 读取为 2
+
+package main
+import "fmt"
+
+fn grid<T>(x T) : [][]i64
+{
+    r> [[1, 2], [3]]
+}
+
+fn main()
+{
+    val g := grid(1)
+    assume(g.len() > 0)
+    assume(g[0].len() > 1)
+    fmt.Println(fmt.ToString(g[0][1]))
+}

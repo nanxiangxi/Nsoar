@@ -1,0 +1,24 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.2、§2.3
+// 设计要求: 带自定义析构的句柄（sync.Atomic）跨任务传递后，被调函数内部挂起不应使句柄失效
+// 判定点: 挂起前、挂起后各 Add 一次，主任务读到 2（D178 回归）
+
+package main
+import "fmt"
+import "sync"
+import "time"
+
+fn bump(a sync.Atomic, id i64)
+{
+    a.Add(1)
+    time.Sleep(2)!
+    a.Add(1)
+}
+
+fn main()
+{
+    val a := sync.Atomic.New(0)
+    scope {
+        spawn bump(a.clone(), 1)
+    }
+    fmt.Println(fmt.ToString(a.Load()))
+}

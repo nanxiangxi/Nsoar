@@ -1,0 +1,32 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §5
+// 设计要求: 继承函数返回的容器存入 Map 时晋升为独立所有权
+// 判定点: Map 覆盖 a 后，values 快照里的旧值仍然有效
+package main
+import "fmt"
+
+fn build(n i64) : []i64
+{
+    val mut arr := []i64{}
+    val mut i := 0
+    for i < n
+    {
+        arr.push(i)
+        i = i + 1
+    }
+    r> arr
+}
+
+fn main()
+{
+    val mut m map[string][]i64 = {}
+    m.set("a", build(2).clone())
+    m.set("b", build(3).clone())
+    val vals := m.values()
+    m.set("a", build(1).clone())
+    assume(vals.len() > 0)
+    assume(vals[0].len() > 1)
+    fmt.Println(fmt.ToString(vals[0][1]))
+    assume(vals.len() > 1)
+    assume(vals[1].len() > 2)
+    fmt.Println(fmt.ToString(vals[1][2]))
+}

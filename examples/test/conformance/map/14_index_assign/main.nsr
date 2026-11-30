@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §4
+// 设计要求: val mut 允许下标赋值（新增与覆盖）
+// 判定点: 长度与值正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m := {"a": 1}
+    m["a"] = 9
+    m["b"] = 2
+    fmt.Println(fmt.ToString(m["a"]))
+    fmt.Println(fmt.ToString(m.len()))
+}

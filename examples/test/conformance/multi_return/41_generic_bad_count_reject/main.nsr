@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §5
+// 设计要求: 泛型函数单态化后同样检查 r> 数量
+// 判定点: pair<T> 声明 2 个返回值却只 r> 1 个必须编译失败
+package main
+
+fn pair<T>(a T, b T) : (T, T)
+{
+    r> a
+}
+
+fn main()
+{
+    val x, y := pair(1, 2)
+}

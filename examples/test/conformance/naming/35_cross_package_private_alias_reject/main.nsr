@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §4、02_类型系统/README.md §8
+// 设计要求: 跨包不能使用「本文件私有」类型别名（全小写）
+// 判定点: 参数类型 exportedtypes.hidden_id 必须编译失败
+
+package main
+import "nsoartest/test/fixtures/exportedtypes"
+
+fn take(value exportedtypes.hidden_id) : i64
+{
+    r> 0
+}
+
+fn main()
+{
+}

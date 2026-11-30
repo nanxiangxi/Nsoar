@@ -1,0 +1,45 @@
+// 设计来源: docs/开发流程/内存管理/设计-析构段.md（S2-E1：Map/闭包作为字段）
+// 设计要求: Map 作为结构体字段/数组元素/枚举载荷/Map 值时，析构走
+//           nsoar_map_walk_h + 生成的遍历回调，不得进 desc 解释器
+// 判定点: 20 轮累加：结构体字段 Map 2 键、[]Map 元素 1 键、
+//         枚举载荷 1 键、map[string]map 外层 1 键内层 1 键 → 每轮 4
+package main
+import "fmt"
+
+enum Box
+{
+    Has(m map[string]string)
+    Empty
+}
+
+struct Bag
+{
+    m map[string]string
+    xs []map[string]string
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut r := 0
+    for r < 20
+    {
+        val b := Bag{ m: { "a": "1", "b": "2" }, xs: [{ "c": "3" }] }
+        val e := Box.Has({ "d": "4" })
+        val mut nested map[string]map[string]string = {}
+        nested.set("k", { "v": "5" })
+        val inner := match e
+        {
+            Box.Has(m) => m.len()
+            Box.Empty => 0
+        }
+        assume(b.xs.len() > 0)
+        total = total + b.m.len() + b.xs[0].len() + inner + nested.len()
+        val mut keysArr := nested.keys()
+        assume(keysArr.len() > 0)
+        val k := keysArr[0]
+        total = total + nested[k].len()
+        r = r + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

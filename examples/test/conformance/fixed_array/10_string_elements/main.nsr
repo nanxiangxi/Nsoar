@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §11
+// 设计要求: 字符串元素的定长数组复制时按引用计数独立持有
+// 判定点: 修改副本元素不改变原件；元素替换后双方各自正确释放
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut s [2]string = ["aa", "bb"]
+    val mut t [2]string = s
+    assume(t.len() > 0)
+    t[0] = "zz"
+    fmt.Println(s[0])
+    fmt.Println(t[0])
+    fmt.Println(t[1])
+    val mut u [2]string = t
+    assume(u.len() > 1)
+    u[1] = "cc"
+    fmt.Println(t[1])
+    fmt.Println(u[1])
+}

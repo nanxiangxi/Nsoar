@@ -1,0 +1,13 @@
+// 判定点: 别名额限定 g.Box<i64> / g.Make 归一化到规范包名，实例化与字段访问正确
+package main
+
+import "fmt"
+import g "galiasdemo/lib"
+
+fn main() {
+    val b g.Box<i64> = g.Box<i64> { value: 9 }
+    fmt.Println(b.value)
+
+    val s g.Box<string> = g.Make("ok")
+    fmt.Println(s.value)
+}

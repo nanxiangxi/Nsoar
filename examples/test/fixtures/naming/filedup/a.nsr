@@ -1,0 +1,11 @@
+package filedup
+
+fn helper() : i64
+{
+    r> 1
+}
+
+fn GetA() : i64
+{
+    r> helper()
+}

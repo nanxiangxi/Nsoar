@@ -1,0 +1,32 @@
+// 设计来源: 组合交叉验证（D380）—— 泛型函数体内 match 分支构造泛型枚举变体
+// 设计要求: 泛型函数 `fn idm<T>(m Maybe<T>) : Maybe<T>` 的 match 分支里
+//            重新构造 `Maybe<T>.Some(v)` / `Maybe<T>.None`
+// 判定点: idm<i64>(Some(42)) 解构=42
+package main
+import "fmt"
+
+enum Maybe<T>
+{
+    None
+    Some(v T)
+}
+
+fn idm<T>(m Maybe<T>) : Maybe<T>
+{
+    r> match m
+    {
+        Maybe.Some(v) => Maybe<T>.Some(v)
+        Maybe.None => Maybe<T>.None
+    }
+}
+
+fn main()
+{
+    val a Maybe<i64> = Maybe.Some(42)
+    val b := idm<i64>(a)
+    fmt.Println(fmt.ToString(match b
+    {
+        Maybe.Some(v) => v
+        Maybe.None => 0
+    }))
+}

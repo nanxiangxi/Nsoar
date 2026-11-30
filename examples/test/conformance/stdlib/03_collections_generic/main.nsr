@@ -1,0 +1,44 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §collections / §sort
+// 设计要求: collections/sort/slices 的泛型函数可用于任意元素类型
+// 判定点: Map/Filter/Reduce/Contains 与 sort.By 组合（字符串 + 结构体）
+
+package main
+
+import "fmt"
+import "collections"
+import "sort"
+import "slices"
+
+struct Score {
+    name string
+    value i64
+}
+
+fn main() {
+    val nums := []i64{3, 1, 2}
+    val doubled := collections.Map(nums, fn(x i64) : i64 { r> x * 2 })
+    fmt.Println(collections.Reduce(doubled, fn(a i64, b i64) : i64 { r> a + b }, 0))
+    fmt.Println(collections.Contains(doubled, 6))
+
+    val words := []string{"bb", "a", "ccc"}
+    val long := collections.Filter(words, fn(s string) : bool { r> s.len() > 1 })
+    fmt.Println(long.len())
+    // S5：先绑定 std 调用结果，再以契约声明长度。
+    val rev := slices.ReverseT(words)
+    assume(rev.len() > 0)
+    fmt.Println(rev[0])
+
+    val mut scores := []Score{}
+    scores.push(Score { name: "bob", value: 30 })
+    scores.push(Score { name: "alice", value: 25 })
+    scores.push(Score { name: "carol", value: 35 })
+    val sorted := sort.By(scores, fn(a Score, b Score) : bool { r> a.value < b.value })
+    assume(sorted.len() > 0)
+    fmt.Println(sorted[0].name)
+    assume(sorted.len() > 2)
+    fmt.Println(sorted[2].name)
+
+    val names := collections.Map(sorted, fn(s Score) : string { r> s.name })
+    fmt.Println(collections.IndexOf(names, "carol"))
+    fmt.Println(collections.Every(sorted, fn(s Score) : bool { r> s.value > 20 }))
+}

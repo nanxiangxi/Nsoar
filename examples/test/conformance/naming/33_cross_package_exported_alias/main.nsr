@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §1/§4、02_类型系统/README.md §8
+// 设计要求: 全局导出类型别名可跨包使用（变量注解、函数返回、参数、运算）
+// 判定点: ExportedID 变量按底层 i64 存储；GetID/NextID 返回并接收该别名
+
+package main
+import "fmt"
+import "nsoartest/test/fixtures/exportedtypes"
+
+fn main()
+{
+    val id exportedtypes.ExportedID = exportedtypes.GetID()
+    fmt.Println(fmt.ToString(i64(id)))
+    val next exportedtypes.ExportedID = exportedtypes.NextID(id)
+    fmt.Println(fmt.ToString(i64(next)))
+}

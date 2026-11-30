@@ -1,0 +1,12 @@
+package typesdup
+
+struct helper
+{
+    value i64
+}
+
+fn GetA() : i64
+{
+    val h helper = helper { value: 1 }
+    r> h.value
+}

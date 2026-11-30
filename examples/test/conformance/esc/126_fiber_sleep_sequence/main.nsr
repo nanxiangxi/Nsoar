@@ -1,0 +1,27 @@
+// 设计来源: 并发运行时审查（fiber sleep 的 parked/wake_pending 协议）
+// 判定点: 有栈任务连续多次 Sleep 全部被唤醒，不发生丢唤醒/永久挂起。
+package main
+import "fmt"
+import "time"
+
+fn sleeper(n i64) : i64
+{
+    val mut i := i64(0)
+    for i < 5
+    {
+        time.Sleep(2)!
+        i = i + 1
+    }
+    r> n
+}
+
+fn main()
+{
+    scope
+    {
+        val t1 := spawn sleeper(1)
+        val t2 := spawn sleeper(2)
+        val t3 := spawn sleeper(3)
+        fmt.Println(fmt.ToString(t1.wait()! + t2.wait()! + t3.wait()!))
+    }
+}

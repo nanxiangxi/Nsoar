@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §6
+// 设计要求: 字符串字面量里的 `//`、`/* */` 不是注释
+// 判定点: 注释符号原样输出
+package main
+import "fmt"
+
+fn main()
+{
+    val s := "// not comment /* not */"
+    fmt.Println(s)
+}

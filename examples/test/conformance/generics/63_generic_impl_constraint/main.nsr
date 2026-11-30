@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9
+// 设计要求: 泛型结构体与泛型 impl 的类型参数都可带约束 `Box<T: Display>` /
+//           `impl<T: Display> Box<T>`
+// 判定点: 约束满足时实例化并调用方法，输出 7
+
+package main
+import "fmt"
+
+struct Box<T: fmt.Display>
+{
+    v T
+}
+
+impl<T: fmt.Display> Box<T>
+{
+    fn self show() : string
+    {
+        r> fmt.ToString(self.v)
+    }
+}
+
+fn main()
+{
+    val b := Box<i64> { v: 7 }
+    fmt.Println(b.show())
+}

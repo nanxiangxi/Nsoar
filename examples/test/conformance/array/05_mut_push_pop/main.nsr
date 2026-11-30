@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5
+// 设计要求: push 追加元素；pop 移除并返回最后一个元素
+// 判定点: 长度变化与弹出值正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a := [1, 2]
+    a.push(3)
+    fmt.Println(fmt.ToString(a.len()))
+    fmt.Println(fmt.ToString(a.pop()))
+    fmt.Println(fmt.ToString(a.len()))
+}

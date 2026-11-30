@@ -1,0 +1,731 @@
+// Package semantic —— 所有权与借用检查
+//
+// 这是 Nsoar「纯编译器推导内存」的核心：变量什么时候失效、什么时候
+// 可以被借用、什么时候必须交出所有权，全部在这里静态判定。
+//
+// 设计要点（与 GC 语言的根本差异）：
+//   - 每个变量有一个**所有权状态**：有效 / 已转移 / 已释放。
+//   - 转移（move）之后变量永久失效，直到被重新赋值恢复。
+//   - 借用（borrow）是临时的：调用点借用、调用结束归还。
+//   - 分支是**路径敏感**的：只在「退出分支」里发生的 move 不影响后续代码；
+//     非退出分支的 move 会参与合流，合流后使用源变量是编译错误。
+//
+// 为什么必须编译期报错：Nsoar 没有 GC，一旦放行一个「用了已转移的变量」，
+// 运行期就是读到已释放内存。这类错误在编译器看来只是「少一条诊断」，
+// 在用户那里是不可逆的数据损坏。
+package semantic
+
+import (
+    "nsoar/core"
+    "nsoar/parser"
+)
+
+// ════════════════════════════════════════════════════════════════════════
+// 所有权状态
+// ════════════════════════════════════════════════════════════════════════
+
+// OwnState 变量的所有权状态。
+enum OwnState
+{
+    // Valid 有效：持有所有权，可以读写、借用、转移
+    Valid
+    // Moved 已转移：所有权交给了别人，本作用域不能再使用
+    Moved
+    // Dropped 已释放：作用域已结束并释放，再使用是编译错误
+    Dropped
+    // Shared 共享引用：由引用计数管理，不能 move、不直接 drop
+    // （并发规范 §三.4 / ownership_model.go 的 OwnShared）
+    Shared
+}
+
+// BorrowKind 借用种类。
+enum BorrowKind
+{
+    // Immutable 不可变借用（只读）：可以同时存在多个
+    Immutable
+    // Mutable 可变借用（读写）：独占，期间不能有其他任何借用
+    Mutable
+    // Capture 闭包捕获：借用期等于整个函数（闭包可能逃逸）
+    Capture
+}
+
+// BorrowInfo 一次借用记录。
+struct BorrowInfo
+{
+    // kind 借用种类
+    kind BorrowKind
+    // line 借用发生的行号（诊断用）
+    line i64
+    // column 借用发生的列号
+    column i64
+    // funcName 借用发生的函数名（诊断用）
+    funcName string
+}
+
+// VarState 一个变量的所有权状态。
+struct VarState
+{
+    // name 变量名
+    name string
+    // state 当前所有权状态
+    state OwnState
+    // borrows 当前活跃的借用（空数组 = 没有借用）
+    borrows []BorrowInfo
+    // moveLine 所有权转移的行号（0 = 未转移）
+    moveLine i64
+    // moveColumn 所有权转移的列号
+    moveColumn i64
+    // moveReason 转移原因（如「Task 句柄已被 wait() 消费」），可空
+    moveReason string
+    // dropLine 释放发生的行号
+    dropLine i64
+    // dropColumn 释放发生的列号
+    dropColumn i64
+    // scopeLevel 声明时所在的作用域层级
+    scopeLevel i64
+    // everMoved 是否**曾经**被转移过。
+    //
+    // 这是生命周期属性而不是路径属性：只要任一路径上转移过，本体就可能
+    // 已经交给别人，分配策略必须按堆处理（不能再放进 arena/栈）。
+    everMoved bool
+    // allocNode 该变量声明节点的 arena 下标（Go: VariableState.AllocNodeID）。
+    // 内存标记表按它索引：NIR 的 AllocRef 判定要顺着变量找到声明节点。
+    // -1 表示未登记（Go 的 core.InvalidNodeID）。
+    allocNode i64
+    // captured 是否被闭包捕获（捕获后不自动释放，泄漏优先于悬垂）
+    captured bool
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// 借用检查器
+// ════════════════════════════════════════════════════════════════════════
+
+// BorrowChecker 所有权与借用检查器。
+//
+// 变量表用**数组 + 线性查找**而不是 Map：Nsoar 的 Map 键固定为 string，
+// 且这里需要「快照 / 恢复 / 合并」三种整体操作，数组更直接。
+// 规模是单个函数的局部变量数，线性查找完全够用。
+struct BorrowChecker
+{
+    // vars 变量状态表
+    vars []VarState
+    // diags 诊断累积
+    diags []Diag
+    // scopeLevel 当前作用域层级（0 = 函数体最外层）
+    scopeLevel i64
+    // loopDepth 当前循环嵌套深度（0 = 不在循环内）。
+    // 循环体会执行多次而语义层只线性扫一遍：若体内 move 了**循环外**
+    // 声明的移动类型变量，第二轮读到的就是第一轮已释放的值。
+    loopDepth i64
+    // loopBaseScope 进入最外层循环时的作用域层级。声明层级 <= 它的变量
+    // 属于「循环外声明」，循环内不能转移。
+    loopBaseScope i64
+    // file 当前文件（诊断用）
+    file string
+}
+
+// NewBorrowChecker 创建借用检查器。
+fn NewBorrowChecker(file string) : BorrowChecker {
+    r> BorrowChecker {
+        vars: []
+        diags: []
+        scopeLevel: 0
+        loopDepth: 0
+        loopBaseScope: 0
+        file: file
+    }
+}
+
+impl BorrowChecker {
+    // ════════════════════════════════════════════════════════════════════
+    // 作用域
+    // ════════════════════════════════════════════════════════════════════
+
+    // enterScope 进入新作用域。
+    fn self mut enterScope() {
+        self.scopeLevel = self.scopeLevel + 1
+    }
+
+    // exitScope 离开作用域：把本层仍持有所有权的变量定型为「已释放」。
+    //
+    // 只处理 `state == Valid` 且声明在本层的变量：已转移的由接收方负责，
+    // 外层的由外层的退出点负责。
+    fn self mut exitScope(line i64, column i64) {
+        val mut i := 0
+        for i < self.vars.len()
+        {
+            if self.vars[i].scopeLevel == self.scopeLevel && self.vars[i].state == OwnState.Valid
+            {
+                self.vars[i].state = OwnState.Dropped
+                self.vars[i].dropLine = line
+                self.vars[i].dropColumn = column
+                self.vars[i].borrows = []
+            }
+            i = i + 1
+        }
+        self.scopeLevel = self.scopeLevel - 1
+    }
+
+    // beginFunction 函数分析开始：清空变量表（同名变量不跨函数污染）。
+    //
+    // 返回外层状态表供 endFunction 恢复。
+    fn self mut beginFunction() : []VarState {
+        val mut saved := self.vars
+        self.vars = []
+        self.scopeLevel = 0
+        r> saved
+    }
+
+    // endFunction 函数分析结束：恢复外层状态表。
+    fn self mut endFunction(saved []VarState) {
+        self.vars = saved
+    }
+
+    // ════════════════════════════════════════════════════════════════════
+    // 变量登记
+    // ════════════════════════════════════════════════════════════════════
+
+    // register 登记一个新变量（状态 = Valid）。
+    fn self mut register(name string) {
+        if self.indexOf(name) >= 0
+        {
+            // 同名遮蔽：内层声明覆盖外层，直接重置
+            self.reset(name)
+            r>
+        }
+        self.vars.push(VarState {
+            name: name
+            state: OwnState.Valid
+            borrows: []
+            moveLine: 0
+            moveColumn: 0
+            moveReason: ""
+            dropLine: 0
+            dropColumn: 0
+            scopeLevel: self.scopeLevel
+            everMoved: false
+            allocNode: -1
+            captured: false
+        })
+    }
+
+    // registerShared 登记一个 Shared<T> 变量：所有权状态为 Shared。
+    //
+    // Shared 是引用计数共享所有权：不能 move（会绕过 clone/drop），
+    // 也不能直接 drop（必须走引用计数释放）。
+    fn self mut registerShared(name string) {
+        self.register(name)
+        val idx := self.indexOf(name)
+        if idx >= 0
+        {
+            self.vars[idx].state = OwnState.Shared
+        }
+    }
+
+    // reset 重新赋值后恢复有效状态（Rust 同语义）。
+    //
+    // 必须清 borrows 与 movePos：否则作用域结束时会因旧状态跳过释放，
+    // 导致新值泄漏。
+    fn self mut reset(name string) {
+        val idx := self.indexOf(name)
+        if idx < 0
+        {
+            r>
+        }
+        self.vars[idx].state = OwnState.Valid
+        self.vars[idx].borrows = []
+        self.vars[idx].moveLine = 0
+        self.vars[idx].moveColumn = 0
+        self.vars[idx].moveReason = ""
+    }
+
+    // markCaptured 标记变量被闭包捕获。
+    fn self mut markCaptured(name string) {
+        val idx := self.indexOf(name)
+        if idx >= 0
+        {
+            self.vars[idx].captured = true
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════════════
+    // 循环
+    // ════════════════════════════════════════════════════════════════════
+
+    // enterLoop / exitLoop 循环深度计数（供「循环内禁止 move 循环外变量」判定）。
+    fn self mut enterLoop() {
+        if self.loopDepth == 0
+        {
+            self.loopBaseScope = self.scopeLevel
+        }
+        self.loopDepth = self.loopDepth + 1
+    }
+
+    fn self mut exitLoop() {
+        if self.loopDepth > 0
+        {
+            self.loopDepth = self.loopDepth - 1
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════════════
+    // 转移
+    // ════════════════════════════════════════════════════════════════════
+
+    // moveVar 转移变量所有权。
+    //
+    // 三条检查（任何一条不过都是编译错误）：
+    //   1. 已经转移过 → 报错（并指出首次转移的位置）
+    //   2. 已经释放 → 报错
+    //   3. 正在被借用 → 报错（闭包捕获单独给更精确的提示）
+    fn self mut moveVar(name string, line i64, column i64) : bool {
+        val idx := self.indexOf(name)
+        if idx < 0
+        {
+            // 未知变量（可能是全局变量）：不在这里判定
+            r> true
+        }
+        val st := self.vars[idx].state
+        if st == OwnState.Moved
+        {
+            val msg := "变量 '" + name + "' 的所有权已经被转移（在 " +
+                posText(self.vars[idx].moveLine, self.vars[idx].moveColumn) + "）"
+            self.addDiag(line, column, msg)
+            r> false
+        }
+        if st == OwnState.Dropped
+        {
+            val msg := "变量 '" + name + "' 已经被释放（在 " +
+                posText(self.vars[idx].dropLine, self.vars[idx].dropColumn) + "）"
+            self.addDiag(line, column, msg)
+            r> false
+        }
+        // Shared 共享引用：不能 move（会绕过 clone/drop），也不能直接 drop
+        // （必须走引用计数释放）。并发规范 §三.4 / ownership_model.go。
+        if st == OwnState.Shared
+        {
+            val msg := "无法转移变量 '" + name + "' 的所有权：它被共享引用持有（由引用计数管理）"
+            self.addDiag(line, column, msg)
+            r> false
+        }
+        if self.vars[idx].borrows.len() > 0
+        {
+            val b := self.vars[idx].borrows[0]
+            if b.kind == BorrowKind.Capture
+            {
+                val msg := "无法转移变量 '" + name + "' 的所有权：它已被闭包捕获（闭包可能逃逸，转移后闭包读到的是已释放内存）"
+                self.addDiag(line, column, msg)
+                r> false
+            }
+            val msg := "无法转移变量 '" + name + "' 的所有权，因为它正在被借用（在 " +
+                posText(b.line, b.column) + "）"
+            self.addDiag(line, column, msg)
+            r> false
+        }
+        // 被闭包捕获（登记的是 captured 标志，与借用栈是两条通道）
+        if self.vars[idx].captured
+        {
+            val msg := "无法转移变量 '" + name + "' 的所有权：它已被闭包捕获（闭包可能逃逸，转移后闭包读到的是已释放内存）"
+            self.addDiag(line, column, msg)
+            r> false
+        }
+        // 循环内禁止转移循环外声明的变量：循环执行多次，第二轮读到的是
+        // 第一轮已释放的值（静态分析单遍扫描发现不了，只能保守禁止）。
+        if self.loopDepth > 0 && self.vars[idx].scopeLevel <= self.loopBaseScope
+        {
+            val msg := "不能在循环内转移循环外声明的变量 '" + name + "' 的所有权：循环会执行多次，第二次迭代将读取已释放的值（请把声明移入循环体，或在每轮末尾重新赋值）"
+            self.addDiag(line, column, msg)
+            r> false
+        }
+        self.vars[idx].state = OwnState.Moved
+        self.vars[idx].everMoved = true
+        self.vars[idx].moveLine = line
+        self.vars[idx].moveColumn = column
+        r> true
+    }
+
+    // moveVarWithReason 转移所有权并记录原因（诊断更友好）。
+    fn self mut moveVarWithReason(name string, line i64, column i64, reason string) : bool {
+        val ok := self.moveVar(name, line, column)
+        if ok
+        {
+            val idx := self.indexOf(name)
+            if idx >= 0
+            {
+                self.vars[idx].moveReason = reason
+            }
+        }
+        r> ok
+    }
+
+    // ════════════════════════════════════════════════════════════════════
+    // 借用
+    // ════════════════════════════════════════════════════════════════════
+
+    // borrowVar 借用变量。
+    //
+    // 借用规则：
+    //   - 可变借用独占：期间不能有其他任何借用；
+    //   - 不可变借用共享：期间不能有可变借用，但可以并存多个不可变借用；
+    //   - 已转移/已释放的变量不能被借用。
+    fn self mut borrowVar(name string, kind BorrowKind, line i64, column i64, funcName string) : bool {
+        val idx := self.indexOf(name)
+        if idx < 0
+        {
+            r> true
+        }
+        val st := self.vars[idx].state
+        if st == OwnState.Moved
+        {
+            val msg := "无法借用变量 '" + name + "'，因为它的所有权已经被转移（在 " +
+                posText(self.vars[idx].moveLine, self.vars[idx].moveColumn) + "）"
+            self.addDiag(line, column, msg)
+            r> false
+        }
+        if st == OwnState.Dropped
+        {
+            val msg := "无法借用变量 '" + name + "'，因为它已经被释放（在 " +
+                posText(self.vars[idx].dropLine, self.vars[idx].dropColumn) + "）"
+            self.addDiag(line, column, msg)
+            r> false
+        }
+        if kind == BorrowKind.Mutable
+        {
+            if self.vars[idx].borrows.len() > 0
+            {
+                val b := self.vars[idx].borrows[0]
+                val msg := "无法可变借用变量 '" + name + "'，因为它已经被借用（在 " +
+                    posText(b.line, b.column) + "）"
+                self.addDiag(line, column, msg)
+                r> false
+            }
+        }
+        else
+        {
+            val mut i := 0
+            for i < self.vars[idx].borrows.len()
+            {
+                if self.vars[idx].borrows[i].kind == BorrowKind.Mutable
+                {
+                    val b := self.vars[idx].borrows[i]
+                    val msg := "无法不可变借用变量 '" + name + "'，因为它已经被可变借用（在 " +
+                        posText(b.line, b.column) + "）"
+                    self.addDiag(line, column, msg)
+                    r> false
+                }
+                i = i + 1
+            }
+        }
+        self.vars[idx].borrows.push(BorrowInfo {
+            kind: kind
+            line: line
+            column: column
+            funcName: funcName
+        })
+        r> true
+    }
+
+    // unborrow 释放借用（调用点借用，调用结束即归还）。
+    fn self mut unborrow(name string, kind BorrowKind) {
+        val idx := self.indexOf(name)
+        if idx < 0
+        {
+            r>
+        }
+        val mut i := 0
+        for i < self.vars[idx].borrows.len()
+        {
+            if self.vars[idx].borrows[i].kind == kind
+            {
+                self.vars[idx].borrows.remove(i)
+                r>
+            }
+            i = i + 1
+        }
+    }
+
+    // hasClosureBorrow 变量是否被闭包捕获（突变前检查用）。
+    fn self hasClosureBorrow(name string) : bool {
+        val idx := self.indexOf(name)
+        if idx < 0
+        {
+            r> false
+        }
+        // markCaptured 置的是 captured 标志；borrows 里的 Capture 是另一条
+        // 通道（借用栈）。两者任一为真都算捕获。
+        if self.vars[idx].captured
+        {
+            r> true
+        }
+        val mut i := 0
+        for i < self.vars[idx].borrows.len()
+        {
+            if self.vars[idx].borrows[i].kind == BorrowKind.Capture
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // ════════════════════════════════════════════════════════════════════
+    // 使用
+    // ════════════════════════════════════════════════════════════════════
+
+    // useVar 使用变量（读值）。
+    //
+    // 已转移 / 已释放的变量不能被使用——这是最核心的一条诊断：
+    // 放行它就等于放行一次 use-after-free。
+    fn self mut useVar(name string, line i64, column i64) : bool {
+        val idx := self.indexOf(name)
+        if idx < 0
+        {
+            r> true
+        }
+        if self.vars[idx].state == OwnState.Moved
+        {
+            if self.vars[idx].moveReason != ""
+            {
+                val msg := "无法使用变量 '" + name + "'：" + self.vars[idx].moveReason +
+                    "（在 " + posText(self.vars[idx].moveLine, self.vars[idx].moveColumn) + "）"
+                self.addDiag(line, column, msg)
+            }
+            else
+            {
+                val msg := "无法使用变量 '" + name + "'，因为它的所有权已经被转移（在 " +
+                    posText(self.vars[idx].moveLine, self.vars[idx].moveColumn) + "）"
+                self.addDiag(line, column, msg)
+            }
+            r> false
+        }
+        if self.vars[idx].state == OwnState.Dropped
+        {
+            val msg := "无法使用变量 '" + name + "'，因为它已经被释放（在 " +
+                posText(self.vars[idx].dropLine, self.vars[idx].dropColumn) + "）"
+            self.addDiag(line, column, msg)
+            r> false
+        }
+        r> true
+    }
+
+    // ════════════════════════════════════════════════════════════════════
+    // 路径敏感：快照 / 恢复 / 合并
+    // ════════════════════════════════════════════════════════════════════
+
+    // snapshot 保存当前所有权状态。
+    //
+    // VarState 含 `[]BorrowInfo`，是移动类型——复制时整体 clone 一份，
+    // 否则分支分析改动借用列表会污染快照。
+    fn self snapshot() : []VarState {
+        val mut out []VarState = []
+        val mut i := 0
+        for i < self.vars.len()
+        {
+            val mut copy := self.vars[i].clone()
+            out.push(copy)
+            i = i + 1
+        }
+        r> out
+    }
+
+    // restore 回到快照状态（分支分析前重置；丢弃分支内新声明的变量）。
+    fn self mut restore(snap []VarState) {
+        val mut out []VarState = []
+        val mut i := 0
+        for i < snap.len()
+        {
+            val mut copy := snap[i].clone()
+            out.push(copy)
+            i = i + 1
+        }
+        self.vars = out
+    }
+
+    // merge 合并分支结果：只要**任一可达分支**转移了变量，合流后视为已转移。
+    //
+    // base 提供变量集合（分支外的基线状态），branches 是各可达分支的终态。
+    // 已退出（总 r>/break）的分支不参与合并——它们之后的代码不会执行。
+    fn self mut merge(base []VarState, branches [][]VarState) {
+        val mut i := 0
+        for i < base.len()
+        {
+            val name := base[i].name
+            val idx := self.indexOf(name)
+            if idx >= 0
+            {
+                val mut moved := false
+                val mut mLine := 0
+                val mut mCol := 0
+                val mut b := 0
+                for b < branches.len()
+                {
+                    val bi := indexOfState(branches[b], name)
+                    if bi >= 0 && branches[b][bi].state == OwnState.Moved
+                    {
+                        moved = true
+                        if mLine == 0
+                        {
+                            mLine = branches[b][bi].moveLine
+                            mCol = branches[b][bi].moveColumn
+                        }
+                    }
+                    b = b + 1
+                }
+                self.vars[idx].borrows = []
+                if moved
+                {
+                    self.vars[idx].state = OwnState.Moved
+                    self.vars[idx].everMoved = true
+                    self.vars[idx].moveLine = mLine
+                    self.vars[idx].moveColumn = mCol
+                }
+                else
+                {
+                    self.vars[idx].state = base[i].state
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // propagateEverMoved 把「曾经转移」的事实从各分支传播到当前状态。
+    //
+    // EverMoved 是**生命周期属性**：只要任一路径转移过，本体就可能已经
+    // 交给别人，分配策略必须按堆处理。已退出的分支不参与 merge，但它们
+    // 做过的 move 仍必须记下来——否则变量会被判成栈/arena 本体，
+    // 而它的地址可能已经写进返回的结构体，函数返回即悬垂。
+    //
+    // 必须在 merge **之后**调用：merge 对未转移的可达分支会重置状态，
+    // 先置位会被它覆盖。
+    fn self mut propagateEverMoved(snaps [][]VarState) {
+        val mut i := 0
+        for i < self.vars.len()
+        {
+            if !self.vars[i].everMoved
+            {
+                val name := self.vars[i].name
+                val mut moved := false
+                val mut s := 0
+                for s < snaps.len()
+                {
+                    val si := indexOfState(snaps[s], name)
+                    if si >= 0 && (snaps[s][si].everMoved || snaps[s][si].state == OwnState.Moved)
+                    {
+                        moved = true
+                    }
+                    s = s + 1
+                }
+                if moved
+                {
+                    self.vars[i].everMoved = true
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════════════
+    // 查询与诊断
+    // ════════════════════════════════════════════════════════════════════
+
+    // stateOf 取变量状态（不存在返回 Valid，避免误报全局变量）。
+    fn self stateOf(name string) : OwnState {
+        val idx := self.indexOf(name)
+        if idx < 0
+        {
+            r> OwnState.Valid
+        }
+        r> self.vars[idx].state
+    }
+
+    // isEverMoved 变量是否曾经被转移过。
+    fn self isEverMoved(name string) : bool {
+        val idx := self.indexOf(name)
+        if idx < 0
+        {
+            r> false
+        }
+        r> self.vars[idx].everMoved
+    }
+
+    // addDiag 记录一条诊断（**去重**）。
+    //
+    // 同一个变量在一个表达式里可能被读多次（`a.xs.len()` 会递归检查
+    // `a.xs` 与 `a`），而它们说的是同一件事：这个变量已经不能用了。
+    // 不去重会看到同一句错误连报三遍，用户以为是三个问题。
+    fn self mut addDiag(line i64, column i64, msg string) {
+        val mut i := 0
+        for i < self.diags.len()
+        {
+            if self.diags[i].line == line && self.diags[i].msg == msg
+            {
+                r>
+            }
+            i = i + 1
+        }
+        self.diags.push(Diag { line: line, column: column, msg: msg })
+    }
+
+    // indexOf 按名字查变量下标（-1 = 未找到）。
+    fn self indexOf(name string) : i64 {
+        val mut i := self.vars.len() - 1
+        for i >= 0
+        {
+            if self.vars[i].name == name
+            {
+                r> i
+            }
+            i = i - 1
+        }
+        r> -1
+    }
+}
+
+// ============================================================================
+// 辅助函数
+// ============================================================================
+
+// indexOfState 在状态数组里按名字查找下标（-1 = 未找到）。
+fn indexOfState(states []VarState, name string) : i64 {
+    val mut i := 0
+    for i < states.len()
+    {
+        if states[i].name == name
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// posText 把行列格式化成「行 N 列 M」。
+fn posText(line i64, column i64) : string {
+    r> "行 " + intToString(line) + " 列 " + intToString(column)
+}
+
+impl BorrowChecker {
+    // allocNodeOf 变量的声明节点下标（-1 = 未登记/变量不存在）。
+    // 对应 Go 的 `st.AllocNodeID`。
+    fn self allocNodeOf(name string) : i64
+    {
+        val mut i := self.indexOf(name)
+        if i < 0
+        {
+            r> -1
+        }
+        r> self.vars[i].allocNode
+    }
+
+    // setAllocNode 登记变量的声明节点下标（Go: `st.AllocNodeID = id`）。
+    fn self mut setAllocNode(name string, node i64)
+    {
+        val mut i := self.indexOf(name)
+        if i < 0
+        {
+            r>
+        }
+        self.vars[i].allocNode = node
+    }
+}

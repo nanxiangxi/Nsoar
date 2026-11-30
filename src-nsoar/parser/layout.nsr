@@ -1,0 +1,210 @@
+// Package parser —— 统一的「列表布局」判定状态机
+//
+// 括号列表（参数/数组元素/调用实参/Map 条目/块声明条目）的分隔布局规则完全
+// 相同（12_block_syntax.md §5/§6）：
+//   - 单行：元素之间用逗号分隔，不能尾随逗号；
+//   - 多行：首元素不在开括号行，元素之间用换行（不写逗号），闭合符独占一行；
+//   - 两者不能混用。
+// 各构造只在「元素叫什么、闭合符是哪个、几条消息的确切措辞」上不同——这部分
+// 由 ListPhrases 配置；判定状态机（何时报哪条）由 ListLayout 统一实现，避免
+// 每个构造各写一遍 mode/sawComma/sameLine（逻辑分散、易漂移、难测）。
+package parser
+
+// ListErr 判定产生的一条待报诊断（位置 + 消息）。调用方统一转到 Diags。
+struct ListErr
+{
+    line i64
+    col i64
+    msg string
+}
+
+// ListPhrases 单个列表构造的「措辞 + 闭合符」配置。各字段是该构造下对应
+// 违规情形的完整消息文本（与 Go 版各 parseXxx 的 diags.Error 文本一致）。
+struct ListPhrases
+{
+    // leadingComma 第一个元素之前出现逗号。
+    leadingComma string
+    // singleNeedComma 单行模式下相邻元素之间缺少逗号。
+    singleNeedComma string
+    // multiNoComma 多行模式下元素之间写了逗号。
+    multiNoComma string
+    // mixed 单行/多行写法混用。
+    mixed string
+    // trailingSingle 单行模式尾随逗号。
+    trailingSingle string
+    // trailingMulti 多行模式尾随逗号（部分构造复用 multiNoComma，可留空表示不报）。
+    trailingMulti string
+    // closeMulti 多行模式下闭合符必须独占一行。
+    closeMulti string
+    // closeSingle 单行模式下闭合符跨行（仅数组/块检查；空则不做此检查）。
+    closeSingle string
+    // badElem 元素位置不是有效表达式时的补报（仅数组字面量设置）。
+    badElem string
+}
+
+// ListLayout 列表布局判定状态机。各构造在解析循环里按事件调用：
+//   - onComma()：消费到一个逗号时
+//   - beginItem(line, col)：准备解析一个新元素时（元素起始位置）
+//   - endTrailing(line, col)：循环因闭合符/EOF 结束时（处理尾随逗号）
+//   - onClose(line, col, lastEndLine)：闭合符处（处理独占行/单行跨行）
+// 每个方法返回本轮需要报的诊断列表（可能为空）。
+struct ListLayout
+{
+    ph ListPhrases
+    openLine i64
+    // mode 0=未定 1=单行 2=多行
+    mode i64
+    prevStartLine i64
+    first bool
+    sawComma bool
+}
+
+// NewListLayout 创建布局状态机。openLine = 开括号所在行。
+fn NewListLayout(ph ListPhrases, openLine i64) : ListLayout
+{
+    r> ListLayout { ph: ph, openLine: openLine, mode: 0, prevStartLine: 0, first: true, sawComma: false }
+}
+
+impl ListLayout
+{
+    fn self mut onComma()
+    {
+        self.sawComma = true
+    }
+
+    // beginItem 开始解析一个元素前调用（当前 token 是元素起始）。
+    fn self mut beginItem(line i64, col i64) : []ListErr
+    {
+        val mut errs []ListErr = []
+        if self.first
+        {
+            if self.sawComma
+            {
+                errs.push(ListErr { line: line, col: col, msg: self.ph.leadingComma })
+            }
+            if line == self.openLine
+            {
+                self.mode = 1
+            }
+            else
+            {
+                self.mode = 2
+            }
+            self.first = false
+        }
+        else
+        {
+            val same := line == self.prevStartLine
+            if same && !self.sawComma
+            {
+                errs.push(ListErr { line: line, col: col, msg: self.ph.singleNeedComma })
+            }
+            if !same && self.sawComma
+            {
+                errs.push(ListErr { line: line, col: col, msg: self.ph.multiNoComma })
+            }
+            if (same && self.mode != 1) || (!same && self.mode != 2)
+            {
+                errs.push(ListErr { line: line, col: col, msg: self.ph.mixed })
+            }
+        }
+        self.prevStartLine = line
+        self.sawComma = false
+        r> errs
+    }
+
+    // endTrailing 循环因闭合符/EOF 结束时调用：若有悬空逗号，按模式报尾随/多余逗号。
+    fn self mut endTrailing(line i64, col i64) : []ListErr
+    {
+        val mut errs []ListErr = []
+        if self.sawComma
+        {
+            if self.mode == 2
+            {
+                if self.ph.trailingMulti != ""
+                {
+                    errs.push(ListErr { line: line, col: col, msg: self.ph.trailingMulti })
+                }
+            }
+            else if self.mode == 1
+            {
+                if self.ph.trailingSingle != ""
+                {
+                    errs.push(ListErr { line: line, col: col, msg: self.ph.trailingSingle })
+                }
+            }
+        }
+        r> errs
+    }
+
+    // onClose 闭合符处调用：多行闭合符须独占一行；单行闭合符不能跨行（若配置）。
+    fn self mut onClose(line i64, col i64, lastEndLine i64) : []ListErr
+    {
+        val mut errs []ListErr = []
+        if self.mode == 2
+        {
+            if lastEndLine >= line && self.ph.closeMulti != ""
+            {
+                errs.push(ListErr { line: line, col: col, msg: self.ph.closeMulti })
+            }
+        }
+        else if self.mode == 1
+        {
+            if line != self.openLine && self.ph.closeSingle != ""
+            {
+                errs.push(ListErr { line: line, col: col, msg: self.ph.closeSingle })
+            }
+        }
+        r> errs
+    }
+}
+
+// ── 各构造的短语配置（措辞对齐 Go 版对应 parseXxx 的 diags.Error 文本）──
+
+// ParamListPhrases 函数参数列表（Go parseParamList）。
+fn ArrayLitPhrases() : ListPhrases
+{
+    r> ListPhrases {
+        leadingComma: "数组字面量不能在第一个元素之前使用逗号"
+        singleNeedComma: "单行数组字面量的元素之间必须用逗号分隔"
+        multiNoComma: "多行数组字面量的元素之间不能用逗号分隔"
+        mixed: "数组字面量不能混用单行（逗号）与多行（换行）分隔"
+        trailingSingle: "单行数组字面量不能使用尾随逗号"
+        trailingMulti: "多行数组字面量的元素之间不能用逗号分隔"
+        closeMulti: "多行数组字面量的 ']' 必须独占一行"
+        closeSingle: "单行数组字面量必须写在一行内（']' 不能换行）"
+        badElem: "数组字面量的元素位置不是有效表达式"
+    }
+}
+
+// CallArgsPhrases 调用实参（Go parseCallExpr）。
+fn CallArgsPhrases() : ListPhrases
+{
+    r> ListPhrases {
+        leadingComma: "调用实参不能只包含逗号"
+        singleNeedComma: "单行调用实参之间必须用逗号分隔"
+        multiNoComma: "多行调用实参之间不能用逗号分隔"
+        mixed: "调用实参不能混用单行（逗号）与多行（换行）分隔"
+        trailingSingle: "单行调用实参不能使用尾随逗号"
+        trailingMulti: "多行调用实参之间不能用逗号分隔"
+        closeMulti: "多行调用的 ')' 必须独占一行"
+        closeSingle: ""
+    }
+}
+
+// MapLitPhrases Map 字面量（Go parseMapLiteral）。
+fn MapLitPhrases() : ListPhrases
+{
+    r> ListPhrases {
+        leadingComma: "Map 字面量不能在第一个条目之前使用逗号"
+        singleNeedComma: "单行 Map 字面量的条目之间必须用逗号分隔"
+        multiNoComma: "多行 Map 字面量的条目之间不能用逗号分隔"
+        mixed: "Map 字面量不能混用单行（逗号）与多行（换行）分隔"
+        trailingSingle: "单行 Map 字面量不能使用尾随逗号"
+        trailingMulti: "多行 Map 字面量的条目之间不能用逗号分隔"
+        closeMulti: "多行 Map 字面量的 '}' 必须独占一行"
+        closeSingle: "单行 Map 字面量必须写在一行内（'}' 不能换行）"
+    }
+}
+
+// ValBlockPhrases 块声明条目（Go parseValBlock）。

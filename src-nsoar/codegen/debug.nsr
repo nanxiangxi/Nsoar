@@ -1,0 +1,515 @@
+// Package codegen —— 调试信息（LLVM 元数据 !dbg）
+//
+// 对应 Go 版 src/codegen/debug.go。
+//
+// 语句级行号映射：NIR 指令 → .nsr 源码行
+// 产出的元数据结构（按依赖顺序编号）：
+//
+//	DIFile → DICompileUnit → DISubroutineType → DISubprogram → DILocation
+//
+// 变量调试信息（D315）：DIBasicType（类型）→ DILocalVariable（变量）
+// → llvm.dbg.declare（绑定 alloca）。
+//
+// 只覆盖**标量**（整数/浮点/布尔）与指针：容器/结构体要 DIType 递归描述
+// 内存布局，工作量大且调试器对「指向堆的 i8*」本来也只能显示地址。
+// 标量是 90% 的调试需求（循环计数、下标、标志位）。
+package codegen
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+    "nsoar/nir"
+)
+
+// MdLocKey DILocation 去重键（行号 + 作用域）。
+struct MdLocKey
+{
+    // line 源码行号
+    line i64
+    // scope DISubprogram 元数据 ID
+    sc i64
+}
+
+impl CG {
+    // initDebugMD 初始化调试元数据（在生成函数之前调用）。
+    //
+    // 对应 Go 的 `initDebugMD`。
+    fn self mut initDebugMD() {
+        self.debugOn = true
+        self.mdFiles = []
+        self.mdFileIDs = []
+        self.mdSubprogNames = []
+        self.mdSubprogIDs = []
+        self.mdLocs = []
+        self.mdBasicTypeKeys = []
+        self.mdBasicTypeIDs = []
+        self.mdVarKeys = []
+        self.mdVarIDs = []
+
+        // 主源文件（DICompileUnit 的 file）
+        val mut mainFile := self.mod.File
+        if mainFile == ""
+        {
+            val mut i := 0
+            for i < self.mod.Functions.len()
+            {
+                if self.mod.Functions[i].Name == "main" && self.mod.Functions[i].File != ""
+                {
+                    mainFile = self.mod.Functions[i].File
+                }
+                i = i + 1
+            }
+        }
+        if mainFile == ""
+        {
+            mainFile = "unknown.nsr"
+        }
+        self.mdMainFile = self.fileMD(mainFile)
+
+        self.mdCU = self.newMD(
+            "distinct !DICompileUnit(language: DW_LANG_C11, file: !" + fmt.ToString(self.mdMainFile) +
+            ", producer: \"Nsoar\", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug"
+        )
+        self.mdSubType = self.newMD("!DISubroutineType(types: !{null})")
+        self.mdIdent = self.newMD("!{!\"Nsoar\"}")
+    }
+
+    // newMD 分配一个元数据节点 ID 并写入定义。
+    //
+    // 对应 Go 的 `newMD`：Go 直接 `fmt.Fprintf(&cg.mdOut, ...)`；自举把
+    // mdOut 攒成字符串（`mdOut` 字段），因为 Nsoar 没有可写缓冲流类型。
+    fn self mut newMD(def string) : i64 {
+        val id := self.mdNextID
+        self.mdNextID = self.mdNextID + 1
+        self.mdOut = self.mdOut + "!" + fmt.ToString(id) + " = " + def + "\n"
+        r> id
+    }
+
+    // fileMD 获取（或创建）DIFile 节点。
+    //
+    // 绝对路径（D315）：`Dir("d1.nsr")` 是 "."，调试器从别的目录启动时
+    // 找不到源文件 → 断点/单步全部失效。必须在生成元数据时就解析成
+    // 绝对路径（此时工作目录就是用户执行 build 的目录）。
+    fn self mut fileMD(path string) : i64 {
+        val idx := self.mdIndexOf(self.mdFiles, path)
+        if idx >= 0
+        {
+            r> self.mdFileIDs[idx]
+        }
+        val absPath := absPathOf(path)
+        val dir := dirOf(absPath)
+        val base := baseOf(absPath)
+        // 统一为正斜杠（LLVM 元数据惯例）
+        val posixDir := replaceAll(dir, "\\", "/")
+        val id := self.newMD("!DIFile(filename: \"" + base + "\", directory: \"" + posixDir + "\")")
+        self.mdFiles.push(path)
+        self.mdFileIDs.push(id)
+        r> id
+    }
+
+    // subprogramMD 获取（或创建）函数的 DISubprogram 节点。
+    fn self mut subprogramMD(fnIndex i64) : i64 {
+        val fname := self.mod.Functions[fnIndex].Name
+        val idx := self.mdIndexOf(self.mdSubprogNames, fname)
+        if idx >= 0
+        {
+            r> self.mdSubprogIDs[idx]
+        }
+        val mut file := self.mod.Functions[fnIndex].File
+        if file == ""
+        {
+            file = self.mdMainFilePath()
+        }
+        val mut line := self.mod.Functions[fnIndex].Line
+        if line <= 0
+        {
+            line = 1
+        }
+        val fileID := self.fileMD(file)
+        val id := self.newMD(
+            "distinct !DISubprogram(name: \"" + fname + "\", scope: !" + fmt.ToString(fileID) +
+            ", file: !" + fmt.ToString(fileID) + ", line: " + fmt.ToString(line) +
+            ", type: !" + fmt.ToString(self.mdSubType) + ", scopeLine: " + fmt.ToString(line) +
+            ", spFlags: DISPFlagDefinition, unit: !" + fmt.ToString(self.mdCU) + ")"
+        )
+        self.mdSubprogNames.push(fname)
+        self.mdSubprogIDs.push(id)
+        r> id
+    }
+
+    // locationMD 获取（或创建）DILocation 节点（行号级，列固定为 1）。
+    fn self mut locationMD(line i64, sc i64) : i64 {
+        val mut ln := line
+        if ln <= 0
+        {
+            ln = 1
+        }
+        val mut i := 0
+        for i < self.mdLocs.len()
+        {
+            if self.mdLocs[i].line == ln && self.mdLocs[i].sc == sc
+            {
+                r> self.mdLocIDs[i]
+            }
+            i = i + 1
+        }
+        val id := self.newMD("!DILocation(line: " + fmt.ToString(ln) + ", column: 1, scope: !" + fmt.ToString(sc) + ")")
+        self.mdLocs.push(MdLocKey { line: ln, sc: sc })
+        self.mdLocIDs.push(id)
+        r> id
+    }
+
+    // mdMainFilePath 返回主文件路径。
+    fn self mdMainFilePath() : string {
+        val mut i := 0
+        for i < self.mdFileIDs.len()
+        {
+            if self.mdFileIDs[i] == self.mdMainFile
+            {
+                r> self.mdFiles[i]
+            }
+            i = i + 1
+        }
+        r> "unknown.nsr"
+    }
+
+    // emitDebugMD 输出全部调试元数据（在模块末尾）。
+    fn self mut emitDebugMD() {
+        // Debug Info Version 标志（必需，否则 LLVM 忽略全部调试信息）
+        val flagsID := self.newMD("!{i32 2, !\"Debug Info Version\", i32 3}")
+        self.emit("\n; 调试信息\n")
+        self.emit(self.mdOut)
+        self.emit("!llvm.module.flags = !{!" + fmt.ToString(flagsID) + "}\n")
+        self.emit("!llvm.dbg.cu = !{!" + fmt.ToString(self.mdCU) + "}\n")
+        self.emit("!llvm.ident = !{!" + fmt.ToString(self.mdIdent) + "}\n")
+    }
+
+    // emitInstructionDebug 输出单条指令并附加 !dbg 位置。
+    //
+    // 规则：函数有 DISubprogram 时，所有指令（尤其是调用）都必须有位置；
+    // 行号未知时回退到函数起始行。
+    //
+    // 注意：某些 emit* 会输出**多行块**（含基本块标签，如内联的 div/shift
+    // 守卫）。LLVM 的基本块标签定义**不接受**元数据，所以只给最后一条真正
+    // 的指令行追加 !dbg；若最后一行是标签（以 ':' 结尾），则跳过附加。
+    fn self mut emitInstructionDebug(inst nir.Inst) {
+        if !self.debugOn || self.currentSubprog == 0
+        {
+            self.emitInstruction(inst)
+            r>
+        }
+        val mut line := self.dbgLine
+        if line <= 0
+        {
+            line = self.currentFnLine
+        }
+        val locID := self.locationMD(line, self.currentSubprog)
+        // 输出到临时缓冲，再在最后一行末尾附加 !dbg。
+        // 自举没有可替换的输出流：把 emit 结果攒进 savedOut 再还原。
+        val savedOut := self.out
+        self.out = ""
+        self.emitInstruction(inst)
+        val text := self.out
+        self.out = savedOut
+        if text == ""
+        {
+            r>
+        }
+        val mut lines := splitLines(text)
+        if lines.len() == 0
+        {
+            r>
+        }
+        val last := lines[lines.len() - 1]
+        val trimmed := strlib.Trim(last)
+        val isLabel := strlib.EndsWith(trimmed, ":")
+        if !isLabel && !strlib.Contains(last, "!dbg")
+        {
+            lines[lines.len() - 1] = last + ", !dbg !" + fmt.ToString(locID)
+        }
+        self.emit(joinLines(lines))
+    }
+
+    // dibasicType 标量 LLVM 类型 → DIBasicType 的 MD ID（同一类型只建一次）。
+    fn self mut dibasicType(llType string) : (i64, bool) {
+        val idx := self.mdIndexOf(self.mdBasicTypeKeys, llType)
+        if idx >= 0
+        {
+            r> self.mdBasicTypeIDs[idx], true
+        }
+        val mut name := ""
+        val mut enc := ""
+        val mut size := i64(0)
+        if llType == "i1"
+        {
+            name = "bool"
+            enc = "DW_ATE_boolean"
+            size = 8
+        }
+        else if llType == "i8"
+        {
+            name = "i8"
+            enc = "DW_ATE_signed"
+            size = 8
+        }
+        else if llType == "i16"
+        {
+            name = "i16"
+            enc = "DW_ATE_signed"
+            size = 16
+        }
+        else if llType == "i32"
+        {
+            name = "i32"
+            enc = "DW_ATE_signed"
+            size = 32
+        }
+        else if llType == "i64"
+        {
+            name = "i64"
+            enc = "DW_ATE_signed"
+            size = 64
+        }
+        else if llType == "double"
+        {
+            name = "f64"
+            enc = "DW_ATE_float"
+            size = 64
+        }
+        else if llType == "float"
+        {
+            name = "f32"
+            enc = "DW_ATE_float"
+            size = 32
+        }
+        else
+        {
+            // 指针/容器/结构体：统一按 64 位无符号展示（调试器会显示地址）
+            if strlib.EndsWith(llType, "*") || strlib.StartsWith(llType, "[]") ||
+               strlib.StartsWith(llType, "map[") || strlib.StartsWith(llType, "chan_") ||
+               llType == "string" || llType == "ptr"
+            {
+                name = "ptr"
+                enc = "DW_ATE_unsigned"
+                size = 64
+            }
+            else
+            {
+                r> 0, false
+            }
+        }
+        val id := self.newMD("!DIBasicType(name: \"" + name + "\", size: " + fmt.ToString(size) + ", encoding: " + enc + ")")
+        self.mdBasicTypeKeys.push(llType)
+        self.mdBasicTypeIDs.push(id)
+        r> id, true
+    }
+
+    // declareLocalVar 为一个局部变量发射 llvm.dbg.declare。
+    //
+    // 必须在变量所在函数的入口块（alloca 之后）发射。
+    fn self mut declareLocalVar(name string, llType string, line i64) {
+        if !self.debugOn || self.currentSubprog == 0
+        {
+            r>
+        }
+        val typeID, ok := self.dibasicType(llType)
+        if !ok
+        {
+            r>
+        }
+        val mut ln := line
+        if ln <= 0
+        {
+            ln = 1
+        }
+        // 变量作用域用当前函数的 DISubprogram
+        val key := name + "\x00" + llType + "\x00" + fmt.ToString(self.currentSubprog)
+        val idx := self.mdIndexOf(self.mdVarKeys, key)
+        val mut varID := i64(0)
+        if idx >= 0
+        {
+            varID = self.mdVarIDs[idx]
+        }
+        else
+        {
+            varID = self.newMD(
+                "!DILocalVariable(name: \"" + name + "\", scope: !" + fmt.ToString(self.currentSubprog) +
+                ", file: !" + fmt.ToString(self.mdCurFile) + ", line: " + fmt.ToString(ln) +
+                ", type: !" + fmt.ToString(typeID) + ")"
+            )
+            self.mdVarKeys.push(key)
+            self.mdVarIDs.push(varID)
+        }
+        // llvm.dbg.declare：把变量名绑定到 alloca 槽
+        self.ensureDbgDeclare()
+        val loc := self.locationMD(ln, self.currentSubprog)
+        self.emit("  call void @llvm.dbg.declare(metadata " + llType + "* %" + name +
+                  ", metadata !" + fmt.ToString(varID) + ", metadata !DIExpression()), !dbg !" + fmt.ToString(loc) + "\n")
+    }
+
+    // ensureDbgDeclare 声明 llvm.dbg.declare 内建。
+    fn self mut ensureDbgDeclare() {
+        if self.dbgDeclareDeclared
+        {
+            r>
+        }
+        self.dbgDeclareDeclared = true
+        self.pendingDecls.push("declare void @llvm.dbg.declare(metadata, metadata, metadata)")
+    }
+
+    // mdIndexOf 在平行数组里查 key 的下标（-1 = 无）。
+    fn self mdIndexOf(xs []string, key string) : i64 {
+        val mut i := 0
+        for i < xs.len()
+        {
+            if xs[i] == key
+            {
+                r> i
+            }
+            i = i + 1
+        }
+        r> 0 - 1
+    }
+}
+
+// ── 路径与字符串小工具（对应 Go 的 filepath / strings）──────────────
+
+// absPathOf 相对路径转绝对（无法解析时原样返回）。
+//
+// Nsoar 没有 filepath.Abs，用 os.Getwd + 拼接；已经是绝对路径
+//（以 / 或盘符开头）时直接返回。
+fn absPathOf(path string) : string {
+    if path == ""
+    {
+        r> ""
+    }
+    if strlib.ByteAt(path, 0) == 47
+    {
+        r> path
+    }
+    // Windows 盘符（C:\ 或 C:/）
+    if path.len() > 1
+    {
+        val c := strlib.ByteAt(path, 0)
+        val c1 := strlib.ByteAt(path, 1)
+        if c1 == 58 && ((c >= 65 && c <= 90) || (c >= 97 && c <= 122))
+        {
+            r> path
+        }
+    }
+    val cwd := os.CurrentDir()
+    if cwd == ""
+    {
+        r> path
+    }
+    r> joinPath(cwd, path)
+}
+
+// dirOf 取目录部分（无分隔符时返回 "."）。
+fn dirOf(p string) : string {
+    val mut i := p.len() - 1
+    for i >= 0
+    {
+        val c := strlib.ByteAt(p, i)
+        if c == 47 || c == 92
+        {
+            if i == 0
+            {
+                r> strlib.SubStr(p, 0, 1)
+            }
+            r> strlib.SubStr(p, 0, i)
+        }
+        i = i - 1
+    }
+    r> "."
+}
+
+// baseOf 取最后一段（无分隔符时原样）。
+fn baseOf(p string) : string {
+    val mut i := p.len() - 1
+    for i >= 0
+    {
+        val c := strlib.ByteAt(p, i)
+        if c == 47 || c == 92
+        {
+            r> strlib.SubStr(p, i + 1, p.len() - i - 1)
+        }
+        i = i - 1
+    }
+    r> p
+}
+
+// joinPath 拼接路径（用 '/'，Windows 也接受）。
+fn joinPath(a string, b string) : string {
+    if a == ""
+    {
+        r> b
+    }
+    if strlib.EndsWith(a, "/") || strlib.EndsWith(a, "\\")
+    {
+        r> a + b
+    }
+    r> a + "/" + b
+}
+
+// replaceAll 把 s 里所有 old 替换成 neu（Go: strings.ReplaceAll）。
+fn replaceAll(s string, old string, neu string) : string {
+    if old == ""
+    {
+        r> s
+    }
+    val mut out := ""
+    val mut i := 0
+    for i < s.len()
+    {
+        if i + old.len() <= s.len() && strlib.SubStr(s, i, old.len()) == old
+        {
+            out = out + neu
+            i = i + old.len()
+        }
+        else
+        {
+            out = out + strlib.SubStr(s, i, 1)
+            i = i + 1
+        }
+    }
+    r> out
+}
+
+// splitLines 按 '\n' 切行，丢弃末尾的空行（对应 Go 的 strings.Split + TrimSuffix）。
+fn splitLines(s string) : []string {
+    val mut out []string = []
+    val mut cur := ""
+    val mut i := 0
+    for i < s.len()
+    {
+        if strlib.ByteAt(s, i) == 10
+        {
+            out.push(cur)
+            cur = ""
+        }
+        else
+        {
+            cur = cur + strlib.SubStr(s, i, 1)
+        }
+        i = i + 1
+    }
+    if cur != ""
+    {
+        out.push(cur)
+    }
+    r> out
+}
+
+// joinLines 用 '\n' 重新拼接（末尾补一个换行）。
+fn joinLines(lines []string) : string {
+    val mut out := ""
+    val mut i := 0
+    for i < lines.len()
+    {
+        out = out + lines[i] + "\n"
+        i = i + 1
+    }
+    r> out
+}

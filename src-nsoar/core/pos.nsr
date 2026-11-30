@@ -1,0 +1,35 @@
+// Package core —— 源码位置与节点标识
+//
+// 对应 Go 版 src/core/pos.go。
+package core
+
+import "fmt"
+
+// ============================================================================
+// 源码位置 & 节点标识
+// ============================================================================
+
+// Pos 源码位置（文件:行:列）。
+//
+// 对应 Go 的 core.SourcePos。字段名与 Go 逐字一致（File/Line/Column 的
+// 小写形式），因为 Nsoar 不允许跨包访问「本文件私有」名，而字段名不参与
+// 可见性判定（随所属类型），所以小写字段跨包可读。
+struct Pos
+{
+    // file 源文件路径
+    file string
+    // line 行号（1 起）
+    line i64
+    // column 列号（1 起，按码点计数）
+    column i64
+}
+
+impl Pos {
+    // String 返回可读的位置字符串，格式 "file line:column"。
+    fn self String() : string {
+        r> self.file + " " + fmt.ToString(self.line) + ":" + fmt.ToString(self.column)
+    }
+}
+
+// InvalidNodeID 无效节点 ID（对应 Go 的 InvalidNodeID = 0）。
+val InvalidNodeID i64 = 0

@@ -1,0 +1,839 @@
+// Package nir —— 词法作用域与 SADA arena 水位
+//
+// 对应 src/nir/gen/translator_val.go：变量名消歧（Go 的 renameShadowed）与
+// 作用域 arena 判定（Go 的 declScope.arenaNeeded / markTopScopeArena）。
+package gen
+
+import (
+    "nsoar/nir"
+    "fmt"
+    "nsoar/parser"
+)
+
+// ── 词法作用域的变量名消歧（对应 Go 的 renameShadowed）────────────────────
+
+impl Gen {
+    // pushNameScope 进入一层词法作用域（变量声明登记到这一层）。
+    fn self mut pushNameScope() {
+        self.scopeNames.push({})
+    }
+
+    // popNameScope 退出一层词法作用域，撤销该层的全部变量登记。
+    fn self mut popNameScope() {
+        if self.scopeNames.len() > 0
+        {
+            self.scopeNames.pop()
+        }
+    }
+
+    // lookupNameInnermost 在作用域栈里由内向外找源码名对应的内部名。
+    // 返回空串表示未找到（调用方按原样使用）。
+    fn self mut lookupNameInnermost(srcName string) : string {
+        val mut i := self.scopeNames.len() - 1
+        for i >= 0
+        {
+            if self.scopeNames[i].has(srcName)
+            {
+                r> self.scopeNames[i][srcName]
+            }
+            i = i - 1
+        }
+        r> ""
+    }
+
+    // declareName 登记一个新声明的变量，返回它在 IR 里使用的唯一名字。
+    //
+    // 遮蔽处理与 Go 的 renameShadowed 等价：外层已有同名变量时，给内层
+    // 生成 `x__shadow_<序号>`。不同作用域的同名变量因此在 IR 里互不冲突。
+    fn self mut declareName(srcName string) : string {
+        val mut outer := self.lookupNameInnermost(srcName)
+        val mut inner := srcName
+        if outer != ""
+        {
+            self.shadowSeq = self.shadowSeq + 1
+            inner = srcName + "__shadow_" + fmt.ToString(self.shadowSeq)
+        }
+        if self.scopeNames.len() == 0
+        {
+            self.pushNameScope()
+        }
+        val n := self.scopeNames.len()
+        self.scopeNames[n - 1][srcName] = inner
+        // 所有词法层的声明都进 fnDeclNames（Go 的 unionDeclNames 合并所有层，
+        // return 提前退出时 scope_end 的 vars 表用）。同名去重靠 lookup 判空，
+        // 这里 push 前若已有同名则跳过（保持与 Go 的 seen 去重一致）。
+        val mut dup := false
+        val mut di := 0
+        for di < self.fnDeclNames.len()
+        {
+            if self.fnDeclNames[di] == inner
+            {
+                dup = true
+            }
+            di = di + 1
+        }
+        if !dup
+        {
+            self.fnDeclNames.push(inner)
+        }
+        r> inner
+    }
+
+    // resetNameScopes 函数翻译开始时清空作用域栈与序号。
+    fn self mut resetNameScopes() {
+        self.scopeNames = []
+        self.shadowSeq = 0
+        self.pushNameScope()
+    }
+}
+
+// ── SADA：作用域 arena 水位（纯编译器推导，对应 Go 的 declScope）──────────
+
+impl Gen {
+    // pushArenaScope 进入一层词法作用域（arena 分量待定）。
+    fn self mut pushArenaScope() {
+        self.arenaNeededStack.push(false)
+        self.arenaPopPending.push(0)
+    }
+
+    // markArenaNeeded 标记当前层「含 arena 分量」，并保守传播到函数层。
+    //
+    // 与 Go 的 markTopScopeArena 一致：本层 + 第 0 层都置 true。第 0 层是
+    // 函数层，闭包体/嵌套层若未单独 push，其分配落在外层帧里，函数层必须知道。
+    fn self mut markArenaNeeded() {
+        val n := self.arenaNeededStack.len()
+        if n > 0
+        {
+            self.arenaNeededStack[n - 1] = true
+            self.arenaNeededStack[0] = true
+        }
+        self.fnArenaNeeded = true
+    }
+
+    // topArenaNeeded 当前层是否需要 push（必须在 pop 之前读）。
+    fn self mut topArenaNeeded() : bool {
+        val n := self.arenaNeededStack.len()
+        if n == 0
+        {
+            r> false
+        }
+        r> self.arenaNeededStack[n - 1]
+    }
+
+    // popArenaScope 退出一层词法作用域，返回该层是否发过 push。
+    fn self mut popArenaScope() : bool {
+        val n := self.arenaNeededStack.len()
+        if n == 0
+        {
+            r> false
+        }
+        val needed := self.arenaNeededStack[n - 1]
+        self.arenaNeededStack.pop()
+        self.arenaPopPending.pop()
+        r> needed
+    }
+}
+
+impl Gen {
+    // genValArena 局部变量声明（arena 版）。
+    fn self mut genVal(fi i64, bi2 i64, mut nodes []parser.AstNode, names []string, types []string, values []i64, stmtMut bool) {
+        // 多值解包 `val a, b := f()`（sret ABI，Go translateVal 的多值分支）：
+        //   %buf = stackalloc 8*n
+        //   call void @f(%buf, args...)
+        //   a = tuple.get %buf[0]; b = tuple.get %buf[1] ...
+        if names.len() > 1 && values.len() == 1
+        {
+            val mut v0 := values[0]
+            if self.isMultiRetCall(nodes, v0)
+            {
+                val mut mts := self.multiRetTypesOfExpr(nodes, v0)
+                val mut bufRid := self.builder.NewVR()
+                val mut nbytes := 8 * names.len()
+                self.module.AddInst(fi, bi2, nir.Inst.StackAlloc(nir.Value.VReg(bufRid), nbytes))
+                // 调被调函数（genCall 会看到 pendingRetPtr；这里复用 genExpr）
+                self.pendingRetPtr = bufRid
+                self.genExpr(fi, bi2, nodes, v0)
+                self.pendingRetPtr = -1
+                val mut k := 0
+                for k < names.len()
+                {
+                    val mut srcName := names[k].clone()
+                    val mut vt := "i64"
+                    if k < mts.len()
+                    {
+                        vt = mts[k]
+                    }
+                    val mut gid := self.builder.NewVR()
+                    val mut bufC := nir.Value.VReg(bufRid).clone()
+                    self.module.AddInst(fi, bi2, nir.Inst.TupleGet(nir.Value.VReg(gid), bufC, k, vt))
+                    // 声明局部变量
+                    val mut dname := self.declareName(srcName)
+                    self.module.AddInst(fi, bi2, nir.Inst.ValDecl(dname, vt, nir.Value.VReg(gid), stmtMut, 0))
+                    self.varTypes[dname] = vt
+                    k = k + 1
+                }
+                r>
+            }
+        }
+        val mut i := 0
+        for i < names.len()
+        {
+            // 源码名用于查类型/结构体信息；IR 里用 declareName 给出的
+            // 内部唯一名（遮蔽时是 `x__shadow_<n>`）。
+            // **先求初值再声明**：`val x := x + 1` 右侧的 x 必须解析到
+            // 外层（新名字此刻还没进作用域栈）。
+            val mut srcName := names[i].clone()
+            val mut typ := "i64"
+            val mut hasAnn := false
+            if i < types.len() && types[i] != ""
+            {
+                // 类型标注存**源码形态**（`Shape` / `[]i64`）：map 变量要拿它
+                // 查 enumVariants 判断带载荷枚举，结构体/切片靠 MapTypeToLLVM
+                // 统一映射。先过 srcTypeToNIR 会把 `Shape` 塌成 i8*、`[]i64`
+                // 塌成 i64，丢掉「这是哪个枚举」的信息。
+                val mut tsKeep := types[i].clone()
+                typ = tsKeep
+                hasAnn = true
+            }
+            val mut init := nir.Value.VNone
+            if i < values.len()
+            {
+                val mut v := values[i]
+                // 声明标注给字面量提供目标元素/值类型（未定型字面量窄化）。
+                // 对应 Go translator_val.go:112-141 的 declaredArrayElem /
+                // declaredMapVal / declaredMapKey：标注 `map[string]i64` 的
+                // Map 字面量按**标注值类型**落槽，而不是按字面量本身推断。
+                val mut declaredMapVal := ""
+                val mut declaredMapKey := ""
+                if hasAnn
+                {
+                    val mut typN := self.nirTypeOfSource(typ)
+                    if strlib.StartsWith(typN, "map[")
+                    {
+                        val mut vk0 := parser.KindAt(nodes, v)
+                        if vk0 == parser.Kind.MapLit
+                        {
+                            val mut mk0, mv0 := splitMapNIRType(typN)
+                            if mk0 != "" && mv0 != ""
+                            {
+                                declaredMapKey = mk0
+                                declaredMapVal = mv0
+                            }
+                        }
+                    }
+                }
+                val mut savedMapHint := self.mapValueHint
+                val mut savedMapKeyHint := self.mapKeyHint
+                self.mapValueHint = declaredMapVal
+                self.mapKeyHint = declaredMapKey
+                // ── 逃逸分析判定（Go translator_val.go:157-186）──
+                //
+                // 1) 判定为 arena 的**数组字面量** → 作用域 arena 分配
+                //    （作用域回滚整体回收），并在当前作用域登记 arena 水位。
+                // 2) 继承函数返回值（AllocRef）：本体在 arena 帧中。记录其
+                //    释放/克隆描述符——所有权转移点（push/set/assign/传参）
+                //    检测到 arena 值流入宿主时，用它深克隆到堆。
+                //
+                // 这两条都读语义层的 MemoryMarkers。缺了 1) 数组走堆（慢但正确）；
+                // 缺了 2) 把 arena 值当堆值 free → 堆损坏（必须补）。
+                val mut vkPre := parser.KindAt(nodes, v)
+                if vkPre == parser.Kind.ArrayLit
+                {
+                    val mut mArr := self.markerOf(srcName)
+                    if mArr.AllocKind == semantic.AllocRegion
+                    {
+                        self.pendingArena = true
+                        self.setVarRegion(srcName)
+                        self.markArenaNeeded() // SADA：本作用域含 arena 数组
+                    }
+                }
+                // 继承函数返回值（AllocRef），来源不止裸调用：
+                // `f() !> { ... }` 的成功值同样来自被调函数（可能继承 arena）。
+                // 语义层的 declareVar 已对 ErrorHandlerExpr 打上 AllocRef，
+                // 这里必须一并登记，否则 `val e := build() !> {...}` 的 e
+                // 被当作堆值，存入容器后按堆描述 free arena 内存（ASan bad-free）。
+                if vkPre == parser.Kind.CallExpr || vkPre == parser.Kind.ErrorHandlerExpr || vkPre == parser.Kind.ScopeExpr
+                {
+                    val mut mRef := self.markerOf(srcName)
+                    if mRef.AllocRef
+                    {
+                        val mut d := ArenaDesc { Desc: mRef.DropDesc, Table: mRef.DropTable }
+                        self.arenaDescs[srcName] = d
+                        // 分配发生在当前作用域顶部（表达式翻译不改变活跃层数）
+                        self.arenaValDepth[srcName] = self.arenaNeededStack.len() - 1
+                    }
+                }
+                // ── 通道构造的上下文提示（Go translator_val.go:192-214）──
+                //
+                // `val ch Chan<T> = chan.new(n)` 的 T 由**注解**给出，chan.new 的
+                // 翻译需要它来选元素描述符与构造器（spsc_auto / recvonly）。
+                // 必须在 genExpr 之前设置——chan.new 在 genExpr 内部翻译。
+                if strlib.StartsWith(typ, "chan_")
+                {
+                    val mut savedE := self.chanElemHint
+                    val mut savedA := self.chanAutoSpsc
+                    val mut savedR := self.chanRecvOnly
+                    self.chanElemHint = strlib.SubStr(typ, 5, typ.len() - 5)
+                    // 语义层已证明单发送者 + 单接收者 → 发射 nsoar_chan_new_spsc_auto
+                    val mut mCh := self.markerOf(srcName)
+                    self.chanAutoSpsc = mCh.AutoSpsc
+                    // 端点角色推导：只接收的句柄不计发送端计数（§5.2.2）
+                    self.chanRecvOnly = mCh.ChanReceiverOnly
+                    init = self.genExpr(fi, bi2, nodes, v)
+                    self.chanElemHint = savedE
+                    self.chanAutoSpsc = savedA
+                    self.chanRecvOnly = savedR
+                    self.mapValueHint = savedMapHint
+                    self.mapKeyHint = savedMapKeyHint
+                }
+                else if vkPre == parser.Kind.StructLit && self.canStackStruct(srcName)
+                {
+                    // 栈本体结构体：逃逸分析判定为局部 → StackAlloc 本体
+                    // （Go translator_val.go:216）。超限（>512B）返回 VNone → 回退堆分配。
+                    init = self.translateStructLitStack(fi, bi2, nodes, v)
+                    if nir.IsNone(init)
+                    {
+                        init = self.genExpr(fi, bi2, nodes, v)
+                    }
+                    self.mapValueHint = savedMapHint
+                    self.mapKeyHint = savedMapKeyHint
+                }
+                else
+                {
+                    init = self.genExpr(fi, bi2, nodes, v)
+                    self.mapValueHint = savedMapHint
+                    self.mapKeyHint = savedMapKeyHint
+                }
+                // 结构体字面量初始化：记录变量的结构体类型名（字段访问需要），
+                // 且变量的 NIR 类型是 i8*（结构体是堆指针）。
+                val vk := parser.KindAt(nodes, v)
+                if vk == parser.Kind.StructLit
+                {
+                    val sn := parser.NameAt(nodes, v)
+                    self.varStructs[srcName] = sn
+                    typ = "i8*"
+                }
+                else if vk == parser.Kind.CallExpr
+                {
+                    // 静态构造函数 `val p := Point.New(..)`：返回 i8* 且变量
+                    // 的结构体类型就是接收者类型名。不登记会让后续
+                    // `p.sum()` 找不到 varStructs，方法调用降级成 `p_sum()`。
+                    //
+                    // 同分支还处理 `chan.new(cap)`：登记成 `Chan<..>`，
+                    // 后续 `ch.send/recv/close` 才能命中通道方法分派。
+                    val mut clv := parser.SlotAt(nodes, v, 0)
+                    val mut handledCall := false
+                    if clv >= 0 && parser.KindAt(nodes, clv) == parser.Kind.InfixExpr
+                    {
+                        val mut lop := parser.OpAt(nodes, clv)
+                        if lop == "."
+                        {
+                            val mut lv := parser.SlotAt(nodes, clv, 0)
+                            if parser.KindAt(nodes, lv) == parser.Kind.Identifier
+                            {
+                                val mut tnm := parser.NameAt(nodes, lv)
+                                if tnm == "chan"
+                                {
+                                    typ = self.normalizeConcurrencyType("Chan<i64>")
+                                    handledCall = true
+                                }
+                                else if self.structs.has(tnm)
+                                {
+                                    self.varStructs[srcName] = tnm
+                                    typ = "i8*"
+                                    handledCall = true
+                                }
+                            }
+                        }
+                    }
+                    if !handledCall
+                    {
+                        val mut vt0 := self.inferTypeFromExprWithContext(nodes, v)
+                        if vt0 != ""
+                        {
+                            typ = vt0
+                        }
+                    }
+                }
+                else if vk == parser.Kind.ArrayLit
+                {
+                    val mut et := "i64"
+                    val mut th := parser.NameAt(nodes, v)
+                    val mut els := parser.KidsAt(nodes, v)
+                    if th != ""
+                    {
+                        et = self.nirTypeOfSource(th)
+                    }
+                    else if els.len() > 0
+                    {
+                        val mut e0 := els[0]
+                        et = self.inferTypeFromExprWithContext(nodes, e0)
+                    }
+                    typ = "[]" + et
+                }
+                else if vk == parser.Kind.MapLit
+                {
+                    // Map 字面量 → map 类型（堆指针）。值类型从首个值表达式
+                    // 推出（键固定 string）；硬编码 i64 会让
+                    // `map[string]string` 的值按 i64 落槽。
+                    val mut mvT := "i64"
+                    val mut mvs := parser.Kids2At(nodes, v)
+                    if mvs.len() > 0
+                    {
+                        val mut mv0 := mvs[0]
+                        val mut mvt := self.inferTypeFromExprWithContext(nodes, mv0)
+                        if mvt != "" && mvt != "void"
+                        {
+                            mvT = mvt
+                        }
+                    }
+                    typ = "map[string]" + mvT
+                }
+                else
+                {
+                    // 其余一切初值（标识符/调用/字符串/浮点/表达式…）：
+                    // 一律按初值表达式的 NIR 类型定型。漏掉会让变量落到
+                    // 默认 i64，而初值实际是 i8*/f64 → 生成 `store i64 %ptr,
+                    // i64* %v` 这类非法 IR。逐种列 Kind 容易漏（StringLit/
+                    // FloatLit 都踩过），直接用类型推导兜底。
+                    val mut vt := self.inferTypeFromExprWithContext(nodes, v)
+                    if vt != ""
+                    {
+                        typ = vt
+                    }
+                }
+                // 有显式类型标注时，推导结果不得覆盖它：
+                // `val big i128 = 170141183...` 的初值是整数字面量，
+                // 推导会得到 i64，把 i128 塌成 i64 → `store i64 %i128`。
+                if hasAnn
+                {
+                    val mut ann0 := types[i].clone()
+                    typ = ann0
+                }
+            }
+            val mut irName := self.declareName(srcName)
+            self.varTypes[irName] = typ
+            // 结构体变量的类型名也要登记到 IR 名下：方法调用点
+            // （`p.sum()`）按 IR 名查 varStructs 才能拼出 `Point.sum`。
+            if self.varStructs.has(srcName)
+            {
+                val mut sn2 := self.varStructs[srcName]
+                self.varStructs[irName] = sn2
+            }
+            // ValDecl 的类型必须是**可映射到 LLVM 的 NIR 串**：
+            // varTypes 里存的是源码形态（`Shape` / `[]i64`），这里把
+            // 结构体/枚举归一成 i8*（它们在 NIR 里是堆指针）。
+            val mut declTyp := typ.clone()
+            if self.structs.has(declTyp) || self.enumVariants.has(declTyp)
+            {
+                declTyp = "i8*"
+            }
+            // 初值若是 match/if 表达式，它已产生汇合块——ValDecl 要落在
+            // 那里（Go: `if t.switchMergeBlock != nil { block = t.switchMergeBlock }`，
+            // 且**不清除**，留给上层继续消费）。
+            val mut declBlk := bi2
+            if self.switchMergeBlock >= 0
+            {
+                declBlk = self.switchMergeBlock
+            }
+            self.module.AddInst(fi, declBlk, nir.Inst.ValDecl(irName, declTyp, init, stmtMut, 0))
+            self.curEmitBlock = declBlk
+            i = i + 1
+        }
+    }
+
+}
+
+impl Gen {
+    // isMultiRetCall 该表达式是否是「调用多返回值函数」。
+    fn self mut isMultiRetCall(mut nodes []parser.AstNode, e i64) : bool {
+        if e < 0
+        {
+            r> false
+        }
+        if parser.KindAt(nodes, e) != parser.Kind.CallExpr
+        {
+            r> false
+        }
+        val mut cl := parser.SlotAt(nodes, e, 0)
+        val mut nm := calleeName(nodes, cl)
+        if nm == ""
+        {
+            r> false
+        }
+        val mut mts := self.fnMultiRetTypes(nm)
+        r> mts.len() > 1
+    }
+
+    // multiRetTypesOfExpr 多返回值调用的各返回类型。
+    fn self mut multiRetTypesOfExpr(mut nodes []parser.AstNode, e i64) : []string {
+        if e < 0
+        {
+            val mut empty []string = []
+            r> empty
+        }
+        val mut cl := parser.SlotAt(nodes, e, 0)
+        val mut nm := calleeName(nodes, cl)
+        r> self.fnMultiRetTypes(nm)
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 scope.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— 词法作用域声明栈（SADA arena 水位 + drop 展开）
+//
+// 对应 src/nir/gen/translator_val.go 的：
+//   pushDeclScope / popDeclScope / pushLexScope / popLexScope
+//   markTopScopeArena / topScopeArenaNeeded / emitScopeBeginHead / closeScopePush
+//   registerEarlyExit / recordDecl / unionDeclNames(From) / activeVarNames
+//   stampCancelVars / stampLastCall / emitBlockDefers（占位，见 translator_control）
+//
+// **配对契约（纯编译期，运行时零簿记）**：提前退出（break/continue/return）
+// 无法在退出点预知路径上会经过几个已 push 的作用域（退出点可能位于声明之前）。
+// 因此退出点先发 Pops=0 的 ScopeEnd 占位并注册到 [floor..栈顶] 的所有层；
+// 每层作用域翻译完成、push 决策定型后，若 push 则给注册的退出点 Pops+1。
+// injector 最终发射数量准确的 arena_pop 序列。
+
+
+impl Gen {
+    // pushDeclScope 进入一层声明作用域（Go: pushDeclScope）。
+    fn self mut pushDeclScope()
+    {
+        self.declScopes.push(DeclScope { names: [], arenaNeeded: false, mustNotPush: false, pending: [] })
+    }
+
+    // popDeclScope 退出声明作用域，返回该层声明的变量名（Go: popDeclScope）。
+    //
+    // 退出时把这些名字从 varRegion 删掉——离开作用域后它们不再是 arena 值。
+    // **Nsoar 的 map 没有删除操作**（Go 的 `delete(m, k)`），因此按「重建
+    // 保留项」实现：varRegion 是小集合（单函数内的 arena 数组变量），可接受。
+    fn self mut popDeclScope() : []string
+    {
+        if self.declScopes.len() == 0
+        {
+            val mut empty []string = []
+            r> empty
+        }
+        val mut top := self.declScopes[self.declScopes.len() - 1]
+        val mut names := top.names.clone()
+        self.declScopes.pop()
+        if names.len() > 0
+        {
+            val mut kept map[string]bool = {}
+            val mut keys := self.varRegionOrder
+            val mut i := 0
+            for i < keys.len()
+            {
+                if !containsStr(names, keys[i])
+                {
+                    kept[keys[i]] = true
+                }
+                i = i + 1
+            }
+            self.varRegion = kept
+            val mut keptOrder []string = []
+            val mut j := 0
+            for j < self.varRegionOrder.len()
+            {
+                if !containsStr(names, self.varRegionOrder[j])
+                {
+                    keptOrder.push(self.varRegionOrder[j])
+                }
+                j = j + 1
+            }
+            self.varRegionOrder = keptOrder
+        }
+        r> names
+    }
+
+    // pushLexScope 进入一层**词法**作用域（Go: pushLexScope）。
+    //
+    // 与 pushDeclScope 的区别：词法作用域还带 defer 栈层。
+    fn self mut pushLexScope()
+    {
+        self.pushDeclScope()
+        val mut emptyE []i64 = []
+        self.deferStack.push(emptyE)
+        val mut emptyD []nir.CancelDefer = []
+        self.deferDescStack.push(emptyD)
+    }
+
+    // popLexScope 退出词法作用域（Go: popLexScope）。
+    //
+    // 先发射该层的 defer 调用（Go: emitBlockDefers），再弹出声明层。
+    fn self mut popLexScope(fi i64, bi i64) : []string
+    {
+        self.emitBlockDefers(fi, bi)
+        if self.deferStack.len() > 0
+        {
+            self.deferStack.pop()
+        }
+        if self.deferDescStack.len() > 0
+        {
+            self.deferDescStack.pop()
+        }
+        r> self.popDeclScope()
+    }
+
+    // markTopScopeArena 标记当前层含 arena 分量（Go: markTopScopeArena）。
+    //
+    // 与 Go 的 markTopScopeArena 一致：本层 + 第 0 层都置 true。第 0 层是
+    // 函数层，闭包体/嵌套层若未单独 push，其分配落在外层帧里，函数层必须知道。
+    fn self mut markTopScopeArena()
+    {
+        if self.declScopes.len() > 0
+        {
+            self.declScopes[self.declScopes.len() - 1].arenaNeeded = true
+            self.declScopes[0].arenaNeeded = true // fn 层保守传播
+        }
+    }
+
+    // topScopeArenaNeeded 当前层是否需要 push（Go: topScopeArenaNeeded）。
+    //
+    // **必须**在 pop 之前读。继承函数的返回值本体生在本层区域内 → 本层不得
+    // push：push 后既不能 pop（会释放返回值），不 pop 又会让 mark 数永久不配对
+    // （后续 LIFO pop 会错误回滚调用方活对象）。不 push 则区域并入调用方帧。
+    fn self mut topScopeArenaNeeded() : bool
+    {
+        if self.declScopes.len() == 0
+        {
+            r> false
+        }
+        val mut top := self.declScopes[self.declScopes.len() - 1]
+        r> top.arenaNeeded && !top.mustNotPush
+    }
+
+    // emitScopeBeginHead 把 scope_begin 插到块的最前面
+    // （Go: emitScopeBeginHead）。
+    //
+    // 必须 unshift 而不是 push：scope_begin 要先于体内的 arena 分配指令，
+    // 否则运行时 push 发生在分配之后 → 分配落在上一层区域。
+    fn self mut emitScopeBeginHead(fi i64, bi i64, label string, arena bool)
+    {
+        if !arena
+        {
+            r>
+        }
+        self.pushInstFront(fi, bi, nir.Inst.ScopeBegin(label, true))
+    }
+
+    // closeScopePush push 决策定型后回填（Go: closeScopePush）。
+    //
+    // 把本层注册的全部提前退出点的 Pops +1。
+    fn self mut closeScopePush(pushed bool)
+    {
+        if self.declScopes.len() == 0
+        {
+            r>
+        }
+        if !pushed
+        {
+            r>
+        }
+        val mut top := self.declScopes[self.declScopes.len() - 1]
+        val mut i := 0
+        for i < top.pending.len()
+        {
+            val mut recIdx := top.pending[i]
+            if recIdx >= 0 && recIdx < self.scopeEnds.len()
+            {
+                self.scopeEnds[recIdx].pops = self.scopeEnds[recIdx].pops + 1
+            }
+            i = i + 1
+        }
+        self.declScopes[self.declScopes.len() - 1] = top
+    }
+
+    // registerEarlyExit 把提前退出点注册到 [floor..栈顶] 的所有层
+    // （Go: registerEarlyExit）。
+    fn self mut registerEarlyExit(recIdx i64, floor i64)
+    {
+        val mut f := floor
+        if f < 0
+        {
+            f = 0
+        }
+        val mut i := f
+        for i < self.declScopes.len()
+        {
+            self.declScopes[i].pending.push(recIdx)
+            i = i + 1
+        }
+    }
+
+    // recordDecl 登记一个声明（Go: recordDecl）。
+    fn self mut recordDecl(name string)
+    {
+        if self.declScopes.len() > 0
+        {
+            self.declScopes[self.declScopes.len() - 1].names.push(name)
+        }
+        // 同步记录到当前循环体（break/continue 时需要知道循环体内声明了哪些变量）
+        if self.loopBodyVarsStack.len() > 0
+        {
+            val mut top := self.loopBodyVarsStack.len() - 1
+            self.loopBodyVarsStack[top].push(name)
+        }
+    }
+
+    // unionDeclNames 所有层的声明名（去重，按层次+声明顺序）
+    // （Go: unionDeclNames → unionDeclNamesFrom(0)）。
+    fn self mut unionDeclNames() : []string
+    {
+        r> self.unionDeclNamesFrom(0)
+    }
+
+    // unionDeclNamesFrom 从 floor 层起的声明名（去重）
+    // （Go: unionDeclNamesFrom）。
+    fn self mut unionDeclNamesFrom(floor i64) : []string
+    {
+        val mut out []string = []
+        val mut f := floor
+        if f < 0
+        {
+            f = 0
+        }
+        val mut i := f
+        for i < self.declScopes.len()
+        {
+            val mut names := self.declScopes[i].names
+            val mut k := 0
+            for k < names.len()
+            {
+                if !containsStr(out, names[k])
+                {
+                    out.push(names[k])
+                }
+                k = k + 1
+            }
+            i = i + 1
+        }
+        r> out
+    }
+
+    // activeVarNames 当前所有活跃变量名（外→内、声明顺序）
+    // （Go: activeVarNames）。
+    //
+    // 用于挂起调用的 CancelDrops 快照——只有挂起点那一刻知道哪些变量还活着。
+    fn self mut activeVarNames() : []string
+    {
+        val mut out []string = []
+        val mut i := 0
+        for i < self.declScopes.len()
+        {
+            val mut names := self.declScopes[i].names
+            val mut k := 0
+            for k < names.len()
+            {
+                out.push(names[k])
+                k = k + 1
+            }
+            i = i + 1
+        }
+        r> out
+    }
+
+    // stampCancelVars 给调用点盖上「活跃变量快照」（Go: stampCancelVars）。
+    //
+    // Nsoar 的 Inst 是值类型枚举，改字段必须取出→改→写回；这里对块的最后
+    // 一条 Call 指令做替换。
+    fn self mut stampCancelVars(fi i64, bi i64)
+    {
+        val mut n := self.module.Functions[fi].Blocks[bi].Instrs.len()
+        if n == 0
+        {
+            r>
+        }
+        val mut lastIdx := n - 1
+        val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[lastIdx]
+        val mut names := self.activeVarNames()
+        if names.len() == 0
+        {
+            r>
+        }
+        match inst
+        {
+            nir.Inst.Call(res, fname, args, retType, suspend, activeVars, cd, cf, bp, tail) =>
+            {
+                val mut nb := self.module.Functions[fi].Blocks[bi]
+                nb.Instrs[lastIdx] = nir.Inst.Call(res, fname, args, retType, suspend, names, cd, cf, bp, tail)
+                self.module.Functions[fi].Blocks[bi] = nb
+            }
+            _ => { }
+        }
+    }
+
+    // stampLastCall 给块的最后一条调用盖取消快照（Go: stampLastCall）。
+    fn self mut stampLastCall(fi i64, bi i64)
+    {
+        self.stampCancelVars(fi, bi)
+    }
+
+    // pushInstFront 把指令插到块最前面（Gen 的 unshift 封装）。
+    fn self mut pushInstFront(fi i64, bi i64, inst nir.Inst)
+    {
+        self.module.UnshiftInst(fi, bi, inst)
+    }
+
+    // newScopeEndRec 新建一条可回填的 ScopeEnd 记录，返回其下标
+    // （对应 Go 的 `&nir.ScopeEndInst{...}` 指针创建）。
+    fn self mut newScopeEndRec(fi i64, bi i64, label string, vars []string, pops i64) : i64
+    {
+        // 先发一条占位 ScopeEnd 指令，记下它的位置供 closeScopePush 回填。
+        val mut instIdx := self.module.Functions[fi].Blocks[bi].Instrs.len()
+        self.module.AddInst(fi, bi, nir.Inst.ScopeEnd(label, vars.clone(), pops))
+        self.scopeEnds.push(ScopeEndRec { fi: fi, bi: bi, instIdx: instIdx, pops: pops, label: label, vars: vars })
+        r> self.scopeEnds.len() - 1
+    }
+
+    // flushScopeEnds 把 scopeEnds 表里回填过的 Pops 写回实体指令。
+    //
+    // Go 直接持有 *ScopeEndInst，改 Pops 立即生效；自举的 Inst 是值类型，
+    // 回填时必须显式写回（在函数翻译结束时调一次）。
+    fn self mut flushScopeEnds(fi i64)
+    {
+        val mut i := 0
+        for i < self.scopeEnds.len()
+        {
+            val mut rec := self.scopeEnds[i]
+            if rec.fi == fi
+            {
+                val mut blk := self.module.Functions[rec.fi].Blocks[rec.bi]
+                if rec.instIdx >= 0 && rec.instIdx < blk.Instrs.len()
+                {
+                    blk.Instrs[rec.instIdx] = nir.Inst.ScopeEnd(rec.label, rec.vars, rec.pops)
+                    self.module.Functions[rec.fi].Blocks[rec.bi] = blk
+                }
+            }
+            i = i + 1
+        }
+    }
+}
+
+// containsStr 字符串数组是否包含某值。
+fn containsStr(xs []string, v string) : bool
+{
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i] == v
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+impl Gen {
+    // setVarRegion 登记「该变量是本作用域的 arena 数组」（Go: `t.varRegion[name] = true`）。
+    fn self mut setVarRegion(name string)
+    {
+        if !self.varRegion.has(name)
+        {
+            self.varRegion[name] = true
+            self.varRegionOrder.push(name)
+        }
+    }
+}

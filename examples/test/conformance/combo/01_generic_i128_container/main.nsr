@@ -1,0 +1,27 @@
+// 设计来源: 组合交叉验证（D378）—— 泛型 × i128 × 容器
+// 设计要求: i128 经泛型结构体/泛型函数/数组往返保真
+// 判定点: Box<i128>.v、泛型函数返回、[]i128 求和（含回绕）全部正确
+package main
+import "fmt"
+
+struct Box<T>
+{
+    v T
+}
+
+fn process<T>(x T) : T
+{
+    r> x
+}
+
+fn main()
+{
+    val b := Box<i128> { v: 170141183460469231731687303715884105727 }
+    fmt.Println(fmt.ToString(b.v))
+    val y := process<i128>(123456789012345678901234567890)
+    fmt.Println(fmt.ToString(y))
+    val mut xs []i128 = []
+    xs.push(b.v)
+    xs.push(y)
+    fmt.Println(fmt.ToString(xs[0] + xs[1]))
+}

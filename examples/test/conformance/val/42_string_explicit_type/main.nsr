@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1
+// 设计要求: 显式类型标注支持 string（空格形式）
+// 判定点: val name string = "nsoar" 正常读取
+
+package main
+import "fmt"
+
+fn main() {
+    val name string = "nsoar"
+    fmt.Println(name)
+}

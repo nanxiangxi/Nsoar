@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 跨包读取全局常量，常量表达式可引用同包常量
+// 判定点: Limit=10、Doubled=20
+
+package main
+import "fmt"
+import "nsoartest/test/fixtures/globals/consts"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(consts.Limit))
+    fmt.Println(fmt.ToString(consts.Doubled))
+}

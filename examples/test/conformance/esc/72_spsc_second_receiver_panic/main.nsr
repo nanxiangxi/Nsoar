@@ -1,0 +1,28 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: chan.new_spsc 声明单接收者，出现第二个接收者运行时 panic
+// 判定点: 两个任务同时 recv 同一 spsc 通道，panic「只能有一个接收者」
+
+package main
+import "fmt"
+
+fn receiver(ch Chan<i64>)
+{
+    val m := ch.recv()!
+    fmt.Println("r")
+}
+
+fn receiver2(ch Chan<i64>)
+{
+    val m := ch.recv()!
+    fmt.Println("r2")
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new_spsc(4)
+    scope {
+        spawn receiver(ch.clone())
+        spawn receiver2(ch.clone())
+    }
+    fmt.Println("done")
+}

@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: 字符串比较运算符
+// 判定点: == != < <= > >= 按字节序比较
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString("abc" == "abc"))
+    fmt.Println(fmt.ToString("abc" != "abd"))
+    fmt.Println(fmt.ToString("abc" < "abd"))
+    fmt.Println(fmt.ToString("abc" <= "abc"))
+    fmt.Println(fmt.ToString("b" > "a"))
+    fmt.Println(fmt.ToString("b" >= "b"))
+}

@@ -1,0 +1,60 @@
+package main
+
+import "fmt"
+import "nsoar/nir"
+
+fn eqI(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " want " + fmt.ToString(want))
+    r> 1
+}
+
+fn eqB(name string, got bool, want bool) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name)
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut m := nir.NewModule("test")
+
+    // 字符串去重：同一内容返回同 ID
+    val a := m.addString("hi")
+    val b := m.addString("hi")
+    val c := m.addString("bye")
+    fails = fails + eqI("str_dedup", b, a)
+    fails = fails + eqI("str_distinct", c, a + 1)
+    fails = fails + eqI("str_count", m.Strings.len(), 2)
+
+    // 全局声明检测
+    fails = fails + eqB("noglobal", m.hasGlobal("G"), false)
+    m.Globals.push(nir.GlobalVar { name: "G", typ: "i64", init: nir.Value.VNone, isConst: false, isThreadLocal: false, isExternal: false })
+    fails = fails + eqB("hasglobal", m.hasGlobal("G"), true)
+
+    // 函数追加
+    val fn1 := nir.Function { Name: "main", Params: []nir.ParamDecl {}, ReturnType: "i64", ErrorType: "", Blocks: []nir.BasicBlock {}, IsExport: false }
+    m.AddFunction(fn1)
+    fails = fails + eqI("fn_count", m.Functions.len(), 1)
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

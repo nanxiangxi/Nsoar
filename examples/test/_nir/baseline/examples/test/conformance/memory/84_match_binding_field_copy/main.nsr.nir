@@ -1,0 +1,69 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = struct.new Nd
+    struct.set %v40, tag, 0
+    %v41 = struct.new Bag
+    %v42 = arr.new i64
+    arr.set %v42, 0, 1
+    arr.set %v42, 1, 2
+    arr.set %v42, 2, 3
+    struct.set %v41, xs, %v42
+    struct.set %v40, v0f0, %v41
+    %a = val_decl i8*, %v40
+    %v43 = arr.new i64
+    %got = val_decl mut []i64, %v43
+    %v44 = val_ref %a
+    %v45 = struct.get %v44, tag
+    %v46 = icmp eq %v45, 0
+    br %v46, label %bb2, label %bb4
+  bb1: [match.merge]
+    %v50 = arr.new i64
+    %got2 = val_decl mut []i64, %v50
+    %v51 = val_ref %a
+    %v52 = struct.get %v51, tag
+    %v53 = icmp eq %v52, 0
+    br %v53, label %bb6, label %bb8
+  bb2: [match.case.0]
+    %v48 = struct.get %v44, b
+    %__pat_1 = val_decl i8*, %v48
+    write %got, 0
+    br label %bb1
+  bb3: [match.case.1]
+    br label %bb1
+  bb4: [match.cmp.1]
+    %v47 = icmp eq %v45, 1
+    br %v47, label %bb3, label %bb1
+  bb5: [match.merge]
+    %v57 = val_ref %got
+    %v58 = arr.len %v57
+    %v59 = call string @fmt.ToString_i64(%v58)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    %v61 = val_ref %got2
+    %v62 = arr.len %v61
+    %v63 = call string @fmt.ToString_i64(%v62)
+    %v64 = call void @fmt.Println_string(%v63)
+    <nil> = call void @nsoar_string_release(%v63)
+    %v65 = val_ref %got
+    %v66 = arr.get %v65, 2
+    %v67 = call string @fmt.ToString_i64(%v66)
+    %v68 = call void @fmt.Println_string(%v67)
+    <nil> = call void @nsoar_string_release(%v67)
+    scope_end %fn_exit pops=1 vars=[a got got2]
+    ret void
+  bb6: [match.case.0]
+    %v55 = struct.get %v51, b
+    %__pat_2 = val_decl i8*, %v55
+    write %got2, 0
+    br label %bb5
+  bb7: [match.case.1]
+    br label %bb5
+  bb8: [match.cmp.1]
+    %v54 = icmp eq %v52, 1
+    br %v54, label %bb7, label %bb5
+}
+

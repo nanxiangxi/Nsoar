@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §2
+// 设计要求: if/else 两个分支都 r> 时视为所有路径已返回
+// 判定点: sign() 编译通过并返回 -1 / 1
+
+package main
+import "fmt"
+
+fn sign(x i64) : i64
+{
+    if x < 0
+    {
+        r> -1
+    }
+    else
+    {
+        r> 1
+    }
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(sign(-5)))
+    fmt.Println(fmt.ToString(sign(5)))
+}

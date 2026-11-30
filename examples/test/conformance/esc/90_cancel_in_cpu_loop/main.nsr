@@ -1,0 +1,39 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.6
+// 判定点: CPU 密集循环运行中途被取消，任务及时退出（不是跑完整个循环）
+//
+// 为什么要单独测：safepoint 的取消检查按 64 次循环迭代摊销（D281），
+// 只要任务在循环中途被取消，就必须在有限轮次内退出，而不是跑完
+// 1 亿次迭代。判据是「整体耗时远小于跑完循环」，以及输出正确。
+
+package main
+import "fmt"
+import "time"
+
+fn work() : i64 {
+    val mut i := 0
+    val mut acc := 0
+    for i < 200000000 {
+        acc = acc + (i % 7)
+        i = i + 1
+    }
+    r> acc
+}
+
+fn main()
+{
+    val begin := time.NowMs()
+    scope {
+        val t := spawn work()
+        // 等一会儿再取消：此时任务必然已经在循环里跑了很久
+        val mut spin := 0
+        for spin < 2000000 {
+            spin = spin + 1
+        }
+        t.cancel()
+        t.wait()!
+        fmt.Println("canceled")
+    }
+    val elapsed := time.NowMs() - begin
+    // 跑完 2 亿次迭代约需 200ms+；被取消应当远快于此
+    if elapsed < 150 { fmt.Println("及时退出") } else { fmt.Println("太慢") }
+}

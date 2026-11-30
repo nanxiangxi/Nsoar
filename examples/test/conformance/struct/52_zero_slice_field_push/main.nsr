@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5 / 07_struct.md §2
+// 设计要求: 未提供的结构体字段取零值；零值动态数组是「空数组」，其 push
+//           必须正常分配并写入（不能因为内部指针为 nil 而崩或静默丢元素）
+// 判定点: 只有 i64 字段被显式初始化时，空切片字段仍可 push 且 len 正确
+
+package main
+
+import "fmt"
+
+struct Node
+{
+    kids []i64
+    c i64
+}
+
+fn main()
+{
+    val mut n := Node { c: 5 }
+    fmt.Println(fmt.ToString(n.kids.len()))
+    n.kids.push(1)
+    n.kids.push(2)
+    n.kids.push(3)
+    fmt.Println(fmt.ToString(n.kids.len()))
+    assume(n.kids.len() > 0)
+    assume(n.kids.len() > 2)
+    fmt.Println(fmt.ToString(n.kids[0]) + "," + fmt.ToString(n.kids[2]))
+    fmt.Println(fmt.ToString(n.c))
+}

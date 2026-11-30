@@ -1,0 +1,12 @@
+package main
+import "fmt"
+import "big"
+
+fn main()
+{
+    val a, ok := big.SetString("170141183460469231731687303715884105727")
+    fmt.Println("ok=" + fmt.ToString(ok))
+    fmt.Println("A=" + big.String(a))
+    val b := big.NewInt(1)
+    fmt.Println("B=" + big.String(b))
+}

@@ -1,0 +1,122 @@
+package main
+
+import (
+    "fmt"
+    "net"
+    "os"
+    "strlib"
+    "sync"
+    "time"
+)
+
+// ============================================================================
+// httpd — 只用「net + strlib + ESC 并发」手写的 HTTP/1.1 服务
+//
+//   nsoar build
+//   ./main.exe 8080
+//   curl http://127.0.0.1:8080/
+//   curl http://127.0.0.1:8080/api/time
+//
+// 目的：验证「缺 HTTP 库时，语言本身够不够写 Web 服务」。
+// 已实现：请求行/首部解析、路由、Content-Length 响应、长连接关闭、
+//         每条连接一个任务（阻塞读挂起 Fiber）。
+// 未实现：分块读取、POST 正文、TLS、keep-alive、静态文件。
+// ============================================================================
+
+fn page(title string, body string) : string {
+    r> "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">" +
+       "<title>" + title + "</title><style>body{font-family:system-ui," +
+       "sans-serif;max-width:640px;margin:60px auto;line-height:1.7}" +
+       "code{background:#f4f4f4;padding:2px 6px;border-radius:4px}</style>" +
+       "</head><body>" + body + "</body></html>"
+}
+
+fn home() : string {
+    val body := "<h1>你好，Nsoar</h1>" +
+        "<p>这个页面由 Nsoar 手写的 HTTP/1.1 服务器返回。</p>" +
+        "<ul><li><a href=\"/api/ping\">/api/ping</a> — JSON</li>" +
+        "<li><a href=\"/api/time\">/api/time</a> — JSON</li></ul>" +
+        "<p>路由、响应头、并发全部由 <code>net</code> + <code>strlib</code> 完成。</p>"
+    r> page("Nsoar HTTP 演示", body)
+}
+
+// send 写一条完整响应（Connection: close）
+fn respond(c net.Conn, status string, ctype string, body string) {
+    val head := "HTTP/1.1 " + status + "\r\n" +
+                "Content-Type: " + ctype + "\r\n" +
+                "Content-Length: " + fmt.ToString(strlib.Len(body)) + "\r\n" +
+                "Connection: close\r\n\r\n"
+    val written := c.Write(head + body)!
+}
+
+// route 按路径分发
+fn route(c net.Conn, path string) {
+    if strlib.Equal(path, "/") {
+        respond(c, "200 OK", "text/html; charset=utf-8", home())!
+    } else if strlib.Equal(path, "/api/ping") {
+        respond(c, "200 OK", "application/json", "{\"ok\":true,\"server\":\"nsoar\"}")!
+    } else if strlib.Equal(path, "/api/time") {
+        val payload := "{\"now_ms\":" + fmt.ToString(time.NowMs()) + "}"
+        respond(c, "200 OK", "application/json", payload)!
+    } else {
+        val body := "<h1>404 Not Found</h1><p>路径：" + path + "</p>"
+        respond(c, "404 Not Found", "text/html; charset=utf-8", page("404", body))!
+    }
+}
+
+// requestPath 从已读到的请求头里取请求行中的路径
+fn requestPath(buf string) : string {
+    val mut path := "/"
+    if strlib.Len(buf) > 0 {
+        val lines := strlib.Split(buf, "\r\n")
+        if lines.len() > 0 {
+            val parts := strlib.Split(lines[0], " ")
+            if parts.len() >= 2 {
+                path = parts[1]
+            }
+        }
+    }
+    r> path
+}
+
+// handle 读完请求头 → 路由 → 关闭连接
+fn handle(c net.Conn, id i64, requests sync.Atomic) : i64 {
+    val mut buf := ""
+    val mut done := false
+    for !done {
+        val chunk := c.Read(4096)!
+        if chunk.len() == 0 {
+            done = true
+        } else {
+            buf = buf + chunk
+            if strlib.Contains(buf, "\r\n\r\n") || strlib.Len(buf) > 65536 {
+                done = true
+            }
+        }
+    }
+    if strlib.Len(buf) > 0 {
+        route(c, requestPath(buf))!
+    }
+    c.Close()
+    requests.Add(1)
+    r> id
+}
+
+fn main() {
+    val mut port := 8080
+    if os.ArgCount() > 1 {
+        port = strlib.ToInt(os.Arg(1))
+    }
+    val l := net.Listen(port)
+    val requests := sync.Atomic.New(0)
+    fmt.Println(fmt.Sprintf("httpd listening on http://127.0.0.1:{}", l.Port()))
+
+    val mut accepted := 0
+    for {
+        val c := l.Accept()!
+        if !c.Valid() { break }
+        accepted = accepted + 1
+        spawn handle(c.clone(), accepted, requests.clone())
+    }
+    fmt.Println(fmt.Sprintf("httpd stopped after {} connections", requests.Load()))
+}

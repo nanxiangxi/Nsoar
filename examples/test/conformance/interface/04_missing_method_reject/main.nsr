@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/17_interface.md §2
+// 设计要求: impl 必须实现接口声明的全部方法
+// 判定点: 缺少 toString 时报「未实现接口 'Display' 的方法 'toString'」
+
+package main
+
+import "fmt"
+
+struct Item {
+    name string
+}
+
+impl Item : fmt.Display {
+}
+
+fn main() {
+    val it := Item { name: "x" }
+    fmt.Println(it.name)
+}

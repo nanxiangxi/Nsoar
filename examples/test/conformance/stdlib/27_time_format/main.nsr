@@ -1,0 +1,22 @@
+// 设计来源: Nsoar/pkg/std/time/1.0.0/time.nsr（UTC 日期/时间格式化）
+// 设计要求: Civil/FormatDate/FormatClock/Format/FormatRFC3339 在 Unix 纪元、
+//           负毫秒（1969）与常见正时间戳上给出正确的 UTC 字段。
+// 判定点: 公历换算（含闰年 400 年周期）与补零格式稳定；负毫秒不进位错位。
+
+package main
+
+import "fmt"
+import "time"
+
+fn main()
+{
+    fmt.Println(time.FormatDate(0))
+    fmt.Println(time.FormatClock(0))
+    fmt.Println(time.Format(1700000000000))
+    fmt.Println(time.FormatRFC3339(1700000000000))
+    fmt.Println(time.FormatRFC3339(0 - 1))
+    fmt.Println(time.Format(951782400000))
+
+    val y, m, d, h, mi, se := time.Civil(1700000000000)
+    fmt.Println(fmt.ToString(y) + "," + fmt.ToString(m) + "," + fmt.ToString(d) + "," + fmt.ToString(h) + "," + fmt.ToString(mi) + "," + fmt.ToString(se))
+}

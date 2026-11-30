@@ -1,0 +1,171 @@
+; NIR 模块: main
+; 用户函数: 5, 全局变量: 0, 字符串: 4
+
+define i64 @take(i8 %x) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %x
+    %v41 = sext %v40
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v41
+}
+
+define i64 @takeSmall(i64 %x) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v42 = val_ref %x
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v42
+}
+
+define i8 @ret() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    scope_end %fn_exit pops=0 vars=[]
+    ret 100
+}
+
+define i8 @multi() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v44 = sub 0, 100
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v44
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %x = val_decl mut i8, 100
+    %v45 = trunc 100
+    write %x, %v45
+    %v46 = call i64 @take(100)
+    %v47 = call string @fmt.ToString_i64(%v46)
+    %v48 = call void @fmt.Println_string(%v47)
+    <nil> = call void @nsoar_string_release(%v47)
+    %v49 = sub 0, 100
+    %v50 = call i64 @takeSmall(%v49)
+    %v51 = call string @fmt.ToString_i64(%v50)
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    %v53 = val_ref %x
+    %v54 = sext %v53
+    %v55 = call string @fmt.ToString_i64(%v54)
+    %v56 = call void @fmt.Println_string(%v55)
+    <nil> = call void @nsoar_string_release(%v55)
+    %v57 = call i8 @ret()
+    %v58 = sext %v57
+    %v59 = call string @fmt.ToString_i64(%v58)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    %v61 = struct.new Rec
+    struct.set %v61, n, 100
+    struct.set %v61, id, 7
+    %r = val_decl i8*, %v61
+    %v62 = val_ref %r
+    %v63 = struct.get %v62, n
+    %v64 = sext %v63
+    %v65 = call string @fmt.ToString_i64(%v64)
+    %v66 = str.concat %v65, @.str.0
+    %v67 = val_ref %r
+    %v68 = struct.get %v67, id
+    %v70 = call string @fmt.ToString_i64(%v68)
+    %v71 = str.concat %v66, %v70
+    %v72 = call void @fmt.Println_string(%v71)
+    <nil> = call void @nsoar_string_release(%v71)
+    %v73 = struct.new Rec
+    struct.set %v73, n, 1
+    struct.set %v73, id, 2
+    %rm = val_decl mut i8*, %v73
+    %v74 = sub 0, 100
+    %v75 = val_ref %rm
+    %v76 = trunc %v74
+    struct.set %v75, n, %v76
+    %v77 = val_ref %rm
+    struct.set %v77, id, 4000000000
+    %v79 = val_ref %rm
+    %v80 = struct.get %v79, n
+    %v81 = sext %v80
+    %v82 = call string @fmt.ToString_i64(%v81)
+    %v83 = str.concat %v82, @.str.0
+    %v84 = val_ref %rm
+    %v85 = struct.get %v84, id
+    %v87 = call string @fmt.ToString_i64(%v85)
+    %v88 = str.concat %v83, %v87
+    %v89 = call void @fmt.Println_string(%v88)
+    <nil> = call void @nsoar_string_release(%v88)
+    %v90 = arr.new i64
+    arr.set %v90, 0, 100
+    %v91 = sub 0, 100
+    arr.set %v90, 1, %v91
+    %xs = val_decl mut []i8, %v90
+    %v92 = val_ref %xs
+    %v93 = arr.get %v92, 0
+    %v94 = sext %v93
+    %v95 = call string @fmt.ToString_i64(%v94)
+    %v96 = str.concat %v95, @.str.0
+    %v97 = val_ref %xs
+    %v98 = arr.get %v97, 1
+    %v99 = sext %v98
+    %v100 = call string @fmt.ToString_i64(%v99)
+    %v101 = str.concat %v96, %v100
+    %v102 = call void @fmt.Println_string(%v101)
+    <nil> = call void @nsoar_string_release(%v101)
+    %v103 = val_ref %xs
+    arr.set %v103, 0, 99
+    %v105 = val_ref %xs
+    %v106 = arr.get %v105, 0
+    %v107 = sext %v106
+    %v108 = call string @fmt.ToString_i64(%v107)
+    %v109 = call void @fmt.Println_string(%v108)
+    <nil> = call void @nsoar_string_release(%v108)
+    %v110 = map.new string, i8*
+    %v112 = alloca i64
+    store 100, %v112
+    %v113 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v110, @.str.1, %v113, c"i", 8)
+    %v114 = sub 0, 100
+    %v116 = alloca i64
+    store %v114, %v116
+    %v117 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v110, @.str.2, %v117, c"i", 8)
+    %m = val_decl mut map[string]i8, %v110
+    %v118 = val_ref %m
+    %v119 = map.get %v118, @.str.1
+    %v120 = sext %v119
+    %v121 = call string @fmt.ToString_i64(%v120)
+    %v122 = str.concat %v121, @.str.0
+    %v123 = val_ref %m
+    %v124 = map.get %v123, @.str.2
+    %v125 = sext %v124
+    %v126 = call string @fmt.ToString_i64(%v125)
+    %v127 = str.concat %v122, %v126
+    %v128 = call void @fmt.Println_string(%v127)
+    <nil> = call void @nsoar_string_release(%v127)
+    %v129 = val_ref %m
+    %v131 = alloca i64
+    store 99, %v131
+    %v132 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v129, @.str.3, %v132, c"i", 8)
+    %v133 = val_ref %m
+    %v134 = map.get %v133, @.str.3
+    %v135 = sext %v134
+    %v136 = call string @fmt.ToString_i64(%v135)
+    %v137 = call void @fmt.Println_string(%v136)
+    <nil> = call void @nsoar_string_release(%v136)
+    %v138 = call i8 @multi()
+    %a = val_decl i8, %v138
+    %b = val_decl i64
+    %v139 = val_ref %a
+    %v140 = sext %v139
+    %v141 = call string @fmt.ToString_i64(%v140)
+    %v142 = str.concat %v141, @.str.0
+    %v143 = val_ref %b
+    %v145 = call string @fmt.ToString_i64(%v143)
+    %v146 = str.concat %v142, %v145
+    %v147 = call void @fmt.Println_string(%v146)
+    <nil> = call void @nsoar_string_release(%v146)
+    scope_end %fn_exit pops=1 vars=[x r rm xs m a b]
+    ret void
+}
+

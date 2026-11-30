@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §5/§8
+// 设计要求: 别名与底层类型等价，窄化仍不允许隐式发生
+// 判定点: type Big i64；将 Big 值赋给 i8 应报声明类型不兼容
+package main
+
+type Big i64
+
+fn main()
+{
+    val b Big = 300
+    val s i8 = b
+}

@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5.5
+// 设计要求: 分支 y> 可以是你分支内声明变量的值，类型按分支作用域推断
+// 判定点: 两个分支各自声明同名局部变量并产出其值
+
+package main
+import "fmt"
+
+enum C
+{
+    A
+    B
+}
+
+fn main()
+{
+    val c := C.A
+    val x := match c
+    {
+        C.A => {
+            val s := "aa"
+            y> s
+        }
+        C.B => {
+            val s := "bb"
+            y> s
+        }
+    }
+    fmt.Println(x)
+}

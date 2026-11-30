@@ -1,0 +1,19 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.2
+// 设计要求: 未 wait 的句柄在 scope 结束时自动等待
+// 判定点: 子任务输出 'w' 一定先于 scope 之后的 'done'
+
+package main
+import "fmt"
+
+fn work()
+{
+    fmt.Println("w")
+}
+
+fn main()
+{
+    scope {
+        spawn work()
+    }
+    fmt.Println("done")
+}

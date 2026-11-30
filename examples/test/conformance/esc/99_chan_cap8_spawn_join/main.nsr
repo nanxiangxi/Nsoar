@@ -1,0 +1,38 @@
+// 设计来源: docs/语言设计/并发/架构设计.md（任务派发 + 有界通道背压）
+// 设计要求: 大量任务往小容量通道发送时，背压必须让发送方挂起而不是丢消息；
+//           主线程作为接收方（非 worker）的挂起/唤醒路径同样不能丢
+// 判定点: 1000 个任务各发一条，主线程收到 1000 条，校验和 0..999 之和
+
+package main
+import "fmt"
+
+fn worker(ch Chan<i64>, id i64)
+{
+    ch.send(id)!
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(8)
+    val mut total := 0
+    scope
+    {
+        val mut i := 0
+        for i < 1000
+        {
+            spawn worker(ch.clone(), i)
+            i = i + 1
+        }
+        val mut got := 0
+        for got < 1000
+        {
+            val m := ch.recv()!
+            if m.ok
+            {
+                total = total + m.value
+            }
+            got = got + 1
+        }
+    }
+    fmt.Println(fmt.ToString(total))
+}

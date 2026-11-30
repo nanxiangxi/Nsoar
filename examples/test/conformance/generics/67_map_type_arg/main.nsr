@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3.4（D305）
+// 设计要求: Map 与多参数组合的数组实参同样可用
+// 判定点: Box<map[string]i64> 取到 4；Pair<[]i64,string> 取到 2 与 "x"
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+fn main()
+{
+    val m Box<map[string]i64> = Box<map[string]i64> { value: {"a": 4} }
+    fmt.Println(fmt.ToString(m.value["a"]))
+    val p Pair<[]i64, string> = Pair<[]i64, string> { first: [1, 2], second: "x" }
+    fmt.Println(fmt.ToString(p.first.len()))
+    fmt.Println(p.second)
+}

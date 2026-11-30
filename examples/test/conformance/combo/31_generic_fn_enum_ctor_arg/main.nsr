@@ -1,0 +1,40 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4 + 16_enum.md §2.2（D381）
+// 设计要求: 泛型函数的内联构造实参 `show(Box.Wrap(x))`（show<T>(b Box<T>)）——
+//           从变体载荷反解类型参数 T（显式与推断两种写法）；多类型参数同理。
+//           此前报「无法推断类型参数 T」或生成 `call void @Box_Wrap` 非法 IR。
+// 判定点: 推断版=Wrap(123)；显式版=Wrap(1)；多参数 Pair=7,hi
+package main
+import "fmt"
+enum Box<T> { Empty, Wrap(v T) }
+enum Pair<A, B> { P(a A, b B) }
+impl<T: fmt.Display> Box<T>
+{
+    fn self show() : string
+    {
+        r> match self
+        {
+            Box.Wrap(v) => "Wrap(" + fmt.ToString(v) + ")"
+            Box.Empty => "Empty"
+        }
+    }
+}
+fn show<T: fmt.Display>(b Box<T>)
+{
+    fmt.Println(b.show())
+}
+fn showPair<A: fmt.Display, B: fmt.Display>(p Pair<A, B>)
+{
+    match p
+    {
+        Pair.P(a, b) => { fmt.Println(fmt.ToString(a) + "," + fmt.ToString(b)) }
+    }
+}
+fn main()
+{
+    // 推断：T 从 Box.Wrap(123) 的载荷 123(i64) 反解
+    show(Box.Wrap(123))
+    // 显式类型实参
+    show<i64>(Box.Wrap(1))
+    // 多类型参数：A=i64, B=string
+    showPair(Pair.P(7, "hi"))
+}

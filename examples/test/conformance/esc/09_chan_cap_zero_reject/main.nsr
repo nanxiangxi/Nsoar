@@ -1,0 +1,10 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: 通道只有有界形态，容量必须 > 0
+// 判定点: chan.new(0) 编译报错「通道容量必须大于 0（有界通道）」
+
+package main
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(0)
+}

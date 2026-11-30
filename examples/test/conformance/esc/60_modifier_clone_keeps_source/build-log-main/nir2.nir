@@ -1,0 +1,80 @@
+; NIR 模块: main
+; 用户函数: 5, 全局变量: 0, 字符串: 7
+
+define void @w(i8* %a__dp, i64 %a__ln) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_206 = val_decl i64
+    scope_begin %fn region=1
+    %v1561 = call i64 @nsoar_scope_begin()
+    %__fn_scope_1562 = val_decl i64, %v1561
+    %v1563 = arr.new i64
+    arr.set %v1563, 0, 1
+    arr.set %v1563, 1, 2
+    %arr = val_decl []i64, %v1563
+    %v1564 = call i64 @nsoar_scope_begin()
+    %v1565 = val_ref %arr
+    %v1566 = call i64 @nsoar_clone_desc_h(%v1565, desc, c"")
+    %__spawn_arg_1567 = val_decl []i64, %v1566
+    %v1579 = ptrtoint @closure_drop_1576 to i64
+    %v1580 = call i8* @nsoar_closure_new(2, %v1579, 8)
+    %v1581 = ptrtoint @closure_1568 to i64
+    arr.set %v1580, 0, %v1581
+    %v1582 = val_ref %__spawn_arg_1567
+    %v1583 = call i64 @nsoar_clone_desc_h(%v1582, desc, c"")
+    arr.set %v1580, 1, %v1583
+    %v1587 = ptrtoint @spawn_drop_1584 to i64
+    %v1589 = ptrtoint @closure_1568 to i64
+    %v1588 = call i64 @nsoar_task_spawn_st(%v1580, %v1587, 0, c"", %v1589, 0, 0, 1, 1)
+    %v1590 = call i16 @nsoar_scope_end_err(%v1564)
+    %v1591 = sext i64
+    <nil> = call void @nsoar_scope_panic_if_err(%v1591)
+    br label %bb1
+  bb1: [scope_cont]
+    %v1598 = val_ref %arr
+    %v1599 = arr.len %v1598
+    %v1600 = call string @fmt.ToString_i64(%v1599)
+    %v1601 = call void @fmt.Println_string(%v1600)
+    <nil> = call void @nsoar_string_release(%v1600)
+    %v1602 = val_ref %__fn_scope_1562
+    <nil> = call void @nsoar_scope_end_to(%v1602)
+    drop %arr : stack
+    %v1603 = val_ref %__nsoar_rmark_206
+    <nil> = call void @nsoar_region_release(%v1603)
+    ret void
+}
+
+define i64 @closure_1568(i8* %__closure) {
+  bb0: [entry]
+    %v1569 = val_ref %__closure
+    %v1570 = arr.get %v1569, 1
+    %__cap___spawn_arg_1567_1571 = val_decl []i64, %v1570
+    %v1572 = val_ref %__cap___spawn_arg_1567_1571
+    %v1573 = arr.deref %v1572
+    %v1574 = arr.len %v1572
+    %v1575 = call void @w(%v1573, %v1574)
+    ret 0
+}
+
+define void @closure_drop_1576(i8* %__obj) {
+  bb0: [entry]
+    %v1577 = val_ref %__obj
+    %v1578 = arr.get %v1577, 1
+    <nil> = call void @nsoar_drop_desc_h(%v1578, desc, c"")
+    ret void
+}
+
+define void @spawn_drop_1584(i8* %__obj) {
+  bb0: [entry]
+    %v1585 = val_ref %__obj
+    %v1586 = arr.get %v1585, 1
+    <nil> = call void @nsoar_drop_desc_h(%v1586, desc, c"")
+    <nil> = call void @nsoar_closure_release(%v1585)
+    ret void
+}
+

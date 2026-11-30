@@ -1,0 +1,12 @@
+// 判定点: 别名导入可用于函数/结构体类型/静态方法/方法/枚举/全局值
+package main
+import "fmt"
+import g "pkgdemo/geo"
+
+fn main()
+{
+    val p g.Point = g.Point.New(3, 4)
+    fmt.Println(fmt.ToString(p.sum()))
+    fmt.Println(fmt.ToString(g.IsGreen(g.Color.Green)))
+    fmt.Println(fmt.ToString(g.MAX_POINTS))
+}

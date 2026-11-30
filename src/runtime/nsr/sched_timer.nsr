@@ -1,0 +1,968 @@
+package runtime
+
+// ============================================================================
+// 定时器切片 S20：定时器链表 + sleep（D248）
+//
+// 本文件职责：定时器链表、sleep、I/O 卸载队列。
+// 覆盖切片：S20、S21
+//
+// 调度器/通道/任务代码原在单个 sched.nsr（9000+ 行）里，现按 D239–D257 的
+// 切片边界拆分。同一 package runtime，跨文件符号直接可见。
+//
+// 定时器是一个按 deadline 升序的单链表，由 timer 线程在锁内摘到期节点并
+// 唤醒对应任务。链表操作（有序插入、按指针摘除、到期判定）全是算法；
+// 线程入口壳是平台 ABI（留 C 的 timer_entry），到期循环本身在本文末尾
+// （timerLoop，D250）。
+//
+// 三种执行上下文的 sleep 分支与通道同构：无栈任务登记后返回、有栈任务切
+// Fiber、非任务上下文直接 OS 睡眠。
+// ============================================================================
+
+intrinsic fn __timer_off_next() : i64
+intrinsic fn __timer_off_deadline() : i64
+intrinsic fn __timer_off_task() : i64
+intrinsic fn __timer_off_kind() : i64
+intrinsic fn __timer_off_obj() : i64
+intrinsic fn __timer_sizeof() : i64
+intrinsic fn __timer_list_ptr() : i64
+intrinsic fn __timer_lock_ptr() : i64
+intrinsic fn __timer_cv_ptr() : i64
+
+intrinsic fn __task_off_suspend_op() : i64
+
+extern fn nsoar_timer_ensure()
+extern fn nsoar_runtime_booted() : i64
+extern fn nsoar_plat_sleep(ms i64) : i64
+
+fn timerList() : ptr
+{
+    r> mem.intToPtr(__timer_list_ptr())
+}
+
+fn setTimerList(v ptr)
+{
+    mem.storePtr(mem.intToPtr(__timer_list_ptr()), v)
+}
+
+extern fn nsoar_time_us() : i64
+
+// timerNowMs 定时器专用毫秒时钟：基于微秒单调时钟取整。
+// `nsoar_time_ms` 在 Windows 是 GetTickCount64（15.6ms 桶），用它做
+// 截止时间会让 Sleep(1) 实际睡 15–20ms；定时器必须用高精度时钟。
+fn timerNowMs() : i64
+{
+    r> nsoar_time_us() / 1000
+}
+
+fn timerLock() : ptr
+{
+    r> mem.intToPtr(__timer_lock_ptr())
+}
+
+fn timerCV() : ptr
+{
+    r> mem.intToPtr(__timer_cv_ptr())
+}
+
+fn timerNext(t ptr) : ptr
+{
+    r> mem.loadPtr(t.offset(__timer_off_next()))
+}
+
+fn setTimerNext(t ptr, v ptr)
+{
+    mem.storePtr(t.offset(__timer_off_next()), v)
+}
+
+fn timerDeadline(t ptr) : i64
+{
+    r> i64(t.offset(__timer_off_deadline()).cast<i64>().load())
+}
+
+// timerArm 插入一个定时器节点，返回节点指针（供取消时按指针摘链）。
+// 调用方需先 nsoar_timer_ensure。
+//
+// 有序插入：链表按 deadline 升序，timer 线程只需看表头即可知道下一个到期点。
+linkname("nsoar_timer_arm")
+fn timerArm(ms i64, task ptr, kind i64, obj ptr) : ptr
+{
+    nsoar_timer_ensure()
+    val tm := mem.alloc(__timer_sizeof())
+    if tm.isNull()
+    {
+        chanPanic("定时器分配失败")
+    }
+    mem.storePtr(tm.offset(__timer_off_task()), task)
+    setChanI32F(tm, __timer_off_kind(), kind)
+    mem.storePtr(tm.offset(__timer_off_obj()), obj)
+    val deadline := timerNowMs() + ms
+    tm.offset(__timer_off_deadline()).cast<i64>().store(i64(deadline))
+    __lock_lock(timerLock())
+    // slot 是「指向 next 字段的指针」——顺着链找到第一个 deadline 更大的位置
+    val mut slot := timerList()
+    for !mem.loadPtr(slot).isNull() && timerDeadline(mem.loadPtr(slot)) <= deadline
+    {
+        slot = mem.loadPtr(slot).offset(__timer_off_next())
+    }
+    setTimerNext(tm, mem.loadPtr(slot))
+    mem.storePtr(slot, tm)
+    nsoar_cond_signal(timerCV())
+    __lock_unlock(timerLock())
+    r> tm
+}
+
+// timerCancel 取消尚未触发的定时器：返回 1 = 已摘除并释放；0 = 已触发。
+linkname("nsoar_timer_cancel")
+fn timerCancel(tm ptr) : i64
+{
+    if tm.isNull()
+    {
+        r> 0
+    }
+    __lock_lock(timerLock())
+    val mut slot := timerList()
+    for !mem.loadPtr(slot).isNull() && mem.loadPtr(slot) != tm
+    {
+        slot = mem.loadPtr(slot).offset(__timer_off_next())
+    }
+    val mut removed := 0
+    if mem.loadPtr(slot) == tm
+    {
+        mem.storePtr(slot, timerNext(tm))
+        mem.free(tm)
+        removed = 1
+    }
+    __lock_unlock(timerLock())
+    r> removed
+}
+
+// fiberSleepBegin 有栈任务进入 sleep 前的登记：必须在**挂定时器之前**完成。
+// 否则定时器先到期时任务仍是 Running，唤醒方看不到 state=2 → 丢唤醒。
+// 清 wake_pending 也必须早于挂定时器（与 ioBeginAsync 同一顺序约束）。
+fn fiberSleepBegin(self ptr)
+{
+    __lock_lock(self.offset(__task_off_lock()))
+    setTField(self, __task_off_wake_pending(), 0)
+    mem.storePtr(self.offset(__task_off_block_obj()), nilPtrValue())
+    setTField(self, __task_off_block_kind(), 4)
+    setTField(self, __task_off_state(), 2)
+    __lock_unlock(self.offset(__task_off_lock()))
+}
+
+// sleepMs 挂起当前任务 ms 毫秒；非任务上下文退化为 OS 睡眠。
+//
+// 必须有 time.Sleep 的挂起标记 '!'（语义层强制检查）。
+//
+// 无栈任务：登记定时器后直接返回，由生成的挂起点（suspend_take）把控制权
+// 交回调度器；恢复时重新进入本函数，suspend_op == 4 表示定时器已到期，
+// 直接返回（否则会重复睡眠）。
+linkname("nsoar_sleep_ms")
+fn sleepMs(ms i64) : i64
+{
+    if ms <= 0
+    {
+        r> 0
+    }
+    if nsoar_runtime_booted() == 0
+    {
+        // 运行时尚未启动（主线程 early）：直接 OS 睡眠
+        nsoar_plat_sleep(ms)
+        r> 0
+    }
+    if !gCurTask.isNull() && loadI32(gCurTask, __task_off_stateless()) != 0
+    {
+        val self := gCurTask
+        if loadI32(self, __task_off_suspend_op()) == 4
+        {
+            setTField(self, __task_off_suspend_op(), 0)
+            r> 0
+        }
+        if loadI32(self, __task_off_cancel_requested()) != 0
+        {
+            r> 0
+        }
+        nsoar_timer_ensure()
+        val tm := mem.zeroed(__timer_sizeof())
+        if tm.isNull()
+        {
+            chanPanic("sleep 定时器分配失败")
+        }
+        mem.storePtr(tm.offset(__timer_off_task()), self)
+        val deadline := timerNowMs() + ms
+        tm.offset(__timer_off_deadline()).cast<i64>().store(i64(deadline))
+        __lock_lock(timerLock())
+        val mut slot := timerList()
+        for !mem.loadPtr(slot).isNull() && timerDeadline(mem.loadPtr(slot)) <= deadline
+        {
+            slot = mem.loadPtr(slot).offset(__timer_off_next())
+        }
+        setTimerNext(tm, mem.loadPtr(slot))
+        mem.storePtr(slot, tm)
+        nsoar_cond_signal(timerCV())
+        __lock_unlock(timerLock())
+        __lock_lock(self.offset(__task_off_lock()))
+        mem.storePtr(self.offset(__task_off_block_obj()), nilPtrValue())
+        setTField(self, __task_off_block_kind(), 4)
+        setTField(self, __task_off_suspend_op(), 4)
+        setTField(self, __task_off_state(), 2)
+        setTField(self, __task_off_suspend_flag(), 1)
+        __lock_unlock(self.offset(__task_off_lock()))
+        r> 0
+    }
+    if !gCurTask.isNull() && !gCurWorker.isNull()
+    {
+        nsoar_timer_ensure()
+        val self := gCurTask
+        if loadI32(self, __task_off_cancel_requested()) != 0
+        {
+            nsoar_task_abort(self) // 不返回
+        }
+        fiberSleepBegin(self)
+        val tm := mem.zeroed(__timer_sizeof())
+        if tm.isNull()
+        {
+            chanPanic("sleep 定时器分配失败")
+        }
+        mem.storePtr(tm.offset(__timer_off_task()), self)
+        val deadline := timerNowMs() + ms
+        tm.offset(__timer_off_deadline()).cast<i64>().store(i64(deadline))
+        __lock_lock(timerLock())
+        val mut slot := timerList()
+        for !mem.loadPtr(slot).isNull() && timerDeadline(mem.loadPtr(slot)) <= deadline
+        {
+            slot = mem.loadPtr(slot).offset(__timer_off_next())
+        }
+        setTimerNext(tm, mem.loadPtr(slot))
+        mem.storePtr(slot, tm)
+        nsoar_cond_signal(timerCV())
+        __lock_unlock(timerLock())
+        // 定时器可能在登记后、真正切出前就到期：此时唤醒方看到 parked=0，
+        // 只置 wake_pending。若已 pending 就不要再切出（切出后没有第二次
+        // 唤醒），直接按「已睡够」返回；窗口内随后到达的唤醒仍由 taskRun
+        // 的 pending 补入队处理。
+        __lock_lock(self.offset(__task_off_lock()))
+        val firedEarly := loadI32(self, __task_off_wake_pending()) != 0
+        if firedEarly
+        {
+            setTField(self, __task_off_wake_pending(), 0)
+            mem.storePtr(self.offset(__task_off_block_obj()), nilPtrValue())
+            setTField(self, __task_off_block_kind(), 0)
+            setTField(self, __task_off_state(), 1)
+        }
+        __lock_unlock(self.offset(__task_off_lock()))
+        if firedEarly
+        {
+            r> 0
+        }
+        nsoar_rt_fiber_switch_out()
+        setTField(self, __task_off_state(), 1)
+        setTField(self, __task_off_block_kind(), 0)
+        if loadI32(self, __task_off_cancel_requested()) != 0
+        {
+            nsoar_task_abort(self) // 不返回
+        }
+        r> 0
+    }
+    // 非任务上下文：直接 OS 睡眠
+    nsoar_plat_sleep(ms)
+    r> 0
+}
+
+// ============================================================================
+// I/O 卸载切片 S21：作业队列 + 挂起/唤醒协议（D248）
+//
+// 语义：任务内的阻塞系统调用（stdin 读、文件读写、socket 收发）交给独立的
+// I/O 线程池执行，调用任务挂起而不是占住 worker。非任务上下文直接同步执行。
+//
+// **唤醒竞态**（整套协议的存在理由）：任务置 state=2 之后、真正切出之前，
+// I/O 线程可能已完成。此时任务仍在运行，若直接入队会让另一个 worker 同时
+// 切入同一 Fiber（栈被并发执行）。协议是三段式：
+//   begin（清 wake_pending + 登记 state=2）→ 投递 → 切出
+//   完成方：state==2 && parked 才入队；否则只置 wake_pending，
+//   由 taskRun 在切出后补入队 —— 窗口因此完全关闭。
+//
+// 取消：进行中的 I/O 不可中断（OS 调用本就不可取消）；cancel 只置标志，
+// I/O 完成后任务恢复，在卸载点检查并丢弃任务体。
+//
+// 留在 C 的只有线程入口本身（`WINAPI DWORD` 返回类型是平台 ABI）。
+// ============================================================================
+
+intrinsic fn __iojob_off_next() : i64
+intrinsic fn __task_off_io_job() : i64
+intrinsic fn __task_off_io_arg() : i64
+intrinsic fn __iojob_off_fn() : i64
+intrinsic fn __iojob_off_arg() : i64
+intrinsic fn __iojob_off_task() : i64
+intrinsic fn __iojob_sizeof() : i64
+intrinsic fn __io_queue_ptr() : i64
+intrinsic fn __io_lock_ptr() : i64
+intrinsic fn __io_cv_ptr() : i64
+intrinsic fn __io_ready_ptr() : i64
+
+extern fn nsoar_io_pool_start()
+extern fn nsoar_io_worker_loop()
+intrinsic fn __io_shutdown_ptr() : i64
+
+// ioQueue 返回**队列里第一个作业**（不是存放队列头的那个全局变量的地址）。
+// 曾经这里直接返回 &g_io_queue，导致：
+//   · ioQueue().isNull() 永远为假（工作线程不去等条件变量）；
+//   · 出队的 j 变成全局变量的地址，job->fn 读到垃圾 → mem.call 跳空指针。
+fn ioQueue() : ptr
+{
+    r> mem.loadPtr(mem.intToPtr(__io_queue_ptr()))
+}
+
+fn setIoQueue(v ptr)
+{
+    mem.storePtr(mem.intToPtr(__io_queue_ptr()), v)
+}
+
+fn ioLock() : ptr
+{
+    r> mem.intToPtr(__io_lock_ptr())
+}
+
+fn ioCV() : ptr
+{
+    r> mem.intToPtr(__io_cv_ptr())
+}
+
+fn ioShutdown() : i64
+{
+    r> loadI32(mem.intToPtr(__io_shutdown_ptr()), 0)
+}
+
+fn ioReady() : i64
+{
+    r> loadI32(mem.intToPtr(__io_ready_ptr()), 0)
+}
+
+fn setIoReady(v i64)
+{
+    storeI32(mem.intToPtr(__io_ready_ptr()), 0, v)
+}
+
+fn jobNext(j ptr) : ptr
+{
+    r> mem.loadPtr(j.offset(__iojob_off_next()))
+}
+
+fn setJobNext(j ptr, v ptr)
+{
+    mem.storePtr(j.offset(__iojob_off_next()), v)
+}
+
+fn jobTask(j ptr) : ptr
+{
+    r> mem.loadPtr(j.offset(__iojob_off_task()))
+}
+
+// ioPoolEnsure 惰性初始化 I/O 线程池（单线程启动期无竞态；线程创建在 C）。
+linkname("nsoar_io_pool_ensure")
+fn ioPoolEnsure()
+{
+    if ioReady() != 0
+    {
+        r>
+    }
+    nsoar_runtime_ensure()
+    // 线程数由 C 侧从环境变量读并创建（线程创建是平台 ABI）
+    nsoar_io_pool_start()
+    setIoReady(1)
+}
+
+// ioBeginAsync 登记「即将阻塞」：清掉上一轮的 wake_pending 并置 state=2。
+// 清 pending **必须早于投递**，否则窗口内到达的完成会被当成残留清掉 →
+// 丢唤醒、任务永久挂起；登记也必须早于投递，完成方的判断才成立。
+linkname("nsoar_io_begin_async")
+fn ioBeginAsync(self ptr, blockObj ptr)
+{
+    __lock_lock(self.offset(__task_off_lock()))
+    setTField(self, __task_off_wake_pending(), 0)
+    mem.storePtr(self.offset(__task_off_block_obj()), blockObj)
+    setTField(self, __task_off_block_kind(), 5)
+    setTField(self, __task_off_state(), 2)
+    __lock_unlock(self.offset(__task_off_lock()))
+}
+
+// ioCancelBegin 撤销 begin：投递**同步失败**（不会再有完成包）时用，
+// 直接回到运行态、不切出。
+linkname("nsoar_io_cancel_begin")
+fn ioCancelBegin(self ptr)
+{
+    __lock_lock(self.offset(__task_off_lock()))
+    setTField(self, __task_off_state(), 1)
+    mem.storePtr(self.offset(__task_off_block_obj()), nilPtrValue())
+    setTField(self, __task_off_block_kind(), 0)
+    __lock_unlock(self.offset(__task_off_lock()))
+}
+
+// ioSuspend 切出当前任务直到 I/O 完成；恢复后复位状态并检查取消。
+linkname("nsoar_io_suspend")
+fn ioSuspend(self ptr)
+{
+    nsoar_rt_fiber_switch_out()
+    setTField(self, __task_off_state(), 1)
+    mem.storePtr(self.offset(__task_off_block_obj()), nilPtrValue())
+    setTField(self, __task_off_block_kind(), 0)
+    if loadI32(self, __task_off_cancel_requested()) != 0
+    {
+        nsoar_task_abort(self) // 不返回
+    }
+}
+
+// ioCompleteWake I/O 完成方唤醒任务（走 parked 协议）。
+linkname("nsoar_io_complete_wake")
+fn ioCompleteWake(t ptr)
+{
+    val mut wake := 0
+    __lock_lock(t.offset(__task_off_lock()))
+    val wakeState := loadI32(t, __task_off_state())
+    if wakeState == 2 && loadI32(t, __task_off_parked()) != 0
+    {
+        setTField(t, __task_off_state(), 0)
+        mem.storePtr(t.offset(__task_off_block_obj()), nilPtrValue())
+        setTField(t, __task_off_block_kind(), 0)
+        wake = 1
+    }
+    else if wakeState == 1 || wakeState == 2
+    {
+        // 尚未切出（或状态切换中）：由 taskRun 在 parked 后处理。
+        // state==0 已在队列里，不重复记 pending。
+        setTField(t, __task_off_wake_pending(), 1)
+    }
+    __lock_unlock(t.offset(__task_off_lock()))
+    if wake != 0
+    {
+        nsoar_task_enqueue(mem.loadPtr(t.offset(__task_off_owner())), t)
+    }
+}
+
+// ioPushJob 把作业压入全局 I/O 队列并唤醒一个 I/O 线程。
+linkname("nsoar_io_push_job")
+fn ioPushJob(j ptr)
+{
+    __lock_lock(ioLock())
+    setJobNext(j, ioQueue())
+    setIoQueue(j)
+    nsoar_cond_signal(ioCV())
+    __lock_unlock(ioLock())
+}
+
+// ioOffloadST 无栈后端的 I/O 卸载。
+//
+// 作业与参数必须在**堆**上：状态机挂起后 C 栈帧不存在，恢复时靠
+// task->io_job 找回它们。返回 1 = 已投递并请求让出，0 = 本次是恢复。
+linkname("nsoar_io_offload_st")
+fn ioOffloadST(self ptr, job ptr, arg ptr) : i64
+{
+    if !mem.loadPtr(self.offset(__task_off_io_job())).isNull()
+    {
+        r> 0 // 恢复：结果已由作业写入 arg
+    }
+    mem.storePtr(self.offset(__task_off_io_job()), job)
+    mem.storePtr(self.offset(__task_off_io_arg()), arg)
+    ioPoolEnsure()
+    ioBeginAsync(self, job)
+    ioPushJob(job)
+    setTField(self, __task_off_suspend_flag(), 1)
+    r> 1
+}
+
+// ioWorkerLoop I/O 线程主循环：取作业 → 执行 → 完成唤醒。
+// 线程入口（WINAPI DWORD）在 C，这里只写循环体。
+linkname("nsoar_io_worker_loop")
+fn ioWorkerLoop()
+{
+    for true
+    {
+        __lock_lock(ioLock())
+        for ioQueue().isNull() && ioShutdown() == 0
+        {
+            nsoar_cond_wait(ioCV(), ioLock())
+        }
+        if ioQueue().isNull() && ioShutdown() != 0
+        {
+            __lock_unlock(ioLock())
+            r>
+        }
+        val j := ioQueue()
+        setIoQueue(jobNext(j))
+        setJobNext(j, nilPtrValue())
+        __lock_unlock(ioLock())
+        // 执行作业：fn(arg)。fn 是裸代码地址（作业由运行时自己登记）。
+        val fnp := mem.loadPtr(j.offset(__iojob_off_fn()))
+        val arg := mem.loadPtr(j.offset(__iojob_off_arg()))
+        mem.call<void>(mem.ptrToInt(fnp), arg)
+        ioCompleteWake(jobTask(j))
+    }
+}
+
+// ioOffload 在 I/O 线程池执行 fn(arg)；任务上下文挂起，返回时操作已完成。
+// arg 必须指向调用者栈（Fiber 栈）或堆上、且在返回前保持有效的存储。
+//
+// 仅有栈后端可用：无 Fiber 后端时不挂起任务，阻塞调用保持同步语义，
+// 由 worker 阻塞补偿兜底（与旧行为一致）。
+linkname("nsoar_io_offload")
+fn ioOffload(fnp0 i64, arg ptr)
+{
+    if fnp0 == 0
+    {
+        r>
+    }
+    val fnp := fnp0
+    val self := gCurTask
+    if !gCurWorker.isNull() && !self.isNull() && loadI32(self, __task_off_stateless()) == 0
+    {
+        ioPoolEnsure()
+        val job := mem.zeroed(__iojob_sizeof())
+        mem.storePtr(job.offset(__iojob_off_fn()), mem.intToPtr(fnp))
+        mem.storePtr(job.offset(__iojob_off_arg()), arg)
+        mem.storePtr(job.offset(__iojob_off_task()), self)
+        // 三段式：登记 → 投递 → 切出
+        ioBeginAsync(self, job)
+        ioPushJob(job)
+        ioSuspend(self)
+        // 作业块由这里回收（栈上 arg 由调用者负责，job 是本次分配）
+        mem.free(job)
+        r>
+    }
+    // 非任务上下文（或无栈后端）：同步执行
+    mem.call<void>(fnp, arg)
+}
+
+// ============================================================================
+// worker 切片 S22：主循环 + 自旋/窃取策略（D248）
+//
+// 每个 worker 的循环只有四件事：
+//   取本地队列 → （空则）自旋一档并做周期性窃取 → （仍空则）park
+//   → 取到任务就 taskRun。
+//
+// 两处性能经验（都有实测支撑，改动前务必读注释）：
+//   1) 不在每次取空时广播式窃取：窃取要锁住每个 victim 并 O(队列长度) 扫描，
+//      32 worker 下每个空队列瞬间都要摸一遍全部队列锁（锁争用随 worker 数
+//      线性恶化）。
+//   2) spawn 风暴里任务极短，若「排空 → park → 被唤醒」每任务走一遍内核
+//      交互，单任务成本会被唤醒延迟主导（实测 1M 空任务：1 worker 328ns，
+//      32 worker 2.5µs），所以先自旋一档。
+//
+// 线程入口（WINAPI DWORD）在 C，这里只写循环体。
+// ============================================================================
+
+intrinsic fn __shutdown_ptr() : i64
+intrinsic fn __worker_off_root_arena() : i64
+intrinsic fn __worker_off_sched_fiber() : i64
+
+extern fn nsoar_inject_n_value() : i64
+extern fn nsoar_inject_drain_batch() : i64
+extern fn nsoar_inject_drain(w ptr, max i64) : i64
+extern fn nsoar_task_pop(w ptr) : ptr
+extern fn nsoar_task_pop_locked(w ptr) : ptr
+extern fn nsoar_task_push_locked(w ptr, t ptr) : ptr
+extern fn nsoar_cond_timedwait(c ptr, l ptr, ms i64)
+
+
+extern fn nsoar_rt_fiber_init_sched()
+extern fn nsoar_rt_fiber_fini_sched()
+
+
+fn shutdownFlag() : i64
+{
+    r> loadI32(mem.intToPtr(__shutdown_ptr()), 0)
+}
+
+fn spinningAdd(v i64) : i64
+{
+    r> mem.atomicAdd(mem.addressOf(gSpinning), v)
+}
+
+// chanSendSpinIters / chanRecvSpinIters：通道 park 前的自旋次数（D261）。
+// 默认 2000 次 pause（约 2–5us），足以覆盖「对方正在同一个核上推进」的
+// 窗口，又远小于一次 park/unpark 的 ~10us。设 0 可关闭。
+// 注意（D247）：运行时的包级 val 初值**不会执行**——`val mut x i64 = -1`
+// 会停在 0。因此用独立的 init 标志，而不是用 -1 作哨兵。
+val mut gChanSpin i64 = 0
+val mut gChanSpinInit i64 = 0
+
+// tSpinIdleStreak：本 worker 连续「自旋完整预算却一无所获」的次数（TLS）。
+//
+// 用途（D370）：自旋预算按它指数退避。
+//
+// 问题背景：`many`（100 万**空任务**）实测烧 7078ms CPU 做出 338ms 结果
+// （21× 并行度），而 Go 只烧 703ms（3.09×）—— 同样的活多烧 10 倍 CPU。
+// 根因是每个 worker 跑完一个几乎零耗时的任务就回到自旋，空转满 1500 次
+// `iters`（虽然第 64 轮就 break，但 32 个 worker × 100 万任务仍是数亿次
+// 空转），把 CPU 全占满 —— 于是机器上跑别的程序时它会互相饿死，性能
+// 随系统负载剧烈衰减。
+//
+// 但 `NSOAR_SPIN=0` 也不行（实测 338ms → 175 秒）：任务太短，每次 park/wake
+// 的内核往返比空转贵得多。
+//
+// 正确做法是**按最近的成功率自适应**：
+//   · 刚刚自旋拿到过任务 → 系统忙，值得继续等满额预算
+//   · 连续多次空手而归 → 系统闲，立刻 park，别烧 CPU
+// 指数退避（连续空转 N 次就把预算除以 2^(N-1)，下限 64）。
+thread_local mut tSpinIdleStreak i64
+
+fn chanSpinCfg() : i64
+{
+    if gChanSpinInit == 0
+    {
+        gChanSpin = getenvInt(mem.dataOf("NSOAR_CHAN_SPIN"), 2000)
+        gChanSpinInit = 1
+    }
+    r> gChanSpin
+}
+
+fn chanSendSpinIters() : i64
+{
+    r> chanSpinCfg()
+}
+
+fn chanRecvSpinIters() : i64
+{
+    r> chanSpinCfg()
+}
+
+fn spinItersCfg() : i64
+{
+    r> mem.atomicLoad(mem.addressOf(gSpinItersCfg))
+}
+
+fn spinCapCfg() : i64
+{
+    r> mem.atomicLoad(mem.addressOf(gSpinCapCfg))
+}
+
+// spinCfgInit 解析自旋参数（只在首次调用时读环境变量；热路径是普通整数比较）。
+fn spinCfgInit()
+{
+    if gSpinInit != 0
+    {
+        r>
+    }
+    val mut spin := getenvInt(mem.dataOf("NSOAR_SPIN"), 1500)
+    // 偷取不再有「每 N 轮一次」的周期参数（D369）：worker 直接看本地
+    // 队列/聚合队列是否有活来决定，`NSOAR_STEAL_EVERY` 已删除。
+    // 同时自旋的 worker 数上限（D371/D372）。
+    //
+    // 原默认 0 = 不限制 → 全部 worker 一起自旋。在「任务极短、数量
+    // 巨大」的场景（`many` 100 万空任务）里，抢不到活的 worker 全部
+    // 满额空转，CPU 烧到 7078ms 而 Go 只用 672ms（10 倍）。
+    // 而且加 worker 反而更慢：1 worker 133ms、8 worker 186ms、
+    // 32 worker 328ms —— 机器上跑别的程序时互相饿死，性能随负载
+    // 剧烈衰减。
+    //
+    // **上限恒为 1，与核数无关**（D372，与 Go runtime 的 nmspinning 一致）。
+    //
+    // 为什么不是「按核数缩放」：实测过 `live/8`（4核→1、32核→4、
+    // 128核→16），在 128 核机器上 `many` 劣化到 453ms / **11438ms CPU**
+    // —— 自旋者越多，纯空转的核越多。
+    //
+    // 为什么 1 就够：自旋者的唯一职责是「接住新到任务」，它是**生产者
+    // 与消费者之间的一个缓冲位**，不是算力。真正的并行由「跑任务的
+    // worker」提供，而那些 worker 在自旋期间本来就在干活。
+    //
+    // 实测（`many` 100 万空任务，128 worker）：
+    //   CAP=1  → 164ms /   297ms CPU
+    //   CAP=2  → 194ms /   688ms CPU
+    //   CAP=4  → 236ms /  1984ms CPU
+    //   CAP=16 → 463ms / 11078ms CPU
+    // 而真实并行负载 `longlived` 对 CAP 完全不敏感（33–35ms，
+    // CAP=1/4/16 无差异）——它的 worker 都在跑任务，不依赖自旋者数量。
+    //
+    // Go 的做法更严格：`sched.nmspinning` 用 CAS(0→1) 保证**最多 1 个
+    // 自旋线程**，且只有「存在空闲 P」时才唤醒；自旋者找到活退出后，
+    // 必须再补一个新的自旋者（保证始终有人接活）。我们这里是「上限 1 +
+    // 退出时若无人在旋则唤醒」，机制等价。
+    //
+    // 默认 2，可被 NSOAR_SPIN_CAP 覆盖（0 = 不限制，仅调试用）。
+    //
+    // 为什么是 2 而不是「随核数缩放」：实测过 `live/8`（4核→1、
+    // 32核→4、128核→16），在 128 核机器上 `many` 劣化到
+    // 453ms / **11438ms CPU** —— 自旋者越多，纯空转的核越多。
+    // 上限与核数无关，与「有多少 worker 真在产出任务」有关。
+    //
+    // 为什么是 2 而不是 1：`many`（海量短任务，任务都从同一个聚合
+    // 队列来）在 CAP=1 时最优（141ms/297ms CPU）；但 `channel`/`spsc`
+    // 是**两个 worker ping-pong**，CAP=1 时只有一端能自旋接活，另一端
+    // 得等唤醒 → 78ms/57ms；CAP=2 让两端各占一个自旋位 → 34ms。
+    // 取 2 兼顾：`many` 173ms（CPU 547ms，仍远优于不限时的 7078ms），
+    // 两个通道基准 34ms。
+    //
+    // 与 Go 的对应：Go 的 `sched.nmspinning` 用 CAS(0→1) 允许**最多
+    // 1 个**自旋线程，但它在「提交新工作」时会唤醒一个（`wakep`），
+    // 所以实际并发自旋者也可能是 2（旧的还没退出、新的已启动）。
+    // 我们的 2 是同一量级。
+    val mut cap := getenvInt(mem.dataOf("NSOAR_SPIN_CAP"), 2)
+    if spin < 0
+    {
+        spin = 0
+    }
+    if cap < 0
+    {
+        cap = 0
+    }
+    mem.atomicStore(mem.addressOf(gSpinItersCfg), spin)
+    mem.atomicStore(mem.addressOf(gSpinCapCfg), cap)
+    gSpinInit = 1
+}
+
+// workerSpin 自旋一档：返回 1 表示拿到了任务（写入 outSlot），0 表示该 park。
+//
+// 队列空时不要每轮都抢队列锁：pending 是无锁提示，为 0 说明此刻没有任务，
+// 直接 PAUSE 等生产者入队（空转锁会把自旋变成上千次跨核加锁）。
+fn workerSpin(self ptr, outSlot ptr) : i64
+{
+    spinCfgInit()
+    val mut iters := spinItersCfg()
+    if iters == 0
+    {
+        r> 0
+    }
+    // 指数退避（D370）：连续空转越多，本次预算越小。
+    //
+    // 只做**缩短**不做延长——上限仍是用户配置的 iters。这样：
+    //   · 系统忙（经常拿到活）→ streak 归零 → 满额自旋，吞吐不掉
+    //   · 系统闲（连续空转）  → 预算指数缩到 64 → 尽快 park，不烧 CPU
+    // 下限 64 与退出阈值一致：再小就纯属浪费（一次 pause 都要几十纳秒）。
+    if tSpinIdleStreak > 0
+    {
+        val mut div := 1
+        val mut k := 0
+        for k < tSpinIdleStreak && div < 64
+        {
+            div = div * 2
+            k = k + 1
+        }
+        iters = iters / div
+        if iters < 64
+        {
+            iters = 64
+        }
+    }
+    val mut capped := 0
+    val mut cap := spinCapCfg()
+    // 自适应自旋上限（D238）：注入队列积压很大时（spawn 风暴 / 大量短任务），
+    // 多个 worker 同时自旋只会抢缓存行，限制为 1 个自旋者能把唤醒留给
+    // park 的 worker。长任务工作负载（积压 < 4096）保持配置上限，
+    // 不牺牲 longlived 这类长驻任务的唤醒延迟。
+    if cap > 1
+    {
+        if injectTotal() > 1024
+        {
+            cap = 1
+        }
+    }
+    if cap > 0
+    {
+        if spinningAdd(1) > cap
+        {
+            spinningAdd(0 - 1)
+            r> 0
+        }
+        capped = 1
+    }
+    val mut i := 0
+    for i < iters
+    {
+        if shutdownFlag() != 0
+        {
+            break
+        }
+        val batch := i64(nsoar_inject_drain_batch())
+        if wPending(self) == 0 && i64(nsoar_inject_n_value()) >= batch
+        {
+            nsoar_inject_drain(self, batch)
+        }
+        // runnext 优先（本地唤醒免锁投递）；槽空才看队列。
+        val mut t := runnextTake(self)
+        if t.isNull() && wPending(self) > 0
+        {
+            t = nsoar_task_pop(self)
+        }
+        // 偷取策略（D369 重构）。
+        //
+        // 历史包袱：这个位置原先用「每 N 轮偷一次」的固定节奏，而退出
+        // 阈值是另一个固定值（64）。两者不匹配时 worker 会在第一次偷取
+        // 之前就 park（D368 实测 longlived 并行度只有 1.54×）。
+        // 单纯调小 N 又会把 `many`（100 万空任务）拖垮——它的 worker
+        // 高频进出自旋，每轮抢锁是纯开销。
+        //
+        // 根因不是「节奏选错了数字」，而是**判据维度错了**：用「过了
+        // 几轮」推断「别人有没有活」。正确判据是**直接问有没有活**：
+        //
+        //   · 聚合队列有积压（inject_n >= batch）→ 活没分完，人人有份，
+        //     drain 走人，不必偷。
+        //   · 聚合队列空了 → 活分完了，但别人手上可能还有 → **该偷**。
+        //
+        // 这样「偷不偷」由系统真实状态决定，与轮数无关：
+        //   longlived（1000 长任务）→ 队列很快分完 → 大家都去偷 → 均衡
+        //   many（100 万短任务）  → 队列一直有积压 → 没人偷 → 零额外开销
+        //   idle（唤醒定向投递）   → 队列空但任务走 runnext → 偷一次即空
+        //
+        // 最后一个门槛：**只在自旋到第 16 轮后**才偷。
+        //
+        // 为什么需要它：`spawn_join`（20 万任务）、`many`（100 万）在
+        // 派生阶段聚合队列会被各 worker 快速 drain 到 < batch，此时
+        // 「队列空」不代表「活干完了」——生产者还在持续派生。过早偷取
+        // 会让 worker 在「本地刚取到活」的瞬间就去抢别人的锁，
+        // 实测 spawn_join 从 63ms 抖动到 85–160ms（σ=27）。
+        //
+        // 16 轮 ≈ 本地队列/runnext 完全吸收后的时间点，此时若仍空，
+        // 才真的是「我这份跑完了，别人还有」。
+        if t.isNull() && i >= 16 && __workers_live() > 1 &&
+            wPending(self) == 0 && i64(nsoar_inject_n_value()) < batch
+        {
+            t = nsoar_task_steal(self)
+        }
+        if !t.isNull()
+        {
+            if capped != 0
+            {
+                spinningAdd(0 - 1)
+            }
+            // 拿到活了：系统忙，下次自旋恢复满额预算（D370）。
+            tSpinIdleStreak = 0
+            mem.storePtr(outSlot, t)
+            r> 1
+        }
+        // 本地与聚合队列都无活时快速退出自旋：长时间空旋会在 spawn 风暴
+        // 里让大量空闲 worker 抢占 CPU，反而拖慢生产者。保留一小段自旋
+        // 吸收入队抖动。
+        //
+        // 退出阈值固定 64：D369 之后偷取不再依赖轮数（见上方判据），
+        // 所以这里只需「空转一小段吸收入队抖动后就去 park」。
+        if i >= 64 && wPending(self) == 0 && i64(nsoar_inject_n_value()) < batch
+        {
+            break
+        }
+        nsoar_plat_pause()
+        i = i + 1
+    }
+    if capped != 0
+    {
+        spinningAdd(0 - 1)
+    }
+    // 整段预算一无所获：累加空转连击，下次预算指数缩小（D370）。
+    // 上限 6（2^6=64，已到下限），再大没有意义且可能溢出。
+    if tSpinIdleStreak < 6
+    {
+        tSpinIdleStreak = tSpinIdleStreak + 1
+    }
+    r> 0
+}
+
+// taskRunTimed 诊断包装：NSOAR_CHAN_STATS=1 时累加任务体耗时
+// （含状态机执行、挂起登记与唤醒）。关闭时只有一次可预测的分支。
+fn taskRunTimed(t ptr)
+{
+    if gChanStats == 0
+    {
+        taskRun(t)
+        r>
+    }
+    val t0 := nsoar_tsc()
+    taskRun(t)
+    gCycTaskRun = gCycTaskRun + (nsoar_tsc() - t0)
+}
+
+// workerMain 一个 worker 线程的主循环（线程入口在 C）。
+linkname("nsoar_worker_main")
+fn workerMain(arg ptr)
+{
+    val self := arg
+    gCurWorker = self
+    mem.storePtr(self.offset(__worker_off_root_arena()), arenaCurrentExport())
+    nsoar_rt_fiber_init_sched()
+    val out := mem.zeroed(8)
+    for true
+    {
+        // 上一轮任务留下的「推迟检查」必须在它可能永久挂起之前补掉
+        // （D294）：任务已经 park/结束，对端若还挂着就永远等不到唤醒。
+        // 无事可做时只有一次 TLS 读 + 分支。
+        flushPendingWake()
+        // runnext 优先：本地唤醒的任务比队列更急，且取它不碰锁。
+        val mut t := runnextTake(self)
+        if t.isNull()
+        {
+            t = nsoar_task_pop(self)
+        }
+        if t.isNull()
+        {
+            if workerSpin(self, out) != 0
+            {
+                t = mem.loadPtr(out)
+                taskRunTimed(t)
+                continue
+            }
+            // 自旋被显式关闭（NSOAR_SPIN=0）时自旋内不会窃取；
+            // park 前补一次窃取，避免空队列 worker 永不接管别人的积压。
+            if spinItersCfg() == 0 && __workers_live() > 1
+            {
+                t = nsoar_task_steal(self)
+                if !t.isNull()
+                {
+                    taskRunTimed(t)
+                        continue
+                }
+            }
+            // 空队列：在 enqueue 用的同一把锁下复查，再进入等待——
+            // 这样「取空 → 入队发信号 → 开始等待」之间不存在丢失唤醒窗口。
+            __lock_lock(wLock(self))
+            t = runnextTake(self)
+            if t.isNull()
+            {
+                t = nsoar_task_pop_locked(self)
+            }
+            if t.isNull()
+            {
+                if shutdownFlag() != 0
+                {
+                    __lock_unlock(wLock(self))
+                    break
+                }
+                val batch := i64(nsoar_inject_drain_batch())
+                if i64(nsoar_inject_n_value()) > 0
+                {
+                    // 自旋窗口结束时聚合队列仍有零散任务（<批大小）：先取干净
+                    __lock_unlock(wLock(self))
+                    injectDrain(self, batch)
+                    // 一次摘走多条时，本 worker 会把它们依次跑完；曾试过
+                    // 顺手唤醒一个睡着的 worker 来分担，实测反而更慢
+                    // （many 1M：128ms → 115ms 关闭后；spawn_join 20 万：
+                    // 46 → 42），是唤醒风暴而非分担。不做。
+                    continue
+                }
+                // ---- park：与 taskWake 的 runnext 配对（Dekker）----
+                // 顺序不可换：先置 parked=1，再复查 runnext。反过来的话，
+                // 唤醒方可能在「复查之后、置位之前」CAS 进槽并读到
+                // parked=0 而不发信号 → 任务永远躺在槽里没人取。
+                mem.atomicStore(self.offset(__worker_off_parked()), 1)
+                t = runnextTake(self)
+                if !t.isNull()
+                {
+                    mem.atomicStore(self.offset(__worker_off_parked()), 0)
+                    __lock_unlock(wLock(self))
+                    taskRunTimed(t)
+                        continue
+                }
+                setIdleWorkers(idleWorkers() + 1)
+                // 超时仅作兜底（防御未预期状态）
+                nsoar_cond_timedwait(wCv(self), wLock(self), 5)
+                setTField(self, __worker_off_parked(), 0)
+                setIdleWorkers(idleWorkers() - 1)
+                __lock_unlock(wLock(self))
+                continue
+            }
+            __lock_unlock(wLock(self))
+        }
+        taskRunTimed(t)
+    }
+    // worker 退出：释放本地根 arena（任务 arena 由 wait/scope 负责）
+    arenaDestroy(mem.loadPtr(self.offset(__worker_off_root_arena())))
+    nsoar_rt_fiber_fini_sched()
+    gCurWorker = nilPtrValue()
+    mem.free(out)
+}
+

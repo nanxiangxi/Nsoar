@@ -1,0 +1,51 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1（D331）
+// 设计要求: 载荷可以是字符串/嵌套枚举；枚举值可存入容器并跨函数传递，
+//           释放按标签结构体逐槽进行（零值槽安全）
+// 判定点: 字符串载荷 retain/release、容器存储、递归组合、无泄漏（ASan）
+
+package main
+
+import "fmt"
+
+enum Expr
+{
+    Int(v i64)
+    Str(s string)
+    Add(l Expr, r Expr)
+}
+
+fn show(e Expr) : string
+{
+    r> match e
+    {
+        Expr.Int(v) => "int:" + fmt.ToString(v)
+        Expr.Str(s) => "str:" + s
+        Expr.Add(l, r) => "(" + show(l) + "+" + show(r) + ")"
+    }
+}
+
+fn main()
+{
+    val mut xs []Expr = []
+    xs.push(Expr.Int(1))
+    xs.push(Expr.Str("hi"))
+    xs.push(Expr.Add(Expr.Int(2), Expr.Str("z")))
+
+    val mut i := 0
+    for i < xs.len()
+    {
+        fmt.Println(show(xs[i]))
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(xs.len()))
+
+    // 绑定变量被分支体持有后再拼接：验证字符串载荷的引用计数
+    assume(xs.len() > 1)
+    val s := match xs[1]
+    {
+        Expr.Str(t) => t + "!"
+        Expr.Int(v) => "i64"
+        Expr.Add(l, r) => show(l)
+    }
+    fmt.Println(s)
+}

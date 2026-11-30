@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 整数字面量可初始化 f64 类型顶层常量（常量按声明类型解释）
+// 判定点: val F f64 = 3 正常编译并读出 3
+
+package main
+import "fmt"
+
+val F f64 = 3
+
+fn main()
+{
+    fmt.Println(fmt.ToString(i64(F)))
+}

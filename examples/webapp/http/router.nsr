@@ -1,0 +1,85 @@
+package http
+
+import "strlib"
+
+// ============================================================================
+// 极简路由器
+//
+// 支持两种匹配：
+//   - 精确路径     Add("/api/health", "health")
+//   - 前缀路径     AddPrefix("/static/", "static")
+//
+// 为什么路由表存「名字」而不是函数值：无栈状态机后端 v1 不支持把可能挂起的
+// 闭包经函数指针边界传递（transform.go 的 validate 会明确拒绝）。这里存名字，
+// 由调用方用 Match 拿到后集中分派——规则统一、可静态检查、零间接调用开销。
+// ============================================================================
+
+// Route 一条路由规则。
+struct Route {
+    path string   // 精确路径或前缀
+    name string   // 处理器名字（供调用方分派）
+    prefix bool   // true = 前缀匹配
+}
+
+// Router 路由表。
+struct Router {
+    routes []Route
+}
+
+impl Router {
+    // Add 注册一条精确路径路由。
+    fn self mut Add(path string, name string) {
+        self.routes.push(Route { path: path, name: name, prefix: false })
+    }
+
+    // AddPrefix 注册一条前缀路由（用于 /static/ 之类的分组）。
+    fn self mut AddPrefix(prefix string, name string) {
+        self.routes.push(Route { path: prefix, name: name, prefix: true })
+    }
+
+    // Match 查找匹配的处理器名字；无匹配返回空串。
+    // 顺序：先精确匹配，再前缀匹配（前缀取最长者，避免 /a/ 抢走 /a/b/）。
+    //
+    // 用下标遍历而不是 `for route in self.routes`：后者在 struct 字段上
+    // 无法推断元素类型（语义分析要求显式类型来源）。
+    fn self Match(path string) : string {
+        val mut i := 0
+        for i < self.routes.len()
+        {
+            val route := self.routes[i]
+            if !route.prefix && route.path == path
+            {
+                r> route.name
+            }
+            i = i + 1
+        }
+        val mut best := ""
+        val mut bestLen := -1
+        val mut j := 0
+        for j < self.routes.len()
+        {
+            val route := self.routes[j]
+            if route.prefix && strlib.Contains(path, route.path) && route.path.len() > bestLen
+            {
+                best = route.name
+                bestLen = route.path.len()
+            }
+            j = j + 1
+        }
+        r> best
+    }
+}
+
+// NewRouter 创建空路由表，并注册本示例的全部路由。
+fn NewRouter() : Router {
+    val mut r := Router { routes: [] }
+    r.Add("/", "home")
+    r.Add("/index.html", "home")
+    r.Add("/api/health", "health")
+    r.Add("/api/time", "time")
+    r.Add("/api/echo", "echo")
+    r.Add("/api/fib", "fib")
+    r.Add("/api/headers", "headers")
+    r.AddPrefix("/static/", "static")
+    r> r
+}

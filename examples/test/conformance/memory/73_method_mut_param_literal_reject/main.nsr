@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4
+// 设计要求: 方法的 mut 形参实参必须是可写左值；字面量没有存储位置
+// 判定点: `r.add(5)` 必须编译失败（此前被静默放行并生成错误 ABI → 段错误）
+package main
+import "fmt"
+
+struct Acc
+{
+    v i64
+}
+
+impl Acc
+{
+    fn self mut add(mut d i64)
+    {
+        self.v = self.v + d
+    }
+}
+
+fn main()
+{
+    val mut r := Acc { v: 1 }
+    r.add(5)
+    fmt.Println(fmt.ToString(r.v))
+}

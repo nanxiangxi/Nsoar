@@ -1,0 +1,16 @@
+// 判定点: 跨包泛型结构体 lib.Box<i64> 可实例化、字段读、泛型构造返回
+package main
+
+import "fmt"
+import "gstructdemo/lib"
+
+fn main() {
+    val b lib.Box<i64> = lib.Box<i64> { value: 7 }
+    fmt.Println(b.value)
+
+    val s lib.Box<string> = lib.Make("hi")
+    fmt.Println(s.value)
+
+    val f lib.Box<f64> = lib.Make(1.5)
+    fmt.Println(f.value)
+}

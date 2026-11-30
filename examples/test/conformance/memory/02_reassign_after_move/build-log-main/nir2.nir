@@ -1,0 +1,31 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 7
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = stackalloc 8
+    struct.set %v1561, v : i64, 1
+    %a = val_decl mut Box, %v1561
+    %v1562 = val_ref %a
+    %v1563 = stackalloc 8
+    inline_copy %v1563 <- %v1562 : Box
+    %b = val_decl Box, %v1563
+    %v1564 = stackalloc 8
+    struct.set %v1564, v : i64, 2
+    write %a, %v1564
+    %v1571 = val_ref %a
+    %v1572 = val_ref %v
+    %v1573 = struct.get %v1571, v
+    %v1574 = call string @fmt.ToString_i64(%v1573)
+    %v1575 = call void @fmt.Println_string(%v1574)
+    <nil> = call void @nsoar_string_release(%v1574)
+    %v1576 = val_ref %b
+    %v1577 = val_ref %v
+    %v1578 = struct.get %v1576, v
+    %v1579 = call string @fmt.ToString_i64(%v1578)
+    %v1580 = call void @fmt.Println_string(%v1579)
+    <nil> = call void @nsoar_string_release(%v1579)
+    ret void
+}
+

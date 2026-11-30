@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §4
+// 设计要求: impl 必须绑定已声明的结构体
+// 判定点: `impl Nope { }` 必须编译失败
+package main
+
+impl Nope
+{
+    fn self f()
+    {
+    }
+}
+
+fn main()
+{
+}

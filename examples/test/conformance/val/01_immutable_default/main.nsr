@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md 第 1 条
+// 设计要求: 通过 mut 控制可变性，默认不可变
+// 判定点: 未声明 mut 的 val 重新赋值必须编译失败
+package main
+import "fmt"
+
+fn main() {
+    val alpha := 1
+    alpha = 2
+    fmt.Println(fmt.ToString(alpha))
+}

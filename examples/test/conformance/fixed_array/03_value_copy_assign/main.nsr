@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §11
+// 设计要求: 定长数组是值类型——赋值复制，双方互不影响，源保持可用
+// 判定点: 修改副本不改变原件，原件后续仍可读取
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a [3]i64 = [1, 2, 3]
+    val b [3]i64 = a
+    val mut c [3]i64 = a
+    c[0] = 9
+    fmt.Println(fmt.ToString(a[0]))
+    fmt.Println(fmt.ToString(b[0]))
+    fmt.Println(fmt.ToString(c[0]))
+    fmt.Println(fmt.ToString(a[2]))
+}

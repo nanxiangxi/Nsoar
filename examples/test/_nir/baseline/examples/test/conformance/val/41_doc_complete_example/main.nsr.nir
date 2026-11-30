@@ -1,0 +1,35 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %MaxBufferSize = val_decl i64, 1024
+    %Pi = val_decl f64, 3.14159
+    %DefaultTimeout = val_decl i64, 30
+    %RetryLimit = val_decl i64, 5
+    %attempts = val_decl mut i64, 0
+    %retries_left = val_decl mut i64, 3
+    %v40 = val_ref %attempts
+    %v41 = add %v40, 1
+    write %attempts, %v41
+    %v43 = val_ref %MaxBufferSize
+    %v44 = call string @fmt.ToString_i64(%v43)
+    %v45 = call void @fmt.Println_string(%v44)
+    <nil> = call void @nsoar_string_release(%v44)
+    %v46 = val_ref %Pi
+    %v47 = mul %v46, 2
+    %v48 = fptosi %v47 to i64
+    %v49 = call string @fmt.ToString_i64(%v48)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    %v51 = val_ref %DefaultTimeout
+    %v52 = val_ref %attempts
+    %v53 = add %v51, %v52
+    %v54 = call string @fmt.ToString_i64(%v53)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    scope_end %fn_exit pops=0 vars=[MaxBufferSize Pi DefaultTimeout RetryLimit attempts retries_left]
+    ret void
+}
+

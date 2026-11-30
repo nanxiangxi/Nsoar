@@ -1,0 +1,18 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: 有界通道按 FIFO 顺序交付消息
+// 判定点: 依次发送 1/2/3，依次接收得到 1 2 3
+
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(4)
+    ch.send(1)!
+    ch.send(2)!
+    ch.send(3)!
+    val a := ch.recv()!
+    val b := ch.recv()!
+    val c := ch.recv()!
+    fmt.Println(fmt.ToString(a.value) + " " + fmt.ToString(b.value) + " " + fmt.ToString(c.value))
+}

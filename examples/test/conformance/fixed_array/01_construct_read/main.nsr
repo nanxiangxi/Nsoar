@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §11
+// 设计要求: 定长数组用 [N]T 标注 + 现有数组字面量构造；长度固定
+// 判定点: 下标读取、len 返回 N、for-in 按下标顺序遍历
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a [3]i64 = [10, 20, 30]
+    fmt.Println(fmt.ToString(a[0]))
+    fmt.Println(fmt.ToString(a[2]))
+    fmt.Println(fmt.ToString(a.len()))
+    for i, v in a
+    {
+        fmt.Println(fmt.ToString(i))
+        fmt.Println(fmt.ToString(v))
+    }
+}

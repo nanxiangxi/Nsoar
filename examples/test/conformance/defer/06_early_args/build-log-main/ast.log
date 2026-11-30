@@ -1,0 +1,8 @@
+; AST 结构
+; 包名: main
+; 导入: 1 个
+; 语句: 1 条
+
+import "fmt"
+
+[0] *parser.FnStmt

@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局结构体支持字段赋值，读取深拷贝
+// 判定点: 全局本体被修改，局部副本保持原值
+
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+    y i64
+}
+val mut P Point = Point{ x: 1, y: 2 }
+
+fn main()
+{
+    val mut copy := P
+    P.x = 10
+    copy.x = 99
+    fmt.Println(fmt.ToString(P.x))
+    fmt.Println(fmt.ToString(copy.x))
+}

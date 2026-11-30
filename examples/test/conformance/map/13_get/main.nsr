@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §5
+// 设计要求: get 与下标读取同语义
+// 判定点: 存在与不存在分别返回值和零值
+
+package main
+import "fmt"
+
+fn main()
+{
+    val m := {"a": 7}
+    fmt.Println(fmt.ToString(m.get("a")))
+    fmt.Println(fmt.ToString(m.get("z")))
+}

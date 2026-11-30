@@ -1,0 +1,151 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 3
+
+define []i8* @mkps() {
+  bb0: [entry]
+    scope_begin %fn
+    %v107 = arr.new i64
+    %ps = val_decl mut []Param, %v107
+    %v108 = val_ref %ps
+    %v109 = struct.new Param
+    struct.set %v109, name, @.str.0
+    %v110 = arr.push %v108, %v109
+    %v111 = val_ref %ps
+    %v112 = struct.new Param
+    struct.set %v112, name, @.str.1
+    %v113 = arr.push %v111, %v112
+    %v114 = val_ref %ps
+    scope_end %fn_exit pops=1 vars=[ps]
+    ret %v114
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v115 = struct.new Analyzer
+    %v116 = arr.new i64
+    %v117 = struct.new Node
+    struct.set %v117, tag, 0
+    struct.set %v117, v0f0, @.str.2
+    %v118 = call []i8* @mkps()
+    struct.set %v117, v0f1, %v118
+    %v119 = struct.new Node
+    struct.set %v119, tag, 1
+    %v120 = arr.new i64
+    %v121 = struct.new Node
+    struct.set %v121, tag, 2
+    struct.set %v121, v2f0, 7
+    arr.set %v120, 0, %v121
+    struct.set %v119, v1f0, %v120
+    struct.set %v117, v0f2, %v119
+    arr.set %v116, 0, %v117
+    struct.set %v115, stmts, %v116
+    %a = val_decl mut i8*, %v115
+    %total = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v122 = val_ref %i
+    %v123 = icmp slt %v122, 3
+    br %v123, label %bb2, label %bb4
+  bb2: [for.body]
+    %v124 = val_ref %total
+    %v125 = val_ref %a
+    %v126 = call i64 @Analyzer.scanAll(%v125)
+    %v127 = add %v124, %v126
+    write %total, %v127
+    %v129 = val_ref %i
+    %v130 = add %v129, 1
+    write %i, %v130
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v132 = val_ref %total
+    %v133 = call string @fmt.ToString_i64(%v132)
+    %v134 = call void @fmt.Println_string(%v133)
+    <nil> = call void @nsoar_string_release(%v133)
+    %__match_result_135 = val_decl mut i64, 0
+    %v136 = val_ref %a
+    %v137 = struct.get %v136, stmts
+    %v138 = arr.get %v137, 0
+    %v139 = icmp eq %v138, 0
+    br %v139, label %bb6, label %bb9
+  bb5: [match.merge]
+    %v162 = val_ref %__match_result_135
+    %x = val_decl i64, %v162
+    %v163 = val_ref %x
+    %v164 = call string @fmt.ToString_i64(%v163)
+    %v165 = call void @fmt.Println_string(%v164)
+    <nil> = call void @nsoar_string_release(%v164)
+    scope_end %fn_exit pops=1 vars=[a total i x]
+    ret void
+  bb6: [match.case.0]
+    %__match_result_142 = val_decl mut i64, 0
+    %v143 = val_ref %body
+    %v144 = icmp eq %v143, 1
+    write %__match_result_135, %v158
+    br %v144, label %bb12, label %bb15
+  bb7: [match.case.1]
+    scope_end %fn_exit pops=1 vars=[a total i x]
+    ret void
+  bb8: [match.case.2]
+    %v161 = val_ref %v
+    write %__match_result_135, %v161
+    br label %bb5
+  bb9: [match.cmp.1]
+    %v140 = icmp eq %v138, 1
+    br %v140, label %bb7, label %bb10
+  bb10: [match.cmp.2]
+    %v141 = icmp eq %v138, 2
+    br %v141, label %bb8, label %bb5
+  bb11: [match.merge]
+    %v158 = val_ref %__match_result_142
+    %v159 = val_ref %stmts
+    %v160 = arr.len %v159
+    write %__match_result_135, %v160
+    br label %bb5
+  bb12: [match.case.0]
+    %__match_result_147 = val_decl mut i64, 0
+    %v148 = val_ref %stmts
+    %v149 = arr.get %v148, 0
+    %v150 = icmp eq %v149, 2
+    write %__match_result_142, %v156
+    br %v150, label %bb18, label %bb21
+  bb13: [match.case.1]
+    scope_end %fn_exit pops=1 vars=[a total i x]
+    ret void
+  bb14: [match.case.2]
+    write %__match_result_142, 0
+    br label %bb11
+  bb15: [match.cmp.1]
+    %v145 = icmp eq %v143, 2
+    br %v145, label %bb13, label %bb16
+  bb16: [match.cmp.2]
+    %v146 = icmp eq %v143, 0
+    br %v146, label %bb14, label %bb11
+  bb17: [match.merge]
+    %v156 = val_ref %__match_result_147
+    %v157 = val_ref %v
+    write %__match_result_142, %v157
+    br label %bb11
+  bb18: [match.case.0]
+    %v153 = val_ref %v
+    write %__match_result_147, %v153
+    br label %bb17
+  bb19: [match.case.1]
+    %v154 = val_ref %s2
+    %v155 = arr.len %v154
+    write %__match_result_147, %v155
+    br label %bb17
+  bb20: [match.case.2]
+    write %__match_result_147, 0
+    br label %bb17
+  bb21: [match.cmp.1]
+    %v151 = icmp eq %v149, 1
+    br %v151, label %bb19, label %bb22
+  bb22: [match.cmp.2]
+    %v152 = icmp eq %v149, 0
+    br %v152, label %bb20, label %bb17
+}
+

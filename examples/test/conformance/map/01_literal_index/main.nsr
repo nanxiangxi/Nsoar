@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §2、§3
+// 设计要求: Map 字面量、下标读取、len
+// 判定点: 字符串键、整数值可读；len 为键值对个数
+
+package main
+import "fmt"
+
+fn main()
+{
+    val scores := {"Alice": 90, "Bob": 85}
+    fmt.Println(fmt.ToString(scores["Alice"]))
+    fmt.Println(fmt.ToString(scores["Bob"]))
+    fmt.Println(fmt.ToString(scores.len()))
+}

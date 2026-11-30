@@ -1,0 +1,70 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.2 + 09_map + 07_struct（D381）
+// 设计要求: 泛型枚举构造在「字面量元素/值位置」也能从容器目标类型推断——
+//           数组字面量元素、Map 字面量值、Option.Some 载荷、[]Option<泛型枚举>
+//           元素、泛型结构体字段、结构体数组。此前这些位置退化/报类型不一致。
+// 判定点: 数组=4；Map=40；Option数组(跳过None)=12；泛型结构体=19；结构体数组=1
+package main
+import "fmt"
+enum Box<T> { Empty, Wrap(v T) }
+struct Holder<T>
+{
+    num T
+    boxed Box<T>
+}
+struct Pair
+{
+    boxed Box<i64>
+}
+fn bv(b Box<i64>) : i64
+{
+    r> match b
+    {
+        Box.Wrap(v) => v
+        Box.Empty => 0
+    }
+}
+fn main()
+{
+    // 数组字面量元素
+    val xs []Box<i64> = [Box.Wrap(1), Box.Empty, Box.Wrap(3)]
+    val mut s1 := 0
+    for b in xs
+    {
+        s1 = s1 + bv(b)
+    }
+    fmt.Println(fmt.ToString(s1))
+
+    // Map 字面量值
+    val m map[string]Box<i64> = {"a": Box.Wrap(10), "b": Box.Empty, "c": Box.Wrap(30)}
+    val mut s2 := 0
+    for k in m
+    {
+        s2 = s2 + bv(m[k])
+    }
+    fmt.Println(fmt.ToString(s2))
+
+    // []Option<泛型枚举> 元素（跳过 None）
+    val opts []Option<Box<i64>> = [Option.Some(Box.Wrap(5)), Option.None, Option.Some(Box.Wrap(7))]
+    val mut s3 := 0
+    for o in opts
+    {
+        if o.ok
+        {
+            s3 = s3 + bv(o.value)
+        }
+    }
+    fmt.Println(fmt.ToString(s3))
+
+    // 泛型结构体含泛型枚举字段
+    val h Holder<i64> = Holder<i64> { num: 9, boxed: Box.Wrap(10) }
+    fmt.Println(fmt.ToString(h.num + bv(h.boxed)))
+
+    // 结构体数组含泛型枚举字段
+    val ps []Pair = [Pair { boxed: Box.Wrap(1) }, Pair { boxed: Box.Empty }]
+    val mut s5 := 0
+    for p in ps
+    {
+        s5 = s5 + bv(p.boxed)
+    }
+    fmt.Println(fmt.ToString(s5))
+}

@@ -1,0 +1,28 @@
+// 内联值结构体字段赋值的字面量：栈上构造源本体，字段级 inlinecopy 复制后
+// 释放源引用的字段（堆源本体在复制后无人释放 → 逐轮泄漏）。
+package main
+import "fmt"
+
+struct Box
+{
+    label string
+}
+
+struct Holder
+{
+    b Box
+}
+
+fn main()
+{
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 300000
+    {
+        val mut h := Holder { b: Box { label: "x" } }
+        h.b = Box { label: fmt.ToString(i) }
+        total = total + h.b.label.len()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

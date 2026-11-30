@@ -1,0 +1,92 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 17
+
+define void @exit(i32 %code) {
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %path = val_decl string, @.str.12
+    %v1985 = val_ref %path
+    %v1986 = call i1 @os.RemoveFile(%v1985)
+    %v1987 = val_ref %path
+    %v1988 = call File @io.File.Create(%v1987)
+    %w = val_decl mut File, %v1988
+    %v1993 = val_ref %w
+    %v1994 = call i1 @io.File.Valid(%v1993)
+    %v1995 = call void @fmt.Println_i1(%v1994)
+    %v2000 = val_ref %w
+    %v2001 = call i64 @io.File.Write(%v2000, @.str.14)
+    %v2002 = call void @fmt.Println_i64(%v2001)
+    %v2003 = val_ref %w
+    %v2004 = call i1 @io.File.Flush(%v2003)
+    %v2005 = call void @fmt.Println_i1(%v2004)
+    %v2006 = val_ref %w
+    %v2007 = call void @io.File.Close(%v2006)
+    %v2008 = val_ref %w
+    %v2009 = call void @io.File.Close(%v2008)
+    %v2010 = val_ref %path
+    %v2011 = call File @io.File.Open(%v2010)
+    %r = val_decl mut File, %v2011
+    %v2012 = val_ref %r
+    %v2013 = call i1 @io.File.Valid(%v2012)
+    %v2014 = call void @fmt.Println_i1(%v2013)
+    %v2019 = val_ref %r
+    %v2020 = call string @io.File.ReadLine(%v2019)
+    %v2021 = call void @fmt.Println_string(%v2020)
+    <nil> = call void @nsoar_string_release(%v2020)
+    %v2022 = val_ref %r
+    %v2023 = call string @io.File.ReadLine(%v2022)
+    %v2024 = call void @fmt.Println_string(%v2023)
+    <nil> = call void @nsoar_string_release(%v2023)
+    %v2025 = val_ref %r
+    %v2026 = call string @io.File.ReadLine(%v2025)
+    %v2028 = call i64 @nsoar_string_eq(%v2026, @.str.0)
+    %v2027 = icmp ne %v2028, 0
+    %v2029 = call void @fmt.Println_i1(%v2027)
+    %v2030 = val_ref %r
+    %v2031 = call i1 @io.File.Seek(%v2030, 0, 0)
+    %v2032 = call void @fmt.Println_i1(%v2031)
+    %v2033 = val_ref %r
+    %v2034 = call i64 @io.File.Tell(%v2033)
+    %v2035 = call void @fmt.Println_i64(%v2034)
+    %v2036 = val_ref %r
+    %v2037 = call string @io.File.Read(%v2036, 5)
+    %v2038 = call void @fmt.Println_string(%v2037)
+    <nil> = call void @nsoar_string_release(%v2037)
+    %v2039 = val_ref %r
+    %v2040 = call void @io.File.Close(%v2039)
+    %v2041 = val_ref %path
+    %v2042 = call File @io.File.Append(%v2041)
+    %a = val_decl mut File, %v2042
+    %v2043 = val_ref %a
+    %v2044 = call i64 @io.File.Write(%v2043, @.str.15)
+    %v2045 = call void @fmt.Println_i64(%v2044)
+    %v2046 = val_ref %a
+    %v2047 = call void @io.File.Close(%v2046)
+    %v2048 = val_ref %path
+    %v2049 = call File @io.File.Open(%v2048)
+    %r2 = val_decl mut File, %v2049
+    %v2050 = val_ref %r2
+    %v2051 = call string @io.File.Read(%v2050, 100)
+    %v2052 = call void @fmt.Println_string(%v2051)
+    <nil> = call void @nsoar_string_release(%v2051)
+    %v2053 = val_ref %r2
+    %v2054 = call void @io.File.Close(%v2053)
+    %v2055 = call File @io.File.Open(@.str.16)
+    %missing = val_decl File, %v2055
+    %v2056 = val_ref %missing
+    %v2057 = call i1 @io.File.Valid(%v2056)
+    %v2058 = call void @fmt.Println_i1(%v2057)
+    %v2059 = val_ref %path
+    %v2060 = call i1 @os.RemoveFile(%v2059)
+    drop %missing : struct
+    drop %r2 : struct
+    drop %a : struct
+    drop %r : struct
+    drop %w : struct
+    drop %path : string
+    ret void
+}
+

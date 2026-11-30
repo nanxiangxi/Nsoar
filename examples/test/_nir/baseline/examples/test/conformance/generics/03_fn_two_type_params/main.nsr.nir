@@ -1,0 +1,44 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v45 = call string @pair_i64_string(1, @.str.1)
+    %v46 = call string @fmt.ToString_i64(%v45)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v54 = call string @pair_i1_i64(true, 7)
+    %v55 = call string @fmt.ToString_i64(%v54)
+    %v56 = call void @fmt.Println_string(%v55)
+    <nil> = call void @nsoar_string_release(%v55)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define string @pair_i64_string(i64 %a, string %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %a
+    %v41 = call string @fmt.ToString_i64(%v40)
+    %v42 = str.concat %v41, @.str.0
+    %v43 = val_ref %b
+    <nil> = call void @nsoar_string_retain(%v43)
+    %v44 = str.concat %v42, %v43
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v44
+}
+
+define string @pair_i1_i64(i64 %a, i64 %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v48 = val_ref %a
+    %v49 = call string @fmt.ToString_i1(%v48)
+    %v50 = str.concat %v49, @.str.0
+    %v51 = val_ref %b
+    %v52 = call string @fmt.ToString_i64(%v51)
+    %v53 = str.concat %v50, %v52
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v53
+}
+

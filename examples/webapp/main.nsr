@@ -1,0 +1,195 @@
+// Nsoar 全平台 Web 服务器 —— 只用 std 标准库，不依赖任何外部包。
+//
+// 项目结构（演示 Nsoar 的多包项目写法）：
+//
+//   main.nsr            入口：监听、受理循环、连接处理、路由分派
+//   http/               协议层：请求解析、响应构造、路由表
+//   handlers/           业务层：JSON API 与 HTML 页面
+//   platform/           平台层：//build: 标签在编译期选择实现
+//
+// 分层意图：协议层不认识业务，业务层不碰 socket，平台层只有几行差异。
+// 每一层都可以被单独理解和测试。
+//
+// 用法：
+//   webapp            # 监听 8080
+//   webapp 9000       # 监听指定端口
+//
+// 构建：
+//   nsoar build --target windows-gnu-amd64 .    # Windows
+//   nsoar build --target linux-musl-amd64 .     # Linux（静态）
+package main
+
+import (
+    "fmt"
+    "net"
+    "os"
+    "strlib"
+    "sync"
+    "webapp/handlers"
+    "webapp/http"
+    "webapp/platform"
+)
+
+// ---------------------------------------------------------------------------
+// 路由分派
+// ---------------------------------------------------------------------------
+
+// dispatch 把路由名映射到具体处理器。
+//
+// 这是「存名字而非函数值」方案的集中分派点：新增路由时在 router.nsr 注册，
+// 再在这里加一行。无栈后端下闭包不能跨函数指针边界传递（见 router.nsr 注释），
+// 所以用显式分派代替函数表。
+fn dispatch(name string, req http.Request, hits i64) : string {
+    if name == "home"
+    {
+        r> handlers.Home(req, hits)
+    }
+    if name == "health"
+    {
+        r> handlers.Health(req, hits)
+    }
+    if name == "time"
+    {
+        r> handlers.Time(req, hits)
+    }
+    if name == "echo"
+    {
+        r> handlers.Echo(req, hits)
+    }
+    if name == "fib"
+    {
+        r> handlers.Fib(req, hits)
+    }
+    if name == "headers"
+    {
+        r> handlers.Headers(req, hits)
+    }
+    if name == "static"
+    {
+        r> handlers.Static(req, hits)
+    }
+    r> http.ErrorJSON(404, "not found: " + req.path)
+}
+
+// ---------------------------------------------------------------------------
+// 连接处理
+// ---------------------------------------------------------------------------
+
+// readHead 读到空行为止，返回请求头文本（不含请求体）。
+fn readHead(c net.Conn) : string {
+    val mut buf := ""
+    val mut i := 0
+    for i < 64
+    {
+        val chunk := c.Read(4096)!
+        if chunk.len() == 0
+        {
+            r> buf
+        }
+        buf = buf + chunk
+        if http.HeadComplete(buf)
+        {
+            r> buf
+        }
+        i = i + 1
+    }
+    r> buf
+}
+
+// serveConn 处理一条连接：读请求头 → 解析 → 路由 → 写响应 → 关闭。
+fn serveConn(router http.Router, c net.Conn, counter sync.Atomic) {
+    val head := readHead(c)!
+    if head.len() == 0
+    {
+        c.Close()
+        r>
+    }
+    val req := http.ParseRequestLine(http.FirstLine(head))
+    if req.method == ""
+    {
+        c.Write(http.ErrorJSON(400, "bad request"))!
+        c.Close()
+        r>
+    }
+    val hits := counter.FetchAdd(1) + 1
+    val name := router.Match(req.path)
+    val resp := dispatch(name, req, hits)
+    c.Write(resp)!
+    // 响应写完再关：客户端读到 EOF 才算接收完毕（Connection: close 的约定）。
+    c.Close()
+}
+
+// acceptLoop 阻塞受理，每条连接交给独立任务。
+//
+// 注意：受理循环**必须**在子任务里跑。无栈后端下 main 不会被改写成状态机
+// （transform.go 明确排除 main），main 里的 Accept()! 走同步阻塞路径并占住
+// 协调线程，spawn 出去的任务得不到调度。
+fn acceptLoop(router http.Router, l net.Listener, counter sync.Atomic) {
+    for
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            break
+        }
+        spawn serveConn(router.clone(), c.clone(), counter.clone())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 入口
+// ---------------------------------------------------------------------------
+
+fn main() {
+    val port := parsePort()
+    val router := http.NewRouter()
+    val counter := sync.Atomic.New(0)
+
+    val l := net.Listen(port)
+    val actual := l.Port()
+    if actual <= 0
+    {
+        fmt.Println("监听失败：端口可能已被占用")
+        os.Exit(1)
+        r>
+    }
+    fmt.Println("Nsoar Web Server")
+    fmt.Println("  平台: " + platform.OS())
+    fmt.Println("  地址: http://127.0.0.1:" + fmt.ToString(actual))
+    fmt.Println("  按 Ctrl+C 停止")
+
+    scope
+    {
+        spawn acceptLoop(router.clone(), l.clone(), counter.clone())
+    }
+}
+
+// parsePort 取命令行端口参数（缺省 8080，非法值回落 8080）。
+fn parsePort() : i64 {
+    if os.ArgCount() < 2
+    {
+        r> 8080
+    }
+    val raw := os.Arg(1)
+    if raw.len() == 0
+    {
+        r> 8080
+    }
+    val mut n := 0
+    val mut i := 0
+    for i < raw.len()
+    {
+        val c := strlib.ByteAt(raw, i)
+        if c < 48 || c > 57
+        {
+            r> 8080
+        }
+        n = n * 10 + (c - 48)
+        i = i + 1
+    }
+    if n < 1 || n > 65535
+    {
+        r> 8080
+    }
+    r> n
+}

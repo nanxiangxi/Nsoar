@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/13_generics.md §4
+// 设计要求: 泛型函数调用的实参个数必须与定义一致（与普通函数规则相同）
+// 判定点: 只收 1 个值参的泛型函数传 2 个实参必须编译失败（D179）
+
+package main
+import "fmt"
+
+fn id2<T>(a T) : T
+{
+    r> a
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(id2(1, 2)))
+}

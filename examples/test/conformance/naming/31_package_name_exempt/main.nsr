@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §3
+// 设计要求: 包名本身豁免命名判定（bad_pkg 含下划线也不报错）
+// 判定点: 导入 bad_pkg 并调用其全局导出函数 GetValue()，输出 9
+
+package main
+import "fmt"
+import "nsoartest/test/fixtures/naming/bad_pkg"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(bad_pkg.GetValue()))
+}

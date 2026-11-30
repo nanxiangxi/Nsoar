@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §7
+// 设计要求: 返回 arena 字面量的泛型函数在调用链中保持区域继承（转发返回值）
+// 判定点: relay 经变量转发 makeArray 的数组返回值，调用方读取不崩溃
+
+package main
+import "fmt"
+
+fn makeArray<T>(x T) : []T
+{
+    r> [x, x]
+}
+
+fn relay<T>(x T) : []T
+{
+    val ys := makeArray(x)
+    r> ys
+}
+
+fn main()
+{
+    val ys := relay(6)
+    assume(ys.len() > 1)
+    fmt.Println(fmt.ToString(ys[1]))
+}

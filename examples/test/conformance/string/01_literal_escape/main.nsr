@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: 字符串字面量与转义序列
+// 判定点: \n \t \\ \" 生效；未定义转义原样保留
+
+package main
+import "fmt"
+
+fn main()
+{
+    val text := "line1\nline2\tTabbed"
+    val quote := "She said: \"hi\""
+    val path := "C:\\temp"
+    val raw := "\q"
+    fmt.Println(text)
+    fmt.Println(quote)
+    fmt.Println(path)
+    fmt.Println(raw)
+}

@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §3
+// 设计要求: 字段字面量只在字段类型可表示时窄化，越界必须报错
+// 判定点: Rec { n: 200 }（字段 i8）必须编译失败
+package main
+
+struct Rec {
+    n i8
+}
+
+fn main()
+{
+    val r Rec = Rec { n: 200 }
+}

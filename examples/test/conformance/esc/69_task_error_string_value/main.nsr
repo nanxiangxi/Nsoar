@@ -1,0 +1,32 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.2、§2.6
+// 设计要求: 错误型函数的 Task<{value,error}> 成功时 wait()! 返回 string 值
+// 判定点: maybe(true) 返回值 "ok" 经 try_scope 传播，main 输出 ok
+
+package main
+import "fmt"
+
+fn maybe(flag bool) : string !AppError
+{
+    if flag {
+        r> "ok"
+    }
+    r> AppError::Failed
+}
+
+fn fetch() : string !AppError
+{
+    val r := try_scope {
+        val t := spawn maybe(true)
+        val v := t.wait()!
+        y> v
+    }
+    r> r
+}
+
+fn main()
+{
+    val s := fetch()! !> {
+        r> "fallback"
+    }
+    fmt.Println(s)
+}

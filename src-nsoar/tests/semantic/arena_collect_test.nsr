@@ -1,0 +1,217 @@
+// arena 迁移对照测试：enum Node 版 vs arena 版必须给出相同结果。
+//
+// 这是迁移期的正确性硬标准——每个迁移的函数都必须有这条对照，
+// 保证「换数据访问层不改行为」（docs/开发流程/自举AST架构.md §3）。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+fn check(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got [" + got + "] want [" + want + "]")
+    r> 1
+}
+
+// joinSorted 把字符串数组拼成可比较的文本（顺序稳定）。
+fn joinSorted(mut xs []string) : string
+{
+    val mut i := 0
+    for i < xs.len()
+    {
+        val mut j := i + 1
+        for j < xs.len()
+        {
+            if xs[j] < xs[i]
+            {
+                val mut t := xs[i]
+                xs[i] = xs[j]
+                xs[j] = t
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    val mut out := ""
+    val mut k := 0
+    for k < xs.len()
+    {
+        if k > 0
+        {
+            out = out + ","
+        }
+        out = out + xs[k]
+        k = k + 1
+    }
+    r> out
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // 用例 1：普通函数直接挂起 + 非挂起函数 + 方法内嵌 for 的挂起
+    val src1 := "package demo\n\nfn a() {\n    __park_wait(1)!\n}\n\nfn b() {\n    val x := 1\n}\n\nstruct S\n{\n    v i64\n}\n\nimpl S {\n    fn c(self) {\n        for 0 < 1 {\n            __net_read(1)!\n        }\n    }\n}\n"
+    val want1 := "c,demo.S.c,demo.a"
+
+    // 用例 2：val 初值里的挂起 + if 里的挂起 + select 无 default
+    val src2 := "package demo\n\nfn p() {\n    val x := __sleep_ms(10)!\n}\n\nfn q() {\n    if 1 > 0 {\n        __park_wait(1)!\n    }\n}\n\nfn r(ch Chan<i64>) {\n    select {\n        case ch:\n        {\n        }\n    }\n}\n"
+    val want2 := "demo.p,demo.q,demo.r"
+
+    // 用例 3：完全没有挂起点
+    val src3 := "package demo\n\nfn pure(x i64) : i64 {\n    r> x + 1\n}\n"
+    val want3 := ""
+
+    fails = fails + compare("suspend_scan_1", src1, want1)
+    fails = fails + compare("suspend_scan_2", src2, want2)
+    fails = fails + compare("suspend_scan_3", src3, want3)
+
+    // 全局变量收集：有无类型标注 / 多名字 / extern 都要一致
+    val gsrc := "package demo\n\nval g1 := 42\nval g2 f64 = 1.5\nval g3 string = \"x\"\nval (g4 := 1, g5 := 2)\nval g6 bool = true\n"
+    fails = fails + compareGlobals("globals_1", gsrc)
+    val gsrc2 := "package demo\n\nval only := 7\n"
+    fails = fails + compareGlobals("globals_2", gsrc2)
+
+    // ── 完整 collect 流水线：多特性源码 ──────────────────────────────
+    // 覆盖类型别名 / 结构体(含泛型) / 枚举(含载荷) / 接口 / impl /
+    // 函数(含泛型、错误组) / 全局变量。
+    val full1 := "package demo\n\ntype UserId = i64\n\nstruct Point\n{\n    x i64\n    y i64\n}\n\nstruct Box<T>\n{\n    v T\n}\n\nenum Color\n{\n    Red\n    Circle(r i64)\n}\n\ninterface Show\n{\n    fn show(self) : string\n}\n\nimpl Point : Show\n{\n    fn show(self) : string {\n        r> \"pt\"\n    }\n}\n\nfn ident<T>(x T) : T {\n    r> x\n}\n\nfn divide(a i64, b i64) : i64 !Err {\n    r> a / b\n}\n\nval counter := 0\nval label string = \"x\"\n"
+    fails = fails + compareFullCollect("full_1", full1)
+
+    // 含诊断的源码（重复定义、未使用类型参数、void 字段）
+    val full2 := "package demo\n\nstruct Dup\n{\n    a i64\n}\n\nstruct Dup\n{\n    b i64\n}\n\nstruct Bad<T>\n{\n    v i64\n}\n\nstruct VoidField\n{\n    z void\n}\n"
+    fails = fails + compareFullCollect("full_2", full2)
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}
+
+// compare 用 enum 版与 arena 版各跑一次，断言两者相同且等于期望值。
+fn compare(name string, src string, want string) : i64
+{
+    // ① enum Node 版
+    val toksA := lexer.Tokenize(src, "t.nsr")
+    val stmtsA, importsA, dA, _ := parser.ParseFull(toksA, "t.nsr")
+    val mut c1 := semantic.NewCollector("t.nsr", "demo")
+    c1.setIsDepPkg(true)
+    val mut sA := stmtsA
+    c1.collectFnBodies(sA)
+    val mut oldNames := c1.depSuspendNamesCopy()
+    val oldText := joinSorted(oldNames)
+    c1.setIsDepPkg(false)
+
+    // ② arena 版
+    val toksB := lexer.Tokenize(src, "t.nsr")
+    val mut ast, dB, _ := parser.ParseArena(toksB, "t.nsr")
+    val mut c2 := semantic.NewCollector("t.nsr", "demo")
+    c2.setIsDepPkg(true)
+    val mut roots := ast.roots
+    val mut nodes := ast.nodes
+    c2.collectFnBodiesArena(nodes, roots)
+    val mut newNames := c2.depSuspendNamesCopy()
+    val newText := joinSorted(newNames)
+
+    fmt.Println("  " + name + ": enum=[" + oldText + "] arena=[" + newText + "]")
+    if oldText != newText
+    {
+        fmt.Println("FAIL " + name + ": enum 与 arena 结果不一致")
+        r> 1
+    }
+    r> check(name + "_value", newText, want)
+}
+
+// compareGlobals 对比全局变量收集：enum 版与 arena 版登记的符号文本必须一致。
+fn compareGlobals(name string, src string) : i64
+{
+    // ① enum Node 版
+    val toksA := lexer.Tokenize(src, "t.nsr")
+    val stmtsA, importsA, dA, _ := parser.ParseFull(toksA, "t.nsr")
+    val mut c1 := semantic.NewCollector("t.nsr", "demo")
+    val mut sA := stmtsA
+    c1.collectGlobals(sA)
+    val mut n1 := c1.symbolNamesCopy()
+    val oldText := joinSorted(n1)
+
+    // ② arena 版
+    val toksB := lexer.Tokenize(src, "t.nsr")
+    val mut ast, dB, _ := parser.ParseArena(toksB, "t.nsr")
+    val mut c2 := semantic.NewCollector("t.nsr", "demo")
+    val mut roots := ast.roots
+    val mut nodes := ast.nodes
+    c2.collectGlobalsArena(nodes, roots)
+    val mut n2 := c2.symbolNamesCopy()
+    val newText := joinSorted(n2)
+
+    fmt.Println("  " + name + ": enum=[" + oldText + "] arena=[" + newText + "]")
+    if oldText != newText
+    {
+        fmt.Println("FAIL " + name + ": enum 与 arena 不一致")
+        r> 1
+    }
+    if newText == ""
+    {
+        fmt.Println("FAIL " + name + ": 两边都为空（用例没覆盖到）")
+        r> 1
+    }
+    fmt.Println("PASS " + name)
+    r> 0
+}
+
+// compareFullCollect 用真实多特性源码跑完整 collect，比对符号表与诊断。
+//
+// 这是迁移的核心验收：不只比对某个阶段，而是整条 collect 流水线。
+fn compareFullCollect(name string, src string) : i64
+{
+    // ① enum Node 版
+    val toksA := lexer.Tokenize(src, "t.nsr")
+    val stmtsA, importsA, pA, declsA := parser.ParseFull(toksA, "t.nsr")
+    val mut c1 := semantic.NewCollector("t.nsr", "demo")
+    val mut sA := stmtsA
+    c1.collect(sA)
+    val mut n1 := c1.symbolNamesCopy()
+    val oldSym := joinSorted(n1)
+    val oldDiag := fmt.ToString(c1.diagCount())
+
+    // ② arena 版
+    val toksB := lexer.Tokenize(src, "t.nsr")
+    val mut ast, pB, declsB := parser.ParseArena(toksB, "t.nsr")
+    val mut c2 := semantic.NewCollector("t.nsr", "demo")
+    semantic.CollectProgramArenaInto(c2, ast)
+    val mut n2 := c2.symbolNamesCopy()
+    val newSym := joinSorted(n2)
+    val newDiag := fmt.ToString(c2.diagCount())
+
+    if pA.count != 0 || pB.count != 0
+    {
+        fmt.Println("FAIL " + name + ": 解析有语法错误 enum=" + fmt.ToString(pA.count) + " arena=" + fmt.ToString(pB.count))
+        r> 1
+    }
+    fmt.Println("  " + name + ": syms enum/" + fmt.ToString(n1.len()) + " arena/" + fmt.ToString(n2.len()) + " diags " + oldDiag + "/" + newDiag)
+    if oldSym != newSym
+    {
+        fmt.Println("FAIL " + name + ": 符号表不一致")
+        fmt.Println("    enum  = [" + oldSym + "]")
+        fmt.Println("    arena = [" + newSym + "]")
+        r> 1
+    }
+    if oldDiag != newDiag
+    {
+        fmt.Println("FAIL " + name + ": 诊断条数不一致 enum=" + oldDiag + " arena=" + newDiag)
+        r> 1
+    }
+    fmt.Println("PASS " + name)
+    r> 0
+}

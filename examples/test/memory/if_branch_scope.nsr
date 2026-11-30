@@ -1,0 +1,37 @@
+package main
+
+import "fmt"
+import "os"
+import "strlib"
+
+// if/else 分支作用域回收（D264 回归用例）。
+//
+// 分支体内套 for 循环是 trigger：translateIf 曾把 arena push 插到内层
+// for 的出口块，导致分配早于 push、pop 回滚不到。
+
+fn main() {
+    val n := strlib.ToInt(os.Arg(1))
+    val mut acc := 0
+    val mut i := 0
+    for i < n {
+        if i % 2 == 0 {
+            val mut a := []i64{}
+            val mut j := 0
+            for j < 64 {
+                a.push(j)
+                j = j + 1
+            }
+            acc = acc + a.len()
+        } else {
+            val mut b := []i64{}
+            val mut j := 0
+            for j < 32 {
+                b.push(j * 2)
+                j = j + 1
+            }
+            acc = acc + b.len()
+        }
+        i = i + 1
+    }
+    fmt.Println(fmt.Sprintf2("n={} acc={}", n, acc))
+}

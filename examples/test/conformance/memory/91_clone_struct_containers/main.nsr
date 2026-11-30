@@ -1,0 +1,26 @@
+// 设计来源: docs/开发流程/内存管理/设计-析构段.md（S2-E2 克隆编译期化）
+// 设计要求: 结构体 .clone() 深拷贝其 Map / 数组字段（生成 structclone +
+//           mapclone/arrclone），副本与原值互不影响
+// 判定点: 副本初始 n,2,2；修改副本后变为 n,3,3，原值仍是 2,2
+package main
+import "fmt"
+
+struct Box
+{
+    name string
+    m map[string]string
+    xs []string
+}
+
+fn main()
+{
+    val mut m map[string]string = { "a": "1", "b": "2" }
+    val mut xs []string = ["p", "q"]
+    val b := Box{ name: "n", m: m, xs: xs }
+    val mut c := b.clone()
+    fmt.Println(c.name + "," + fmt.ToString(c.m.len()) + "," + fmt.ToString(c.xs.len()))
+    c.m.set("z", "3")
+    c.xs.push("r")
+    fmt.Println(c.name + "," + fmt.ToString(c.m.len()) + "," + fmt.ToString(c.xs.len()))
+    fmt.Println(fmt.ToString(b.m.len()) + "," + fmt.ToString(b.xs.len()))
+}

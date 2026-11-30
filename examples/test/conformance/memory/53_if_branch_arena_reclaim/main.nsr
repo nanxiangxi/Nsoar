@@ -1,0 +1,36 @@
+package main
+
+import "fmt"
+
+// D264：if/else 分支内（且分支体里套着 for 循环）的数组分配，
+// 其 arena push 必须落在**分支入口块**——否则分配发生在 push 之前，
+// pop 回滚不到，循环体内每轮泄漏。
+//
+// 回归点：translateIf 曾把 push 插到「体内内层 for 的出口块」，
+// 因为 thenBlock 变量在翻译过程中被改写成了 forExitBlock。
+
+fn main() {
+    val mut acc := 0
+    val mut i := 0
+    for i < 100 {
+        if i % 2 == 0 {
+            val mut a := []i64{}
+            val mut j := 0
+            for j < 64 {
+                a.push(j)
+                j = j + 1
+            }
+            acc = acc + a.len()
+        } else {
+            val mut b := []i64{}
+            val mut j := 0
+            for j < 32 {
+                b.push(j * 2)
+                j = j + 1
+            }
+            acc = acc + b.len()
+        }
+        i = i + 1
+    }
+    fmt.Println(fmt.Sprintf("acc={}", acc))
+}

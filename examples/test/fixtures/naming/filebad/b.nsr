@@ -1,0 +1,12 @@
+package filebad
+
+fn UsePrivate() : i64
+{
+    r> only_a()
+}
+
+// 同包跨文件使用「本文件私有」类型（应报错）
+fn BadType(value secret_type) : i64
+{
+    r> value.value
+}

@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.2（泛型枚举嵌套构造 D381）
+// 设计要求: 嵌套泛型枚举构造器 Box<Box<i64>>.Wrap(Box<i64>.Wrap(x)) 的内层
+//           构造从「外层变体载荷字段类型」推断出实例类型（此前内层退化成非法 IR）
+// 判定点: 内层 Box<i64>.Wrap 载荷按 i64 存储，match 解包得 42
+package main
+import "fmt"
+
+enum Box<T>
+{
+    Empty
+    Wrap(v T)
+}
+
+fn main()
+{
+    // 上下文推断（无显式类型实参）：外层从 val 注解 Box<Box<i64>> 推，
+    // 内层从外层变体载荷字段类型 Box<i64> 推。
+    val b Box<Box<i64>> = Box.Wrap(Box.Wrap(42))
+    val n := match b
+    {
+        Box.Wrap(inner) => match inner
+        {
+            Box.Wrap(x) => x
+            Box.Empty => -1
+        }
+        Box.Empty => -2
+    }
+    fmt.Println(fmt.ToString(n))
+}

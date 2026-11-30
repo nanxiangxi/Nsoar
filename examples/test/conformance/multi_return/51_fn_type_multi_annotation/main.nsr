@@ -1,0 +1,18 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §4.2
+// 设计要求: fn(A) : (T1, T2) 显式函数类型注解支持多返回
+// 判定点: val g fn(i64) : (i64, i64) = pair; 解包得到 5,6
+
+package main
+import "fmt"
+
+fn pair(x i64) : (i64, i64)
+{
+    r> x, x + 1
+}
+
+fn main()
+{
+    val g fn(i64) : (i64, i64) = pair
+    val a, b := g(5)
+    fmt.Println(fmt.ToString(a) + "," + fmt.ToString(b))
+}

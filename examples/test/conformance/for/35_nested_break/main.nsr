@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §6
+// 设计要求: break 只结束最近一层循环
+// 判定点: 内层 j=1 时 break，外层继续两轮，共累加 2
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut count := 0
+    for val mut i := 0, i < 2, i = i + 1
+    {
+        for val mut j := 0, j < 3, j = j + 1
+        {
+            if j == 1
+            {
+                break
+            }
+            count = count + 1
+        }
+    }
+    fmt.Println(fmt.ToString(count))
+}

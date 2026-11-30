@@ -1,0 +1,53 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §1、§9
+// 设计要求: 键种类是编译期信息（单态化），运行期控制块不含键类型标签；
+//           del 必须真正从桶链摘除，后续查找/扩容不得命中已释放节点
+// 判定点: 大量删除后剩余键仍可正确查找；扩容与删除交错不出错
+package main
+import "fmt"
+
+fn main()
+{
+    // 1) 标量键：插入 200 个、删掉偶数、剩余奇数必须全部可查
+    val mut m map[i64]i64 = {}
+    val mut i := 0
+    for i < 200
+    {
+        m.set(i, i * 10)
+        i = i + 1
+    }
+    val mut d := 0
+    for d < 200
+    {
+        if d % 2 == 0
+        {
+            m.del(d)
+        }
+        d = d + 1
+    }
+    fmt.Println(fmt.ToString(m.len()))
+    fmt.Println(fmt.ToString(m.get(1)))
+    fmt.Println(fmt.ToString(m.get(199)))
+    fmt.Println(fmt.ToString(m.has(2)))
+    fmt.Println(fmt.ToString(m.has(3)))
+
+    // 2) 字符串键：同样删除后复查（键本体释放路径）
+    val mut s map[string]i64 = {}
+    val mut j := 0
+    for j < 100
+    {
+        s.set("k" + fmt.ToString(j), j)
+        j = j + 1
+    }
+    val mut e := 0
+    for e < 100
+    {
+        if e % 3 == 0
+        {
+            s.del("k" + fmt.ToString(e))
+        }
+        e = e + 1
+    }
+    fmt.Println(fmt.ToString(s.len()))
+    fmt.Println(fmt.ToString(s.get("k1")))
+    fmt.Println(fmt.ToString(s.has("k0")))
+}

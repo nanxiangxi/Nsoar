@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §1
+// 设计要求: 条件为假时执行 else 分支
+// 判定点: 输出 other
+
+package main
+import "fmt"
+
+fn main()
+{
+    val value := 0
+    if value > 0
+    {
+        fmt.Println("positive")
+    }
+    else
+    {
+        fmt.Println("other")
+    }
+}

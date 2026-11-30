@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5.1
+// 设计要求: Chan<[]T> 以动态数组作为消息类型；发送用 .move() 转移所有权
+// 判定点: 接收方通过 Option.value 读到数组元素；关闭后 recv 得到 None
+
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<[]i64> = chan.new(2)
+    val a []i64 = [1, 2, 3]
+    ch.send(a.move())!
+    val m := ch.recv()!
+    if m.ok
+    {
+        assume(m.value.len() > 0)
+        fmt.Println(fmt.ToString(m.value[0]))
+        assume(m.value.len() > 2)
+        fmt.Println(fmt.ToString(m.value[2]))
+        fmt.Println(fmt.ToString(m.value.len()))
+    }
+    ch.close()
+    val n := ch.recv()!
+    fmt.Println(fmt.ToString(n.ok))
+}

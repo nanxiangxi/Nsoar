@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §4
+// 设计要求: 未初始化的枚举值为第一个选项
+// 判定点: val c Color 等价于 Color.Red
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+    Blue
+}
+
+fn main()
+{
+    val c Color
+    if c == Color.Red { fmt.Println("red") }
+    else if c == Color.Green { fmt.Println("green") }
+    else { fmt.Println("blue") }
+}

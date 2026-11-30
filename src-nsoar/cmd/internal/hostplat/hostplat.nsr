@@ -1,0 +1,261 @@
+// Package hostplat 统一「随附工具链 + 宿主平台 → 实际目标平台」的选择规则，
+// 供 build/std/env 共用，避免三处逻辑漂移。
+//
+// 对应 Go 版 src/cmd/internal/hostplat/hostplat.go。
+package hostplat
+
+import (
+    "os"
+    "strlib"
+    "nsoar/codegen"
+    "nsoar/toolchain"
+)
+
+// Select 选择目标平台：
+//   - 显式 --target 优先；
+//   - Windows 且随附 mingw 系统根 → windows-gnu-<arch>；
+//   - Linux 且随附 musl 系统根  → linux-musl-<arch>；
+//   - 否则宿主平台（系统编译器/系统库）。
+fn Select(tc toolchain.Toolchain, explicit string) : (codegen.TargetPlatform, string) {
+    if explicit != ""
+    {
+        val p, ok := codegen.GetPlatform(explicit)
+        if !ok
+        {
+            r> codegen.EmptyPlatform(), "未知目标平台 '" + explicit + "'"
+        }
+        r> p, ""
+    }
+    val host := codegen.DetectHostPlatform()
+    val key := archKey(host.arch)
+    if host.isWindows && toolchain.HasMingw(tc)
+    {
+        val p, ok := codegen.GetPlatform("windows-gnu-" + key)
+        if ok
+        {
+            r> p, ""
+        }
+    }
+    if host.osName == "linux" && toolchain.HasMusl(tc)
+    {
+        val p, ok := codegen.GetPlatform("linux-musl-" + key)
+        if ok
+        {
+            r> p, ""
+        }
+    }
+    r> host, ""
+}
+
+// archKey 平台表用的架构名归一。
+fn archKey(arch string) : string {
+    if arch == "x86_64"
+    {
+        r> "amd64"
+    }
+    r> arch
+}
+
+// CompileFlagsFor 返回**指定工具链单元**编译该目标所需的参数（D317）。
+//
+// 与 CompileFlags 的差别：sysroot 与 runtime 库都由单元决定，因为不同单元
+// 的能力不同——随附 llvm-mingw 带 mingw 运行库但没有 libgcc，官方发行包带
+// compiler-rt，musl 系统根本身带 libgcc。选错 runtime 库会得到链接期
+// "unable to find library -lgcc" 这类与真实原因无关的报错。
+fn CompileFlagsFor(unit toolchain.ToolchainUnit, p codegen.TargetPlatform) : []string {
+    val mut out []string = []
+    if unit.resourceDir != ""
+    {
+        // 官方发行包的资源目录与 llvm-mingw 布局不同，必须显式指定。
+        // 注意：mingw 目标也要传——不在随附 llvm-mingw 目录里运行时，
+        // clang 靠自身位置找不到内置头（stddef.h/stdarg.h），
+        // 表现为 "stdlib.h not found"，与 sysroot 无关（D317）。
+        out.push("-resource-dir=" + unit.resourceDir)
+    }
+    if unit.sysroot != ""
+    {
+        // mingw 目标：随附 llvm-mingw 的 clang 会按自身位置自动定位
+        // <root>/include 与 <root>/<triple>/lib，显式 --sysroot 反而会破坏
+        // 自动查找（D316）。但**只有当 clang 就在那个根里**才成立——用官方
+        // 发行包的 clang 编 mingw 目标时它找不到随附头文件，必须显式给。
+        val explicitOK := !isWindowsGnu(p.triple) || !clangOwnsSysroot(unit.clang, unit.sysroot)
+        if explicitOK
+        {
+            out.push("--sysroot=" + unit.sysroot)
+            // 补 -I：部分 sysroot（测试桩、自定义 SDK）不遵循 clang 的
+            // 默认 <sysroot>/usr/include 查找规则。NDK 是 FHS 布局，
+            // 顶层没有 include/，此时不加（--sysroot 已能覆盖）。
+            if os.IsDir(os.JoinPath(unit.sysroot, "include"))
+            {
+                out.push("-I" + os.JoinPath(unit.sysroot, "include"))
+            }
+        }
+    }
+    val rt := RuntimeLibFlag(p.triple)
+    if rt != ""
+    {
+        out.push(rt)
+    }
+    r> out
+}
+
+// RuntimeLibFlag 按目标与单元能力选择 runtime 库（--rtlib=...）。
+//
+// 规则（全部来自实测）：
+//   - musl 目标 → libgcc：随附的 musl 系统根内自带 libgcc.a，而 clang 发行版
+//     普遍不带 *-linux-musl 的 compiler-rt。
+//   - Windows gnu 目标 → compiler-rt：llvm-mingw 与官方发行包都带
+//     libclang_rt.builtins-<arch>.a，但两者都没有 mingw 的 libgcc。
+//   - 其余（宿主 Linux/macOS）→ 不自带 sysroot，交给 clang 默认选择。
+fn RuntimeLibFlag(triple string) : string {
+    if strlib.Contains(triple, "musl")
+    {
+        r> "--rtlib=libgcc"
+    }
+    if strlib.Contains(triple, "windows-gnu") || strlib.Contains(triple, "mingw32")
+    {
+        r> "--rtlib=compiler-rt"
+    }
+    r> ""
+}
+
+// SupportsLTO 报告该目标能否安全启用 ThinLTO（D317）。
+//
+// ThinLTO 的优化后端跑在**宿主**进程里，只用宿主 CPU 后端。给非宿主架构
+// 编位码再用宿主 LTO 后端合并，产出的是宿主架构的代码——链接期表现为
+// 一堆莫名缺失的编译器内建函数（__floatdidf / __gtdf2 等）。实测 riscv64
+// 上必失败；同类目标（mips/ppc/s390x/loong64）同理。
+//
+// 判断依据：只对「与宿主同架构」的目标启用。
+fn SupportsLTO(p codegen.TargetPlatform) : bool {
+    val host := codegen.SelfHostArch
+    val mut arch := p.arch
+    // 平台表用 x86_64/arm64/arm/386/riscv64/... 这类写法，先归一化。
+    if arch == "x86_64"
+    {
+        arch = "amd64"
+    }
+    if arch == "amd64" || arch == "arm64" || arch == "386"
+    {
+        r> arch == host
+    }
+    // arm / riscv64 / mips* / ppc64* / s390x / loong64：一律不启用。
+    r> false
+}
+
+// LinkFlagsFor 返回**指定工具链单元**链接该目标所需的参数（D317）。
+fn LinkFlagsFor(unit toolchain.ToolchainUnit, p codegen.TargetPlatform) : []string {
+    val mut out []string = []
+    if unit.resourceDir != ""
+    {
+        out.push("-resource-dir=" + unit.resourceDir)
+    }
+    val musl := strlib.Contains(p.triple, "musl")
+    if unit.sysroot != "" && (!isWindowsGnu(p.triple) || !clangOwnsSysroot(unit.clang, unit.sysroot))
+    {
+        out.push("--sysroot=" + unit.sysroot)
+        // musl 目标走**静态链接**：产物不依赖目标机 libc 版本，
+        // 跨发行版可直接运行（这是随附 musl 根的主要价值）。
+        if musl
+        {
+            out.push("-static")
+        }
+    }
+    val rt := RuntimeLibFlag(p.triple)
+    if rt != ""
+    {
+        out.push(rt)
+    }
+    if unit.ld != "" && (p.isWindows || p.osName == "linux") && isGnuLike(p.triple)
+    {
+        out.push("-fuse-ld=lld")
+    }
+    // musl 静态链接需要显式带上 libatomic：运行时通道/调度用的是
+    // __atomic_load_8 / __atomic_compare_exchange_8，32 位目标与部分 64 位
+    // 目标（riscv64、mips*）没有内联展开，必须由 libatomic 提供（D317）。
+    // x86_64/aarch64 上这些操作全部能内联，musl.cc 的这两个包也不带
+    // libatomic——所以**按系统根中是否真有该库**决定，而不是按架构硬编码。
+    if musl && unit.sysroot != ""
+    {
+        val libAtomic := os.JoinPath(unit.sysroot, "lib/libatomic.a")
+        if os.FileExists(libAtomic) && os.FileSize(libAtomic) > 0
+        {
+            out.push("-latomic")
+        }
+    }
+    // Android：NDK 布局特殊（API 目录、自带 resource-dir、专有库），
+    // 全部由 AndroidLinkFlags 补齐（D318）。
+    if p.osName == "android"
+    {
+        val af := AndroidLinkFlags(unit.sysroot, p.triple)
+        val mut ai := 0
+        for ai < af.len()
+        {
+            out.push(af[ai])
+            ai = ai + 1
+        }
+    }
+    r> out
+}
+
+// isGnuLike 判断是否 mingw/musl 这类需要自备链接器的目标。
+fn isGnuLike(triple string) : bool {
+    r> strlib.Contains(triple, "windows-gnu") ||
+       strlib.Contains(triple, "mingw32") ||
+       strlib.Contains(triple, "musl")
+}
+
+// isWindowsGnu 判断是否 mingw 目标（显式 --sysroot 需谨慎，见 D316）。
+fn isWindowsGnu(triple string) : bool {
+    r> strlib.Contains(triple, "windows-gnu") || strlib.Contains(triple, "mingw32")
+}
+
+// clangOwnsSysroot 报告 clang 是否就是这个系统根的"原配"（位于
+// <root>/bin，而系统根是 <root>/<triple>）。只有原配 clang 才能靠自身
+// 位置自动找到 <root>/include；换用别的 clang 时必须显式给 --sysroot，
+// 否则连内置头都找不到（D317）。
+//
+// 用字符串归一化判断而不是 filepath.Rel：clang 与系统根可能来自不同
+// 驱动器/前缀（官方发行包副本 vs 主根），Rel 在这种输入上会失败。
+fn clangOwnsSysroot(clang string, sysroot string) : bool {
+    val root := os.PathDir(sysroot)
+    val clangDir := os.PathDir(clang)
+    r> samePath(clangDir, root) || samePath(clangDir, os.JoinPath(root, "bin"))
+}
+
+// samePath 比较两个路径是否指向同一位置。路径分隔符统一后再比，
+// 忽略大小写（Windows 语义）。
+fn samePath(a string, b string) : bool {
+    if a == "" || b == ""
+    {
+        r> false
+    }
+    val na := normPath(a)
+    val nb := normPath(b)
+    r> na == nb
+}
+
+fn normPath(p0 string) : string {
+    val mut p := strlib.Replace(p0, "\\", "/")
+    for strlib.EndsWith(p, "/") && p.len() > 1
+    {
+        p = strlib.SubStr(p, 0, p.len() - 1)
+    }
+    r> strlib.ToLower(p)
+}
+
+// PlatformLinkLibs 返回平台汇编桩（src/runtime/plat/*.s）所引用的系统库。
+// 只在链接了平台桩时追加，避免给纯 Nsoar 程序引入无用依赖。
+//
+// Windows：
+//   - synchronization → WaitOnAddress / WakeByAddress{Single,All}
+//   - kernel32        → CreateThread / Sleep / GetActiveProcessorCount / ExitThread
+//
+// Linux/macOS：syscall 桩直接发 syscall 指令，不需要额外库。
+fn PlatformLinkLibs(p codegen.TargetPlatform) : []string {
+    if p.isWindows
+    {
+        r> ["-lsynchronization", "-lkernel32"]
+    }
+    r> []
+}

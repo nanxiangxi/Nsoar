@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/18_defer.md §2
+// 设计要求: defer 是块作用域：离开 if 块时执行，而非函数退出
+// 判定点: 输出 start/in-if/defer-if/end
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println("start")
+    if true
+    {
+        defer fmt.Println("defer-if")
+        fmt.Println("in-if")
+    }
+    fmt.Println("end")
+}

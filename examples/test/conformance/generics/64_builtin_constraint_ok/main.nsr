@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9
+// 设计要求: 内建类型（i64/string 等）天然满足 `fmt.Display` 约束，
+//           不需要用户再写 impl
+// 判定点: show<i64>(42) 与 show<string>("hi") 都通过
+
+package main
+import "fmt"
+
+fn show<T: fmt.Display>(v T) : string
+{
+    r> fmt.ToString(v)
+}
+
+fn main()
+{
+    fmt.Println(show(42))
+    fmt.Println(show("hi"))
+}

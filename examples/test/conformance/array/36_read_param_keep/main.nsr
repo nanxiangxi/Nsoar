@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §8
+// 设计要求: 只读参数不转移所有权
+// 判定点: 调用后调用方仍可使用数组
+
+package main
+import "fmt"
+
+fn size(a []i64) : i64
+{
+    r> a.len()
+}
+
+fn main()
+{
+    val a := [1, 2]
+    fmt.Println(fmt.ToString(size(a)))
+    fmt.Println(fmt.ToString(a.len()))
+}

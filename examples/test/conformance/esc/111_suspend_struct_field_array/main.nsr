@@ -1,0 +1,43 @@
+// 设计来源: docs/语言文档/09_编译器/08_并发生命周期模型.md §4.3
+// 设计要求: 挂起函数内遍历「结构体字段里的数组」时，该字段的指针必须按
+//           i8* 存进帧槽、恢复时按 i8* 还原。类型丢失会生成
+//           `icmp ne i8* %ld, null` 而 %ld 是 i64 → 非法 IR。
+// 判定点: 收到 1 条消息，payload 求和 = 15（7+8）
+package main
+import "fmt"
+
+struct Job
+{
+    id i64
+    payload []i64
+}
+
+fn worker(inbox Chan<Job>, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        val j := inbox.recv()!
+        val mut s := 0
+        for x in j.value.payload
+        {
+            s = s + x
+        }
+        fmt.Println(fmt.ToString(s))
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val inbox Chan<Job> = chan.new(4)
+    scope {
+        val w := spawn worker(inbox.clone(), 1)
+        val mut payload []i64 = []
+        payload.push(7)
+        payload.push(8)
+        inbox.send(Job { id: 1, payload: payload })!
+        w.wait()!
+    }
+    fmt.Println("end")
+}

@@ -1,0 +1,8 @@
+package main
+import "fmt"
+import "pkgdemo/a"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(a.A()))
+}

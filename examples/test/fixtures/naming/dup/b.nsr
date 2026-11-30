@@ -1,0 +1,11 @@
+package dup
+
+fn sharedName() : i64
+{
+    r> 3
+}
+
+fn ExportedName() : i64
+{
+    r> 4
+}

@@ -1,0 +1,707 @@
+// Package build —— 编译源文件或项目
+//
+// 对应 Go 版 src/cmd/build/build.go。
+//
+// 管线：参数解析 → driver.Compile（词法/语法/语义/NIR/codegen 产 LLVM IR）
+//       → 写 .ll → clang -c 产目标文件 → 编译 runtime.c → 链接可执行。
+//
+// 与 Go 版的实现差异：
+//   - Go 的 exec.Command(name, args...) 传参数数组；自举侧 os.Exec 接受
+//     **命令行字符串**（内部 system() 语义），因此参数需自行拼接并转义。
+//   - 运行时编译缓存（cacheObject/publishCache 的 sha256 键）、偏移探针
+//     （offsetProbeValues）、ThinLTO 判定、ASan 运行库复制等尚未迁移，
+//     标注 TODO 并保持「无缓存 + 基础参数」的等价可运行路径。
+package build
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+    "nsoar/cli"
+    "nsoar/codegen"
+    "nsoar/cmd/internal/hostplat"
+    "nsoar/driver"
+    "nsoar/module"
+    "nsoar/toolchain"
+)
+
+// BuildOptions 编译选项（对应 Go 版 build.BuildOptions）。
+struct BuildOptions
+{
+    logStages string
+    targetPlatform string
+    sysroot string
+    debugInfo bool
+    backend string
+    locked bool
+    sanitize string
+    denyUnsafe bool
+    linkLibs []string
+    extraObjs []string
+    emitObject string
+    allowIntrinsic bool
+    mergedPackage bool
+    outputPath string
+}
+
+// BuildResult 编译产物。
+struct BuildResult
+{
+    exePath string
+    llFile string
+    objectPath string
+}
+
+// NewBuildOptions 空选项。
+fn NewBuildOptions() : BuildOptions {
+    r> BuildOptions {
+        logStages: ""
+        targetPlatform: ""
+        sysroot: ""
+        debugInfo: false
+        backend: ""
+        locked: false
+        sanitize: ""
+        denyUnsafe: false
+        linkLibs: []
+        extraObjs: []
+        emitObject: ""
+        allowIntrinsic: false
+        mergedPackage: false
+        outputPath: ""
+    }
+}
+
+// RunBuild 命令入口（对应 Go 版 Command.Run）。返回错误消息（空串=成功）。
+fn RunBuild(args []string) : string {
+    val mut opts := NewBuildOptions()
+    val mut filePath := ""
+    val mut verbose := false
+    val mut i := 0
+    val mut badOpt := ""
+    for i < args.len()
+    {
+        val a := args[i]
+        if a == "--log" && i + 1 < args.len()
+        {
+            i = i + 1
+            opts.logStages = args[i]
+        }
+        else if a == "--target" && i + 1 < args.len()
+        {
+            i = i + 1
+            opts.targetPlatform = args[i]
+        }
+        else if a == "--sysroot" && i + 1 < args.len()
+        {
+            i = i + 1
+            opts.sysroot = args[i]
+        }
+        else if a == "--debug"
+        {
+            opts.debugInfo = true
+        }
+        else if a == "--verbose" || a == "-v"
+        {
+            verbose = true
+        }
+        else if (a == "-o" || a == "--output") && i + 1 < args.len()
+        {
+            i = i + 1
+            opts.outputPath = args[i]
+        }
+        else if a == "--locked"
+        {
+            opts.locked = true
+        }
+        else if a == "--backend" && i + 1 < args.len()
+        {
+            i = i + 1
+            opts.backend = args[i]
+        }
+        else if a == "--asan"
+        {
+            opts.sanitize = "address"
+        }
+        else if a == "--deny-unsafe"
+        {
+            opts.denyUnsafe = true
+        }
+        else if a == "--link-lib" && i + 1 < args.len()
+        {
+            i = i + 1
+            opts.linkLibs.push(args[i])
+        }
+        else if a == "--extra-obj" && i + 1 < args.len()
+        {
+            i = i + 1
+            opts.extraObjs.push(args[i])
+        }
+        else if a == "--sanitize" && i + 1 < args.len()
+        {
+            i = i + 1
+            opts.sanitize = args[i]
+        }
+        else if a == "--platforms"
+        {
+            // 列出所有支持的平台
+            fmt.Println("支持的目标平台:")
+            val names := codegen.ListPlatforms()
+            val mut pi := 0
+            for pi < names.len()
+            {
+                val p, _ := codegen.GetPlatform(names[pi])
+                fmt.Println("  " + names[pi] + "  " + p.triple)
+                pi = pi + 1
+            }
+            r> ""
+        }
+        else if strlib.StartsWith(a, "-")
+        {
+            badOpt = a
+        }
+        else if filePath == ""
+        {
+            filePath = a
+        }
+        i = i + 1
+    }
+    if badOpt != ""
+    {
+        r> "未知选项: " + badOpt
+    }
+    // 后端校验
+    if opts.backend != "" && opts.backend != "fibers" && opts.backend != "states"
+    {
+        r> "未知后端 \"" + opts.backend + "\"（支持 states（默认）/ fibers）"
+    }
+
+    // 项目模式：无参数（当前目录）或参数为目录时从该目录向上发现 nsoar.mod
+    val mut projectDir := ""
+    if filePath == ""
+    {
+        projectDir = os.CurrentDir()
+        if projectDir == ""
+        {
+            r> "无法获取当前目录"
+        }
+    }
+    else if os.IsDir(filePath)
+    {
+        projectDir = filePath
+    }
+    if projectDir != ""
+    {
+        val res, err := CompileProject(projectDir, opts)
+        if err != ""
+        {
+            r> err
+        }
+        if verbose
+        {
+            fmt.Println("编译完成: " + res.exePath)
+        }
+        r> ""
+    }
+
+    val res, err := CompileWith(filePath, opts)
+    if err != ""
+    {
+        r> err
+    }
+    if verbose
+    {
+        fmt.Println("编译完成: " + res.exePath)
+    }
+    r> ""
+}
+
+// CompileWith 编译单个源文件。
+fn CompileWith(filePath string, opts BuildOptions) : (BuildResult, string) {
+    if !os.FileExists(filePath)
+    {
+        r> BuildResult { exePath: "", llFile: "", objectPath: "" }, "无法读取文件 '" + filePath + "'"
+    }
+    val outputBase := stripExt(filePath)
+
+    // ① 前端：driver.Compile 产 LLVM IR
+    val src := os.ReadFile(filePath)
+    if src == ""
+    {
+        r> BuildResult { exePath: "", llFile: "", objectPath: "" }, "无法读取文件 '" + filePath + "'"
+    }
+    // 显式标注类型：让语义层按返回类型绑定，而不是走多返回值推断路径。
+    val r driver.CompileResult = driver.Compile(src, filePath, opts.denyUnsafe)
+    if !r.ok
+    {
+        val mut di := 0
+        for di < r.diags.len()
+        {
+            fmt.Println("  错误: " + filePath + " " + fmt.ToString(r.diags[di].line) + ":" + fmt.ToString(r.diags[di].column) + " " + r.diags[di].msg)
+            di = di + 1
+        }
+        r> BuildResult { exePath: "", llFile: "", objectPath: "" }, "编译失败（" + fmt.ToString(r.diags.len()) + " 个错误）"
+    }
+
+    // ② 写 LLVM IR
+    val llFile := outputBase + ".ll"
+    if !os.WriteFile(llFile, r.ir)
+    {
+        r> BuildResult { exePath: "", llFile: "", objectPath: "" }, "无法写入 LLVM IR 文件: " + llFile
+    }
+
+    // ③ 只产目标文件模式（构建静态库）
+    if opts.emitObject != ""
+    {
+        val err := compileObject(llFile, opts.emitObject, opts)
+        if err != ""
+        {
+            r> BuildResult { exePath: "", llFile: llFile, objectPath: "" }, err
+        }
+        r> BuildResult { exePath: "", llFile: llFile, objectPath: opts.emitObject }, ""
+    }
+
+    // ④ 编译运行时 + 链接
+    val exePath := resolveOutputPath(outputBase, opts.outputPath, opts.targetPlatform)
+    val lerr := linkProgram(llFile, exePath, opts)
+    if lerr != ""
+    {
+        r> BuildResult { exePath: "", llFile: llFile, objectPath: "" }, lerr
+    }
+    r> BuildResult { exePath: exePath, llFile: llFile, objectPath: "" }, ""
+}
+
+// CompileProject 编译项目（入口目录下所有 main 包文件 + 同包其它文件）。
+fn CompileProject(startDir string, opts BuildOptions) : (BuildResult, string) {
+    // 入口目录：从 startDir 向上找 nsoar.mod，再定位含 main 包的目录。
+    val modPath, merr := findModFileUp(startDir)
+    if merr != ""
+    {
+        r> BuildResult { exePath: "", llFile: "", objectPath: "" }, merr
+    }
+    val rootDir := os.PathDir(modPath)
+    // 多文件合并：driver.Compile 的语义层用 CollectProjectArenaInto，
+    // 其中 collectSiblingFiles() 会自动把**入口文件所在目录**的其余
+    // 同包 .nsr 一并收集。因此这里只需定位入口目录并传其主文件
+    //（等价 Go 版 mergeMainFiles 的效果，无需手工合并 Program）。
+    val entryDir := findEntryDir(rootDir)
+    if entryDir == ""
+    {
+        r> BuildResult { exePath: "", llFile: "", objectPath: "" }, "项目中未找到 package main 源文件（从 " + startDir + " 开始查找）"
+    }
+    val mainFile := os.JoinPath(entryDir, "main.nsr")
+    if !os.FileExists(mainFile)
+    {
+        r> BuildResult { exePath: "", llFile: "", objectPath: "" }, "入口目录缺少 main.nsr: " + entryDir
+    }
+    val mut o := opts
+    if o.outputPath == ""
+    {
+        o.outputPath = os.JoinPath(entryDir, "main")
+    }
+    // --locked：严格校验 nsoar.lock（不自动写入）。等价 Go 版在语义分析后
+    // 调 loader.VerifyLock()，这里在编译前先做——依赖已解析（ScanImports）
+    // 才能比对锁文件。
+    if o.locked
+    {
+        val lerr := verifyProjectLock(rootDir)
+        if lerr != ""
+        {
+            r> BuildResult { exePath: "", llFile: "", objectPath: "" }, lerr
+        }
+    }
+    val res, cerr := CompileWith(mainFile, o)
+    r> res, cerr
+}
+
+// verifyProjectLock 严格校验 nsoar.lock：先按依赖解析记录使用情况，
+// 再与锁文件比对。返回错误消息（空串=通过）。
+fn verifyProjectLock(rootDir string) : string {
+    val mut loader, lerr := module.NewLoader(rootDir, module.DefaultTarget())
+    if lerr != ""
+    {
+        r> "锁文件校验失败: " + lerr
+    }
+    val _, serr := module.ScanImportsLenient(loader)
+    if serr != ""
+    {
+        r> "锁文件校验失败（扫描导入）: " + serr
+    }
+    val rep, verr := module.LoaderVerifyLock(loader)
+    if verr != ""
+    {
+        r> "锁文件校验失败: " + verr
+    }
+    if !module.LockReportOK(rep)
+    {
+        r> "--locked: " + module.LockReportError(rep)
+    }
+    r> ""
+}
+
+// findModFileUp 从 startDir 向上找 nsoar.mod。
+fn findModFileUp(startDir string) : (string, string) {
+    val mut dir := startDir
+    val mut i := 0
+    for i < 64
+    {
+        val c := os.JoinPath(dir, "nsoar.mod")
+        if os.FileExists(c)
+        {
+            r> c, ""
+        }
+        val parent := os.PathDir(dir)
+        if parent == dir || parent == ""
+        {
+            break
+        }
+        dir = parent
+        i = i + 1
+    }
+    r> "", "未找到 nsoar.mod（从 " + startDir + " 向上查找）"
+}
+
+// findEntryDir 在项目根下找含 package main 的目录（BFS，最多 6 层）。
+fn findEntryDir(rootDir string) : string {
+    val mut queue []string = [rootDir]
+    val mut depth []i64 = [0]
+    val mut qi := 0
+    for qi < queue.len()
+    {
+        val dir := queue[qi]
+        val d := depth[qi]
+        if d <= 6
+        {
+            val entries := os.ListDir(dir)
+            val mut ei := 0
+            val mut hasMain := false
+            val mut subs []string = []
+            for ei < entries.len()
+            {
+                val p := os.JoinPath(dir, entries[ei])
+                if os.IsDir(p)
+                {
+                    if !strlib.StartsWith(entries[ei], ".") && entries[ei] != "pkg" &&
+                       entries[ei] != "build" && entries[ei] != "bin"
+                    {
+                        subs.push(p)
+                    }
+                }
+                else if strlib.EndsWith(entries[ei], ".nsr")
+                {
+                    if fileIsMainPkg(p)
+                    {
+                        hasMain = true
+                    }
+                }
+                ei = ei + 1
+            }
+            if hasMain
+            {
+                r> dir
+            }
+            val mut si := 0
+            for si < subs.len()
+            {
+                queue.push(subs[si])
+                depth.push(d + 1)
+                si = si + 1
+            }
+        }
+        qi = qi + 1
+    }
+    r> ""
+}
+
+// fileIsMainPkg 文件是否声明 package main。
+fn fileIsMainPkg(path string) : bool {
+    val data := os.ReadFile(path)
+    val mut i := 0
+    for i < data.len()
+    {
+        val c := strlib.ByteAt(data, i)
+        if c == 10
+        {
+            r> false
+        }
+        if c == 112 && strlib.StartsWith(strlib.SubStr(data, i, data.len() - i), "package main")
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// compileObject clang -c：LLVM IR → 目标文件。
+fn compileObject(llFile string, objPath string, opts BuildOptions) : string {
+    val mut plat := codegen.DetectHostPlatform()
+    if opts.targetPlatform != ""
+    {
+        val p, ok := codegen.GetPlatform(opts.targetPlatform)
+        if ok
+        {
+            plat = p
+        }
+    }
+    val tc := toolchain.Resolve()
+    val unit, unitSysroot, unitOK := toolchain.SelectFor(tc, plat.osName, plat.triple)
+    val _unitOK := unitOK
+    val clang := pickClang(tc, unit)
+    val mut args := "-c --target=" + plat.triple + " -Wno-override-module -O2"
+    if opts.debugInfo
+    {
+        args = args + " -g"
+    }
+    if opts.sanitize != ""
+    {
+        args = args + " -fsanitize=" + opts.sanitize + " -g -O1"
+    }
+    val mut sr := opts.sysroot
+    if sr == ""
+    {
+        sr = unitSysroot
+    }
+    val flags := hostplat.CompileFlagsFor(unit, plat)
+    val mut fi := 0
+    for fi < flags.len()
+    {
+        args = args + " " + quoteArg(flags[fi])
+        fi = fi + 1
+    }
+    val cmd := quoteArg(clang) + " " + args + " " + quoteArg(llFile) + " -o " + quoteArg(objPath)
+    val rc := os.Exec(cmd)
+    if rc != 0
+    {
+        r> "生成目标文件失败（" + objPath + "）: 退出码 " + fmt.ToString(rc)
+    }
+    r> ""
+}
+
+// linkProgram 编译运行时 + 链接为可执行文件。
+fn linkProgram(llFile string, exePath string, opts BuildOptions) : string {
+    val mut plat := codegen.DetectHostPlatform()
+    if opts.targetPlatform != ""
+    {
+        val p, ok := codegen.GetPlatform(opts.targetPlatform)
+        if ok
+        {
+            plat = p
+        }
+    }
+    val tc := toolchain.Resolve()
+    val unit, unitSysroot, unitOK := toolchain.SelectFor(tc, plat.osName, plat.triple)
+    val _unitOK := unitOK
+    val clang := pickClang(tc, unit)
+    val mut sr := opts.sysroot
+    if sr == ""
+    {
+        sr = unitSysroot
+    }
+
+    // ① 编译运行时（src/runtime/runtime.c）
+    val runtimeC := findRuntimeC()
+    val runtimeO := stripExt(exePath) + "_runtime.o"
+    if runtimeC != ""
+    {
+        val mut rtArgs := "-c --target=" + plat.triple + " -Wno-override-module -O2"
+        if opts.debugInfo || opts.sanitize != ""
+        {
+            rtArgs = "-c --target=" + plat.triple + " -Wno-override-module -O0"
+        }
+        if opts.sanitize != ""
+        {
+            rtArgs = rtArgs + " -fsanitize=" + opts.sanitize + " -g"
+        }
+        if opts.debugInfo
+        {
+            rtArgs = rtArgs + " -g"
+        }
+        val cflags := hostplat.CompileFlagsFor(unit, plat)
+        val mut ci := 0
+        for ci < cflags.len()
+        {
+            rtArgs = rtArgs + " " + quoteArg(cflags[ci])
+            ci = ci + 1
+        }
+        val rtCmd := quoteArg(clang) + " " + rtArgs + " -o " + quoteArg(runtimeO) + " " + quoteArg(runtimeC)
+        val rrc := os.Exec(rtCmd)
+        if rrc != 0
+        {
+            r> "运行时编译失败: 退出码 " + fmt.ToString(rrc)
+        }
+    }
+
+    // ② 链接
+    val mut linkArgs := "--target=" + plat.triple
+    val lflags := hostplat.LinkFlagsFor(unit, plat)
+    val mut li := 0
+    for li < lflags.len()
+    {
+        linkArgs = linkArgs + " " + quoteArg(lflags[li])
+        li = li + 1
+    }
+    linkArgs = linkArgs + " " + quoteArg(llFile)
+    if runtimeC != ""
+    {
+        linkArgs = linkArgs + " " + quoteArg(runtimeO)
+    }
+    // --link-lib / --extra-obj
+    val mut lb := 0
+    for lb < opts.linkLibs.len()
+    {
+        linkArgs = linkArgs + " -l" + quoteArg(opts.linkLibs[lb])
+        lb = lb + 1
+    }
+    val mut eo := 0
+    for eo < opts.extraObjs.len()
+    {
+        linkArgs = linkArgs + " " + quoteArg(opts.extraObjs[eo])
+        eo = eo + 1
+    }
+    // 平台汇编桩所需的系统库
+    val plibs := hostplat.PlatformLinkLibs(plat)
+    val mut pi := 0
+    for pi < plibs.len()
+    {
+        linkArgs = linkArgs + " " + plibs[pi]
+        pi = pi + 1
+    }
+    linkArgs = linkArgs + " -o " + quoteArg(exePath)
+    val linkCmd := quoteArg(clang) + " " + linkArgs
+    val lrc := os.Exec(linkCmd)
+    if lrc != 0
+    {
+        r> "链接失败: 退出码 " + fmt.ToString(lrc) + "（跨平台构建需要目标平台的 sysroot/交叉工具链；可用 --sysroot <path> 指定）"
+    }
+    r> ""
+}
+
+// pickClang 选择实际使用的 clang（单元优先）。
+fn pickClang(tc toolchain.Toolchain, unit toolchain.ToolchainUnit) : string {
+    if unit.clang != ""
+    {
+        r> unit.clang
+    }
+    if tc.clang != ""
+    {
+        r> tc.clang
+    }
+    r> "clang"
+}
+
+// findRuntimeC 定位 src/runtime/runtime.c。
+fn findRuntimeC() : string {
+    val exe := os.Executable()
+    val mut roots []string = []
+    if exe != ""
+    {
+        val dir := os.PathDir(exe)
+        roots.push(os.JoinPath(dir, "src/runtime/runtime.c"))
+        roots.push(os.JoinPath(dir, "../src/runtime/runtime.c"))
+        roots.push(os.JoinPath(dir, "Nsoar/src/runtime/runtime.c"))
+        roots.push(os.JoinPath(dir, "../Nsoar/src/runtime/runtime.c"))
+    }
+    val cwd := os.CurrentDir()
+    if cwd != ""
+    {
+        val mut d := cwd
+        val mut i := 0
+        for i < 6
+        {
+            roots.push(os.JoinPath(d, "src/runtime/runtime.c"))
+            roots.push(os.JoinPath(d, "Nsoar/src/runtime/runtime.c"))
+            val parent := os.PathDir(d)
+            if parent == d || parent == ""
+            {
+                break
+            }
+            d = parent
+            i = i + 1
+        }
+    }
+    val mut ri := 0
+    for ri < roots.len()
+    {
+        if os.FileExists(roots[ri])
+        {
+            r> roots[ri]
+        }
+        ri = ri + 1
+    }
+    r> ""
+}
+
+// resolveOutputPath 推导产物路径（-o 三种写法）。
+fn resolveOutputPath(base string, outputPath string, targetPlatform string) : string {
+    val mut plat := codegen.DetectHostPlatform()
+    if targetPlatform != ""
+    {
+        val p, ok := codegen.GetPlatform(targetPlatform)
+        if ok
+        {
+            plat = p
+        }
+    }
+    // 产物扩展名按目标平台（Windows 补 .exe）。
+    val mut ext := ""
+    if plat.isWindows
+    {
+        ext = ".exe"
+    }
+    if outputPath == ""
+    {
+        r> base + ext
+    }
+    // 以分隔符结尾 → 目录，文件名沿用入口名
+    if strlib.EndsWith(outputPath, "/") || strlib.EndsWith(outputPath, "\\")
+    {
+        r> os.JoinPath(outputPath, os.PathBase(base) + ext)
+    }
+    // 带扩展名 → 精确路径
+    if os.PathExt(outputPath) != ""
+    {
+        r> outputPath
+    }
+    r> outputPath + ext
+}
+
+// stripExt 去掉最后一个扩展名。
+fn stripExt(p string) : string {
+    val dot := os.PathExt(p)
+    if dot != ""
+    {
+        r> strlib.SubStr(p, 0, p.len() - dot.len())
+    }
+    r> p
+}
+
+// quoteArg 命令行参数加引号（含空格/特殊字符时）。
+fn quoteArg(s string) : string {
+    val mut need := false
+    val mut i := 0
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if c == 32 || c == 9 || c == 34 || c == 38 || c == 124 || c == 60 || c == 62
+        {
+            need = true
+        }
+        i = i + 1
+    }
+    if !need
+    {
+        r> s
+    }
+    r> "\"" + s + "\""
+}
+
+// Usage 命令用法行（对应 Go 版 build.Command.Usage）。
+fn Usage() : string {
+    r> "nsoar build [-o path] [--verbose] [--log stages] [--target platform] [--sysroot dir] [--debug] [--locked] [--backend states|fibers] [--asan] [--deny-unsafe] [--link-lib name] [source-file|project-dir]"
+}
+
+// Description 命令说明。
+fn Description() : string {
+    r> "编译源文件或项目"
+}

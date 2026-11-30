@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §11
+// 设计要求: 支持嵌套定长数组 [N][M]T；整体与元素赋值都是复制
+// 判定点: 嵌套副本独立；元素整行赋值复制源行
+
+package main
+import "fmt"
+
+fn main()
+{
+    val nested [2][2]i64 = [[1, 2], [3, 4]]
+    fmt.Println(fmt.ToString(nested[1][0]))
+
+    val mut grid [2][2]i64 = nested
+    grid[1][0] = 30
+    fmt.Println(fmt.ToString(nested[1][0]))
+    fmt.Println(fmt.ToString(grid[1][0]))
+
+    val mut row [2]i64 = [7, 8]
+    assume(grid.len() > 0)
+    grid[0] = row
+    row[0] = 70
+    fmt.Println(fmt.ToString(grid[0][0]))
+    fmt.Println(fmt.ToString(row[0]))
+}

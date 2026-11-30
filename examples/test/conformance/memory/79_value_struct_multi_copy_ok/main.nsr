@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.1
+// 设计要求: 纯值结构可以多次赋值（每次都是独立副本）。
+// 判定点: 输出 1 1
+package main
+import "fmt"
+
+struct Box
+{
+    v i64
+}
+
+fn main()
+{
+    val a := Box { v: 1 }
+    val b := a
+    val c := a
+    fmt.Println(fmt.ToString(b.v))
+    fmt.Println(fmt.ToString(c.v))
+}

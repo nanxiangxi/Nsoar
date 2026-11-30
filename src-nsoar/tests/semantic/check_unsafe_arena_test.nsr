@@ -1,0 +1,378 @@
+// check_unsafe 门禁检查的 arena 版行为测试。
+//
+// 与 enum 版做诊断对照成本过高（要完整复刻 checkFn 的形参登记与表达式
+// 定位）。这里改为**直接断言 arena 版函数产生的诊断条数**——验证检查
+// 逻辑本身正确，并与 conformance 用例的实际表现交叉印证。
+//
+// 覆盖：下标类型、切片、类型转换、unsafe 门禁（mem.* / ptr.*）。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+// CtxArena 解析 + 建表 + 注入形参后的 arena 视图。
+struct CtxArena
+{
+    mut nodes []parser.AstNode
+    roots []i64
+    checker semantic.Checker
+    ok bool
+}
+
+// nodesCopy / rootsCopy 传值副本（避免借用视图问题）。
+fn nodesCopy(ns []parser.AstNode) : []parser.AstNode
+{
+    val mut c := ns.clone()
+    r> c
+}
+
+fn rootsCopy(rs []i64) : []i64
+{
+    val mut c := rs.clone()
+    r> c
+}
+
+// paramsOf 取首条函数的形参名与类型文本。
+fn paramsOf(mut ns []parser.AstNode, mut rs []i64) : ([]string, []string)
+{
+    val mut names []string = []
+    val mut types []string = []
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt && names.len() == 0
+        {
+            val mut ps := parser.ParamsAt(ns, r)
+            val mut j := 0
+            for j < ps.len()
+            {
+                names.push(ps[j].name)
+                types.push(ps[j].typ)
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    r> names, types
+}
+
+// mkArena 准备 arena 视图（含形参登记）。
+fn mkArena(src string) : CtxArena
+{
+    val mut s1 := src.clone()
+    val t1 := lexer.Tokenize(s1, "t.nsr")
+    val mut ast, pd, decls := parser.ParseArena(t1, "t.nsr")
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    semantic.CollectProgramArenaInto(c, ast)
+    val mut st := c.st.clone()
+    val mut ch := semantic.NewChecker(st, "t.nsr", "main")
+
+    // 登记形参：collect 不管这个（那是 checkFn 的职责，尚未迁移）。
+    val mut nc := nodesCopy(ast.nodes)
+    val mut rc := rootsCopy(ast.roots)
+    val mut pnames, ptypes := paramsOf(nc, rc)
+    val mut i := 0
+    for i < pnames.len()
+    {
+        ch.defineParamForTest(pnames[i], ptypes[i])
+        i = i + 1
+    }
+    if pd.count > 0
+    {
+        val mut empty []parser.AstNode = []
+        val mut eroots []i64 = []
+        r> CtxArena { nodes: empty, roots: eroots, checker: ch, ok: false }
+    }
+    r> CtxArena { nodes: ast.nodes, roots: ast.roots, checker: ch, ok: true }
+}
+
+// exprInBody 取块里第一个可检查表达式的索引。
+fn exprInBody(mut ns []parser.AstNode, b i64) : i64
+{
+    if b < 0
+    {
+        r> -1
+    }
+    val k := parser.KindAt(ns, b)
+    if k == parser.Kind.UnsafeStmt
+    {
+        val mut ub := parser.SlotAt(ns, b, 0)
+        r> exprInBody(ns, ub)
+    }
+    if k != parser.Kind.BlockStmt
+    {
+        r> -1
+    }
+    val mut ss := parser.KidsAt(ns, b)
+    val mut i := 0
+    for i < ss.len()
+    {
+        val mut s := ss[i]
+        val sk := parser.KindAt(ns, s)
+        if sk == parser.Kind.ReturnStmt || sk == parser.Kind.ValStmt
+        {
+            val mut ks := parser.KidsAt(ns, s)
+            if ks.len() > 0
+            {
+                r> ks[0]
+            }
+        }
+        if sk == parser.Kind.ExprStmt
+        {
+            r> parser.SlotAt(ns, s, 0)
+        }
+        if sk == parser.Kind.UnsafeStmt
+        {
+            val mut ub := parser.SlotAt(ns, s, 0)
+            val mut idx := exprInBody(ns, ub)
+            if idx >= 0
+            {
+                r> idx
+            }
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// firstExprIdx 取首条函数体里第一个可检查表达式的索引。
+fn firstExprIdx(mut ns []parser.AstNode, mut rs []i64) : i64
+{
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut idx := exprInBody(ns, body)
+            if idx >= 0
+            {
+                r> idx
+            }
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// callInBody 取块里第一个 Call 节点的索引。
+fn callInBody(mut ns []parser.AstNode, b i64) : i64
+{
+    if b < 0
+    {
+        r> -1
+    }
+    val k := parser.KindAt(ns, b)
+    if k == parser.Kind.UnsafeStmt
+    {
+        val mut ub := parser.SlotAt(ns, b, 0)
+        r> callInBody(ns, ub)
+    }
+    if k != parser.Kind.BlockStmt
+    {
+        r> -1
+    }
+    val mut ss := parser.KidsAt(ns, b)
+    val mut i := 0
+    for i < ss.len()
+    {
+        val mut s := ss[i]
+        val sk := parser.KindAt(ns, s)
+        if sk == parser.Kind.ValStmt || sk == parser.Kind.ReturnStmt
+        {
+            val mut ks := parser.KidsAt(ns, s)
+            if ks.len() > 0
+            {
+                val mut k0 := ks[0]
+                if parser.KindAt(ns, k0) == parser.Kind.CallExpr
+                {
+                    r> k0
+                }
+            }
+        }
+        if sk == parser.Kind.ExprStmt
+        {
+            val mut ex := parser.SlotAt(ns, s, 0)
+            if parser.KindAt(ns, ex) == parser.Kind.CallExpr
+            {
+                r> ex
+            }
+        }
+        if sk == parser.Kind.UnsafeStmt
+        {
+            val mut ub := parser.SlotAt(ns, s, 0)
+            val mut idx := callInBody(ns, ub)
+            if idx >= 0
+            {
+                r> idx
+            }
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// findCallIn 在首条函数体里找第一个 Call 节点索引。
+fn findCallIn(mut ns []parser.AstNode, mut rs []i64) : i64
+{
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut idx := callInBody(ns, body)
+            if idx >= 0
+            {
+                r> idx
+            }
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+fn expect(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name + " (" + fmt.ToString(got) + " diags)")
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + ", want " + fmt.ToString(want))
+    r> 1
+}
+
+// ── 各检查的断言 ──────────────────────────────────────────────────────
+
+fn expectIdx(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := firstExprIdx(ns, rs)
+    if e < 0 || parser.KindAt(ns, e) != parser.Kind.IndexExpr
+    {
+        fmt.Println("SKIP " + name + ": 不是下标表达式")
+        r> 0
+    }
+    val mut l := parser.SlotAt(ns, e, 0)
+    val mut ix := parser.SlotAt(ns, e, 1)
+    val mut ch := cx.checker
+    ch.checkIndexTypeArena(ns, l, ix)
+    r> expect(name, ch.diagCount(), want)
+}
+
+fn expectSlice(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := firstExprIdx(ns, rs)
+    if e < 0 || parser.KindAt(ns, e) != parser.Kind.SliceExpr
+    {
+        fmt.Println("SKIP " + name + ": 不是切片表达式")
+        r> 0
+    }
+    val mut l := parser.SlotAt(ns, e, 0)
+    val mut lo := parser.SlotAt(ns, e, 1)
+    val mut hi := parser.SlotAt(ns, e, 2)
+    val mut ch := cx.checker
+    ch.checkSliceTypeArena(ns, l, lo, hi)
+    r> expect(name, ch.diagCount(), want)
+}
+
+fn expectCast(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := firstExprIdx(ns, rs)
+    if e < 0 || parser.KindAt(ns, e) != parser.Kind.CastExpr
+    {
+        fmt.Println("SKIP " + name + ": 不是类型转换")
+        r> 0
+    }
+    val mut tg := parser.NameAt(ns, e)
+    val mut v := parser.SlotAt(ns, e, 0)
+    val mut ch := cx.checker
+    ch.checkCastTypeArena(ns, tg, v)
+    r> expect(name, ch.diagCount(), want)
+}
+
+fn expectUnsafe(name string, src string, depth i64, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut callIdx := findCallIn(ns, rs)
+    if callIdx < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到调用")
+        r> 0
+    }
+    val mut callee := parser.SlotAt(ns, callIdx, 0)
+    val mut args := parser.KidsAt(ns, callIdx)
+    val mut tas := parser.NamesAt(ns, callIdx)
+    val mut ch := cx.checker
+    ch.unsafeDepth = depth
+    ch.checkUnsafeCallArena(ns, callee, args, tas, callIdx)
+    r> expect(name, ch.diagCount(), want)
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut P := "package main\n"
+
+    fails = fails + expectIdx("idx_str_reject", P + "fn f(s string) : u8\n{\n    r> s[0]\n}\n", 1)
+    fails = fails + expectIdx("idx_nonint_reject", P + "fn f(xs []i64, s string) : i64\n{\n    r> xs[s]\n}\n", 1)
+    fails = fails + expectIdx("idx_scalar_reject", P + "fn f(n i64) : i64\n{\n    r> n[0]\n}\n", 1)
+    fails = fails + expectIdx("idx_ok", P + "fn f(xs []i64) : i64\n{\n    r> xs[0]\n}\n", 0)
+
+    fails = fails + expectSlice("slice_str_reject", P + "fn f(s string) : string\n{\n    r> s[0:1]\n}\n", 1)
+    fails = fails + expectSlice("slice_ok", P + "fn f(xs []i64) : []i64\n{\n    r> xs[0:2]\n}\n", 0)
+
+    fails = fails + expectCast("cast_ok", P + "fn f(a i64) : f64\n{\n    r> f64(a)\n}\n", 0)
+    fails = fails + expectCast("cast_str_reject", P + "fn f(s string) : i64\n{\n    r> i64(s)\n}\n", 1)
+
+    fails = fails + expectUnsafe("mem_alloc_outside", P + "fn f()\n{\n    val p := mem.alloc(8)\n}\n", 0, 1)
+    fails = fails + expectUnsafe("mem_alloc_inside", P + "fn f()\n{\n    unsafe\n    {\n        val p := mem.alloc(8)\n    }\n}\n", 1, 0)
+    fails = fails + expectUnsafe("ptr_load_outside", P + "fn f(p ptr<i64>) : i64\n{\n    r> p.load()\n}\n", 0, 1)
+    fails = fails + expectUnsafe("dataof_arr_reject", P + "fn f(xs []i64)\n{\n    unsafe\n    {\n        val p := mem.dataOf(xs)\n    }\n}\n", 1, 1)
+    fails = fails + expectUnsafe("dataof_str_ok", P + "fn f(s string)\n{\n    unsafe\n    {\n        val p := mem.dataOf(s)\n    }\n}\n", 1, 0)
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}

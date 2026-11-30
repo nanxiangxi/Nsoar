@@ -1,0 +1,36 @@
+package main
+import "fmt"
+import "nsoar/nir"
+fn eq(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + " got '" + got + "' want '" + want + "'")
+    r> 1
+}
+fn main()
+{
+    val mut fails := 0
+    val mut blkA := nir.NewBasicBlock(0, "entry")
+    blkA.Instrs.push(nir.Inst.Add(nir.Value.VReg(1), nir.Value.VReg(2), nir.Value.VReg(3), "i64"))
+    blkA.Terminator = nir.Inst.Branch(1)
+    fails = fails + eq("block", nir.RenderBlock(blkA), "bb0:\n  %v1 = add %v2, %v3\n  br label %bb1\n")
+    val mut blkB := nir.NewBasicBlock(2, "cond")
+    blkB.Terminator = nir.Inst.CondBranch(nir.Value.VReg(5), 3, 4)
+    fails = fails + eq("condbr", nir.RenderBlock(blkB), "bb2:\n  br %v5, label %bb3, label %bb4\n")
+    val mut blkC := nir.NewBasicBlock(3, "exit")
+    blkC.Terminator = nir.Inst.Return(nir.Value.VNone)
+    fails = fails + eq("retvoid", nir.RenderBlock(blkC), "bb3:\n  ret void\n")
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

@@ -1,0 +1,17 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: 通道元素可为 Map；元素所有权随消息 move
+// 判定点: Chan<map[string]i64> 发送 {"k":8}，接收方读到 8
+
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<map[string]i64> = chan.new(2)
+    val m0 := {"k": 8}
+    ch.send(m0.move())!
+    val m := ch.recv()!
+    if m.ok {
+        fmt.Println(fmt.ToString(m.value["k"]))
+    }
+}

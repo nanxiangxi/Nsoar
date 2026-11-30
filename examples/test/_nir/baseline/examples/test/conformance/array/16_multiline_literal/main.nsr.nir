@@ -1,0 +1,31 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new []i64
+    %v41 = arr.new i64
+    arr.set %v41, 0, 1
+    arr.set %v41, 1, 2
+    arr.set %v40, 0, %v41
+    %v42 = arr.new i64
+    arr.set %v42, 0, 3
+    arr.set %v42, 1, 4
+    arr.set %v40, 1, %v42
+    %matrix = val_decl [][]i64, %v40
+    %v43 = val_ref %matrix
+    %v44 = arr.len %v43
+    %v45 = call string @fmt.ToString_i64(%v44)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    %v47 = val_ref %matrix
+    %v48 = arr.get %v47, 1
+    %v49 = arr.get %v48, 0
+    %v50 = call string @fmt.ToString_i64(%v49)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    scope_end %fn_exit pops=1 vars=[matrix]
+    ret void
+}
+

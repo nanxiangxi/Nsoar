@@ -1,0 +1,28 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5.1
+// 设计要求: 无 default 的 select 挂起直到任一通道就绪
+// 判定点: 子任务发送 9 后，阻塞中的 select 被唤醒并读到 9
+
+package main
+import "fmt"
+
+fn sender(ch Chan<i64>)
+{
+    ch.send(9)!
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(2)
+    scope {
+        spawn sender(ch.clone())
+        select {
+        case m := ch: {
+            if m.ok {
+                fmt.Println(fmt.ToString(m.value))
+            } else {
+                fmt.Println("closed")
+            }
+        }
+        }
+    }
+}

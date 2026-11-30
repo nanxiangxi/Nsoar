@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §4、§5
+// 设计要求: set 覆盖数组值释放旧值并持有新值
+// 判定点: 覆盖后读到新数组，长度不变
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m := {"a": [1, 2], "b": [3]}
+    m.set("a", [9])
+    // S5：覆盖后的值数组非空由 set 的字面量确定。
+    assume(m["a"].len() > 0)
+    fmt.Println(fmt.ToString(m["a"][0]))
+    fmt.Println(fmt.ToString(m.len()))
+}

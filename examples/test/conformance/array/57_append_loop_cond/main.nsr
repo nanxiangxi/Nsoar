@@ -1,0 +1,50 @@
+// 设计来源: docs/开发流程/内存管理/设计-批量追加.md
+// 设计要求: 循环体带条件分支时，只要「每条路径恰好一次 push + 一次索引自增」，
+//           仍可合并；路径计数不为 1 的循环必须保持原 push 语义
+// 判定点: if/else 两臂各一次 push（合并）、单臂 push（拒绝）、嵌套值计算
+
+package main
+import "fmt"
+
+fn main()
+{
+    // 两臂各一次 push：可以合并，值按分支选择
+    val n := 6
+    val mut a := []i64{}
+    a.reserve(n)
+    val mut i := 0
+    for i < n
+    {
+        if i + 1 < n
+        {
+            a.push(i + 10)
+        }
+        else
+        {
+            a.push(0 - 1)
+        }
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(a.len()))
+    assume(a.len() > 0)
+    fmt.Println(fmt.ToString(a[0]))
+    assume(a.len() > 4)
+    fmt.Println(fmt.ToString(a[4]))
+    assume(a.len() > 5)
+    fmt.Println(fmt.ToString(a[5]))
+
+    // 单臂 push：部分路径 push 次数为 0 → 拒绝合并，语义不变
+    val mut c := []i64{}
+    val mut j := 0
+    for j < 5
+    {
+        if j % 2 == 0
+        {
+            c.push(j)
+        }
+        j = j + 1
+    }
+    fmt.Println(fmt.ToString(c.len()))
+    assume(c.len() > 2)
+    fmt.Println(fmt.ToString(c[2]))
+}

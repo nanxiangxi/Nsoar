@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §4、§5
+// 设计要求: len 为 UTF-8 字节数；比较按字节序
+// 判定点: 中文 3 字节、emoji 4 字节；非 ASCII 字节序大于 ASCII
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString("中".len()))
+    fmt.Println(fmt.ToString("😀".len()))
+    fmt.Println(fmt.ToString("中" > "z"))
+    fmt.Println(fmt.ToString("ab" < "abc"))
+}

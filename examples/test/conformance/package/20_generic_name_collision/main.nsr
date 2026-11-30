@@ -1,0 +1,16 @@
+// 判定点: 主程序 Box<T> 与 lib.Box<T> 同名共存，实例化/字段互不串扰
+package main
+
+import "fmt"
+import "gcollidedemo/lib"
+
+struct Box<T> {
+    tag T
+}
+
+fn main() {
+    val a Box<i64> = Box<i64> { tag: 1 }
+    val b lib.Box<string> = lib.Box<string> { value: "b" }
+    fmt.Println(a.tag)
+    fmt.Println(b.value)
+}

@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9（D304）
+// 设计要求: 三层嵌套（`>>>` 词法合并）与 Task<Option<i64>> 都成立
+// 判定点: Box<Box<Box<i64>>> 取到 5；Task<Option<i64>> 取到 42
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+fn work() : Option<i64>
+{
+    r> Option.Some(42)
+}
+
+fn main()
+{
+    val d := Box<Box<Box<i64>>> { value: Box<Box<i64>> { value: Box<i64> { value: 5 } } }
+    fmt.Println(fmt.ToString(d.value.value.value))
+    val t Task<Option<i64>> = spawn work()
+    val o := t.wait()!
+    if o.ok { fmt.Println(fmt.ToString(o.value)) }
+}

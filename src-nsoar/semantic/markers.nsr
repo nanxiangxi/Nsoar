@@ -1,0 +1,430 @@
+// Package semantic —— 内存标记表（MemoryMarkers）
+//
+// 对应 src/semantic/markers.go。设计原则与 Go 完全一致：
+// **独立于 AST，通过节点 ID 关联**。
+//
+// 自举的「节点 ID」就是 arena 下标（i64）——见 docs/开发流程/自举AST架构.md
+// 「arena + 索引：索引即身份」。因此 Go 的 `core.NodeID` 在这里是 `i64`，
+// 0 不是非法值（arena 第 0 个节点是合法的），用 -1 表示「无」。
+package semantic
+
+// AllocKind 分配策略（Go: type AllocKind）。
+//
+// 值必须与 Go 的 iota 顺序一致：None=0 Stack=1 Heap=2 Region=3。
+// NIR 侧用 `AllocKind == AllocRegion` 等直接比较，顺序不能变。
+val AllocNone i64 = 0
+val AllocStack i64 = 1
+val AllocHeap i64 = 2
+val AllocRegion i64 = 3
+
+// DropReason 释放原因（Go: type DropReason）。
+val DropScopeEnd i64 = 0
+val DropExplicit i64 = 1
+val DropMove i64 = 2
+
+// BorrowKind 一次借用事件的种类（Go: type BorrowKind）。
+val BorrowNone i64 = 0
+val BorrowImmutable i64 = 1
+val BorrowMutable i64 = 2
+val BorrowCapture i64 = 3
+
+// NodeMarker 单个节点的内存标记（Go: type NodeMarker）。
+//
+// 字段**逐条对照 Go**，顺序相同。NIR 实际读取的有 17 个：
+// AllocKind / AllocRef / DropDesc / DropTable / VarName / FuncName /
+// DropperFn / PooledFree / BorrowViewNoClone / IsMoved / Captured /
+// NeedDrop / DropReason / DropKind / ChanReceiverOnly / AutoSpsc / NodeID。
+struct NodeMarker
+{
+    // NodeID 关联的 arena 节点下标（Go: core.NodeID）
+    NodeID i64
+    // VarName 关联的变量名（用于 drop 指令）
+    VarName string
+    // FuncName 所属函数（限定名）— drop 展开时按函数过滤
+    FuncName string
+    // DropKind 释放方式（core.Drop* 常量，空串 = 不释放）
+    DropKind string
+    // DropDesc 释放描述串（完整嵌套类型，nsoar_drop_desc 按此深释放）
+    DropDesc string
+    // DropTable 递归类型表快照（desc 中 @N 引用的片段表，\x01 分隔）
+    DropTable string
+    NeedAlloc bool
+    AllocKind i64
+    // LocalAlloc 初始化为本文件字面量（分配点在翻译器 → 可进作用域 arena）
+    LocalAlloc bool
+    // AllocRef 值来自区域继承函数的返回（本体在 arena 帧中 → drop 只释放字段不 free 本体）
+    AllocRef bool
+    NeedDrop bool
+    DropPosLine i64
+    DropPosCol i64
+    DropReason i64
+    IsMoved bool
+    MovePosLine i64
+    MovePosCol i64
+    IsBorrowed bool
+    BorrowKind i64
+    // Captured 被闭包捕获 → 不自动释放（防止闭包持有悬空指针）
+    Captured bool
+    // DropperFn 用户自定义析构（约定：impl 中的 fn drop）：作用域结束时改调
+    // 该函数而不是 desc 深释放。句柄类包装（sync.*）由它释放句柄。
+    DropperFn string
+    // PooledFree 内建 Option<T> 本体由运行时 Option 池分配，释放走
+    // nsoar_option_free（回收复用）而非 free。仅对 chan.recv/select 绑定
+    // 的 Option 变量置位（HeapBody）。
+    PooledFree bool
+    // AutoSpsc 该 chan.new 构造点在编译期可证明「单发送者 + 单接收者」，
+    // 翻译器据此发射 nsoar_chan_new_spsc（位置推进免原子 RMW）。
+    AutoSpsc bool
+    // Ownership 值的归属（08_并发生命周期模型 §4.1）。
+    // 这是归属的**权威来源**；AllocKind / LocalAlloc / AllocRef 是它的
+    // 派生视图（由 setOwnership 同步），只为兼容尚未迁移的代码保留。
+    Ownership i64
+    // OwnershipSet 标记 Ownership 已被显式设置（Ownership 的零值是
+    // OwnNone，无法区分「未设置」与「显式无归属」）。
+    OwnershipSet bool
+    // ChanReceiverOnly 该 chan.new 构造出的句柄在作用域内**只用于接收**
+    // （§5.2.2 端点角色推导）。翻译器据此发射不计发送端计数的构造器，
+    // 使「spawn 生产者后自己收」的形态能自动关闭（§5.2.1）。
+    ChanReceiverOnly bool
+    // BorrowViewNoClone 该变量是「借用视图 + 宿主在本函数内只读」：
+    // 翻译器据此跳过深克隆（视图与宿主同寿命，不释放、不悬垂）。
+    // 宿主会被修改时该标记为 false（仍克隆）。
+    BorrowViewNoClone bool
+}
+
+// NewNodeMarker 建空标记（Go 的 `&NodeMarker{NodeID: id}`）。
+fn NewNodeMarker(id i64) : NodeMarker
+{
+    r> NodeMarker {
+        NodeID: id
+        VarName: ""
+        FuncName: ""
+        DropKind: ""
+        DropDesc: ""
+        DropTable: ""
+        NeedAlloc: false
+        AllocKind: AllocNone
+        LocalAlloc: false
+        AllocRef: false
+        NeedDrop: false
+        DropPosLine: 0
+        DropPosCol: 0
+        DropReason: DropScopeEnd
+        IsMoved: false
+        MovePosLine: 0
+        MovePosCol: 0
+        IsBorrowed: false
+        BorrowKind: BorrowNone
+        Captured: false
+        DropperFn: ""
+        PooledFree: false
+        AutoSpsc: false
+        Ownership: 0
+        OwnershipSet: false
+        ChanReceiverOnly: false
+        BorrowViewNoClone: false
+    }
+}
+
+// MemoryMarkers 语义分析输出的内存标记表（Go: type MemoryMarkers）。
+//
+// Go 是 `map[core.NodeID]*NodeMarker`（指针，可原地改字段）。自举的 map 值是
+// 结构体值（取出来是深拷贝，改副本不回写），因此：
+//   - 用 map[i64]i64 记「节点 → ids[] 下标」，
+//   - 标记本体存 ids/markers 两个平行数组，
+//   - 所有「改字段」都走 MarkXxx 方法（取出→改→写回）；
+//   - 只读查询走 Get（返回副本，调用方只读字段没问题）。
+struct MemoryMarkers
+{
+    // ids 标记的节点下标（与 markers 同序）
+    ids []i64
+    // markers 标记本体
+    markers []NodeMarker
+}
+
+// NewMemoryMarkers 创建空的内存标记表（Go: NewMemoryMarkers）。
+fn NewMemoryMarkers() : MemoryMarkers
+{
+    r> MemoryMarkers { ids: [], markers: [] }
+}
+
+impl MemoryMarkers
+{
+    // slotOf 查节点对应的标记下标（-1 = 无）。
+    fn self slotOf(id i64) : i64
+    {
+        val mut i := 0
+        for i < self.ids.len()
+        {
+            if self.ids[i] == id
+            {
+                r> i
+            }
+            i = i + 1
+        }
+        r> -1
+    }
+
+    // has 该节点是否已有标记（Go: `_, ok := mm.markers[id]`）。
+    fn self has(id i64) : bool
+    {
+        if self.slotOf(id) >= 0
+        {
+            r> true
+        }
+        r> false
+    }
+
+    // Get 获取节点的内存标记（不存在返回零值标记，NodeID = -1）。
+    //
+    // **注意**：Nsoar 的结构体是值语义，这里返回的是**副本**。调用方只能
+    // 读字段，不能期望写回生效；要改请用 Set / MarkXxx / GetOrCreateMut。
+    fn self Get(id i64) : NodeMarker
+    {
+        val mut i := self.slotOf(id)
+        if i < 0
+        {
+            val mut none := NewNodeMarker(-1)
+            r> none
+        }
+        r> self.markers[i]
+    }
+
+    // Set 设置节点的内存标记（Go: Set）。
+    fn self mut Set(id i64, m NodeMarker)
+    {
+        val mut i := self.slotOf(id)
+        if i < 0
+        {
+            self.ids.push(id)
+            self.markers.push(m)
+            r>
+        }
+        self.markers[i] = m
+    }
+
+    // GetOrCreate 获取或创建节点标记，返回它的下标（供 markXxxAt 原地改）。
+    //
+    // Go 返回 `*NodeMarker` 指针；自举因值语义改为「返回下标 + 改完写回」。
+    fn self mut GetOrCreate(id i64) : i64
+    {
+        val mut i := self.slotOf(id)
+        if i < 0
+        {
+            self.ids.push(id)
+            self.markers.push(NewNodeMarker(id))
+            r> self.markers.len() - 1
+        }
+        r> i
+    }
+
+    // GetAllocRefByName 按变量名查找 AllocRef 标记（arena 值所有权自动晋升用）。
+    // 返回 (找到, 标记)。找不到表示该名字不是 arena 值（AllocRef）。
+    //
+    // O(n) 扫描，只在所有权转移点（push/set/assign）调用，非热路径。
+    fn self GetAllocRefByName(varName string, funcName string) : (bool, NodeMarker)
+    {
+        val mut i := 0
+        for i < self.markers.len()
+        {
+            if self.markers[i].AllocRef
+            {
+                if self.markers[i].VarName == varName && self.markers[i].FuncName == funcName
+                {
+                    r> true, self.markers[i]
+                }
+            }
+            i = i + 1
+        }
+        val mut none := NewNodeMarker(-1)
+        r> false, none
+    }
+
+    // GetAllocKindByName 按变量名 + 函数名查找该变量的分配类别（D374）。
+    //
+    // 用途：翻译器要判断「这个数组变量最终落在 arena 还是堆」，以选择正确的
+    // `reserve` 入口（arena 内存不能 realloc）。
+    //
+    // 返回 AllocHeap 表示查不到（保守：按堆处理，堆版 reserve 对堆数组是正确的）。
+    fn self GetAllocKindByName(varName string, funcName string) : i64
+    {
+        // 先按「名字 + 函数」精确匹配；FuncName 可能为空（escape analysis 在
+        // decl 登记之后才写 AllocKind，那时 FuncName 未必已填），退化为只比名字。
+        val mut i := 0
+        for i < self.markers.len()
+        {
+            if self.markers[i].VarName == varName && self.markers[i].FuncName == funcName
+            {
+                if self.markers[i].AllocKind != AllocHeap
+                {
+                    r> self.markers[i].AllocKind
+                }
+            }
+            i = i + 1
+        }
+        val mut j := 0
+        for j < self.markers.len()
+        {
+            if self.markers[j].VarName == varName
+            {
+                if self.markers[j].AllocKind != AllocHeap
+                {
+                    r> self.markers[j].AllocKind
+                }
+            }
+            j = j + 1
+        }
+        r> AllocHeap
+    }
+
+    // Count 标记数量（Go: Count）。
+    fn self Count() : i64
+    {
+        r> self.markers.len()
+    }
+
+    // MarkAlloc 标记节点需要分配（Go: MarkAlloc）。
+    fn self mut MarkAlloc(id i64, kind i64)
+    {
+        val mut i := self.GetOrCreate(id)
+        val mut m := self.markers[i]
+        m.NeedAlloc = true
+        m.AllocKind = kind
+        self.markers[i] = m
+    }
+
+    // MarkAllocWithName 标记节点需要分配（带变量名，Go: MarkAllocWithName）。
+    fn self mut MarkAllocWithName(id i64, kind i64, name string)
+    {
+        val mut i := self.GetOrCreate(id)
+        val mut m := self.markers[i]
+        m.NeedAlloc = true
+        m.AllocKind = kind
+        m.VarName = name
+        self.markers[i] = m
+    }
+
+    // MarkAutoSpsc 标记该 chan.new 构造点可降级为 SPSC（Go: 直接置
+    // NodeMarker.AutoSpsc = true，见 analyzer_stmt.go:249）。
+    //
+    // 参数按变量名定位：自举的 markers 以 arena 下标为 key，但这里调用方
+    // 手里只有变量名（decl 阶段还没有节点下标），因此按 VarName 匹配已登记项。
+    fn self mut MarkAutoSpsc(name string, fnName string)
+    {
+        val mut i := 0
+        for i < self.markers.len()
+        {
+            if self.markers[i].VarName == name && self.markers[i].FuncName == fnName
+            {
+                self.markers[i].AutoSpsc = true
+                r>
+            }
+            i = i + 1
+        }
+    }
+
+    // MarkDrop 标记节点需要释放（Go: MarkDrop）。
+    fn self mut MarkDrop(id i64, line i64, col i64, reason i64)
+    {
+        val mut i := self.GetOrCreate(id)
+        val mut m := self.markers[i]
+        m.NeedDrop = true
+        m.DropPosLine = line
+        m.DropPosCol = col
+        m.DropReason = reason
+        self.markers[i] = m
+    }
+
+    // MarkMove 标记节点所有权转移（Go: MarkMove）。
+    fn self mut MarkMove(id i64, line i64, col i64)
+    {
+        val mut i := self.GetOrCreate(id)
+        val mut m := self.markers[i]
+        m.IsMoved = true
+        m.MovePosLine = line
+        m.MovePosCol = col
+        self.markers[i] = m
+    }
+
+    // MarkBorrow 标记节点被借用（Go: MarkBorrow）。
+    fn self mut MarkBorrow(id i64, kind i64)
+    {
+        val mut i := self.GetOrCreate(id)
+        val mut m := self.markers[i]
+        m.IsBorrowed = true
+        m.BorrowKind = kind
+        self.markers[i] = m
+    }
+
+    // SetAllocRef 置 AllocRef（NIR 的 promoteArenaArg 判定依据）。
+    fn self mut SetAllocRef(id i64, v bool, name string, fnName string)
+    {
+        val mut i := self.GetOrCreate(id)
+        val mut m := self.markers[i]
+        m.AllocRef = v
+        if name != ""
+        {
+            m.VarName = name
+        }
+        if fnName != ""
+        {
+            m.FuncName = fnName
+        }
+        self.markers[i] = m
+    }
+
+    // SetDropDesc 置释放描述串与类型表。
+    fn self mut SetDropDesc(id i64, desc string, table string)
+    {
+        val mut i := self.GetOrCreate(id)
+        val mut m := self.markers[i]
+        m.DropDesc = desc
+        m.DropTable = table
+        self.markers[i] = m
+    }
+}
+
+impl MemoryMarkers {
+    // GetByName 按变量名 + 函数名查标记（自举的节点索引与 Go 的 NodeID 不同源，
+    // NIR 侧按「变量名」查更稳）。
+    //
+    // 对应 Go 的 `t.markers.Get(name.GetID())`：Go 里 name 是 *parser.Identifier，
+    // GetID 是解析期分配的稳定 ID；自举的 arena 里 ValStmt 的变量名只有字符串
+    // （flatten 只存 names []string），没有独立的名字节点。因此改按名字查，
+    // 语义等价——同一函数内变量名唯一（遮蔽已由语义层改写成唯一内部名）。
+    fn self GetByName(varName string, funcName string) : NodeMarker
+    {
+        val mut i := 0
+        for i < self.markers.len()
+        {
+            if self.markers[i].VarName == varName
+            {
+                if funcName == "" || self.markers[i].FuncName == funcName
+                {
+                    r> self.markers[i]
+                }
+            }
+            i = i + 1
+        }
+        val mut none := NewNodeMarker(-1)
+        r> none
+    }
+
+    // HasByName 该变量名是否已有标记。
+    fn self HasByName(varName string, funcName string) : bool
+    {
+        val mut i := 0
+        for i < self.markers.len()
+        {
+            if self.markers[i].VarName == varName
+            {
+                if funcName == "" || self.markers[i].FuncName == funcName
+                {
+                    r> true
+                }
+            }
+            i = i + 1
+        }
+        r> false
+    }
+}

@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 顶层不可变标量常量可用（数值 / 布尔字面量）
+// 判定点: 函数内可引用顶层常量；混合浮点运算正常
+package main
+import "fmt"
+
+val MaxRetries := 3
+val Pi f64 = 3.14159
+val Enabled bool = true
+
+fn main()
+{
+    fmt.Println(fmt.ToString(MaxRetries))
+    fmt.Println(fmt.ToString(i64(Pi * 2.0)))
+    if Enabled
+    {
+        fmt.Println("enabled")
+    }
+}

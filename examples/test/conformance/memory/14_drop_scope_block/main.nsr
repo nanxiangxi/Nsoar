@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: scope 块是词法作用域，块内局部变量在块结束时释放
+// 判定点: drop b 出现在 end 之前；函数结束按注册逆序 drop c、drop a（§9.7）
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn main()
+{
+    val a := Res{ name: "a" }
+    scope {
+        val b := Res{ name: "b" }
+    }
+    val c := Res{ name: "c" }
+    fmt.Println("end")
+}

@@ -1,0 +1,47 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.2（D380 泛型枚举）
+// 设计要求: 泛型枚举支持显式实参构造、上下文推断、递归泛型、多实例共存
+// 判定点: Maybe<i64>/Maybe<string> 各实例正确；递归 Tree<i64> 求值
+package main
+import "fmt"
+
+enum Maybe<T>
+{
+    None
+    Some(v T)
+}
+
+enum Tree<T>
+{
+    Leaf(v T)
+    Node(l Tree<T>, r Tree<T>)
+}
+
+fn treeSum(t Tree<i64>) : i64
+{
+    r> match t
+    {
+        Tree.Leaf(v) => v
+        Tree.Node(l, r) => treeSum(l) + treeSum(r)
+    }
+}
+
+fn main()
+{
+    // 显式实参
+    val a Maybe<i64> = Maybe<i64>.Some(100)
+    fmt.Println(fmt.ToString(match a
+    {
+        Maybe.Some(v) => v
+        Maybe.None => 0
+    }))
+    // 上下文推断
+    val b Maybe<string> = Maybe.Some("hello")
+    fmt.Println(match b
+    {
+        Maybe.Some(v) => v
+        Maybe.None => "none"
+    })
+    // 递归泛型
+    val t := Tree<i64>.Node(Tree<i64>.Leaf(1), Tree<i64>.Node(Tree<i64>.Leaf(2), Tree<i64>.Leaf(3)))
+    fmt.Println(fmt.ToString(treeSum(t)))
+}

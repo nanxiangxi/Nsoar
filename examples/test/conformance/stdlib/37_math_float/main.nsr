@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §math
+// 判定点: Trunc 向零、Clamp 边界、NaN/Inf 构造与判定。
+package main
+
+import (
+    "fmt"
+    "math"
+)
+
+fn main()
+{
+    fmt.Println("trunc1=" + fmt.ToString(math.Trunc(2.9)))
+    fmt.Println("trunc2=" + fmt.ToString(math.Trunc(-2.9)))
+    fmt.Println("clamp1=" + fmt.ToString(math.Clamp(5.0, 1.0, 3.0)))
+    fmt.Println("clamp2=" + fmt.ToString(math.Clamp(-1.0, 1.0, 3.0)))
+    fmt.Println("clamp3=" + fmt.ToString(math.Clamp(2.0, 1.0, 3.0)))
+    fmt.Println("nan=" + fmt.ToString(math.IsNaN(math.NaN())))
+    fmt.Println("notnan=" + fmt.ToString(math.IsNaN(1.0)))
+    fmt.Println("inf=" + fmt.ToString(math.IsInf(math.Inf(1))) + "," + fmt.ToString(math.IsInf(math.Inf(0 - 1))))
+    fmt.Println("notinf=" + fmt.ToString(math.IsInf(1.0)))
+}

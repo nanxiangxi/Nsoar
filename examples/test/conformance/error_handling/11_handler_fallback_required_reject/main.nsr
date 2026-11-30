@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.1
+// 设计要求: 处理形态的结果被使用时，块内 `r>` 提供回退值
+// 判定点: `!>` 结果用于 val 初始化而处理块没有 `r>` 必须编译失败
+package main
+import "fmt"
+
+fn f(ok bool) : i64 !E
+{
+    if !ok
+    {
+        r> E::X
+    }
+    r> 1
+}
+
+fn main()
+{
+    val x := f(false) !> {
+        fmt.Println("got " + error)
+    }
+    fmt.Println(fmt.ToString(x))
+}

@@ -1,0 +1,24 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v54 = call i8* @Point.New(3, 4)
+    %p = val_decl mut i8*, %v54
+    %v55 = val_ref %p
+    %v56 = call i64 @Point.sum(%v55)
+    %v57 = call string @fmt.ToString_i64(%v56)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    %v59 = val_ref %p
+    %v60 = call void @Point.shift(%v59, 10)
+    %v61 = val_ref %p
+    %v62 = call i64 @Point.sum(%v61)
+    %v63 = call string @fmt.ToString_i64(%v62)
+    %v64 = call void @fmt.Println_string(%v63)
+    <nil> = call void @nsoar_string_release(%v63)
+    scope_end %fn_exit pops=0 vars=[p]
+    ret void
+}
+

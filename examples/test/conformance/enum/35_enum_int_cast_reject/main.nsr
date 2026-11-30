@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §4
+// 设计要求: 枚举不能转成整数
+// 判定点: i64(Color.Red) 必须编译失败
+
+package main
+
+enum Color
+{
+    Red
+}
+
+fn main()
+{
+    val c := Color.Red
+    val n := i64(c)
+}

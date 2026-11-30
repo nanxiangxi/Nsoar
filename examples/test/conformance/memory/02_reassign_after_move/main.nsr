@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §1
+// 设计要求: 被移动的变量可以重新赋值获得新的所有权
+// 判定点: a 转移给 b 后重新赋值，输出 2 和 1
+package main
+import "fmt"
+
+struct Box
+{
+    v i64
+}
+
+fn main()
+{
+    val mut a := Box{ v: 1 }
+    val b := a
+    a = Box{ v: 2 }
+    fmt.Println(fmt.ToString(a.v))
+    fmt.Println(fmt.ToString(b.v))
+}

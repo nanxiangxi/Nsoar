@@ -1,0 +1,123 @@
+package parser
+
+struct AstCase
+{
+    pattern i64
+    body i64
+    bindings []string
+    hasBindings bool
+}
+
+struct AstSwitchCase
+{
+    values []i64
+    body i64
+}
+
+struct AstSelectArm
+{
+    varName string
+    chanExpr i64
+    sendValue i64
+    body i64
+}
+
+struct AstNode
+{
+    kind Kind
+    a i64
+    b i64
+    c i64
+    d i64
+    e i64
+    kids []i64
+    kids2 []i64
+    name string
+    name2 string
+    op string
+    names []string
+    names2 []string
+    sval string
+    ival i64
+    fval f64
+    bval bool
+    isMut bool
+    isExtern bool
+    isThreadLocal bool
+    isThreadLocalAs bool
+    recvMut bool
+    isIntrinsic bool
+    isTry bool
+    line i64
+    col i64
+    params []Param
+    fields []Field
+    variants []Variant
+    methodSigs []MethodSig
+    cases []AstCase
+    switchCases []AstSwitchCase
+    selectArms []AstSelectArm
+    multiReturns []string
+    valueType string
+    // tpConstraints 泛型声明的类型参数约束（与 names 里的类型参数同序，
+    // 无约束处空串）。对应 Go 的 TypeParam.Constraint：语义层判定
+    // 「实参是否实现约束接口」时必须拿到它。
+    tpConstraints []string
+}
+
+struct Ast
+{
+    nodes []AstNode
+    imports []i64
+    roots []i64
+    pkg string
+}
+
+fn newNode(kind Kind, line i64, col i64) : AstNode
+{
+    r> AstNode {
+        kind: kind
+        a: -1
+        b: -1
+        c: -1
+        d: -1
+        e: -1
+        kids: []
+        kids2: []
+        name: ""
+        name2: ""
+        op: ""
+        names: []
+        names2: []
+        sval: ""
+        ival: 0
+        fval: 0.0
+        bval: false
+        isMut: false
+        isExtern: false
+        isThreadLocal: false
+        isThreadLocalAs: false
+        recvMut: false
+        isIntrinsic: false
+        isTry: false
+        line: line
+        col: col
+        params: []
+        fields: []
+        variants: []
+        methodSigs: []
+        cases: []
+        switchCases: []
+        selectArms: []
+        multiReturns: []
+        valueType: ""
+    }
+}
+
+impl Ast {
+    fn self mut add(n AstNode) : i64
+    {
+        self.nodes.push(n)
+        r> self.nodes.len() - 1
+    }
+}

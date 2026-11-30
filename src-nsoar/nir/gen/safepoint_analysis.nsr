@@ -1,0 +1,537 @@
+// Package nirgen —— safepoint 可达性分析
+//
+// 对应 src/nir/gen/safepoint_analysis.go。
+//
+// 循环回边上的 safepoint（抢占 + 协作取消）只对「可能作为任务体执行」的
+// 代码有意义：主线代码运行在 main 线程上（t_cur_task == NULL），运行时
+// 直接返回，但每次迭代一次外部调用的代价会阻止 LLVM 把循环变量留在寄存器
+// 里，热数值循环（Mandelbrot/BinaryTrees 等）会慢一个数量级。
+//
+// 因此先做一次保守的调用图分析：只有从「含 spawn 的函数」可达的函数才插入
+// safepoint。未参与并发的函数零开销。保守方向：只可能少标记（漏掉经由函数
+// 指针间接调用的目标），不会误标记主线热点。
+package gen
+
+import (
+    "nsoar/parser"
+)
+
+// SpScan 遍历一个函数体的扫描结果（Go: type spScan）。
+struct SpScan
+{
+    hasSpawn bool
+    hasSuspend bool
+    // calls 被调用的具名函数集合（只存 true 的集合）
+    calls map[string]bool
+    // callOrder calls 的键顺序表（Nsoar map 不能枚举键）
+    callOrder []string
+}
+
+// NewSpScan 建空扫描结果。
+fn NewSpScan() : SpScan
+{
+    r> SpScan { hasSpawn: false, hasSuspend: false, calls: {}, callOrder: [] }
+}
+
+// AddCall 记录一个被调函数名（去重）。
+fn SpScanAddCall(mut s SpScan, name string)
+{
+    if name == ""
+    {
+        r>
+    }
+    if s.calls.has(name)
+    {
+        r>
+    }
+    s.calls[name] = true
+    s.callOrder.push(name)
+}
+
+impl SpScan
+{
+    // block 扫描块（Go: spScan.block）。
+    fn self mut block(mut nodes []parser.AstNode, b i64)
+    {
+        if b < 0
+        {
+            r>
+        }
+        if parser.KindAt(nodes, b) != parser.Kind.BlockStmt
+        {
+            r>
+        }
+        val mut stmts := parser.KidsAt(nodes, b)
+        val mut i := 0
+        for i < stmts.len()
+        {
+            self.stmt(nodes, stmts[i])
+            i = i + 1
+        }
+    }
+
+    // stmt 扫描语句（Go: spScan.stmt）。
+    fn self mut stmt(mut nodes []parser.AstNode, st i64)
+    {
+        if st < 0
+        {
+            r>
+        }
+        val mut k := parser.KindAt(nodes, st)
+        if k == parser.Kind.ValStmt
+        {
+            val mut vals := parser.KidsAt(nodes, st)
+            val mut i := 0
+            for i < vals.len()
+            {
+                self.expr(nodes, vals[i])
+                i = i + 1
+            }
+            r>
+        }
+        if k == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(nodes, st, 4)
+            self.block(nodes, body)
+            r>
+        }
+        if k == parser.Kind.IfStmt
+        {
+            val mut cond := parser.SlotAt(nodes, st, 0)
+            self.expr(nodes, cond)
+            val mut cons := parser.SlotAt(nodes, st, 1)
+            self.block(nodes, cons)
+            val mut alt := parser.SlotAt(nodes, st, 2)
+            self.stmt(nodes, alt)
+            r>
+        }
+        if k == parser.Kind.MatchStmt
+        {
+            val mut subj := parser.SlotAt(nodes, st, 0)
+            self.expr(nodes, subj)
+            val mut cases := parser.CasesAt(nodes, st)
+            val mut i2 := 0
+            for i2 < cases.len()
+            {
+                self.expr(nodes, cases[i2].pattern)
+                self.block(nodes, cases[i2].body)
+                i2 = i2 + 1
+            }
+            val mut wild := parser.SlotAt(nodes, st, 2)
+            self.block(nodes, wild)
+            r>
+        }
+        if k == parser.Kind.ForStmt
+        {
+            val mut finit := parser.SlotAt(nodes, st, 0)
+            self.stmt(nodes, finit)
+            val mut fcond := parser.SlotAt(nodes, st, 1)
+            self.expr(nodes, fcond)
+            val mut fupd := parser.SlotAt(nodes, st, 2)
+            self.stmt(nodes, fupd)
+            val mut fit := parser.SlotAt(nodes, st, 3)
+            self.expr(nodes, fit)
+            val mut fbody := parser.SlotAt(nodes, st, 4)
+            self.block(nodes, fbody)
+            r>
+        }
+        if k == parser.Kind.ReturnStmt
+        {
+            val mut vals2 := parser.KidsAt(nodes, st)
+            val mut j := 0
+            for j < vals2.len()
+            {
+                self.expr(nodes, vals2[j])
+                j = j + 1
+            }
+            r>
+        }
+        if k == parser.Kind.DeferStmt
+        {
+            val mut dex := parser.SlotAt(nodes, st, 0)
+            self.expr(nodes, dex)
+            r>
+        }
+        if k == parser.Kind.BlockStmt
+        {
+            self.block(nodes, st)
+            r>
+        }
+        if k == parser.Kind.UnsafeStmt
+        {
+            // unsafe 是词法块：块内语句照常参与挂起点扫描
+            val mut ubody := parser.SlotAt(nodes, st, 0)
+            self.block(nodes, ubody)
+            r>
+        }
+        if k == parser.Kind.ExprStmt
+        {
+            val mut ex := parser.SlotAt(nodes, st, 0)
+            self.expr(nodes, ex)
+            r>
+        }
+        if k == parser.Kind.SwitchStmt
+        {
+            val mut ssubj := parser.SlotAt(nodes, st, 0)
+            self.expr(nodes, ssubj)
+            val mut cases2 := parser.SwitchCasesAt(nodes, st)
+            val mut i3 := 0
+            for i3 < cases2.len()
+            {
+                val mut cvals := cases2[i3].values
+                val mut vi := 0
+                for vi < cvals.len()
+                {
+                    self.expr(nodes, cvals[vi])
+                    vi = vi + 1
+                }
+                self.block(nodes, cases2[i3].body)
+                i3 = i3 + 1
+            }
+            val mut sdflt := parser.SlotAt(nodes, st, 2)
+            self.block(nodes, sdflt)
+            r>
+        }
+        if k == parser.Kind.SelectStmt
+        {
+            val mut arms := parser.SelectArmsAt(nodes, st)
+            val mut ai := 0
+            for ai < arms.len()
+            {
+                self.expr(nodes, arms[ai].chanExpr)
+                self.block(nodes, arms[ai].body)
+                ai = ai + 1
+            }
+            val mut seldef := parser.SlotAt(nodes, st, 2)
+            self.block(nodes, seldef)
+            r>
+        }
+    }
+
+    // expr 扫描表达式（Go: spScan.expr）。
+    //
+    // 注意：SpawnExpr 置 hasSpawn；SuspendExpr 置 hasSuspend。
+    fn self mut expr(mut nodes []parser.AstNode, e i64)
+    {
+        if e < 0
+        {
+            r>
+        }
+        val mut k := parser.KindAt(nodes, e)
+        if k == parser.Kind.InfixExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut r2 := parser.SlotAt(nodes, e, 1)
+            self.expr(nodes, l)
+            self.expr(nodes, r2)
+            r>
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut pr := parser.SlotAt(nodes, e, 0)
+            self.expr(nodes, pr)
+            r>
+        }
+        if k == parser.Kind.CallExpr
+        {
+            // 直接调用 / 限定调用 / 方法调用：记录被调函数名
+            val mut f := parser.SlotAt(nodes, e, 0)
+            val mut fk := parser.KindAt(nodes, f)
+            if fk == parser.Kind.Identifier
+            {
+                SpScanAddCall(self, parser.NameAt(nodes, f))
+            }
+            else if fk == parser.Kind.InfixExpr
+            {
+                val mut fid := parser.SlotAt(nodes, f, 1)
+                if parser.KindAt(nodes, fid) == parser.Kind.Identifier
+                {
+                    SpScanAddCall(self, parser.NameAt(nodes, fid))
+                }
+                val mut fl := parser.SlotAt(nodes, f, 0)
+                self.expr(nodes, fl)
+            }
+            else
+            {
+                self.expr(nodes, f)
+            }
+            val mut args := parser.KidsAt(nodes, e)
+            val mut ai := 0
+            for ai < args.len()
+            {
+                self.expr(nodes, args[ai])
+                ai = ai + 1
+            }
+            r>
+        }
+        if k == parser.Kind.ClosureExpr
+        {
+            val mut cbody := parser.SlotAt(nodes, e, 4)
+            self.block(nodes, cbody)
+            r>
+        }
+        if k == parser.Kind.IndexExpr
+        {
+            val mut il := parser.SlotAt(nodes, e, 0)
+            val mut ii := parser.SlotAt(nodes, e, 1)
+            self.expr(nodes, il)
+            self.expr(nodes, ii)
+            r>
+        }
+        if k == parser.Kind.SliceExpr
+        {
+            val mut sl := parser.SlotAt(nodes, e, 0)
+            val mut slo := parser.SlotAt(nodes, e, 1)
+            val mut shi := parser.SlotAt(nodes, e, 2)
+            self.expr(nodes, sl)
+            self.expr(nodes, slo)
+            self.expr(nodes, shi)
+            r>
+        }
+        if k == parser.Kind.CastExpr
+        {
+            val mut cv := parser.SlotAt(nodes, e, 0)
+            self.expr(nodes, cv)
+            r>
+        }
+        if k == parser.Kind.ArrayLit
+        {
+            val mut elems := parser.KidsAt(nodes, e)
+            val mut i := 0
+            for i < elems.len()
+            {
+                self.expr(nodes, elems[i])
+                i = i + 1
+            }
+            r>
+        }
+        if k == parser.Kind.MapLit
+        {
+            val mut keys := parser.KidsAt(nodes, e)
+            val mut i2 := 0
+            for i2 < keys.len()
+            {
+                self.expr(nodes, keys[i2])
+                i2 = i2 + 1
+            }
+            val mut vals := parser.Kids2At(nodes, e)
+            val mut j := 0
+            for j < vals.len()
+            {
+                self.expr(nodes, vals[j])
+                j = j + 1
+            }
+            r>
+        }
+        if k == parser.Kind.StructLit
+        {
+            val mut fv := parser.KidsAt(nodes, e)
+            val mut i3 := 0
+            for i3 < fv.len()
+            {
+                self.expr(nodes, fv[i3])
+                i3 = i3 + 1
+            }
+            r>
+        }
+        if k == parser.Kind.YieldExpr
+        {
+            val mut yv := parser.SlotAt(nodes, e, 0)
+            self.expr(nodes, yv)
+            r>
+        }
+        if k == parser.Kind.SpawnExpr
+        {
+            self.hasSpawn = true
+            val mut sc := parser.SlotAt(nodes, e, 0)
+            self.expr(nodes, sc)
+            r>
+        }
+        if k == parser.Kind.SuspendExpr
+        {
+            self.hasSuspend = true
+            val mut sv := parser.SlotAt(nodes, e, 0)
+            self.expr(nodes, sv)
+            r>
+        }
+        if k == parser.Kind.ScopeExpr
+        {
+            val mut sbody := parser.SlotAt(nodes, e, 0)
+            self.block(nodes, sbody)
+            r>
+        }
+        if k == parser.Kind.MatchStmt
+        {
+            val mut msubj := parser.SlotAt(nodes, e, 0)
+            self.expr(nodes, msubj)
+            val mut mcases := parser.CasesAt(nodes, e)
+            val mut i4 := 0
+            for i4 < mcases.len()
+            {
+                self.expr(nodes, mcases[i4].pattern)
+                self.block(nodes, mcases[i4].body)
+                i4 = i4 + 1
+            }
+            val mut mwild := parser.SlotAt(nodes, e, 2)
+            self.block(nodes, mwild)
+            r>
+        }
+        if k == parser.Kind.ErrorHandlerExpr
+        {
+            val mut eh := parser.SlotAt(nodes, e, 0)
+            val mut hnd := parser.SlotAt(nodes, e, 1)
+            self.expr(nodes, eh)
+            self.expr(nodes, hnd)
+            r>
+        }
+        if k == parser.Kind.BlockExpr
+        {
+            val mut be := parser.SlotAt(nodes, e, 0)
+            self.block(nodes, be)
+            r>
+        }
+        if k == parser.Kind.AssignExpr
+        {
+            val mut al := parser.SlotAt(nodes, e, 0)
+            val mut ar := parser.SlotAt(nodes, e, 1)
+            self.expr(nodes, al)
+            self.expr(nodes, ar)
+            r>
+        }
+    }
+}
+
+// BlockContainsSuspend 判断块内是否含挂起点（Go: blockContainsSuspend）。
+//
+// 含挂起点的循环已经会在挂起处让出 worker，无需额外插入 safepoint；
+// 只为纯 CPU 循环插入，避免每次迭代一次外部调用的开销。
+fn BlockContainsSuspend(mut nodes []parser.AstNode, b i64) : bool
+{
+    val mut s := NewSpScan()
+    s.block(nodes, b)
+    r> s.hasSuspend
+}
+
+// SafepointReachable 返回需要插入循环 safepoint 的函数名集合
+// （Go: safepointReachable）。
+//
+// 根 = 含 spawn 的函数；从根沿调用图可达的函数都纳入。
+fn SafepointReachable(mut nodes []parser.AstNode, mut roots []i64) : []string
+{
+    // 收集全部具名函数（顶层 FnStmt + impl 方法）
+    val mut fnNames []string = []
+    val mut fnBodies []i64 = []
+    val mut ri := 0
+    for ri < roots.len()
+    {
+        val mut st := roots[ri]
+        val mut k := parser.KindAt(nodes, st)
+        if k == parser.Kind.FnStmt
+        {
+            fnNames.push(parser.NameAt(nodes, st))
+            fnBodies.push(parser.SlotAt(nodes, st, 4))
+        }
+        else if k == parser.Kind.ImplStmt
+        {
+            val mut kids := parser.KidsAt(nodes, st)
+            val mut ki := 0
+            for ki < kids.len()
+            {
+                val mut kn := kids[ki]
+                if parser.KindAt(nodes, kn) == parser.Kind.FnStmt
+                {
+                    fnNames.push(parser.NameAt(nodes, kn))
+                    fnBodies.push(parser.SlotAt(nodes, kn, 4))
+                }
+                ki = ki + 1
+            }
+        }
+        ri = ri + 1
+    }
+    // 扫描每个函数
+    val mut scans []SpScan = []
+    val mut i := 0
+    for i < fnNames.len()
+    {
+        val mut s := NewSpScan()
+        s.block(nodes, fnBodies[i])
+        scans.push(s)
+        i = i + 1
+    }
+    // 根：含 spawn 的函数
+    val mut marked map[string]bool = {}
+    val mut queue []string = []
+    val mut j := 0
+    for j < fnNames.len()
+    {
+        if scans[j].hasSpawn
+        {
+            if !marked.has(fnNames[j])
+            {
+                marked[fnNames[j]] = true
+                queue.push(fnNames[j])
+            }
+        }
+        j = j + 1
+    }
+    // 从根沿调用图传播
+    val mut qi := 0
+    for qi < queue.len()
+    {
+        val mut nm := queue[qi]
+        // 找该函数的下标
+        val mut si := i64(-1)
+        val mut k2 := 0
+        for k2 < fnNames.len()
+        {
+            if fnNames[k2] == nm
+            {
+                si = k2
+                k2 = fnNames.len()
+            }
+            else
+            {
+                k2 = k2 + 1
+            }
+        }
+        if si >= 0
+        {
+            val mut calls := scans[si].callOrder
+            val mut ci := 0
+            for ci < calls.len()
+            {
+                val mut callee := calls[ci]
+                if !marked.has(callee)
+                {
+                    // 只有确实是本文件的函数才纳入
+                    val mut exists := false
+                    val mut e2 := 0
+                    for e2 < fnNames.len()
+                    {
+                        if fnNames[e2] == callee
+                        {
+                            exists = true
+                        }
+                        e2 = e2 + 1
+                    }
+                    if exists
+                    {
+                        marked[callee] = true
+                        queue.push(callee)
+                    }
+                }
+                ci = ci + 1
+            }
+        }
+        qi = qi + 1
+    }
+    // 输出（按 marked 的插入顺序即 queue 顺序）
+    val mut out []string = []
+    val mut oi := 0
+    for oi < queue.len()
+    {
+        out.push(queue[oi])
+        oi = oi + 1
+    }
+    r> out
+}

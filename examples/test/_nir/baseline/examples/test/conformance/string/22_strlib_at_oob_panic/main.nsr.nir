@@ -1,0 +1,12 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call void @strlib.At(@.str.0, 3)
+    %s = val_decl i64
+    scope_end %fn_exit pops=0 vars=[s]
+    ret void
+}
+

@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §3
+// 设计要求: 多值解包可写统一类型标注（用 '='），类型作用于每个名字
+// 判定点: val a, b i64 = pair() 两个变量都按 i64 使用
+
+package main
+import "fmt"
+
+fn pair() : (i64, i64)
+{
+    r> 1, 2
+}
+
+fn main() {
+    val a, b i64 = pair()
+    fmt.Println(fmt.ToString(a + b))
+}

@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §1/§3
+// 设计要求: 全局导出变量可跨包访问；字段/方法名不参与判定，随类型可见性
+// 判定点: values.ExportedValue、b.Public_Field、b.Read_Value() 均可用，结果为 24
+
+package main
+import "fmt"
+import "nsoartest/test/fixtures/naming/values"
+
+fn main()
+{
+    val b := values.MakeBox()
+    fmt.Println(fmt.ToString(values.ExportedValue + b.Public_Field + b.Read_Value()))
+}

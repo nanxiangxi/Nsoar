@@ -1,0 +1,1211 @@
+// Package semantic —— 类型工具谓词（drop 方式 / Map 键资格）
+//
+// 对应 src/semantic/analyzer_rules.go 里与 Analyzer 状态无关的纯函数。
+// 释放方式用字符串，取值同 Go core.Drop* 常量（"" / "array" / "map" / "struct" /
+// "chan" / "shared" / "string" / "fn"），供 borrow/check 判自动释放。
+package semantic
+
+import (
+    "nsoar/core"
+    "nsoar/parser"
+    "strlib"
+)
+
+
+// ============================================================================
+// 合并自 types_util.nsr
+// ============================================================================
+fn DropKindOfType(t core.DataType) : string
+{
+    if t.kind == core.Kind.Enum
+    {
+        if t.enumHasPayload()
+        {
+            r> "struct"
+        }
+        r> ""
+    }
+    r> match t.kind
+    {
+        core.Kind.Array => "array"
+        core.Kind.Map => "map"
+        core.Kind.Struct => "struct"
+        core.Kind.String => "string"
+        core.Kind.Chan => "chan"
+        core.Kind.Shared => "shared"
+        core.Kind.Func => "fn"
+        _ => ""
+    }
+}
+
+// MapKeyKindDigit Map 键种类单字符：s 字符串 / f 浮点 / i 整数与枚举 / b bool / p 指针。
+// 与 nir 的 mapKeyKindChar 保持一致。
+fn MapKeyKindDigit(t core.DataType) : string
+{
+    if t.kind == core.Kind.String
+    {
+        r> "s"
+    }
+    if t.isFloat()
+    {
+        r> "f"
+    }
+    if t.isInteger()
+    {
+        r> "i"
+    }
+    if t.kind == core.Kind.Bool
+    {
+        r> "b"
+    }
+    if t.kind == core.Kind.Enum
+    {
+        r> "i"
+    }
+    if t.kind == core.Kind.Ptr
+    {
+        r> "p"
+    }
+    r> "s"
+}
+
+// IsMapKeyType 能否作 Map 键：值语义可比较的标量/string/枚举/裸指针。
+// 128 位整数拒绝（键按一机器字存储，16 字节装不下）。
+fn IsMapKeyType(t core.DataType) : bool
+{
+    if t.kind == core.Kind.String
+    {
+        r> true
+    }
+    if t.kind == core.Kind.I128 || t.kind == core.Kind.U128
+    {
+        r> false
+    }
+    if t.isNumeric() || t.kind == core.Kind.Bool
+    {
+        r> true
+    }
+    if t.kind == core.Kind.Enum
+    {
+        r> true
+    }
+    if t.kind == core.Kind.Ptr
+    {
+        r> true
+    }
+    r> false
+}
+
+// ============================================================================
+// 合并自 check_util.nsr
+// ============================================================================
+
+
+// checkAssignable 判断 from 能否赋给 to。
+//
+// 规则（02_类型系统 §3）：
+//   - 完全相同 → 可以；
+//   - 整数 → 浮点 → 可以（拓宽）；
+//   - 窄整数 → 宽整数（同符号）→ 可以；
+//   - f32 → f64 → 可以；
+//   - 其余不行（结构体/枚举必须同名同包）。
+fn checkAssignable(mut to core.DataType, mut from core.DataType) : bool {
+    if to.equals(from)
+    {
+        r> true
+    }
+    if from.isInteger() && to.isFloat()
+    {
+        r> true
+    }
+    if from.isInteger() && to.isInteger()
+    {
+        if from.isSigned() != to.isSigned()
+        {
+            r> false
+        }
+        // Kind 序号更大即为更宽的类型（I8 < I16 < I32 < I64 < I128）
+        r> from.kind < to.kind
+    }
+    if from.kind == core.Kind.F32 && to.kind == core.Kind.F64
+    {
+        r> true
+    }
+    r> false
+}
+
+// elementTypeOf 取容器的元素类型（数组/Map/Chan/Task/Shared）。
+fn elementTypeOf(t core.DataType) : []core.DataType {
+    val mut out []core.DataType = []
+    match t.kind
+    {
+        core.Kind.Array =>
+        {
+            out = t.elem.clone()
+        }
+        core.Kind.Map =>
+        {
+            out = t.value.clone()
+        }
+        core.Kind.Chan =>
+        {
+            out = t.elem.clone()
+        }
+        core.Kind.Task =>
+        {
+            out = t.elem.clone()
+        }
+        core.Kind.Shared =>
+        {
+            out = t.elem.clone()
+        }
+        _ =>
+        {
+        }
+    }
+    r> out
+}
+
+// isSwitchableKind switch 允许的 subject 类型（06_switch.md §1）。
+fn isSwitchableKind(k core.Kind) : bool {
+    r> match k
+    {
+        core.Kind.I8 => true
+        core.Kind.I16 => true
+        core.Kind.I32 => true
+        core.Kind.I64 => true
+        core.Kind.I128 => true
+        core.Kind.U8 => true
+        core.Kind.U16 => true
+        core.Kind.U32 => true
+        core.Kind.U64 => true
+        core.Kind.U128 => true
+        core.Kind.F32 => true
+        core.Kind.F64 => true
+        core.Kind.String => true
+        core.Kind.Bool => true
+        _ => false
+    }
+}
+
+// caseVariantName 取 match 分支模式里的变体名。
+//
+// 两种形态：
+//   - `Color.Red`       → Infix(Ident("Color"), ".", Ident("Red"))，取右名
+//   - `Shape.Circle(r)` → Call(Infix(...), [r], [])，递归取被调方
+fn caseVariantName(pattern parser.Node) : string {
+    val mut out := ""
+    match pattern
+    {
+        parser.Node.Infix(left, op, right) =>
+        {
+            if op == "."
+            {
+                out = expNameOf(right)
+            }
+        }
+        parser.Node.Call(callee, args, typeArgs) =>
+        {
+            out = caseVariantName(callee)
+        }
+        _ =>
+        {
+        }
+    }
+    r> out
+}
+
+// expNameOf 取表达式里的标识符名（不是标识符时返回空）。
+fn expNameOf(e parser.Node) : string {
+    r> match e
+    {
+        parser.Node.Ident(name) => name
+        _ => ""
+    }
+}
+
+// structHasHandleField 结构体是否（递归地）含 Chan/Task/Shared 句柄字段。
+fn structHasHandleField(t core.DataType, depth i64) : bool {
+    if depth > 4
+    {
+        r> false
+    }
+    val mut i := 0
+    for i < t.fields.len()
+    {
+        val fk := t.fields[i].typ.kind
+        if fk == core.Kind.Chan || fk == core.Kind.Task || fk == core.Kind.Shared
+        {
+            r> true
+        }
+        if fk == core.Kind.Struct
+        {
+            if structHasHandleField(t.fields[i].typ, depth + 1)
+            {
+                r> true
+            }
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// isAddressableNode 判断表达式是否是可取地址的左值（变量/字段/数组元素）。
+fn isAddressableNode(e parser.Node) : bool {
+    r> match e
+    {
+        parser.Node.Ident(name) => true
+        parser.Node.Infix(left, op, right) => op == "."
+        parser.Node.Index(left, idx) => true
+        _ => false
+    }
+}
+
+// ── kind 判定（按 core.Kind 编码）──────────────────────────────────────
+fn isIntKindC(k core.Kind) : bool {
+    r> kindCode(k) >= 0 && kindCode(k) <= 9
+}
+fn isSignedKindC(k core.Kind) : bool {
+    r> kindCode(k) >= 0 && kindCode(k) <= 4
+}
+fn isFloatKindC(k core.Kind) : bool {
+    r> k == core.Kind.F32 || k == core.Kind.F64
+}
+fn isNumericKindC(k core.Kind) : bool {
+    r> isIntKindC(k) || isFloatKindC(k)
+}
+// isIntLitNode 节点是否为整数字面量（跨符号检查的字面量豁免）。
+fn isIntLitNode(n parser.Node) : bool {
+    r> match n
+    {
+        parser.Node.IntLit(_, _) => true
+        _ => false
+    }
+}
+
+// bothNumericKT 两者都是数值（整数/浮点）——元素类型一致性比较的数值豁免。
+fn bothNumericKT(a core.Kind, b core.Kind) : bool {
+    r> isNumericKindC(a) && isNumericKindC(b)
+}
+
+// isMapKeyKind Map 键允许的类型：标量、string、枚举、裸指针。
+// externTypeViolation 判断类型名能否跨 extern 边界（20_extern.md §2.1）。
+// 返回空串表示合法；否则返回不合法的原因（拼进诊断）。
+//
+// 白名单：标量（整数/浮点/ptr<T>）与 void。其余一律不行——编译器管理的
+// 布局（string 的 ARC 头、数组长度头、Map 桶、结构体析构描述串）跨语言
+// 边界会立刻失效。
+fn externTypeViolation(typeStr string) : string {
+    val mut s := typeStr
+    // 去掉前导空白（源码里 `: i64` 之类可能带空格）。
+    for s.len() > 0 && strlib.ByteAt(s, 0) == 32
+    {
+        s = strlib.SubStr(s, 1, s.len() - 1)
+    }
+    switch s
+    {
+        case "":
+        {
+            r> ""
+        }
+        case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "isize", "usize", "ptr", "void":
+        {
+            r> ""
+        }
+    }
+    if strlib.StartsWith(s, "ptr<")
+    {
+        r> ""
+    }
+    switch s
+    {
+        case "bool":
+        {
+            r> "bool 不能跨 extern 边界（用 i32/u8 表达布尔）"
+        }
+        case "string":
+        {
+            r> "string 由编译器管理（引用计数头），不能跨 extern 边界；请用 ptr<u8> + mem.* 手工处理"
+        }
+        case "i128", "u128":
+        {
+            r> "128 位整数不能跨 extern 边界（C ABI 不一致）"
+        }
+    }
+    if strlib.StartsWith(s, "[]")
+    {
+        if strlib.StartsWith(s, "[") && strlib.Index(s, "]") > 1
+        {
+            r> "定长数组不能跨 extern 边界"
+        }
+        r> "数组由编译器管理（长度/容量头 + 元素析构），不能跨 extern 边界"
+    }
+    if strlib.StartsWith(s, "map[")
+    {
+        r> "Map 由编译器管理（桶链 + 析构描述），不能跨 extern 边界"
+    }
+    if strlib.StartsWith(s, "Chan<") || strlib.StartsWith(s, "Task<") || strlib.StartsWith(s, "Shared<")
+    {
+        r> "并发句柄不能跨 extern 边界"
+    }
+    r> s + " 不能跨 extern 边界"
+}
+
+// isOwnerType 类型是否「带所有者」——线程局部声明不允许（19_unsafe.md §5.5）。
+//
+// 带所有者 = 需要析构/释放：string（引用计数头）、动态数组、Map、
+// 带载荷枚举、Task/Chan/Shared 句柄。标量、定长数组（纯值）、裸指针允许。
+fn isOwnerType(t core.DataType) : bool {
+    r> match t.kind
+    {
+        core.Kind.String => true
+        core.Kind.Array => t.fixedLen == 0
+        core.Kind.Map => true
+        core.Kind.Enum => t.enumHasPayload()
+        core.Kind.Task => true
+        core.Kind.Chan => true
+        core.Kind.Shared => true
+        _ => false
+    }
+}
+
+// isMemCallFlatType 类型名是否为 mem.call 允许的返回类型（标量/裸指针/void）。
+fn isMemCallFlatType(typeStr string) : bool {
+    val nm := typeBaseNameInferStr(typeStr)
+    switch nm
+    {
+        case "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f32", "f64", "isize", "usize", "bool", "ptr", "void":
+        {
+            r> true
+        }
+    }
+    r> strlib.StartsWith(nm, "ptr<")
+}
+
+// isMemCallFlatKind kind 是否为 mem.call 允许的标量/指针。
+fn isMemCallFlatKind(k core.Kind) : bool {
+    r> isNumericKindC(k) || k == core.Kind.Bool || k == core.Kind.Ptr
+}
+
+// blockStmtsOf 取 Block 节点的语句列表（非 Block 返回空）。
+fn blockStmtsOf(n parser.Node) : []parser.Node {
+    val mut out []parser.Node = []
+    match n
+    {
+        parser.Node.Block(list) =>
+        {
+            val mut i := 0
+            for i < list.len()
+            {
+                val mut one := list[i].clone()
+                out.push(one)
+                i = i + 1
+            }
+        }
+        _ =>
+        {
+        }
+    }
+    r> out
+}
+
+// exportLevelOfStr 名字的可见性级别（05_naming.md §3）：
+// 2 = 全局导出（PascalCase）、1 = 本包共享（首字母小写含大写）、0 = 文件私有。
+fn exportLevelOfStr(name string) : i64 {
+    if name == ""
+    {
+        r> 0
+    }
+    if strlib.StartsWith(name, "__")
+    {
+        r> 1
+    }
+    val c := strlib.ByteAt(name, 0)
+    if c >= 65 && c <= 90
+    {
+        r> 2
+    }
+    if hasUpperAfterFirst(name)
+    {
+        r> 1
+    }
+    r> 0
+}
+
+fn isMapKeyKind(k core.Kind) : bool {
+    r> isNumericKindC(k) || k == core.Kind.Bool || k == core.Kind.String ||
+        k == core.Kind.Enum || k == core.Kind.Ptr
+}
+
+// isMapKeyTypeOK 类型层判定：i128/u128 也不能作 Map 键。
+// 键统一按一个机器字（8 字节）哈希/存储，16 字节装不下会生成非法 IR。
+fn isMapKeyTypeOK(t core.DataType) : bool {
+    if t.kind == core.Kind.I128 || t.kind == core.Kind.U128
+    {
+        r> false
+    }
+    r> isMapKeyKind(t.kind)
+}
+
+// isConstLiteralNode2 是否无类型字面量常量（数字/bool/字符串）。
+fn isConstLiteralNode2(n parser.Node) : bool {
+    r> match n
+    {
+        parser.Node.IntLit(_, _) => true
+        parser.Node.FloatLit(_) => true
+        parser.Node.StrLit(_) => true
+        parser.Node.BoolLit(_) => true
+        _ => false
+    }
+}
+
+// intToString 十进制整数转字符串（诊断消息用）。
+fn intToString(n i64) : string {
+    if n == 0
+    {
+        r> "0"
+    }
+    val mut neg := false
+    val mut v := n
+    if v < 0
+    {
+        neg = true
+        v = 0 - v
+    }
+    val mut digits := ""
+    for v > 0
+    {
+        digits = digitChar(v % 10) + digits
+        v = v / 10
+    }
+    if neg
+    {
+        r> "-" + digits
+    }
+    r> digits
+}
+
+// digitChar 个位数字转字符。
+fn digitChar(d i64) : string {
+    if d == 0
+    {
+        r> "0"
+    }
+    if d == 1
+    {
+        r> "1"
+    }
+    if d == 2
+    {
+        r> "2"
+    }
+    if d == 3
+    {
+        r> "3"
+    }
+    if d == 4
+    {
+        r> "4"
+    }
+    if d == 5
+    {
+        r> "5"
+    }
+    if d == 6
+    {
+        r> "6"
+    }
+    if d == 7
+    {
+        r> "7"
+    }
+    if d == 8
+    {
+        r> "8"
+    }
+    r> "9"
+}
+
+// kindCode 把类型种类映射成整数编码（用于值语义比较）。
+//
+// 为什么不用 `i64(kind)`：Kind 是枚举，枚举不能直接转 i64；
+// 也不把 DataType 本身传来传去——`DataType` 是移动类型，跨函数传递
+// 会牵出借用视图悬垂。整数编码只携带「种类」这一维，够判定兼容性。
+//
+// 编码顺序与 core.Kind 声明顺序一致，因此「序号更大 = 更宽」的规则
+// 在整数编码上同样成立。
+fn kindCode(k core.Kind) : i64 {
+    r> match k
+    {
+        core.Kind.I8 => 0
+        core.Kind.I16 => 1
+        core.Kind.I32 => 2
+        core.Kind.I64 => 3
+        core.Kind.I128 => 4
+        core.Kind.U8 => 5
+        core.Kind.U16 => 6
+        core.Kind.U32 => 7
+        core.Kind.U64 => 8
+        core.Kind.U128 => 9
+        core.Kind.F32 => 10
+        core.Kind.F64 => 11
+        core.Kind.Bool => 12
+        core.Kind.String => 13
+        core.Kind.Void => 14
+        core.Kind.Never => 15
+        core.Kind.Ptr => 16
+        core.Kind.Array => 17
+        core.Kind.Map => 18
+        core.Kind.Struct => 19
+        core.Kind.Enum => 20
+        core.Kind.Func => 21
+        core.Kind.Task => 22
+        core.Kind.Chan => 23
+        core.Kind.Shared => 24
+    }
+}
+
+// literalFitsKind 判断无类型字面量能否作为目标 kind 的常量（含范围检查）。
+// 整数字面量→整数目标需在范围内；整数字面量→浮点目标总是可以；
+// 浮点字面量→浮点总可以、→整数不行；bool/string 仅同类目标。
+fn literalFitsKind(n parser.Node, toKind i64) : bool {
+    r> match n
+    {
+        parser.Node.IntLit(v, _) =>
+        {
+            val mut ok := isFloatKind(toKind)
+            if !ok && isIntKind(toKind)
+            {
+                ok = intLitInRange(v, toKind)
+            }
+            y> ok
+        }
+        parser.Node.FloatLit(_) => isFloatKind(toKind)
+        parser.Node.BoolLit(_) => toKind == 12
+        parser.Node.StrLit(_) => toKind == 13
+        parser.Node.Prefix(op, right) =>
+        {
+            val mut ok := false
+            if op == "-"
+            {
+                match right
+                {
+                    parser.Node.IntLit(v, _) =>
+                    {
+                        if isFloatKind(toKind)
+                        {
+                            ok = true
+                        }
+                        else if isIntKind(toKind)
+                        {
+                            ok = intLitInRange(0 - v, toKind)
+                        }
+                    }
+                    parser.Node.FloatLit(_) =>
+                    {
+                        ok = isFloatKind(toKind)
+                    }
+                    _ =>
+                    {
+                        ok = false
+                    }
+                }
+            }
+            y> ok
+        }
+        _ => false
+    }
+}
+
+// intLitInRange 判断整数值 v 是否落在目标整数 kind 的表示范围内。
+fn intLitInRange(v i64, kind i64) : bool {
+    if kind == 0 { r> v >= -128 && v <= 127 }
+    if kind == 1 { r> v >= -32768 && v <= 32767 }
+    if kind == 2 { r> v >= -2147483648 && v <= 2147483647 }
+    if kind == 5 { r> v >= 0 && v <= 255 }
+    if kind == 6 { r> v >= 0 && v <= 65535 }
+    if kind == 7 { r> v >= 0 && v <= 4294967295 }
+    if kind == 8 { r> v >= 0 }
+    if kind == 9 { r> v >= 0 }
+    r> true
+}
+
+// isArrayLiteralNode 判断节点是否为数组字面量 `[a, b, c]`。
+fn isArrayLiteralNode(n parser.Node) : bool {
+    r> match n
+    {
+        parser.Node.Array(_, _) => true
+        _ => false
+    }
+}
+
+// isMapLiteralNode 判断节点是否为 Map 字面量 `{k: v}`。
+fn isMapLiteralNode(n parser.Node) : bool {
+    r> match n
+    {
+        parser.Node.MapLit2(_, _) => true
+        _ => false
+    }
+}
+
+// isFloatLitNode 节点是否为浮点字面量。
+fn isFloatLitNode(n parser.Node) : bool {
+    r> match n
+    {
+        parser.Node.FloatLit(_) => true
+        _ => false
+    }
+}
+
+// isSignedLitNode 节点是否为带一元正负号的数字字面量（`-100` / `+3`）。
+fn isSignedLitNode(n parser.Node) : bool {
+    r> match n
+    {
+        parser.Node.Prefix(op, right) =>
+        {
+            val mut ok := false
+            if op == "-" || op == "+"
+            {
+                match right
+                {
+                    parser.Node.IntLit(_, _) =>
+                    {
+                        ok = true
+                    }
+                    parser.Node.FloatLit(_) =>
+                    {
+                        ok = true
+                    }
+                    _ =>
+                    {
+                    }
+                }
+            }
+            y> ok
+        }
+        _ => false
+    }
+}
+
+// intLitValueOf 取字面量的编译期整数值（诊断文案用；非整数一律 0）。
+fn intLitValueOf(n parser.Node) : i64 {
+    r> match n
+    {
+        parser.Node.IntLit(v, _) => v
+        parser.Node.Prefix(op, right) =>
+        {
+            val mut v := 0
+            match right
+            {
+                parser.Node.IntLit(x, _) =>
+                {
+                    if op == "-"
+                    {
+                        v = 0 - x
+                    }
+                    else
+                    {
+                        v = x
+                    }
+                }
+                _ =>
+                {
+                }
+            }
+            y> v
+        }
+        _ => 0
+    }
+}
+
+// isArrayOrFixedKind 判断 kind 是否数组/定长数组（同为 Kind.Array=17）。
+fn isArrayOrFixedKind(c i64) : bool {
+    r> c == 17
+}
+
+// isConstLiteral 判断表达式是否为无类型字面量常量（数字/bool/字符串）。
+// 常量可隐式转换到目标类型，用于放宽声明式的严格 kind 比较。
+fn isConstLiteral(n parser.Node) : bool {
+    r> match n
+    {
+        parser.Node.IntLit(_, _) => true
+        parser.Node.FloatLit(_) => true
+        parser.Node.StrLit(_) => true
+        parser.Node.BoolLit(_) => true
+        parser.Node.Prefix(op, right) => op == "-" && isConstLiteral(right)
+        _ => false
+    }
+}
+
+// isIntKind 整数种类（I8..U128，即编码 0..9）。
+fn isIntKind(c i64) : bool {
+    r> c >= 0 && c <= 9
+}
+
+// isSignedKind 有符号整数种类（I8..I128，即编码 0..4）。
+fn isSignedKind(c i64) : bool {
+    r> c >= 0 && c <= 4
+}
+
+// isFloatKind 浮点种类（F32/F64）。
+fn isFloatKind(c i64) : bool {
+    r> c == 10 || c == 11
+}
+
+// assignableByKind 按种类编码判定 from 能否赋给 to。
+//
+// 规则（02_类型系统 §3）：
+//   - 同一种类 → 可以；
+//   - 整数 → 浮点 → 可以（拓宽）；
+//   - 同符号整数、序号更大（更宽）→ 可以；
+//   - f32 → f64 → 可以；
+//   - 其余不行。
+//
+// 用编码而不是 DataType：`DataType` 是移动类型，比较时把它交出去会
+// 牵出宿主数组的移动，进而让调用方后续读到失效数组（本轮踩过两次）。
+fn assignableByKind(to i64, from i64) : bool {
+    if to == from
+    {
+        r> true
+    }
+    if isIntKind(from) && isFloatKind(to)
+    {
+        r> true
+    }
+    if isIntKind(from) && isIntKind(to)
+    {
+        if isSignedKind(from) != isSignedKind(to)
+        {
+            r> false
+        }
+        r> from < to
+    }
+    if from == 10 && to == 11
+    {
+        r> true
+    }
+    r> false
+}
+
+// argAssignable 与 checkAssign 的兼容口径一致（含字面量常量由调用方另行放宽）。
+fn argAssignable(to i64, from i64) : bool {
+    r> assignableByKind(to, from)
+}
+
+// ── 控制流返回完整性（对齐 Go blockAlwaysReturns/stmtAlwaysReturns）──────
+
+// ── 导出包装（供测试与 arena 对照使用）───────────────────────────────
+//
+// 本文件里的判断函数是非导出的；跨包（测试）需要入口，这里提供薄包装。
+
+// IsIntLitNode 节点是否整数字面量。
+fn IsIntLitNode(n parser.Node) : bool {
+    r> isIntLitNode(n)
+}
+
+// IsFloatLitNode 节点是否浮点字面量。
+fn IsFloatLitNode(n parser.Node) : bool {
+    r> isFloatLitNode(n)
+}
+
+// IsConstLiteralNode2 节点是否无类型字面量。
+fn IsConstLiteralNode2(n parser.Node) : bool {
+    r> isConstLiteralNode2(n)
+}
+
+// IsConstLiteral 节点是否无类型字面量常量（含一元负号）。
+fn IsConstLiteral(n parser.Node) : bool {
+    r> isConstLiteral(n)
+}
+
+// IsSignedLitNode 节点是否带符号数字字面量。
+fn IsSignedLitNode(n parser.Node) : bool {
+    r> isSignedLitNode(n)
+}
+
+// IsAddressableNode 节点是否可取地址左值。
+fn IsAddressableNode(n parser.Node) : bool {
+    r> isAddressableNode(n)
+}
+
+// IsArrayLiteralNode 节点是否数组字面量。
+fn IsArrayLiteralNode(n parser.Node) : bool {
+    r> isArrayLiteralNode(n)
+}
+
+// IsMapLiteralNode 节点是否 Map 字面量。
+fn IsMapLiteralNode(n parser.Node) : bool {
+    r> isMapLiteralNode(n)
+}
+
+// ExpNameOf 取表达式里的标识符名。
+fn ExpNameOf(e parser.Node) : string {
+    r> expNameOf(e)
+}
+
+// IntLitValueOf 取字面量的整数值。
+fn IntLitValueOf(n parser.Node) : i64 {
+    r> intLitValueOf(n)
+}
+
+// LiteralFitsKind 字面量是否可表示在目标 kind 里。
+fn LiteralFitsKind(n parser.Node, toKind i64) : bool {
+    r> literalFitsKind(n, toKind)
+}
+
+// CaseVariantName 取 match 模式里的变体名。
+fn CaseVariantName(pattern parser.Node) : string {
+    r> caseVariantName(pattern)
+}
+
+// ============================================================================
+// 合并自 check_util_arena.nsr
+// ============================================================================
+
+// ── 节点身份判断 ──────────────────────────────────────────────────────
+
+// expNameOfA 取表达式里的标识符名（不是标识符时返回空）。
+fn expNameOfA(mut nodes []parser.AstNode, e i64) : string {
+    if e < 0 || parser.KindAt(nodes, e) != parser.Kind.Identifier
+    {
+        r> ""
+    }
+    r> parser.NameAt(nodes, e)
+}
+
+// isAddressableNodeA 表达式是否是可取地址的左值（变量/字段/数组元素）。
+fn isAddressableNodeA(mut nodes []parser.AstNode, e i64) : bool {
+    if e < 0
+    {
+        r> false
+    }
+    val k := parser.KindAt(nodes, e)
+    if k == parser.Kind.Identifier
+    {
+        r> true
+    }
+    if k == parser.Kind.InfixExpr
+    {
+        val mut opv := parser.OpAt(nodes, e)
+        r> opv == "."
+    }
+    if k == parser.Kind.IndexExpr
+    {
+        r> true
+    }
+    r> false
+}
+
+// caseVariantNameA 取 match case 模式里的变体名（`Shape.Circle(r)` → "Circle"）。
+fn caseVariantNameA(mut nodes []parser.AstNode, pattern i64) : string {
+    if pattern < 0
+    {
+        r> ""
+    }
+    val k := parser.KindAt(nodes, pattern)
+    if k == parser.Kind.InfixExpr
+    {
+        val mut opv := parser.OpAt(nodes, pattern)
+        if opv == "."
+        {
+            val mut right := parser.SlotAt(nodes, pattern, 1)
+            r> expNameOfA(nodes, right)
+        }
+        r> ""
+    }
+    if k == parser.Kind.CallExpr
+    {
+        val mut callee := parser.SlotAt(nodes, pattern, 0)
+        r> caseVariantNameA(nodes, callee)
+    }
+    r> ""
+}
+
+// ── 字面量判断 ────────────────────────────────────────────────────────
+
+// isIntLitNodeA 节点是否为整数字面量。
+fn isIntLitNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    r> parser.KindAt(nodes, n) == parser.Kind.IntLit
+}
+
+// isFloatLitNodeA 节点是否为浮点字面量。
+fn isFloatLitNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    r> parser.KindAt(nodes, n) == parser.Kind.FloatLit
+}
+
+// isConstLiteralNode2A 是否为无类型字面量（数字/字符串/bool）。
+fn isConstLiteralNode2A(mut nodes []parser.AstNode, n i64) : bool {
+    val k := parser.KindAt(nodes, n)
+    r> k == parser.Kind.IntLit || k == parser.Kind.FloatLit ||
+        k == parser.Kind.StringLit || k == parser.Kind.BoolLit
+}
+
+// isConstLiteralA 是否为无类型字面量常量（含一元负号）。
+//
+// 常量可隐式转换到目标类型，用于放宽声明式的严格 kind 比较。
+fn isConstLiteralA(mut nodes []parser.AstNode, n i64) : bool {
+    if n < 0
+    {
+        r> false
+    }
+    val k := parser.KindAt(nodes, n)
+    if k == parser.Kind.IntLit || k == parser.Kind.FloatLit ||
+       k == parser.Kind.StringLit || k == parser.Kind.BoolLit
+    {
+        r> true
+    }
+    if k == parser.Kind.PrefixExpr
+    {
+        val mut opv := parser.OpAt(nodes, n)
+        val mut right := parser.SlotAt(nodes, n, 0)
+        if opv == "-"
+        {
+            r> isConstLiteralA(nodes, right)
+        }
+        r> false
+    }
+    r> false
+}
+
+// isSignedLitNodeA 节点是否为带一元正负号的数字字面量（`-100` / `+3`）。
+fn isSignedLitNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    if n < 0 || parser.KindAt(nodes, n) != parser.Kind.PrefixExpr
+    {
+        r> false
+    }
+    val mut opv := parser.OpAt(nodes, n)
+    if opv != "-" && opv != "+"
+    {
+        r> false
+    }
+    val mut right := parser.SlotAt(nodes, n, 0)
+    val rk := parser.KindAt(nodes, right)
+    r> rk == parser.Kind.IntLit || rk == parser.Kind.FloatLit
+}
+
+// intLitValueOfA 取字面量的编译期整数值（非整数一律 0）。
+fn intLitValueOfA(mut nodes []parser.AstNode, n i64) : i64 {
+    if n < 0
+    {
+        r> 0
+    }
+    val k := parser.KindAt(nodes, n)
+    if k == parser.Kind.IntLit
+    {
+        r> parser.IvalAt(nodes, n)
+    }
+    if k == parser.Kind.PrefixExpr
+    {
+        val mut opv := parser.OpAt(nodes, n)
+        val mut right := parser.SlotAt(nodes, n, 0)
+        if parser.KindAt(nodes, right) == parser.Kind.IntLit
+        {
+            val mut x := parser.IvalAt(nodes, right)
+            if opv == "-"
+            {
+                r> 0 - x
+            }
+            r> x
+        }
+    }
+    r> 0
+}
+
+// literalFitsKindA 字面量节点是否可表示在目标 kind 里。
+//
+// 与 literalFitsKind 逐分支等价：整数查范围、浮点/字符串/bool 查种类，
+// 一元负号按取负后的值判范围。
+fn literalFitsKindA(mut nodes []parser.AstNode, n i64, toKind i64) : bool {
+    if n < 0
+    {
+        r> false
+    }
+    val k := parser.KindAt(nodes, n)
+    if k == parser.Kind.IntLit
+    {
+        val mut v := parser.IvalAt(nodes, n)
+        if isFloatKind(toKind)
+        {
+            r> true
+        }
+        if isIntKind(toKind)
+        {
+            r> intLitInRange(v, toKind)
+        }
+        r> false
+    }
+    if k == parser.Kind.FloatLit
+    {
+        r> isFloatKind(toKind)
+    }
+    if k == parser.Kind.BoolLit
+    {
+        r> toKind == 12
+    }
+    if k == parser.Kind.StringLit
+    {
+        r> toKind == 13
+    }
+    if k == parser.Kind.PrefixExpr
+    {
+        val mut opv := parser.OpAt(nodes, n)
+        if opv != "-"
+        {
+            r> false
+        }
+        val mut right := parser.SlotAt(nodes, n, 0)
+        val rk := parser.KindAt(nodes, right)
+        if rk == parser.Kind.IntLit
+        {
+            val mut v := parser.IvalAt(nodes, right)
+            if isFloatKind(toKind)
+            {
+                r> true
+            }
+            if isIntKind(toKind)
+            {
+                r> intLitInRange(0 - v, toKind)
+            }
+            r> false
+        }
+        if rk == parser.Kind.FloatLit
+        {
+            r> isFloatKind(toKind)
+        }
+        r> false
+    }
+    r> false
+}
+
+// ── 容器字面量判断 ────────────────────────────────────────────────────
+
+// isArrayLiteralNodeA 节点是否为数组字面量。
+fn isArrayLiteralNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    r> parser.KindAt(nodes, n) == parser.Kind.ArrayLit
+}
+
+// isMapLiteralNodeA 节点是否为 Map 字面量。
+fn isMapLiteralNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    r> parser.KindAt(nodes, n) == parser.Kind.MapLit
+}
+
+// blockStmtsOfA 取块节点的语句索引列表（非块返回空）。
+fn blockStmtsOfA(mut nodes []parser.AstNode, n i64) : []i64 {
+    if parser.KindAt(nodes, n) != parser.Kind.BlockStmt
+    {
+        val empty []i64 = []
+        r> empty
+    }
+    r> parser.KidsAt(nodes, n)
+}
+
+// ── 导出包装（供测试与后续 Checker 迁移使用）──────────────────────────
+//
+// check_util.nsr 里的判断函数是非导出的；跨包（测试）需要入口，
+// 这里提供薄包装。参数形态用 arena 索引。
+
+// IsIntLitNodeA 节点是否整数字面量。
+fn IsIntLitNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    r> isIntLitNodeA(nodes, n)
+}
+
+// IsFloatLitNodeA 节点是否浮点字面量。
+fn IsFloatLitNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    r> isFloatLitNodeA(nodes, n)
+}
+
+// IsConstLiteralNode2A 节点是否无类型字面量。
+fn IsConstLiteralNode2A(mut nodes []parser.AstNode, n i64) : bool {
+    r> isConstLiteralNode2A(nodes, n)
+}
+
+// IsConstLiteralA 节点是否无类型字面量常量（含一元负号）。
+fn IsConstLiteralA(mut nodes []parser.AstNode, n i64) : bool {
+    r> isConstLiteralA(nodes, n)
+}
+
+// IsSignedLitNodeA 节点是否带符号数字字面量。
+fn IsSignedLitNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    r> isSignedLitNodeA(nodes, n)
+}
+
+// IsAddressableNodeA 节点是否可取地址左值。
+fn IsAddressableNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    r> isAddressableNodeA(nodes, n)
+}
+
+// IsArrayLiteralNodeA 节点是否数组字面量。
+fn IsArrayLiteralNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    r> isArrayLiteralNodeA(nodes, n)
+}
+
+// IsMapLiteralNodeA 节点是否 Map 字面量。
+fn IsMapLiteralNodeA(mut nodes []parser.AstNode, n i64) : bool {
+    r> isMapLiteralNodeA(nodes, n)
+}
+
+// ExpNameOfA 取表达式里的标识符名。
+fn ExpNameOfA(mut nodes []parser.AstNode, e i64) : string {
+    r> expNameOfA(nodes, e)
+}
+
+// IntLitValueOfA 取字面量的整数值。
+fn IntLitValueOfA(mut nodes []parser.AstNode, n i64) : i64 {
+    r> intLitValueOfA(nodes, n)
+}
+
+// LiteralFitsKindA 字面量是否可表示在目标 kind 里。
+fn LiteralFitsKindA(mut nodes []parser.AstNode, n i64, toKind i64) : bool {
+    r> literalFitsKindA(nodes, n, toKind)
+}
+
+// CaseVariantNameA 取 match 模式里的变体名。
+fn CaseVariantNameA(mut nodes []parser.AstNode, pattern i64) : string {
+    r> caseVariantNameA(nodes, pattern)
+}
+
+// BlockStmtsOfA 取块节点的语句索引列表。
+fn BlockStmtsOfA(mut nodes []parser.AstNode, n i64) : []i64 {
+    r> blockStmtsOfA(nodes, n)
+}
+
+// rootIdentOfA 取表达式的最左根标识符（`a.b[i].c` → "a"）。
+//
+// 用于「根变量静态类型」判定：指针接收者、Map 元素访问都靠它。
+fn rootIdentOfA(mut nodes []parser.AstNode, e i64) : string {
+    if e < 0
+    {
+        r> ""
+    }
+    val k := parser.KindAt(nodes, e)
+    if k == parser.Kind.Identifier
+    {
+        r> parser.NameAt(nodes, e)
+    }
+    if k == parser.Kind.InfixExpr
+    {
+        val mut opv := parser.OpAt(nodes, e)
+        if opv == "."
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            r> rootIdentOfA(nodes, l)
+        }
+        r> ""
+    }
+    if k == parser.Kind.IndexExpr || k == parser.Kind.SliceExpr
+    {
+        val mut l := parser.SlotAt(nodes, e, 0)
+        r> rootIdentOfA(nodes, l)
+    }
+    if k == parser.Kind.PrefixExpr
+    {
+        val mut r := parser.SlotAt(nodes, e, 0)
+        r> rootIdentOfA(nodes, r)
+    }
+    r> ""
+}
+
+// IsPtrReceiverArena 接收者根变量的静态类型是否为 ptr。
+fn RootIdentOfA(mut nodes []parser.AstNode, e i64) : string {
+    r> rootIdentOfA(nodes, e)
+}

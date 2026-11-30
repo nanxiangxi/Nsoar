@@ -1,0 +1,60 @@
+// 设计来源: 组合交叉验证（D380）—— 枚举作任务结果 × 泛型枚举 impl 方法 × 返回推断
+// 判定点: Task<枚举> 解构=77；Task<泛型枚举>=88；泛型枚举方法 isSome=true
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Custom(v i64)
+}
+
+enum Maybe<T>
+{
+    None
+    Some(v T)
+}
+
+impl<T> Maybe<T>
+{
+    fn self isSome() : bool
+    {
+        r> match self
+        {
+            Maybe.Some(v) => true
+            Maybe.None => false
+        }
+    }
+}
+
+fn colorTask() : Color
+{
+    r> Color.Custom(77)
+}
+
+fn maybeTask() : Maybe<i64>
+{
+    r> Maybe.Some(88)
+}
+
+fn main()
+{
+    scope {
+        val t1 := spawn colorTask()
+        val c := t1.wait()!
+        fmt.Println(fmt.ToString(match c
+        {
+            Color.Custom(v) => v
+            Color.Red => 0
+        }))
+        val t2 := spawn maybeTask()
+        val m := t2.wait()!
+        fmt.Println(fmt.ToString(match m
+        {
+            Maybe.Some(v) => v
+            Maybe.None => 0
+        }))
+    }
+    val a Maybe<i64> = Maybe.Some(1)
+    fmt.Println(fmt.ToString(a.isSome()))
+}

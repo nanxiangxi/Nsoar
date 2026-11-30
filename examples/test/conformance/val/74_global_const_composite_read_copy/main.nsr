@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 复合常量读取时得到独立副本，修改副本不影响常量
+// 判定点: 修改 copy 后 Items[0] 仍为 1
+
+package main
+import "fmt"
+
+val Items := [1, 2, 3]
+
+fn main()
+{
+    val mut copy := Items
+    assume(copy.len() > 0)
+    copy[0] = 99
+    assume(Items.len() > 0)
+    fmt.Println(fmt.ToString(Items[0]))
+    assume(copy.len() > 0)
+    fmt.Println(fmt.ToString(copy[0]))
+}

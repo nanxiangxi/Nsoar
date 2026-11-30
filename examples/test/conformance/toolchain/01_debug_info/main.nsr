@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/09_编译器/04_代码生成.md §10（D315）
+// 设计要求: `--debug` 生成可用的 DWARF：
+//           ① DIFile 用**绝对路径**（否则调试器从别的目录启动找不到源文件）
+//           ② 行号精确映射到 .nsr 源码行
+//           ③ 每个局部变量有 DILocalVariable + llvm.dbg.declare（否则看不到变量值）
+// 判定点: 程序本身行为不变（本用例只验证 --debug 构建的产物能正常运行；
+//         DWARF 内容由 examples/bench 的调试信息检查脚本验证）
+
+package main
+import "fmt"
+
+fn add(a i64, b i64) : i64
+{
+    val s := a + b
+    r> s
+}
+
+fn main()
+{
+    val x := 10
+    val y := 20
+    val z := add(x, y)
+    fmt.Println(fmt.ToString(z))
+}

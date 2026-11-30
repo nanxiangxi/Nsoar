@@ -1,0 +1,10 @@
+package main
+import "fmt"
+
+fn main()
+{
+    val neg := true
+    val d := "123"
+    val r := neg && d != "0"
+    fmt.Println(fmt.ToString(r))
+}

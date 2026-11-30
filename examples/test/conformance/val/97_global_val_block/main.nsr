@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/04_val.md（顶层 val 与 val 块）
+// 设计要求: 声明多个顶层值用 `val ( ... )` 块或分别声明；顶层初始化器
+//           可以是常量表达式（算术、字符串拼接）
+// 判定点: A+B=3、C=7、D="xy"
+
+package main
+import "fmt"
+
+val (
+    A := 1
+    B := 2
+)
+val C i64 = 3 + 4
+val D string = "x" + "y"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(A + B) + " " + fmt.ToString(C) + " " + D)
+}

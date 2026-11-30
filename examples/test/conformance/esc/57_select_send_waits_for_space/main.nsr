@@ -1,0 +1,25 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5.1
+// 设计要求: 无 default 时 select 的 send 分支在通道满时挂起，腾出空间后完成
+// 判定点: 容量 1 已满，接收者取走旧消息后 send 分支完成，输出 sent
+
+package main
+import "fmt"
+
+fn receiver(ch Chan<i64>)
+{
+    val m := ch.recv()!
+}
+
+fn main()
+{
+    val c Chan<i64> = chan.new(1)
+    c.send(1)!
+    scope {
+        spawn receiver(c.clone())
+        select {
+        case c.send(2): {
+            fmt.Println("sent")
+        }
+        }
+    }
+}

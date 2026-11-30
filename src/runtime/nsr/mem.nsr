@@ -1,0 +1,1541 @@
+package runtime
+
+// ============================================================================
+// 内存原语（运行时自举 D248）
+//
+// 这些函数是 `mem.*` 族在 IR 层的落点（codegen 直接发 `nsoar_mem_xxx` 调用）。
+// 它们的实现**全部是对 libc 的薄转发**：malloc / calloc / realloc / free /
+// memcpy / memmove / memset。
+//
+// 为什么可以放在 Nsoar 里：这些只是**普通函数调用**——Nsoar 的 `extern fn`
+// 能直接调 libc，没有任何特权指令或 ABI 序列。之前把它们留在 C 混淆了
+// 「用 C 写的」和「必须用 C 的」：运行时是编译器私有内核，它**自己**掌握
+// 内存语义（谁分配、谁释放、边界在哪），才是自举的意义。
+//
+// 安全边界不变：这些原语只由 unsafe 块内的显式调用产生（语义层强制），
+// 运行时不额外做边界检查——检查的成本与语义应落回使用者的显式意图。
+// 唯一的例外是 free(NULL) 与 zero/copy 的 n<=0 短路。
+// ============================================================================
+
+// ---- libc 基线（C 标准库，任何平台都有） ----
+extern fn malloc(n i64) : ptr
+extern fn calloc(n i64, size i64) : ptr
+extern fn realloc(p ptr, n i64) : ptr
+extern fn free(p ptr)
+extern fn memcpy(dst ptr, src ptr, n i64) : ptr
+extern fn memmove(dst ptr, src ptr, n i64) : ptr
+extern fn memset(dst ptr, v i64, n i64) : ptr
+extern fn strlen(s ptr) : i64
+
+// libm（浮点正确舍入的实现只有 libm 有；Nsoar 不重复造）
+extern fn pow(base f64, exp f64) : f64
+extern fn sqrt(x f64) : f64
+extern fn strtod(s ptr, endptr ptr) : f64
+extern fn printf(fmt ptr) : i64
+extern fn fputs(s ptr, stream ptr) : i64
+extern fn exit(code i64)
+extern fn nsoar_plat_exit_hard(code i64)
+extern fn getenv(name ptr) : ptr
+extern fn nsoar_plat_setenv(name ptr, value ptr) : i64
+
+// 对齐分配：Windows 用 CRT 的 _aligned_*，其它平台用 C11 aligned_alloc 等价物
+// （由 build 期的平台宏决定，两边都在 libc 里）。
+extern fn nsoar_plat_aligned_alloc(n i64, align i64) : ptr
+extern fn nsoar_plat_aligned_free(p ptr)
+
+extern fn nsoar_panic(msg ptr)
+extern fn nsoar_string_new(lit ptr, len i64) : ptr
+
+fn memPanic(s string)
+{
+    nsoar_panic(mem.dataOf(s))
+}
+
+// ptrOffset 指针算术：按字节前进（可为负）。不检查结果是否仍在原分配块内。
+linkname("nsoar_ptr_offset")
+fn ptrOffset(p ptr, n i64) : ptr
+{
+    r> p.offset(n)
+}
+
+// memAlloc 分配 n 字节，未初始化。
+//
+// n <= 0 时按 1 字节处理：0 大小分配在不同 libc 上行为不一致（可能返回 NULL
+// 或唯一指针），后者会让 isNull 判断失真。
+linkname("nsoar_mem_alloc")
+fn memAlloc(n0 i64) : ptr
+{
+    val mut n := n0
+    if n <= 0
+    {
+        n = 1
+    }
+    r> malloc(n)
+}
+
+// memZeroed 分配 n 字节并清零（calloc 语义）。
+linkname("nsoar_mem_zeroed")
+fn memZeroed(n0 i64) : ptr
+{
+    val mut n := n0
+    if n <= 0
+    {
+        n = 1
+    }
+    r> calloc(1, n)
+}
+
+// memFree 释放裸指针（NULL 安全）。
+// 不是 mem.alloc/zeroed/realloc 的产物、或重复释放，属于未定义行为。
+linkname("nsoar_mem_free")
+fn memFree(p ptr)
+{
+    if p.isNull()
+    {
+        r>
+    }
+    free(p)
+}
+
+// memRealloc 调整块大小，旧地址失效并返回新地址（NULL 安全，等价 realloc）。
+linkname("nsoar_mem_realloc")
+fn memRealloc(p ptr, n0 i64) : ptr
+{
+    val mut n := n0
+    if n <= 0
+    {
+        n = 1
+    }
+    r> realloc(p, n)
+}
+
+// memCopy 复制 n 字节，要求区域不重叠（等价 memcpy）。
+//
+// **小段快路径**：字符串替换/拼接里大量拷贝只有 1–8 字节，一次 libc
+// `memcpy` 调用的固定开销（约 10ns）比拷贝本身还贵。≤16 字节走内联的
+// 逐字节循环（调用方强制内联本函数后，LLVM 会把它展开成几条 load/store），
+// 大段仍交给 libc 的向量化 memcpy。
+linkname("nsoar_mem_copy")
+fn memCopy(dst ptr, src ptr, n i64)
+{
+    if n <= 0
+    {
+        r>
+    }
+    if n <= 16
+    {
+        val mut i := 0
+        for i < n
+        {
+            dst.offset(i).cast<u8>().store(src.offset(i).cast<u8>().load())
+            i = i + 1
+        }
+        r>
+    }
+    memcpy(dst, src, n)
+}
+
+// memMove 复制 n 字节，允许重叠（等价 memmove）。
+linkname("nsoar_mem_move")
+fn memMove(dst ptr, src ptr, n i64)
+{
+    if n > 0
+    {
+        memmove(dst, src, n)
+    }
+}
+
+// memZero 把 n 字节清零（等价 memset）。
+linkname("nsoar_mem_zero")
+fn memZero(dst ptr, n i64)
+{
+    if n > 0
+    {
+        memset(dst, 0, n)
+    }
+}
+
+// stringFrom：用 p 起的 n 个字节构造**新的** Nsoar 字符串（文档 §5.2）。
+// 与 mem.dataOf 互为反向——dataOf 借出数据段指针，stringFrom 复制回来。
+// n < 0 按 0 处理；不按 NUL 截断（可构造内含 NUL 的字符串）；
+// 返回 rc=1 的新对象，调用后 p 可立即释放（内容已复制）。
+linkname("nsoar_string_from")
+fn stringFrom(p ptr, n0 i64) : ptr
+{
+    val mut n := n0
+    if n < 0
+    {
+        n = 0
+    }
+    r> nsoar_string_new(p, n)
+}
+
+// memAllocAligned 分配 n 字节并按 align 对齐（align 须为 2 的幂）。
+//
+// 通道控制块按 64 字节对齐：三组元数据（生产者私有 / 消费者私有 / 共享冷行）
+// 各自独占一个缓存行。若同处一行，每次发布都要把控制行抢到本核——
+// 每消息一次跨核行传递（实测同线 103.5ms vs 分行 92ms / 百万消息）。
+linkname("nsoar_mem_alloc_aligned")
+fn memAllocAligned(n0 i64, align0 i64) : ptr
+{
+    val mut n := n0
+    if n <= 0
+    {
+        n = 1
+    }
+    val mut align := align0
+    if align < 8
+    {
+        align = 8
+    }
+    r> nsoar_plat_aligned_alloc(n, align)
+}
+
+// memFreeAligned 释放 memAllocAligned 的产物。
+linkname("nsoar_mem_free_aligned")
+fn memFreeAligned(p ptr)
+{
+    if p.isNull()
+    {
+        r>
+    }
+    nsoar_plat_aligned_free(p)
+}
+
+// rtStrdup 复制一段 C 字符串到新的堆块。
+// 运行时内部用（通道的元素描述串 / 描述表，NUL 结尾）。
+linkname("nsoar_rt_strdup")
+fn rtStrdup(s ptr) : ptr
+{
+    if s.isNull()
+    {
+        r> nilPtr()
+    }
+    val n := strlen(s) + 1
+    val p := malloc(n)
+    if p.isNull()
+    {
+        memPanic("字符串复制失败")
+    }
+    memcpy(p, s, n)
+    r> p
+}
+
+// ============================================================================
+// 数学 / 数值转换（D248）
+//
+// 只是 libm 的转发。放在这里而不是留在 C：它们没有平台分支、没有状态，
+// 属于「运行时自己的数值语义」，该由运行时自己声明。
+// ============================================================================
+
+linkname("nsoar_math_pow")
+fn mathPow(base f64, exp f64) : f64
+{
+    r> pow(base, exp)
+}
+
+linkname("nsoar_math_sqrt")
+fn mathSqrt(x f64) : f64
+{
+    r> sqrt(x)
+}
+
+// stringToFloat 字符串转浮点数（严格整串解析；非法返回 0）。
+//
+// 「严格」指：整个字符串必须被 strtod 消费完（endptr == s + len），
+// 否则返回 0。这样 "1.5abc" 不会被静默解析成 1.5。
+linkname("nsoar_string_to_float")
+fn stringToFloat(s ptr) : f64
+{
+    if s.isNull()
+    {
+        r> 0.0
+    }
+    val len := i64(s.offset(-8).cast<i64>().load())
+    if len == 0
+    {
+        r> 0.0
+    }
+    val endPtr := mem.zeroed(8)
+    val value := strtod(s, endPtr)
+    val end := mem.loadPtr(endPtr)
+    mem.free(endPtr)
+    if mem.ptrToInt(end) != mem.ptrToInt(s) + len
+    {
+        r> 0.0
+    }
+    r> value
+}
+
+// ============================================================================
+// 核心内置（D248）
+//
+// 编译器为本语言发的最基础调用：打印、裸分配、字符串长度。它们都只是 libc
+// 的转发——之前留 C 只是历史，不是技术必要。
+// ============================================================================
+
+// nsoar_print 打印字符串（不换行）。
+//
+// 用 fputs 而不是 printf("%s", s)：用户字符串里可能含 % 或非 ASCII 字节，
+// 走格式化会把 % 当指令解释。fputs 只写字节。
+/* 编译器把 fmt.__print 映射成 nsoar_print、strlib 的 __malloc/__free/
+ * __memcpy/__strlen 映射成 nsoar_malloc/…——这些名字是**语言内置符号**，
+ * 必须存在。但它们的语义与 libc 完全一致，所以这里不另写一层转发函数：
+ * 用 linkname 让同一个函数同时承担「内置符号」和「libc 调用」。
+ *
+ * 之前这里是四个各包一层的 `r> malloc(size)` 转发函数——那正是
+ * Rust/Zig/Go 都不做的事（它们直接 extern 声明 libc 原函数）。
+ * Nsoar 的机制是 `linkname("nsoar_x")`：一个函数体，两个名字。 */
+
+// Nsoar 侧只用一个包装：Windows 下 libc 的 stdout 是宏，不能 extern 变量，
+// 因此三个句柄由 C 给出（见 rt_console_core.inc）。
+extern fn nsoar_stdout() : ptr
+extern fn nsoar_stderr() : ptr
+extern fn nsoar_stdin() : ptr
+
+linkname("nsoar_print")
+fn printStr(msg ptr)
+{
+    if msg.isNull()
+    {
+        r>
+    }
+    fputs(msg, nsoar_stdout())
+    fflush(nsoar_stdout())
+}
+
+linkname("nsoar_malloc")
+fn cMalloc(size i64) : ptr
+{
+    r> malloc(size)
+}
+
+linkname("nsoar_free")
+fn cFree(p ptr)
+{
+    if p.isNull()
+    {
+        r>
+    }
+    free(p)
+}
+
+linkname("nsoar_memcpy")
+fn cMemcpy(dst ptr, src ptr, n i64) : ptr
+{
+    r> memcpy(dst, src, n)
+}
+
+linkname("nsoar_strlen")
+fn cStrlen(s ptr) : i64
+{
+    if s.isNull()
+    {
+        r> 0
+    }
+    r> strlen(s)
+}
+
+
+// ============================================================================
+// 错误处理（D248）
+//
+// 三档语义，全部是「写 stderr + 以退出码 1 结束」：
+//   panic            运行时崩溃（越界、无效句柄、断言失败）
+//   unhandled_error  语言级错误边界：带错误类型的函数把未处理的错误标签
+//                    交给 main 时使用，不属于崩溃
+//   log_error        只记录不终止
+//
+// 注意：Nsoar 没有变参调用，所以「前缀 + 正文 + 换行」分三次 fputs 写出。
+// 没有引入缓冲拼串：panic 路径要尽可能不依赖分配器（分配失败时仍要能报错）。
+// ============================================================================
+
+fn writeStderr(s ptr)
+{
+    if s.isNull()
+    {
+        r>
+    }
+    fputs(s, nsoar_stderr())
+}
+
+// writeStderrLit 写一段静态字面量（编译期已知的常量串）。
+fn writeStderrLit(s string)
+{
+    fputs(mem.dataOf(s), nsoar_stderr())
+}
+
+// ---- panic 时的位置信息（D254） ----
+//
+// codegen 在每个函数入口把「文件:行 函数名」写到这两个全局槽：
+//   nsoar_cur_file / nsoar_cur_line
+// panic 时打印最近写入的位置，就是**崩溃点所在函数**。函数内不逐句更新
+// （那会让每条语句多一次全局写），但配上错误消息通常已经足够定位。
+//
+// 为什么不用 backtrace：Windows 上让 SymFromAddr 解析 Nsoar 自己生成的
+// 帧需要 PDB（clang 出的是 DWARF），实测只解析出系统 DLL；
+// 而「函数 + 行号」不依赖任何调试格式，release 构建也有。
+//
+// 这两个符号由 codegen 直接写入，声明为 extern 供读取。
+extern fn nsoar_dbg_current_file() : ptr
+extern fn nsoar_dbg_current_line() : i64
+
+linkname("nsoar_panic")
+fn rtPanic(msg ptr)
+{
+    if msg.isNull()
+    {
+        writeStderrLit("[Nsoar Panic] unknown error\n")
+    }
+    else
+    {
+        writeStderrLit("[Nsoar Panic] ")
+        writeStderr(msg)
+        writeStderrLit("\n")
+    }
+    writeStderrLit("  位置: ")
+    writeStderr(nsoar_dbg_current_file())
+    writeStderrLit(":")
+    writeIntStderr(nsoar_dbg_current_line())
+    writeStderrLit("\n")
+    nsoar_plat_exit_hard(1)
+}
+
+linkname("nsoar_unhandled_error")
+fn unhandledError(tag ptr)
+{
+    if tag.isNull()
+    {
+        writeStderrLit("unhandled error\n")
+    }
+    else
+    {
+        writeStderrLit("unhandled error: ")
+        writeStderr(tag)
+        writeStderrLit("\n")
+    }
+    nsoar_plat_exit_hard(1)
+}
+
+linkname("nsoar_log_error")
+fn logError(msg ptr)
+{
+    if msg.isNull()
+    {
+        r>
+    }
+    writeStderrLit("[Nsoar Error] ")
+    writeStderr(msg)
+    writeStderrLit("\n")
+}
+
+// ============================================================================
+// 环境变量 / 目录 / 文件（D248）
+//
+// 供标准库 os / io 使用。这里只有 getenv/setenv/getcwd/mkdir/rename/rmdir
+// 这些 **libc 调用**——它们是普通函数，Nsoar 能直接调，没有特权指令。
+//
+// 真正需要 C 的只有两处（见 rt_os_path.inc 的平台垫片）：
+//   · stat() 的 struct stat 布局跨平台不同（Windows 的 _stat64 vs POSIX）
+//   · FindFirstFileA / opendir 的目录遍历结构体布局同样不同
+// 这两处是**构建期**差异，语义本身没有不同。
+// ============================================================================
+
+extern fn fopen(path ptr, mode ptr) : ptr
+extern fn fread(buf ptr, size i64, n i64, f ptr) : i64
+extern fn fwrite(buf ptr, size i64, n i64, f ptr) : i64
+extern fn fclose(f ptr) : i64
+extern fn ferror(f ptr) : i64
+extern fn fseek(f ptr, off i64, whence i64) : i64
+extern fn ftell(f ptr) : i64
+extern fn remove(path ptr) : i64
+extern fn rename(from ptr, to ptr) : i64
+extern fn nsoar_plat_mkdir(path ptr) : i64
+extern fn nsoar_plat_rmdir(path ptr) : i64
+extern fn nsoar_plat_getcwd(buf ptr, size i64) : i64
+
+extern fn nsoar_array_new(elemSize i64, count i64) : ptr
+extern fn nsoar_io_offload_st(t ptr, job ptr, arg ptr) : i64
+extern fn nsoar_plat_is_dir(path ptr) : i64
+extern fn nsoar_plat_list_dir(path ptr) : ptr
+extern fn nsoar_plat_file_mtime_ms(path ptr) : i64
+
+fn cstrLen(s ptr) : i64
+{
+    r> strlen(s)
+}
+
+fn newString(s ptr) : ptr
+{
+    r> nsoar_string_new(s, strlen(s))
+}
+
+// osGetenv 读取环境变量，不存在返回空字符串。
+linkname("nsoar_os_getenv")
+fn osGetenv(name ptr) : ptr
+{
+    if name.isNull()
+    {
+        r> emptyString()
+    }
+    val v := getenv(name)
+    if v.isNull()
+    {
+        r> emptyString()
+    }
+    r> newString(v)
+}
+
+fn emptyString() : ptr
+{
+    r> nsoar_string_new(mem.dataOf(""), 0)
+}
+
+// osSetenv 设置环境变量，成功返回 1。
+linkname("nsoar_os_setenv")
+fn osSetenv(name ptr, value ptr) : i64
+{
+    if name.isNull()
+    {
+        r> 0
+    }
+    if cstrLen(name) == 0
+    {
+        r> 0
+    }
+    val mut v := value
+    if v.isNull()
+    {
+        v = mem.dataOf("")
+    }
+    if nsoar_plat_setenv(name, v) != 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// osCurrentDir 当前工作目录（失败返回空字符串）。
+linkname("nsoar_os_current_dir")
+fn osCurrentDir() : ptr
+{
+    val buf := mem.zeroed(4096)
+    if nsoar_plat_getcwd(buf, 4096) == 0
+    {
+        mem.free(buf)
+        r> emptyString()
+    }
+    val out := newString(buf)
+    mem.free(buf)
+    r> out
+}
+
+// osIsDir 判断路径是否为目录。
+linkname("nsoar_os_is_dir")
+fn osIsDir(path ptr) : i64
+{
+    if path.isNull() || cstrLen(path) == 0
+    {
+        r> 0
+    }
+    r> nsoar_plat_is_dir(path)
+}
+
+// osMkdir 创建目录（已存在视为成功），成功返回 1。
+linkname("nsoar_os_mkdir")
+fn osMkdir(path ptr) : i64
+{
+    if path.isNull() || cstrLen(path) == 0
+    {
+        r> 0
+    }
+    if nsoar_plat_mkdir(path) != 0
+    {
+        r> 1
+    }
+    // 已存在（且确实是目录）视为成功
+    r> nsoar_plat_is_dir(path)
+}
+
+// osRemoveDir 删除空目录，成功返回 1。
+linkname("nsoar_os_remove_dir")
+fn osRemoveDir(path ptr) : i64
+{
+    if path.isNull() || cstrLen(path) == 0
+    {
+        r> 0
+    }
+    if nsoar_plat_rmdir(path) != 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// osRenameFile 重命名/移动文件，成功返回 1。
+linkname("nsoar_os_rename_file")
+fn osRenameFile(from ptr, to ptr) : i64
+{
+    if from.isNull() || to.isNull()
+    {
+        r> 0
+    }
+    if rename(from, to) == 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// osCopyFile 复制文件（覆盖目标），成功返回 1。
+//
+// 注意：C 版原先在 fclose(in) 之后才检查 ferror(in)，那是读已关闭 FILE*，
+// 属未定义行为。这里按正确顺序（读完、取 ferror、再关）重写。
+linkname("nsoar_os_copy_file")
+fn osCopyFile(from ptr, to ptr) : i64
+{
+    if from.isNull() || to.isNull()
+    {
+        r> 0
+    }
+    val srcF := fopen(from, mem.dataOf("rb"))
+    if srcF.isNull()
+    {
+        r> 0
+    }
+    val dstF := fopen(to, mem.dataOf("wb"))
+    if dstF.isNull()
+    {
+        fclose(srcF)
+        r> 0
+    }
+    val buf := mem.alloc(8192)
+    val mut ok := 1
+    for true
+    {
+        val n := fread(buf, 1, 8192, srcF)
+        if n <= 0
+        {
+            break
+        }
+        if fwrite(buf, 1, n, dstF) != n
+        {
+            ok = 0
+            break
+        }
+    }
+    // 先取错误状态，再关文件（C 版顺序反了）
+    if ferror(srcF) != 0
+    {
+        ok = 0
+    }
+    fclose(srcF)
+    fclose(dstF)
+    mem.free(buf)
+    r> ok
+}
+
+// osListDir 列出目录条目（不含 "." / ".."）；目录不可读返回空数组。
+//
+// MAL：没有堆。C 侧 nsoar_plat_list_dir 返回 malloc 的临时数组（平台层
+// 唯一保留的 malloc），这里把内容搬进静态 region 数组，返回句柄。
+// 临时数组随即释放（它是平台层内部缓冲，非用户对象）。
+linkname("nsoar_os_list_dir")
+fn osListDir(path ptr) : i64
+{
+    if path.isNull() || cstrLen(path) == 0
+    {
+        r> arrayNewH(8, 0)
+    }
+    val tmp := nsoar_plat_list_dir(path)
+    if tmp.isNull()
+    {
+        r> arrayNewH(8, 0)
+    }
+    val n := tmp.offset(0 - 16).cast<i64>().load()
+    val h := arrayNewH(8, n)
+    if h == 0
+    {
+        mem.free(tmp.offset(-16))
+        r> 0
+    }
+    val dst := arrayDataH(h)
+    val mut i := 0
+    for i < n
+    {
+        mem.copy(dst.offset(i * 8), tmp.offset(i * 8), 8)
+        i = i + 1
+    }
+    dst.offset(0 - 16).cast<i64>().store(n)
+    mem.free(tmp.offset(-16))
+    r> h
+}
+
+// ---- 文件读写（D248）----
+// 字符串布局：[rc:8][len:8][bytes...]，len 在 s-8（见 str.nsr）。
+
+fn memStrLen(s ptr) : i64
+{
+    r> i64(s.offset(-8).cast<i64>().load())
+}
+
+// osWriteFile 覆盖写文件，成功返回 1。
+linkname("nsoar_os_write_file")
+fn osWriteFile(path ptr, content ptr) : i64
+{
+    if path.isNull() || content.isNull()
+    {
+        r> 0
+    }
+    val f := fopen(path, mem.dataOf("wb"))
+    if f.isNull()
+    {
+        r> 0
+    }
+    val len := memStrLen(content)
+    val n := fwrite(content, 1, len, f)
+    fclose(f)
+    if n == len
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// osAppendFile 追加写文件，成功返回 1。
+linkname("nsoar_os_append_file")
+fn osAppendFile(path ptr, content ptr) : i64
+{
+    if path.isNull() || content.isNull()
+    {
+        r> 0
+    }
+    val f := fopen(path, mem.dataOf("ab"))
+    if f.isNull()
+    {
+        r> 0
+    }
+    val len := memStrLen(content)
+    val n := fwrite(content, 1, len, f)
+    fclose(f)
+    if n == len
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// osFileExists 文件是否存在（能打开即存在）。
+linkname("nsoar_os_file_exists")
+fn osFileExists(path ptr) : i64
+{
+    if path.isNull()
+    {
+        r> 0
+    }
+    val f := fopen(path, mem.dataOf("rb"))
+    if f.isNull()
+    {
+        r> 0
+    }
+    fclose(f)
+    r> 1
+}
+
+// osRemoveFile 删除文件，成功返回 1。
+linkname("nsoar_os_remove_file")
+fn osRemoveFile(path ptr) : i64
+{
+    if path.isNull()
+    {
+        r> 0
+    }
+    if remove(path) == 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// osFileSize 文件字节数；打不开返回 -1。
+linkname("nsoar_os_file_size")
+fn osFileSize(path ptr) : i64
+{
+    if path.isNull()
+    {
+        r> 0 - 1
+    }
+    val f := fopen(path, mem.dataOf("rb"))
+    if f.isNull()
+    {
+        r> 0 - 1
+    }
+    fseek(f, 0, 2) // SEEK_END
+    val size := ftell(f)
+    fclose(f)
+    r> size
+}
+
+// osArgc 命令行参数个数（含程序名）。
+// 参数表在 C 侧（Windows 需 WideCharToMultiByte 转 UTF-8，那是平台 API 序列）。
+linkname("nsoar_os_argc")
+fn osArgc() : i64
+{
+    r> nsoar_os_argc_c()
+}
+
+// osArg 第 i 个参数；越界返回空字符串。
+linkname("nsoar_os_arg")
+fn osArg(i i64) : ptr
+{
+    r> nsoar_os_arg_c(i)
+}
+
+extern fn nsoar_os_argc_c() : i64
+
+// nsoar_os_exec_c 执行命令行并返回退出码（平台差异在 C 侧收敛）。
+extern fn nsoar_os_exec_c(cmd ptr) : i64
+
+// nsoar_os_executable_c 当前可执行文件绝对路径。
+extern fn nsoar_os_executable_c() : ptr
+
+// nsoar_os_is_windows_c 是否 Windows。
+extern fn nsoar_os_is_windows_c() : i64
+
+// nsoar_os_exec_timeout_c 带超时的子进程执行。
+extern fn nsoar_os_exec_timeout_c(cmd ptr, timeoutMs i64) : i64
+
+// nsoar_os_create_temp_c 创建临时文件，返回路径。
+extern fn nsoar_os_create_temp_c(pattern ptr) : ptr
+
+// 返回 [退出码:8 字节][输出文本 NUL 结尾]，malloc 分配。
+extern fn nsoar_os_arg_c(i i64) : ptr
+
+// ioPrint 打印字符串（不换行）。
+linkname("nsoar_io_print")
+fn ioPrint(msg ptr)
+{
+    if msg.isNull()
+    {
+        r>
+    }
+    fputs(msg, nsoar_stdout())
+    fflush(nsoar_stdout())
+}
+
+// ioPrintln 打印字符串 + 换行。
+linkname("nsoar_io_println")
+fn ioPrintln(msg ptr)
+{
+    if msg.isNull()
+    {
+        r>
+    }
+    fputs(msg, nsoar_stdout())
+    fputs(mem.dataOf("\n"), nsoar_stdout())
+    fflush(nsoar_stdout())
+}
+
+
+// ioEprint 写 stderr（不换行）。编译器诊断必须走这里——写 stdout 会被
+// `nsoar build x.nsr > out.txt` 重定向进输出文件，与程序输出混在一起。
+linkname("nsoar_io_eprint")
+fn ioEprint(msg ptr)
+{
+    if msg.isNull()
+    {
+        r>
+    }
+    fputs(msg, nsoar_stderr())
+}
+
+// ioEprintln 写 stderr + 换行。
+linkname("nsoar_io_eprintln")
+fn ioEprintln(msg ptr)
+{
+    if msg.isNull()
+    {
+        r>
+    }
+    fputs(msg, nsoar_stderr())
+    fputs(mem.dataOf("\n"), nsoar_stderr())
+}
+
+// ============================================================================
+// 读取整个文件（D248）
+//
+// 必须走 I/O 卸载：文件读是阻塞系统调用，直接做会占住 worker。
+// 无栈后端下状态机会在挂起点恢复并重放本函数，因此**参数与结果都要放在
+// 任务对象上**（C 栈帧在挂起后不存在），由 task->io_job / io_arg 承载。
+//
+// 作业函数本身也是 Nsoar 写的：ioOffload 收的是裸代码地址，
+// mem.addressOf(readFileJob) 就能提供。
+// ============================================================================
+
+val ReadFileArgsSize i64 = 16 // [path:8][out:8]
+
+// readFileJob 在 I/O 线程池里执行：读整个文件到新字符串，写进 args.out。
+fn readFileJob(arg ptr)
+{
+    val path := mem.loadPtr(arg)
+    mem.storePtr(arg.offset(8), emptyString())
+    if path.isNull()
+    {
+        r>
+    }
+    val f := fopen(path, mem.dataOf("rb"))
+    if f.isNull()
+    {
+        r>
+    }
+    fseek(f, 0, 2) // SEEK_END
+    val size := ftell(f)
+    fseek(f, 0, 0) // SEEK_SET
+    if size <= 0
+    {
+        fclose(f)
+        r>
+    }
+    val buf := mem.alloc(size + 1)
+    if buf.isNull()
+    {
+        fclose(f)
+        r>
+    }
+    val nread := fread(buf, 1, size, f)
+    buf.offset(nread).cast<u8>().store(u8(0))
+    fclose(f)
+    mem.storePtr(arg.offset(8), nsoar_string_new(buf, nread))
+    mem.free(buf)
+}
+
+// osReadFile 读取文件内容，返回字符串（失败返回空字符串）。
+//
+// 无栈后端的恢复判定：task->io_job 非空说明上一轮已投递，本次是重放，
+// 直接取回结果并释放堆上的作业与参数。
+linkname("nsoar_os_read_file")
+fn osReadFile(path ptr) : ptr
+{
+    val self := gCurTask
+    if !self.isNull() && loadI32(self, __task_off_stateless()) != 0
+    {
+        val pendingJob := mem.loadPtr(self.offset(__task_off_io_job()))
+        if !pendingJob.isNull()
+        {
+            val args := mem.loadPtr(self.offset(__task_off_io_arg()))
+            val out := mem.loadPtr(args.offset(8))
+            mem.free(args)
+            mem.free(pendingJob)
+            mem.storePtr(self.offset(__task_off_io_job()), nilPtrValue())
+            mem.storePtr(self.offset(__task_off_io_arg()), nilPtrValue())
+            r> out
+        }
+        val args := mem.zeroed(16)
+        val job := mem.zeroed(__iojob_sizeof())
+        if args.isNull() || job.isNull()
+        {
+            chanPanic("I/O 参数分配失败")
+        }
+        mem.storePtr(args, path)
+        mem.storePtr(job.offset(__iojob_off_fn()), mem.addressOf(readFileJob).cast<u8>())
+        mem.storePtr(job.offset(__iojob_off_arg()), args)
+        mem.storePtr(job.offset(__iojob_off_task()), self)
+        nsoar_io_offload_st(self, job, args)
+        // 已投递：调用方会看到 suspend_flag 并让出；恢复时走上面的分支
+        r> nilPtrValue()
+    }
+    // 非任务上下文（或多线程后端）：同步读
+    val args := mem.zeroed(16)
+    mem.storePtr(args, path)
+    readFileJob(args)
+    val out := mem.loadPtr(args.offset(8))
+    mem.free(args)
+    r> out
+}
+
+
+// ============================================================================
+// 标准输入读取（D248）
+//
+// 与读文件同一套卸载协议：作业在 I/O 线程池执行，参数/结果放堆上，
+// 由 task->io_job / io_arg 跨挂起携带。
+// ============================================================================
+
+extern fn fgets(buf ptr, n i64, f ptr) : ptr
+extern fn scanf(fmt ptr, out ptr) : i64
+extern fn nsoar_stdin() : ptr
+
+// readLineJob 读一行到 args.out（去掉行尾换行）。
+fn readLineJob(arg ptr)
+{
+    val buf := mem.zeroed(1024)
+    val got := fgets(buf, 1024, nsoar_stdin())
+    if !got.isNull()
+    {
+        val mut len := strlen(buf)
+        if len > 0 && buf.offset(len - 1).cast<u8>().load() == u8(10)
+        {
+            len = len - 1
+            buf.offset(len).cast<u8>().store(u8(0))
+        }
+        mem.storePtr(arg, nsoar_string_new(buf, len))
+    }
+    else
+    {
+        mem.storePtr(arg, emptyString())
+    }
+    mem.free(buf)
+}
+
+// readIntJob 读一个整数（解析失败为 0）。
+fn readIntJob(arg ptr)
+{
+    val v := mem.zeroed(8)
+    if scanf(mem.dataOf("%lld"), v) == 1
+    {
+        arg.cast<i64>().store(v.cast<i64>().load())
+    }
+    else
+    {
+        arg.cast<i64>().store(i64(0))
+    }
+    mem.free(v)
+}
+
+
+// offloadOnce 通用的一步式卸载：无栈任务首次投递（返回 nil），
+// 恢复时取回结果并释放堆上的作业/参数。非任务上下文同步执行。
+// argSize 是参数块字节数；返回参数块首字（调用方按类型解释）。
+fn offloadOnce(jobFnPtr ptr, argSize i64) : ptr
+{
+    val self := gCurTask
+    if !self.isNull() && loadI32(self, __task_off_stateless()) != 0
+    {
+        val pending := mem.loadPtr(self.offset(__task_off_io_job()))
+        if !pending.isNull()
+        {
+            val args := mem.loadPtr(self.offset(__task_off_io_arg()))
+            mem.free(args)
+            mem.free(pending)
+            mem.storePtr(self.offset(__task_off_io_job()), nilPtrValue())
+            mem.storePtr(self.offset(__task_off_io_arg()), nilPtrValue())
+            r> nilPtrValue()
+        }
+        val args := mem.zeroed(argSize)
+        val job := mem.zeroed(__iojob_sizeof())
+        if args.isNull() || job.isNull()
+        {
+            chanPanic("I/O 参数分配失败")
+        }
+        mem.storePtr(job.offset(__iojob_off_fn()), jobFnPtr)
+        mem.storePtr(job.offset(__iojob_off_arg()), args)
+        mem.storePtr(job.offset(__iojob_off_task()), self)
+        nsoar_io_offload_st(self, job, args)
+        r> nilPtrValue()
+    }
+    // 非任务上下文：同步执行
+    val args := mem.zeroed(argSize)
+    mem.call<void>(mem.ptrToInt(jobFnPtr), args)
+    r> args
+}
+
+// osReadLine 读取一行输入（换行已剥离）。
+linkname("nsoar_io_read_line")
+fn ioReadLine() : ptr
+{
+    val self := gCurTask
+    if !self.isNull() && loadI32(self, __task_off_stateless()) != 0
+    {
+        val pending := mem.loadPtr(self.offset(__task_off_io_job()))
+        if !pending.isNull()
+        {
+            val args := mem.loadPtr(self.offset(__task_off_io_arg()))
+            val out := mem.loadPtr(args)
+            mem.free(args)
+            mem.free(pending)
+            mem.storePtr(self.offset(__task_off_io_job()), nilPtrValue())
+            mem.storePtr(self.offset(__task_off_io_arg()), nilPtrValue())
+            r> out
+        }
+        val args := mem.zeroed(8)
+        val job := mem.zeroed(__iojob_sizeof())
+        if args.isNull() || job.isNull()
+        {
+            chanPanic("I/O 参数分配失败")
+        }
+        mem.storePtr(job.offset(__iojob_off_fn()), mem.addressOf(readLineJob).cast<u8>())
+        mem.storePtr(job.offset(__iojob_off_arg()), args)
+        mem.storePtr(job.offset(__iojob_off_task()), self)
+        nsoar_io_offload_st(self, job, args)
+        r> nilPtrValue()
+    }
+    val out := offloadOnce(mem.addressOf(readLineJob).cast<u8>(), 8)
+    if out.isNull()
+    {
+        r> emptyString()
+    }
+    val res := mem.loadPtr(out)
+    mem.free(out)
+    r> res
+}
+
+// ioReadInt 读取一个整数。
+linkname("nsoar_io_read_int")
+fn ioReadInt() : i64
+{
+    val self := gCurTask
+    if !self.isNull() && loadI32(self, __task_off_stateless()) != 0
+    {
+        val pending := mem.loadPtr(self.offset(__task_off_io_job()))
+        if !pending.isNull()
+        {
+            val args := mem.loadPtr(self.offset(__task_off_io_arg()))
+            val v := i64(args.cast<i64>().load())
+            mem.free(args)
+            mem.free(pending)
+            mem.storePtr(self.offset(__task_off_io_job()), nilPtrValue())
+            mem.storePtr(self.offset(__task_off_io_arg()), nilPtrValue())
+            r> v
+        }
+        val args := mem.zeroed(8)
+        val job := mem.zeroed(__iojob_sizeof())
+        if args.isNull() || job.isNull()
+        {
+            chanPanic("I/O 参数分配失败")
+        }
+        mem.storePtr(job.offset(__iojob_off_fn()), mem.addressOf(readIntJob).cast<u8>())
+        mem.storePtr(job.offset(__iojob_off_arg()), args)
+        mem.storePtr(job.offset(__iojob_off_task()), self)
+        nsoar_io_offload_st(self, job, args)
+        r> 0
+    }
+    val out := offloadOnce(mem.addressOf(readIntJob).cast<u8>(), 8)
+    val v := i64(out.cast<i64>().load())
+    mem.free(out)
+    r> v
+}
+
+// readAllJob 读 stdin 到 EOF（缓冲区按需倍增）。
+fn readAllJob(arg ptr)
+{
+    val mut cap := 4096
+    val mut len := 0
+    val mut buf := mem.alloc(cap)
+    if buf.isNull()
+    {
+        mem.storePtr(arg, emptyString())
+        r>
+    }
+    for true
+    {
+        val n := fread(buf.offset(len), 1, cap - len, nsoar_stdin())
+        if n <= 0
+        {
+            break
+        }
+        len = len + n
+        if len == cap
+        {
+            cap = cap * 2
+            val grown := mem.realloc(buf, cap)
+            if grown.isNull()
+            {
+                break
+            }
+            buf = grown
+        }
+    }
+    mem.storePtr(arg, nsoar_string_new(buf, len))
+    mem.free(buf)
+}
+
+// ioReadAll 读 stdin 到 EOF（io.ReadAll）。
+linkname("nsoar_io_read_all")
+fn ioReadAll() : ptr
+{
+    val self := gCurTask
+    if !self.isNull() && loadI32(self, __task_off_stateless()) != 0
+    {
+        val pending := mem.loadPtr(self.offset(__task_off_io_job()))
+        if !pending.isNull()
+        {
+            val args := mem.loadPtr(self.offset(__task_off_io_arg()))
+            val out := mem.loadPtr(args)
+            mem.free(args)
+            mem.free(pending)
+            mem.storePtr(self.offset(__task_off_io_job()), nilPtrValue())
+            mem.storePtr(self.offset(__task_off_io_arg()), nilPtrValue())
+            r> out
+        }
+        val args := mem.zeroed(8)
+        val job := mem.zeroed(__iojob_sizeof())
+        if args.isNull() || job.isNull()
+        {
+            chanPanic("I/O 参数分配失败")
+        }
+        mem.storePtr(job.offset(__iojob_off_fn()), mem.addressOf(readAllJob).cast<u8>())
+        mem.storePtr(job.offset(__iojob_off_arg()), args)
+        mem.storePtr(job.offset(__iojob_off_task()), self)
+        nsoar_io_offload_st(self, job, args)
+        r> nilPtrValue()
+    }
+    val out := offloadOnce(mem.addressOf(readAllJob).cast<u8>(), 8)
+    val res := mem.loadPtr(out)
+    mem.free(out)
+    r> res
+}
+
+// writeIntStderr 把整数写到 stderr（panic 路径不能依赖分配器）。
+fn writeIntStderr(v i64)
+{
+    val mut buf := mem.alloc(32)
+    if buf.isNull()
+    {
+        r>
+    }
+    val mut n := 0
+    val mut x := v
+    if x < 0
+    {
+        x = 0 - x
+    }
+    if x == 0
+    {
+        buf.offset(0).cast<u8>().store(u8(48))
+        n = 1
+    }
+    for x > 0
+    {
+        buf.offset(n).cast<u8>().store(u8(48 + i64(x % 10)))
+        x = x / 10
+        n = n + 1
+    }
+    // 反转后一次性写出
+    val mut i := 0
+    for i < n / 2
+    {
+        val t := buf.offset(i).cast<u8>().load()
+        buf.offset(i).cast<u8>().store(buf.offset(n - 1 - i).cast<u8>().load())
+        buf.offset(n - 1 - i).cast<u8>().store(t)
+        i = i + 1
+    }
+    buf.offset(n).cast<u8>().store(u8(0))
+    fputs(buf, nsoar_stderr())
+    mem.free(buf)
+}
+
+// osExec 执行一条命令行，阻塞到子进程结束，返回退出码（0 = 成功）。
+//
+// 用于工具链调外部程序（clang / lld / 链接器）。平台差异（Windows 的
+// CreateProcess vs POSIX 的 fork+exec）已收敛在 C 侧的 nsoar_os_exec_c，
+// 这一层只做 ABI 转发，与 osArgc / osArg 同模式。
+//
+// 注意：命令行按平台 shell 语义解析（cmd /c 或 /bin/sh -c），
+// 路径含空格必须由调用方加引号。
+linkname("nsoar_os_exec")
+fn osExec(cmd ptr) : i64
+{
+    r> nsoar_os_exec_c(cmd)
+}
+
+// osExecutable 当前可执行文件的绝对路径。
+//
+// 用于工具链定位（`<root>/bin/nsoar.exe` → `<root>/llvm/`）。
+// 平台差异（GetModuleFileNameW / /proc/self/exe）在 C 侧收敛。
+//
+// C 侧返回的是**刚分配的 C 字符串**（char*），这里用 newString 转成
+// Nsoar 字符串（复制进 ARC 头），再释放原始 C 串——与 osGetenv / ReadFile
+// 同一模式（string 不能直接跨 extern 边界，见 20_extern.md §2.1）。
+linkname("nsoar_os_executable")
+fn osExecutable() : ptr
+{
+    // C 侧 `nsoar_os_executable_c` 已经用 nsoar_string_new 构造了
+    // Nsoar 字符串（带 ARC 头），所以这里**直接返回**，不能再包一层
+    // newString（会二次分配），更不能 free 它（那是 ARC 管理的）。
+    //
+    // 实测教训：早先写成 `val s := newString(p); mem.free(p); r> s`
+    // 会让进程启动即退出（rc=127）——对 ARC 指针调 free 破坏了
+    // 引用计数头。
+    r> nsoar_os_executable_c()
+}
+
+// osExecTimeout 带超时的子进程执行。
+//
+// 返回：>= 0 退出码，-1 启动失败，-2 超时（已强杀）。
+// 用于工具链探测（clang -c 试编译）——没有超时会让编译器挂住。
+linkname("nsoar_os_exec_timeout")
+fn osExecTimeout(cmd ptr, timeoutMs i64) : i64
+{
+    r> nsoar_os_exec_timeout_c(cmd, timeoutMs)
+}
+
+// osCreateTemp 创建临时文件，返回其路径（失败返回空串）。
+//
+// 调用方负责写入与删除。Windows 用 GetTempFileNameW（原子创建），
+// POSIX 用 mkstemp。
+linkname("nsoar_os_create_temp")
+fn osCreateTemp(pattern ptr) : ptr
+{
+    r> nsoar_os_create_temp_c(pattern)
+}
+
+// osIsWindows 当前平台是否 Windows（编译期常量）。
+linkname("nsoar_os_is_windows")
+fn osIsWindows() : bool
+{
+    r> nsoar_os_is_windows_c() != 0
+}
+
+
+// ============================================================================
+// io.File 文件流句柄（标准库 io 的运行时底座）
+//
+// FILE* 本身不可复制；跨任务传递/作用域析构需要引用计数。对象布局：
+//   [refs:8][FILE*:8]  —— h 是对象地址（i64）。
+// 最后一个引用释放时 fclose + free。所有 libc 调用都在这里，std 只声明
+// intrinsic（__file_* → nsoar_file_*）。
+// ============================================================================
+extern fn fflush(f ptr) : i64
+extern fn feof(f ptr) : i64
+
+fn fileObj(h i64) : ptr
+{
+    r> mem.intToPtr(h)
+}
+
+fn filePtr(h i64) : ptr
+{
+    val o := fileObj(h)
+    if o.isNull()
+    {
+        r> nilPtrValue()
+    }
+    r> mem.loadPtr(o.offset(8))
+}
+
+linkname("nsoar_file_open")
+fn fileOpen(path ptr, mode ptr) : i64
+{
+    if path.isNull() || mode.isNull()
+    {
+        r> 0
+    }
+    val f := fopen(path, mode)
+    if f.isNull()
+    {
+        r> 0
+    }
+    val o := mem.zeroed(16)
+    if o.isNull()
+    {
+        fclose(f)
+        r> 0
+    }
+    o.cast<i64>().store(1)
+    mem.storePtr(o.offset(8), f)
+    r> mem.ptrToInt(o)
+}
+
+linkname("nsoar_file_ref")
+fn fileRef(h i64) : i64
+{
+    if h != 0
+    {
+        mem.atomicAdd(fileObj(h), 1)
+    }
+    r> h
+}
+
+// fileUnref 释放一个引用；归零时关闭并回收对象。
+linkname("nsoar_file_unref")
+fn fileUnref(h i64)
+{
+    if h == 0
+    {
+        r>
+    }
+    val o := fileObj(h)
+    if mem.atomicSub(o, 1) > 0
+    {
+        r>
+    }
+    val f := mem.loadPtr(o.offset(8))
+    if !f.isNull()
+    {
+        fclose(f)
+    }
+    mem.free(o)
+}
+
+linkname("nsoar_file_close")
+fn fileClose(h i64)
+{
+    fileUnref(h)
+}
+
+linkname("nsoar_file_read")
+fn fileRead(h i64, max0 i64) : ptr
+{
+    val f := filePtr(h)
+    if f.isNull()
+    {
+        r> stringNew(mem.dataOf(""), 0)
+    }
+    val mut max := max0
+    if max <= 0
+    {
+        max = 65536
+    }
+    if max > 1048576
+    {
+        max = 1048576
+    }
+    val buf := mem.alloc(max + 1)
+    if buf.isNull()
+    {
+        r> stringNew(mem.dataOf(""), 0)
+    }
+    val n := fread(buf, 1, max, f)
+    val mut got := n
+    if got < 0
+    {
+        got = 0
+    }
+    val s := stringNew(buf, got)
+    mem.free(buf)
+    r> s
+}
+
+linkname("nsoar_file_write")
+fn fileWrite(h i64, data ptr) : i64
+{
+    val f := filePtr(h)
+    if f.isNull() || data.isNull()
+    {
+        r> 0
+    }
+    val len := memStrLen(data)
+    val n := fwrite(data, 1, len, f)
+    r> n
+}
+
+// fileReadLine 读一行（去掉 \n 与 \r）；EOF 返回空串。
+linkname("nsoar_file_read_line")
+fn fileReadLine(h i64) : ptr
+{
+    val f := filePtr(h)
+    if f.isNull()
+    {
+        r> stringNew(mem.dataOf(""), 0)
+    }
+    val cap := i64(8192)
+    val buf := mem.alloc(cap)
+    if buf.isNull()
+    {
+        r> stringNew(mem.dataOf(""), 0)
+    }
+    val p := fgets(buf, cap, f)
+    if p.isNull()
+    {
+        mem.free(buf)
+        r> stringNew(mem.dataOf(""), 0)
+    }
+    val mut n := strlen(buf)
+    for n > 0
+    {
+        val c := buf.offset(n - 1).cast<u8>().load()
+        if c == 10 || c == 13
+        {
+            n = n - 1
+        }
+        else
+        {
+            break
+        }
+    }
+    val s := stringNew(buf, n)
+    mem.free(buf)
+    r> s
+}
+
+linkname("nsoar_file_seek")
+fn fileSeek(h i64, off i64, whence i64) : i64
+{
+    val f := filePtr(h)
+    if f.isNull()
+    {
+        r> 0
+    }
+    if fseek(f, off, whence) == 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+linkname("nsoar_file_tell")
+fn fileTell(h i64) : i64
+{
+    val f := filePtr(h)
+    if f.isNull()
+    {
+        r> 0 - 1
+    }
+    r> ftell(f)
+}
+
+linkname("nsoar_file_flush")
+fn fileFlush(h i64) : i64
+{
+    val f := filePtr(h)
+    if f.isNull()
+    {
+        r> 0
+    }
+    if fflush(f) == 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+linkname("nsoar_file_eof")
+fn fileEof(h i64) : i64
+{
+    val f := filePtr(h)
+    if f.isNull()
+    {
+        r> 1
+    }
+    if feof(f) != 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+linkname("nsoar_file_error")
+fn fileError(h i64) : i64
+{
+    val f := filePtr(h)
+    if f.isNull()
+    {
+        r> 1
+    }
+    if ferror(f) != 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// osFileMtimeMs 文件最后修改时间（毫秒；失败 -1）。
+linkname("nsoar_os_file_mtime_ms")
+fn osFileMtimeMs(path ptr) : i64
+{
+    if path.isNull()
+    {
+        r> 0 - 1
+    }
+    r> nsoar_plat_file_mtime_ms(path)
+}

@@ -1,0 +1,40 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5（Option<T> 容器位置）
+// 设计要求: map[string]Option<i64>、[]Option<i64>、结构体 Option 字段可用
+// 判定点: Some/None 存取、map.clone、数组遍历、ToString(bool/value) 均正确；
+//         Option 池对象在容器析构时由 nsoar_option_free 回收（不崩溃）
+package main
+import "fmt"
+
+struct Holder
+{
+    o Option<i64>
+}
+
+fn main()
+{
+    val mut m map[string]Option<i64> = {}
+    m["a"] = Option.Some(7)
+    m["b"] = Option.None
+    val x := m["a"]
+    val y := m["b"]
+    fmt.Println(fmt.ToString(x.ok))
+    fmt.Println(fmt.ToString(x.value))
+    fmt.Println(fmt.ToString(y.ok))
+
+    val mut cp := m.clone()
+    val z := cp["a"]
+    fmt.Println(fmt.ToString(z.value))
+
+    val mut arr []Option<i64> = []
+    arr.push(Option.Some(9))
+    arr.push(Option.None)
+    val mut sum := 0
+    for o in arr
+    {
+        if o.ok { sum = sum + o.value }
+    }
+    fmt.Println(fmt.ToString(sum))
+
+    val h := Holder { o: Option.Some(11) }
+    if h.o.ok { fmt.Println(fmt.ToString(h.o.value)) }
+}

@@ -1,0 +1,717 @@
+// Package niropt —— 边界检查消除（Bounds Check Elimination, BCE）
+//
+// 对应 src/nir/opt/bce.go。
+//
+// 目标：把「编译器已经能证明安全」的数组下标访问标记出来，让 codegen 跳过
+// 内联边界检查（null 检查 + 读长度 + 无符号比较 + 两个分支，约 7 条指令/次）。
+//
+// 为什么必须自己做而不是靠 LLVM：实测 clang -O2 对本项目生成的
+// `br i1 %aginb, label %agok, label %agoob` 一条都不消除——LLVM 的 BCE 需要
+// llvm.assume 或 inbounds GEP 才能用上这些信息。
+//
+// 证明策略（保守，宁可漏证不可错证）：
+//
+//	① 常量索引：idx 是常量且 0 <= idx < 已知长度 → 安全。
+//	② 循环归纳变量：idx 是循环变量 i，循环条件是 `i < len(arr)`，
+//	   且循环体内没有对 i 的「减 / 置零 / 改写成未知值」→ 安全。
+//
+// 证明不了就**不打标记**，codegen 照旧发射检查（安全方向）。
+// 本 pass 只做「标记」，不删指令，标记走 ArrGetInst.BoundsProven 字段。
+package opt
+
+import "nsoar/nir"
+
+// LoopFact 一个循环的归纳变量事实（Go: loopFact）。
+//
+//	变量名 varName 在循环内满足 `varName < limit`（limit 是某个 VR，
+//	通常是 arr.len 的结果），因此用它作下标访问该数组是安全的。
+struct LoopFact
+{
+    varName string
+    arrName string
+    // blocks 该事实生效的循环体块下标集合
+    blocks []i64
+}
+
+impl Optimizer
+{
+    // eliminateBoundsChecks 对模块内所有函数做边界检查消除标记
+    // （Go: optimizer.eliminateBoundsChecks）。
+    fn self mut eliminateBoundsChecks()
+    {
+        val mut fi := 0
+        for fi < self.module.Functions.len()
+        {
+            if !self.module.Functions[fi].IsIntrinsic && self.module.Functions[fi].Blocks.len() > 0
+            {
+                self.proveBoundsInFunction(fi)
+            }
+            fi = fi + 1
+        }
+    }
+
+    // proveBoundsInFunction 在单个函数内收集循环事实，并据此标记数组访问
+    // （Go: optimizer.proveBoundsInFunction）。
+    fn self mut proveBoundsInFunction(fi i64)
+    {
+        // 建两个映射（整个函数范围）：
+        //   valRefNames: VR → ValRef 变量名（归纳变量 / 被访问数组的名字）
+        //   arrLenSrc:   VR → 「该 VR 是某数组的 len」的源数组名
+        self.valRefNames = {}
+        self.arrLenSrc = {}
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                match inst
+                {
+                    nir.Inst.ValRef(res, name, typ) =>
+                    {
+                        val mut rid := nir.RegIdOf(res)
+                        if rid >= 0
+                        {
+                            self.valRefNames[rid] = name
+                        }
+                    }
+                    _ => { }
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        // arr.len 的源可能是中间 VR（%v1102 = val_ref %xs），需要二段解析
+        val mut bj := 0
+        for bj < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ij := 0
+            for ij < self.module.Functions[fi].Blocks[bj].Instrs.len()
+            {
+                val mut inst2 := self.module.Functions[fi].Blocks[bj].Instrs[ij]
+                match inst2
+                {
+                    nir.Inst.ArrLen(res, arr) =>
+                    {
+                        val mut rid2 := nir.RegIdOf(res)
+                        if rid2 >= 0
+                        {
+                            val mut src := self.valueName(arr)
+                            if src != ""
+                            {
+                                self.arrLenSrc[rid2] = src
+                            }
+                        }
+                    }
+                    _ => { }
+                }
+                ij = ij + 1
+            }
+            bj = bj + 1
+        }
+        val mut facts := self.collectLoopFacts(fi)
+        val mut constLens := self.collectConstArrayLens(fi)
+        if facts.len() == 0 && constLens.len() == 0
+        {
+            r>
+        }
+        val mut bk := 0
+        for bk < self.module.Functions[fi].Blocks.len()
+        {
+            val mut inLoop := self.blocksCoveredBy(facts, bk)
+            val mut ik := 0
+            for ik < self.module.Functions[fi].Blocks[bk].Instrs.len()
+            {
+                val mut inst3 := self.module.Functions[fi].Blocks[bk].Instrs[ik]
+                val mut markIt := false
+                match inst3
+                {
+                    nir.Inst.ArrGet(res, arr, index, et, bp) =>
+                    {
+                        if self.provenSafe(arr, index, inLoop, constLens)
+                        {
+                            markIt = true
+                        }
+                    }
+                    nir.Inst.ArrSet(arr, index, v, et, bp) =>
+                    {
+                        if self.provenSafe(arr, index, inLoop, constLens)
+                        {
+                            markIt = true
+                        }
+                    }
+                    _ => { }
+                }
+                if markIt
+                {
+                    val mut blk := self.module.Functions[fi].Blocks[bk]
+                    match inst3
+                    {
+                        nir.Inst.ArrGet(res2, arr2, index2, et2, bp2) =>
+                        {
+                            blk.Instrs[ik] = nir.Inst.ArrGet(res2, arr2, index2, et2, true)
+                        }
+                        nir.Inst.ArrSet(arr3, index3, v3, et3, bp3) =>
+                        {
+                            blk.Instrs[ik] = nir.Inst.ArrSet(arr3, index3, v3, et3, true)
+                        }
+                        _ => { }
+                    }
+                    self.module.Functions[fi].Blocks[bk] = blk
+                }
+                ik = ik + 1
+            }
+            bk = bk + 1
+        }
+        self.valRefNames = {}
+        self.arrLenSrc = {}
+    }
+
+    // provenSafe 判断一次数组访问是否已被静态证明安全
+    // （Go: optimizer.provenSafe）。
+    //
+    // 匹配口径是**底层名字**而不是 VR：NIR 里 `arr.get %v1106, %v1107` 的
+    // 操作数是中间 VR，而 `%v1106 = val_ref %xs` 才带名字。两侧都要沿 VR 链
+    // 解到名字。
+    fn self provenSafe(arr nir.Value, idx nir.Value, facts []LoopFact, constLens map[string]i64) : bool
+    {
+        val mut arrName := self.valueName(arr)
+        val mut idxName := self.valueName(idx)
+        // ① 常量索引 + 已知常量长度
+        val mut idxConst := false
+        val mut idxVal := i64(0)
+        match idx
+        {
+            nir.Value.CInt(iv, bv) =>
+            {
+                if bv == ""
+                {
+                    idxConst = true
+                    idxVal = iv
+                }
+            }
+            _ => { }
+        }
+        if idxConst && arrName != ""
+        {
+            if constLens.has(arrName)
+            {
+                val mut n := constLens[arrName]
+                r> idxVal >= 0 && idxVal < n
+            }
+        }
+        // ② 循环归纳变量：idx 解到变量 i，且存在事实「i < len(arr)」且数组同名
+        if idxName == "" || arrName == ""
+        {
+            r> false
+        }
+        val mut fi := 0
+        for fi < facts.len()
+        {
+            if facts[fi].varName != idxName
+            {
+                fi = fi + 1
+                continue
+            }
+            if facts[fi].arrName != arrName
+            {
+                fi = fi + 1
+                continue
+            }
+            // i 在循环体内只做 +1（collectLoopFacts 已校验），数组长度只会增长
+            // （push 让 len 变大，是放宽而非收紧）→ i < len 在整个循环体内成立。
+            r> true
+        }
+        r> false
+    }
+
+    // valueName 把 nir.Value 沿 val_ref / arr.len 链解析成「变量名」
+    // （Go: optimizer.valueName）。
+    //
+    //   - VirtualRegister 由 ValRefInst 产生 → 该变量的名字
+    //   - VirtualRegister 由 ArrLenInst 产生 → 其源数组的名字
+    //   - 裸 Value（如 Param 引用）→ 空
+    fn self valueName(v nir.Value) : string
+    {
+        val mut rid := nir.RegIdOf(v)
+        if rid < 0
+        {
+            r> ""
+        }
+        if self.valRefNames.has(rid)
+        {
+            r> self.valRefNames[rid]
+        }
+        if self.arrLenSrc.has(rid)
+        {
+            r> self.arrLenSrc[rid]
+        }
+        r> ""
+    }
+
+    // collectLoopFacts 收集所有「for i < arr.len()」形态的循环事实
+    // （Go: optimizer.collectLoopFacts）。
+    fn self mut collectLoopFacts(fi i64) : []LoopFact
+    {
+        val mut facts []LoopFact = []
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut term := self.module.Functions[fi].Blocks[bi].Terminator
+            val mut isCond := false
+            val mut condVal := nir.Value.VNone
+            val mut thenBlk := i64(-1)
+            match term
+            {
+                nir.Inst.CondBranch(cond, thenId, elseId) =>
+                {
+                    isCond = true
+                    condVal = cond
+                    thenBlk = thenId
+                }
+                _ => { }
+            }
+            if isCond
+            {
+                // 条件必须直接来自 icmp
+                val mut cmprOK, cmprIdx := ValRefOf(fi, bi, condVal, self.module)
+                if cmprOK
+                {
+                    // 找 icmp slt/sle (i, len)
+                    val mut sl, arrName, okMB := self.matchIndexBound(fi, cmprIdx)
+                    if okMB
+                    {
+                        // 确认循环回边：body 块最终跳回本块
+                        if LoopBackTo(fi, thenBlk, bi, self.module)
+                        {
+                            // 收集循环体块集合（body 及其后继直到回到 cond）
+                            val mut bodyBlocks := CollectLoopBody(fi, thenBlk, bi, self.module)
+                            // 体内不得对归纳变量做「非 +1 的写」
+                            if !WritesIndexOtherThanInc(bodyBlocks, sl, self.valRefNames, self.module, fi)
+                            {
+                                facts.push(LoopFact { varName: sl, arrName: arrName, blocks: bodyBlocks })
+                            }
+                        }
+                    }
+                }
+            }
+            bi = bi + 1
+        }
+        r> facts
+    }
+
+    // matchIndexBound 从 icmp 指令里提取 `i < len(arr)` 形态
+    // （Go: optimizer.matchIndexBound）。返回 (归纳变量名, 数组名, 成功)。
+    fn self matchIndexBound(fi i64, cmpIdx i64) : (string, string, bool)
+    {
+        // 直接用下标取（调用方保证有效）
+        val mut found := false
+        val mut cond := ""
+        val mut lhs := nir.Value.VNone
+        val mut rhs := nir.Value.VNone
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut cur := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                // 匹配 ICmp 且其 Result 等于 cmpIdx 对应的 VR
+                match cur
+                {
+                    nir.Inst.ICmp(res, c2, l, r, t2) =>
+                    {
+                        if nir.RegIdOf(res) == cmpIdx && !found
+                        {
+                            found = true
+                            cond = c2
+                            lhs = l
+                            rhs = r
+                        }
+                    }
+                    _ => { }
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        if !found
+        {
+            r> "", "", false
+        }
+        // 只认有符号小于/小于等于（for 循环的典型条件）
+        if cond != "slt" && cond != "sle"
+        {
+            r> "", "", false
+        }
+        val mut lhsName := self.valueName(lhs)
+        if lhsName == ""
+        {
+            r> "", "", false
+        }
+        // RHS 必须是 arr.len 的结果 → 取源数组名
+        val mut rhsID := nir.RegIdOf(rhs)
+        if rhsID < 0
+        {
+            r> "", "", false
+        }
+        if !self.arrLenSrc.has(rhsID)
+        {
+            r> "", "", false
+        }
+        r> lhsName, self.arrLenSrc[rhsID], true
+    }
+
+    // collectConstArrayLens 收集「长度在编译期已知」的数组：变量名 → 长度
+    // （Go: optimizer.collectConstArrayLens）。
+    fn self collectConstArrayLens(fi i64) : map[string]i64
+    {
+        val mut lens map[string]i64 = {}
+        // VR → 常量长度
+        val mut vrLen map[i64]i64 = {}
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                match inst
+                {
+                    nir.Inst.ArrNew(res, et, size, arena) =>
+                    {
+                        val mut rid := nir.RegIdOf(res)
+                        val mut cOK := false
+                        val mut cv := i64(0)
+                        match size
+                        {
+                            nir.Value.CInt(iv, bv) =>
+                            {
+                                if bv == ""
+                                {
+                                    cOK = true
+                                    cv = iv
+                                }
+                            }
+                            _ => { }
+                        }
+                        if rid >= 0 && cOK
+                        {
+                            vrLen[rid] = cv
+                        }
+                    }
+                    _ => { }
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        if vrLen.len() == 0
+        {
+            r> lens
+        }
+        // 把「VR 的常量长度」落到该 VR 对应的变量名上
+        val mut bj := 0
+        for bj < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ij := 0
+            for ij < self.module.Functions[fi].Blocks[bj].Instrs.len()
+            {
+                val mut inst2 := self.module.Functions[fi].Blocks[bj].Instrs[ij]
+                match inst2
+                {
+                    nir.Inst.ValDecl(name, typ, init, isMut, line) =>
+                    {
+                        val mut rid2 := nir.RegIdOf(init)
+                        if rid2 >= 0 && name != ""
+                        {
+                            if vrLen.has(rid2)
+                            {
+                                lens[name] = vrLen[rid2]
+                            }
+                        }
+                    }
+                    nir.Inst.Write(name2, value) =>
+                    {
+                        val mut rid3 := nir.RegIdOf(value)
+                        if rid3 >= 0 && name2 != ""
+                        {
+                            if vrLen.has(rid3)
+                            {
+                                lens[name2] = vrLen[rid3]
+                            }
+                        }
+                    }
+                    _ => { }
+                }
+                ij = ij + 1
+            }
+            bj = bj + 1
+        }
+        r> lens
+    }
+
+    // blocksCoveredBy 返回当前块命中的循环事实（Go: optimizer.blocksCoveredBy）。
+    fn self blocksCoveredBy(facts []LoopFact, blockIdx i64) : []LoopFact
+    {
+        val mut out []LoopFact = []
+        val mut fi := 0
+        for fi < facts.len()
+        {
+            val mut bi := 0
+            for bi < facts[fi].blocks.len()
+            {
+                if facts[fi].blocks[bi] == blockIdx
+                {
+                    out.push(facts[fi])
+                    bi = facts[fi].blocks.len()
+                }
+                else
+                {
+                    bi = bi + 1
+                }
+            }
+            fi = fi + 1
+        }
+        r> out
+    }
+}
+
+// --------- 小工具（Go: vrNameOf / valRefOf / indexOfBlock / loopBackTo /
+//           collectLoopBody / successors / writesIndexOtherThanInc）---------
+
+// VrNameOf 取 VR 对应的 val_ref 变量名（Go: vrNameOf）。
+fn VrNameOf(v nir.Value, valRefs map[i64]string) : string
+{
+    val mut rid := nir.RegIdOf(v)
+    if rid < 0
+    {
+        r> ""
+    }
+    if valRefs.has(rid)
+    {
+        r> valRefs[rid]
+    }
+    r> ""
+}
+
+// ValRefOf 在块里找「Result == v」的 ICmp 指令，返回其 Result VR id（-1 = 无）。
+// （Go: valRefOf 返回 *nir.ICmpInst；自举返回 Result 的 VR id 供下层查。）
+fn ValRefOf(fi i64, bi i64, v nir.Value, m nir.Module) : (bool, i64)
+{
+    val mut rid := nir.RegIdOf(v)
+    if rid < 0
+    {
+        r> false, -1
+    }
+    val mut ii := 0
+    for ii < m.Functions[fi].Blocks[bi].Instrs.len()
+    {
+        val mut inst := m.Functions[fi].Blocks[bi].Instrs[ii]
+        val mut isICmp := false
+        val mut resId := i64(-1)
+        match inst
+        {
+            nir.Inst.ICmp(res, cond, lhs, rhs, typ) =>
+            {
+                isICmp = true
+                resId = nir.RegIdOf(res)
+            }
+            _ => { }
+        }
+        if isICmp && resId == rid
+        {
+            r> true, resId
+        }
+        ii = ii + 1
+    }
+    r> false, -1
+}
+
+// BlockIndexOf 找块下标（-1 = 无）。
+fn BlockIndexOf(blocks []nir.BasicBlock, b i64) : i64
+{
+    val mut i := 0
+    for i < blocks.len()
+    {
+        if blocks[i].ID == b
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// SuccessorsOf 块的后继块 ID 列表（Go: successors）。
+fn SuccessorsOf(blk nir.BasicBlock) : []i64
+{
+    val mut out []i64 = []
+    match blk.Terminator
+    {
+        nir.Inst.Branch(t) => { out.push(t) }
+        nir.Inst.CondBranch(c, th, el) =>
+        {
+            out.push(th)
+            out.push(el)
+        }
+        _ => { }
+    }
+    r> out
+}
+
+// LoopBackTo 判断从 start 块出发能否沿边回到 header（限步防环）
+// （Go: loopBackTo）。
+fn LoopBackTo(fi i64, start i64, header i64, m nir.Module) : bool
+{
+    val mut seen map[i64]bool = {}
+    val mut stack []i64 = []
+    stack.push(start)
+    val mut guard := 0
+    for stack.len() > 0 && guard < m.Functions[fi].Blocks.len() + 1
+    {
+        guard = guard + 1
+        val mut b := stack[stack.len() - 1]
+        stack.pop()
+        if b < 0 || seen.has(b)
+        {
+            r> false
+        }
+        seen[b] = true
+        val mut succ := SuccessorsOf(m.Functions[fi].Blocks[b])
+        val mut i := 0
+        for i < succ.len()
+        {
+            if succ[i] == header
+            {
+                r> true
+            }
+            stack.push(succ[i])
+            i = i + 1
+        }
+    }
+    r> false
+}
+
+// CollectLoopBody 收集 header 的 True 分支可达、且不越过 header 的块集合
+// （Go: collectLoopBody）。
+fn CollectLoopBody(fi i64, start i64, header i64, m nir.Module) : []i64
+{
+    val mut out []i64 = []
+    val mut seen map[i64]bool = {}
+    val mut stack []i64 = []
+    stack.push(start)
+    val mut guard := 0
+    for stack.len() > 0 && guard < m.Functions[fi].Blocks.len() * 2 + 2
+    {
+        guard = guard + 1
+        val mut b := stack[stack.len() - 1]
+        stack.pop()
+        if b < 0 || b == header || seen.has(b)
+        {
+            continue
+        }
+        seen[b] = true
+        out.push(b)
+        val mut succ := SuccessorsOf(m.Functions[fi].Blocks[b])
+        val mut i := 0
+        for i < succ.len()
+        {
+            if succ[i] != header
+            {
+                stack.push(succ[i])
+            }
+            i = i + 1
+        }
+    }
+    r> out
+}
+
+// WritesIndexOtherThanInc 检查循环体内是否对归纳变量做了「不是 +1」的写
+// （Go: writesIndexOtherThanInc）。
+//
+// 保守：任何 write 都要求它的来源是 `add <同一变量>, 1`；否则视为不安全。
+fn WritesIndexOtherThanInc(blocks []i64, varName string, valRefs map[i64]string, m nir.Module, fi i64) : bool
+{
+    val mut bi := 0
+    for bi < blocks.len()
+    {
+        val mut ii := 0
+        for ii < m.Functions[fi].Blocks[blocks[bi]].Instrs.len()
+        {
+            val mut inst := m.Functions[fi].Blocks[blocks[bi]].Instrs[ii]
+            val mut isWrite := false
+            val mut wName := ""
+            val mut wVal := nir.Value.VNone
+            match inst
+            {
+                nir.Inst.Write(name, value) =>
+                {
+                    isWrite = true
+                    wName = name
+                    wVal = value
+                }
+                _ => { }
+            }
+            if isWrite && wName == varName
+            {
+                // 写值必须是 add(x, 1) 且 x 也是该变量的 val_ref
+                val mut addID := nir.RegIdOf(wVal)
+                if addID < 0
+                {
+                    r> true
+                }
+                val mut foundAdd := false
+                val mut addLHS := nir.Value.VNone
+                val mut addRHS := nir.Value.VNone
+                val mut j2 := 0
+                for j2 < m.Functions[fi].Blocks[blocks[bi]].Instrs.len()
+                {
+                    val mut inst2 := m.Functions[fi].Blocks[blocks[bi]].Instrs[j2]
+                    match inst2
+                    {
+                        nir.Inst.Add(res2, l2, r2, t2) =>
+                        {
+                            if nir.RegIdOf(res2) == addID && !foundAdd
+                            {
+                                foundAdd = true
+                                addLHS = l2
+                                addRHS = r2
+                            }
+                        }
+                        _ => { }
+                    }
+                    j2 = j2 + 1
+                }
+                if !foundAdd
+                {
+                    r> true
+                }
+                val mut rhsOne := false
+                match addRHS
+                {
+                    nir.Value.CInt(iv, bv) =>
+                    {
+                        if bv == "" && iv == 1
+                        {
+                            rhsOne = true
+                        }
+                    }
+                    _ => { }
+                }
+                if !rhsOne
+                {
+                    r> true
+                }
+                if VrNameOf(addLHS, valRefs) != varName
+                {
+                    r> true
+                }
+            }
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+    r> false
+}

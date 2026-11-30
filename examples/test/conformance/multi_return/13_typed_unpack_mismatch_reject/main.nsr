@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §3
+// 设计要求: 统一类型标注必须与每个返回值的类型完全一致
+// 判定点: (i64, string) 用 val a, b i64 = 解包必须编译失败
+package main
+
+fn mixed() : (i64, string) { r> 1, "s" }
+
+fn main()
+{
+    val a, b i64 = mixed()
+}

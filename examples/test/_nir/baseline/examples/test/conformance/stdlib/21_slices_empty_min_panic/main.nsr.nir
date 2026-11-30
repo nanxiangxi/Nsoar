@@ -1,0 +1,13 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    %v41 = call void @slices.Min(%v40)
+    %v = val_decl i64
+    scope_end %fn_exit pops=1 vars=[v]
+    ret void
+}
+

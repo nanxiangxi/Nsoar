@@ -1,0 +1,31 @@
+// StringBuilder 容量增长路径：数组在 arena 里多次扩容（块尾失败时逃逸到
+// 静态 region）。曾因逃逸数据段未打 staticDataFlag、替换时不释放旧逃逸段、
+// 延迟回收链在热循环里永不清空，每轮泄漏一段静态数据（20 万轮 +60MB）。
+// 判定：8MB 上限下平内存。
+package main
+import "fmt"
+import "strlib"
+
+fn work()
+{
+    val mut b := strlib.NewBuilder()
+    val mut i := 0
+    for i < 40
+    {
+        b.Push("0123456789")
+        i = i + 1
+    }
+    val out := b.Build()
+    val _n := out.len()
+}
+
+fn main()
+{
+    val mut k i64 = 0
+    for k < 200000
+    {
+        work()
+        k = k + 1
+    }
+    fmt.Println(fmt.ToString(k))
+}

@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5（Shared<T>）
+// 设计要求: Shared 负载按单字存取，128 位装不下 → 编译期拒绝
+// 判定点: i128 值 .share() 报「Shared 元素类型不能是 128 位整数」
+package main
+
+fn main()
+{
+    val big i128 = 170141183460469231731687303715884105727
+    val s := big.share()
+}

@@ -1,0 +1,1353 @@
+package runtime
+
+// ============================================================================
+// 描述串解释器：深度释放 / 深度克隆（运行时自举 D231）
+//
+// 描述串由语义分析生成（semantic.dropDescOfType），文法：
+//   desc := 'i'          惰性值（i64/f64/bool/ptr 等）：不读取、不释放
+//        |  's'          字符串：引用计数释放
+//        |  'f'          函数值/闭包：ARC 引用计数递减
+//        |  'a' desc     数组：元素槽 8 字节，按元素描述递归释放后释放数组体
+//        |  'm' k v      Map：k=键种类（'s' 字符串键需 release，其余是值）；
+//        |               v=值描述；释放完键值后释放桶与表
+//        |  'S' N desc*  结构体：N 个字段位于偏移 i*8
+//        |  'D' 16hex 16hex desc
+//                        用户自定义析构类型：调用登记的 drop（不递归释放字段）
+//        |  '@' N        引用类型表第 N 段（自引用类型，desc 不指数爆炸）
+//
+// 布局前提（与 codegen 一致）：
+//   数组 [len][cap][elem...]，元素槽 8 字节；结构体每字段 8 字节；
+//   堆类型以指针存储在槽内，惰性类型按位存储（不读取）。
+// 释放顺序：先子后己（与 Rust drop 一致）。
+// ============================================================================
+
+// 桥接：仍是 C 或平台层的少数符号
+intrinsic fn __string_release(s ptr)
+intrinsic fn __closure_release(o ptr)
+
+// 原始函数指针调用：登记表里存的是 codegen 传来的裸函数地址（i64），
+// Nsoar 的函数值模型是闭包对象，不能直接吃裸地址——用 mem.call 原语
+// （文档 01_语法/19_unsafe.md §5.6）完成调用，不再需要任何 C 桩。
+
+// ---------------------------------------------------------------------------
+// 基础读取：描述串是按字节访问的 u8*
+// ---------------------------------------------------------------------------
+
+fn cByte(p ptr) : i64
+{
+    unsafe
+    {
+        r> i64(p.cast<u8>().load())
+    }
+}
+
+fn cAt(p ptr, i i64) : i64
+{
+    unsafe
+    {
+        r> i64(p.offset(i).cast<u8>().load())
+    }
+}
+
+fn isDigit(c i64) : bool
+{
+    r> c >= 48 && c <= 57
+}
+
+// parseDec 从 p 起读十进制数，返回 (值, 首个非数字位置)
+fn parseDec(p ptr) : (i64, ptr)
+{
+    unsafe
+    {
+        val mut v := 0
+        val mut i := 0
+        val mut c := cAt(p, i)
+        for isDigit(c)
+        {
+            v = v * 10 + (c - 48)
+            i = i + 1
+            c = cAt(p, i)
+        }
+        unsafe
+        {
+            r> v, p.offset(i)
+        }
+    }
+}
+
+fn hexVal(c i64) : i64
+{
+    if c >= 48 && c <= 57
+    {
+        r> c - 48
+    }
+    if c >= 97 && c <= 102
+    {
+        r> c - 97 + 10
+    }
+    if c >= 65 && c <= 70
+    {
+        r> c - 65 + 10
+    }
+    r> -1
+}
+
+// parseHex16 读 16 位十六进制标识；遇到非法字符按已解析部分返回（与 C 版一致）
+fn parseHex16(p ptr) : (i64, ptr)
+{
+    unsafe
+    {
+        val mut v := 0
+        val mut i := 0
+        for i < 16
+        {
+            val d := hexVal(cAt(p, i))
+            if d < 0
+            {
+                unsafe
+                {
+                    r> v, p.offset(i)
+                }
+            }
+            v = v * 16 + d
+            i = i + 1
+        }
+        unsafe
+        {
+            r> v, p.offset(16)
+        }
+    }
+}
+
+// fragment 类型表第 n 段（\x01 分隔）
+fn fragment(table ptr, n i64) : ptr
+{
+    unsafe
+    {
+        if table.isNull()
+        {
+            r> table
+        }
+        unsafe
+        {
+            val mut p := table
+            val mut k := 0
+            for k < n
+            {
+                if p.isNull()
+                {
+                    r> p
+                }
+                val mut c := cByte(p)
+                val mut done := false
+                for !done
+                {
+                    if c == 1
+                    {
+                        p = p.offset(1)
+                        done = true
+                    }
+                    else if c == 0
+                    {
+                        p = nilPt()
+                        done = true
+                    }
+                    else
+                    {
+                        p = p.offset(1)
+                        c = cByte(p)
+                    }
+                }
+                k = k + 1
+            }
+            r> p
+        }
+    }
+}
+
+fn nilPt() : ptr
+{
+    val p ptr
+    r> p
+}
+
+// ---------------------------------------------------------------------------
+// descSlotBytes：描述串层的**唯一槽宽来源**（D378）
+//
+// 返回该描述段在「容器元素 / 结构体字段 / 枚举载荷槽」中占用的字节数。
+// 值模型按机器字槽存放：一切类型占一个 8 字节槽，**唯一例外**是 128 位
+// 整数——它占两个槽（16 字节）。
+//
+//   'w'  128 位宽标量 → 16
+//   其余（'i' 惰性标量 / 's' 字符串 / 'f' 闭包 / 'a' 'A' 数组 /
+//        'm' Map / 'S' 结构体 / 'T' 枚举 / 'D' 用户类型 / '@' 表引用）
+//        都是「一个机器字」→ 8
+//
+// **w 只表示槽宽，不改变所有权语义**：i128/u128 是 POD，
+// drop 不释放、clone 只是 16 字节按位拷贝。它不是指针、不是堆对象。
+//
+// 注意：本函数只按**首个 token** 判断宽度，不递归展开。容器/结构体
+// 本体始终是一个指针槽（8 字节），其内部字段的宽度由调用方递归处理。
+fn descSlotBytes(d ptr) : i64
+{
+    unsafe
+    {
+        if d.isNull()
+        {
+            r> 8
+        }
+        if cByte(d) == 119
+        {
+            r> 16 // 'w' 128 位宽标量
+        }
+        r> 8
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// 用户自定义析构/克隆的运行时登记表
+//
+// 描述串里的 D token 携带 64 位函数标识（FNV-1a，16 位十六进制）：
+//   D <dropID:16> <cloneID:16> <结构描述>
+// 代码生成在每个模块/包对象的全局构造器里登记 `fn drop` / `fn clone`。
+// 找不到登记项时：释放回退为结构描述（字段回收、本体照常释放），
+// 克隆回退为结构深拷贝——泄漏/语义降级方向安全，不会悬垂。
+//
+// 表用裸内存（[id:8][fn:8] 定长项 + 手动扩容），不依赖 arena：
+// 登记发生在全局构造器里，那时没有任何作用域上下文。
+// ---------------------------------------------------------------------------
+
+val mut gDropRegs ptr
+val mut gDropN i64 = 0
+val mut gDropCap i64 = 0
+val mut gCloneRegs ptr
+val mut gCloneN i64 = 0
+val mut gCloneCap i64 = 0
+
+// regAdd 追加/覆盖一项；regs/cap 通过下标槽传入以便共用同一份逻辑
+fn regFind(regs ptr, n i64, id i64) : i64
+{
+    unsafe
+    {
+        val mut i := 0
+        for i < n
+        {
+            unsafe
+            {
+                if regs.offset(i * 16).cast<i64>().load() == id
+                {
+                    r> i
+                }
+            }
+            i = i + 1
+        }
+        r> -1
+    }
+}
+
+fn regStore(regs ptr, idx i64, id i64, fnp ptr)
+{
+    unsafe
+    {
+        regs.offset(idx * 16).cast<i64>().store(id)
+        mem.storePtr(regs.offset(idx * 16 + 8), fnp)
+    }
+}
+
+fn regLookup(regs ptr, n i64, id i64) : ptr
+{
+    unsafe
+    {
+        val idx := regFind(regs, n, id)
+        if idx < 0
+        {
+            r> nilPt()
+        }
+        unsafe
+        {
+            r> mem.loadPtr(regs.offset(idx * 16 + 8))
+        }
+    }
+}
+
+linkname("nsoar_register_dropper")
+fn registerDropper(id i64, fnp ptr)
+{
+    unsafe
+    {
+        if fnp.isNull()
+        {
+            r>
+        }
+        val idx := regFind(gDropRegs, gDropN, id)
+        if idx >= 0
+        {
+            regStore(gDropRegs, idx, id, fnp)
+            r>
+        }
+        if gDropN >= gDropCap
+        {
+            unsafe
+            {
+                val mut next := gDropCap * 2
+                if gDropCap == 0
+                {
+                    next = 64
+                }
+                val grown := memRealloc(gDropRegs, next * 16)
+                if grown.isNull()
+                {
+                    r> // 登记失败：运行时回退结构释放，安全方向
+                }
+                gDropRegs = grown
+                gDropCap = next
+            }
+        }
+        regStore(gDropRegs, gDropN, id, fnp)
+        gDropN = gDropN + 1
+    }
+}
+
+linkname("nsoar_register_cloner")
+fn registerCloner(id i64, fnp ptr)
+{
+    unsafe
+    {
+        if fnp.isNull()
+        {
+            r>
+        }
+        val idx := regFind(gCloneRegs, gCloneN, id)
+        if idx >= 0
+        {
+            regStore(gCloneRegs, idx, id, fnp)
+            r>
+        }
+        if gCloneN >= gCloneCap
+        {
+            unsafe
+            {
+                val mut next := gCloneCap * 2
+                if gCloneCap == 0
+                {
+                    next = 64
+                }
+                val grown := memRealloc(gCloneRegs, next * 16)
+                if grown.isNull()
+                {
+                    r>
+                }
+                gCloneRegs = grown
+                gCloneCap = next
+            }
+        }
+        regStore(gCloneRegs, gCloneN, id, fnp)
+        gCloneN = gCloneN + 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Map 布局（与 map.nsr 一致）：[count][nbuckets][buckets_ptr]
+//                                 节点 [key][value][next]
+// ---------------------------------------------------------------------------
+
+fn dropMapBuckets(m ptr) : ptr
+{
+    unsafe
+    {
+        r> mem.loadPtr(m.offset(16))
+    }
+}
+
+fn dropMapNbuckets(m ptr) : i64
+{
+    unsafe
+    {
+        r> m.offset(8).cast<i64>().load()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 递归深释放：d=描述串，v=被释放值，table=递归类型表，keepBody=本体是否归调用方
+// 返回描述串的结束位置（供上层跳过本段）。
+// ---------------------------------------------------------------------------
+
+fn ndrop(d ptr, v ptr, table ptr, keepBody bool) : ptr
+{
+    unsafe
+    {
+        val tag := cByte(d)
+        if tag == 115
+        {
+            // 's' 字符串
+            if !v.isNull()
+            {
+                __string_release(v)
+            }
+            r> d.offset(1)
+        }
+        if tag == 102
+        {
+            // 'f' 函数值/闭包
+            if !v.isNull()
+            {
+                __closure_release(v)
+            }
+            r> d.offset(1)
+        }
+        if tag == 68
+        {
+            // 'D' <dropID:16> <cloneID:16> <结构描述>
+            val dropId, afterDrop := parseHex16(d.offset(1))
+            val cloneId0, inner := parseHex16(afterDrop)
+            val _ := cloneId0
+            val end := ndrop(inner, nilPt(), table, false)
+            if !v.isNull()
+            {
+                val fnp := regLookup(gDropRegs, gDropN, dropId)
+                if !fnp.isNull()
+                {
+                    unsafe
+                    {
+                        mem.call<void>(mem.ptrToInt(fnp), v)
+                    }
+                }
+                else
+                {
+                    ndrop(inner, v, table, true) // 回退：释放字段但保留本体
+                }
+                if !keepBody
+                {
+                    unsafe
+                    {
+                        mem.free(v)
+                    }
+                }
+            }
+            r> end
+        }
+        if tag == 64
+        {
+            // '@' N 引用类型表第 N 段
+            val n, rawEndp := parseDec(d.offset(1))
+            // '@N' 后可能有 '-' 分隔符（D381）：防止 '@0' 紧跟下一变体的字段数
+            // 数字被连读成 '@01'（表索引错位 → 用错变体描述释放 → 崩溃）。
+            val mut endp := rawEndp
+            if cByte(endp) == 45
+            {
+                endp = endp.offset(1)
+            }
+            if !v.isNull() && !table.isNull()
+            {
+                val frag := fragment(table, n)
+                if !frag.isNull()
+                {
+                    ndrop(frag, v, table, keepBody)
+                }
+            }
+            r> endp
+        }
+        if tag == 97
+        {
+            // 'a' desc 数组
+            val elem := d.offset(1)
+            val end := ndrop(elem, nilPt(), table, false)
+            // 元素槽宽按元素描述（D378）：'w' 元素占 16 字节
+            val elemBytes := descSlotBytes(elem)
+            if !v.isNull()
+            {
+                if cByte(elem) != 105 && cByte(elem) != 119
+                {
+                    unsafe
+                    {
+                        val len := v.offset(-16).cast<i64>().load()
+                        val mut i := 0
+                        for i < len
+                        {
+                            val ev := mem.loadPtr(v.offset(i * elemBytes))
+                            if !ev.isNull()
+                            {
+                                ndrop(elem, ev, table, false)
+                            }
+                            i = i + 1
+                        }
+                    }
+                }
+                if !keepBody
+                {
+                    unsafe
+                    {
+                        mem.free(v.offset(-16))
+                    }
+                }
+            }
+            r> end
+        }
+        if tag == 65
+        {
+            // 'A' desc 数组 —— 元素本体在**同一个 arena** 里（D366）
+            //
+            // 与小写 'a' 的唯一区别：元素本体不能 free（arena 内存不是
+            // malloc 来的，free 会 bad-free）。元素里的堆内容（字符串/嵌套
+            // 容器）仍要释放，所以按 keepBody=true 递归 —— 正是「只释放字段，
+            // 不 free 本体」的既有语义。
+            //
+            // 数组本体（v-16）同样在 arena 里，由 arena_pop 整块回收 → 不 free。
+            val elem := d.offset(1)
+            val end := ndrop(elem, nilPt(), table, false)
+            val elemBytes := descSlotBytes(elem)
+            // 元素描述是纯惰性（'i' 或全 i 的 S）时，逐个遍历是纯浪费——
+            // trees 实测 7000 万次空转占 3.5s。直接跳过。
+            if !v.isNull() && descHasHeapWalk(elem, table)
+            {
+                unsafe
+                {
+                    val len := v.offset(-16).cast<i64>().load()
+                    val mut i := 0
+                    for i < len
+                    {
+                        val ev := mem.loadPtr(v.offset(i * elemBytes))
+                        if !ev.isNull()
+                        {
+                            ndrop(elem, ev, table, true) // keepBody：元素本体归 arena
+                        }
+                        i = i + 1
+                    }
+                }
+            }
+            r> end
+        }
+        if tag == 109
+        {
+            // 'm' <键种类> <值描述>  Map
+            //
+            // 键种类决定是否释放键本体：字符串键持有引用（要 release），
+            // 整数/浮点/bool/枚举/指针键是**值**，对它 release 会 free 一个
+            // 非法地址（`m[1]=x` → free(1-16) 直接崩）。
+            val keyKind := cByte(d.offset(1))
+            val valDesc := d.offset(2)
+            val end := ndrop(valDesc, nilPt(), table, false)
+            // 节点布局 [key:8][val:valSize][next:8]：next 偏移 = 8 + 值槽宽（D378）
+            val nextOff := 8 + descSlotBytes(valDesc)
+            val valIsScalar := cByte(valDesc) == 105 || cByte(valDesc) == 119
+            if !v.isNull()
+            {
+                unsafe
+                {
+                    val nb := dropMapNbuckets(v)
+                    val buckets := dropMapBuckets(v)
+                    val mut i := 0
+                    for i < nb
+                    {
+                        val mut e := mem.loadPtr(buckets.offset(i * 8))
+                        for !e.isNull()
+                        {
+                            val next := mem.loadPtr(e.offset(nextOff))
+                            val k := mem.loadPtr(e)
+                            if keyKind == 115 && !k.isNull()
+                            {
+                                __string_release(k)
+                            }
+                            if !valIsScalar
+                            {
+                                val ev := mem.loadPtr(e.offset(8))
+                                if !ev.isNull()
+                                {
+                                    ndrop(valDesc, ev, table, false)
+                                }
+                            }
+                            mem.free(e)
+                            e = next
+                        }
+                        i = i + 1
+                    }
+                }
+                if !keepBody
+                {
+                    unsafe
+                    {
+                        mem.free(v)
+                    }
+                }
+            }
+            r> end
+        }
+        if tag == 83
+        {
+            // 'S' N desc*
+            //
+            // 字段偏移必须按**真实槽宽**累加（D378）：含 128 位字段时，
+            // 该字段占 16 字节，其后字段偏移不再是 i*8。用 descSlotBytes
+            // 逐字段推进偏移，'w' 推进 16、其余推进 8。
+            val n, afterN := parseDec(d.offset(1))
+            val mut p := afterN
+            val mut i := 0
+            val mut off := 0
+            for i < n
+            {
+                val fieldEnd := ndrop(p, nilPt(), table, false)
+                if !v.isNull() && cByte(p) != 105
+                {
+                    unsafe
+                    {
+                        // 'w' 是 POD，无堆负载，不读不释放（cByte(p)!=105 仅
+                        // 排除 'i'；'w' 也需跳过 → 下面用 tag 判断）
+                        val tag2 := cByte(p)
+                        if tag2 != 119
+                        {
+                            val fv := mem.loadPtr(v.offset(off))
+                            if !fv.isNull()
+                            {
+                                ndrop(p, fv, table, false)
+                            }
+                        }
+                    }
+                }
+                off = off + descSlotBytes(p)
+                p = fieldEnd
+                i = i + 1
+            }
+            if !v.isNull() && !keepBody
+            {
+                unsafe
+                {
+                    mem.free(v)
+                }
+            }
+            r> p
+        }
+        if tag == 84
+        {
+            // 'T' N <每变体: nF desc*>
+            // 带载荷枚举（D337）：本体「内联 + 按最大变体」，读 tag 只释放
+            // 当前变体真正占用的字段槽。
+            val bodySlots, nvar, afterN := parseEnumHead(d)
+            val mut p := afterN
+            val mut vi := 0
+            val mut nf := 0
+            val mut tagIdx := 0
+            if !v.isNull()
+            {
+                unsafe
+                {
+                    tagIdx = loadI64(v)
+                }
+            }
+            for vi < nvar
+            {
+                val cnt, rawAfter := parseDec(p)
+                // 字段数后的 '-' 分隔符（D378）：跳过，定位到字段描述起点
+                val mut afterCnt := rawAfter
+                if cByte(afterCnt) == 45
+                {
+                    afterCnt = afterCnt.offset(1)
+                }
+                if vi == tagIdx
+                {
+                    nf = cnt
+                    p = afterCnt
+                    break
+                }
+                val mut p2 := afterCnt
+                val mut skipN := 0
+                for skipN < cnt
+                {
+                    p2 = ndrop(p2, nilPt(), table, false)
+                    skipN = skipN + 1
+                }
+                p = p2
+                vi = vi + 1
+            }
+            // 释放当前变体的字段（槽位 1..nf），再释放本体。
+            // 载荷槽偏移按真实槽宽累加（D378）：从 tag 槽（8 字节）之后起算，
+            // 128 位载荷占 16 字节，其后字段偏移不再是 (1+i)*8。
+            val mut i := 0
+            val mut off := 8
+            for i < nf
+            {
+                val fieldEnd := ndrop(p, nilPt(), table, false)
+                if !v.isNull() && cByte(p) != 105 && cByte(p) != 119
+                {
+                    unsafe
+                    {
+                        val fv := mem.loadPtr(v.offset(off))
+                        if !fv.isNull()
+                        {
+                            ndrop(p, fv, table, false)
+                        }
+                    }
+                }
+                off = off + descSlotBytes(p)
+                p = fieldEnd
+                i = i + 1
+            }
+            if !v.isNull() && !keepBody
+            {
+                unsafe
+                {
+                    mem.free(v)
+                }
+            }
+            // 返回值必须覆盖整段描述（调用方按它继续推进），因此把剩余
+            // 变体的描述也跳过。
+            val mut vi2 := vi + 1
+            val mut p3 := p
+            for vi2 < nvar
+            {
+                val cnt2, rawAfter2 := parseDec(p3)
+                val mut p4 := rawAfter2
+                if cByte(p4) == 45
+                {
+                    p4 = p4.offset(1)
+                }
+                val mut k2 := 0
+                for k2 < cnt2
+                {
+                    p4 = ndrop(p4, nilPt(), table, false)
+                    k2 = k2 + 1
+                }
+                p3 = p4
+                vi2 = vi2 + 1
+            }
+            r> p3
+        }
+        if tag == 119
+        {
+            // 'w' 128 位宽标量：POD 两字槽，无堆负载，不释放，只推进描述
+            r> d.offset(1)
+        }
+        // 'i' / 缺省：惰性值
+        r> d.offset(1)
+    }
+}
+
+linkname("nsoar_drop_desc")
+fn dropDescAbi(ptr0 ptr, desc ptr, table ptr)
+{
+    unsafe
+    {
+        if ptr0.isNull() || desc.isNull()
+        {
+            r>
+        }
+        ndrop(desc, ptr0, table, false)
+    }
+}
+
+// 释放字段/元素但保留本体（栈分配的容器本体归栈管，只释放其中的堆内容）
+linkname("nsoar_release_desc")
+fn releaseDesc(ptr0 ptr, desc ptr, table ptr)
+{
+    unsafe
+    {
+        if ptr0.isNull() || desc.isNull()
+        {
+            r>
+        }
+        ndrop(desc, ptr0, table, true)
+    }
+}
+
+// 编译期已判定「全部字段惰性」的结构体本体释放：深释放退化为一次 free
+linkname("nsoar_free_body")
+fn freeBody(ptr0 ptr)
+{
+    unsafe
+    {
+        if !ptr0.isNull()
+        {
+            unsafe
+            {
+                mem.free(ptr0)
+            }
+        }
+    }
+}
+
+// 内存清零（栈本体初始化：语义零值保证与 calloc 语义一致）
+linkname("nsoar_memzero")
+fn memzero(p ptr, n i64)
+{
+    unsafe
+    {
+        if !p.isNull() && n > 0
+        {
+            unsafe
+            {
+                mem.zero(p, n)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 深度克隆：按描述串递归复制堆对象
+//   字符串 → retain（ARC 共享）；数组/Map/结构体 → 递归新建并复制元素
+//   惰性类型不经过克隆（调用方在编译期跳过）
+// ---------------------------------------------------------------------------
+
+// descHasHeapWalk 判断描述串 d 下是否**存在**任何需要递归释放的堆内容
+// （字符串 's'、函数值 'f'、容器 'a'/'A'/'m'、用户析构 'D'、带载荷枚举 'T'、
+// 引用类型表 '@'）。全是标量（'i'）时返回 false —— 调用方可以整段跳过。
+//
+// 用途：`'A'` 分支（arena 数组）在元素描述纯惰性时省掉逐元素遍历。
+// trees 的 `[]Node{left,right,item}` 描述是 `S3iii`，7000 万次空转占 3.5s。
+//
+// 保守实现：任何无法识别的 tag 一律返回 true（宁可多遍历，不可漏释放）。
+fn descHasHeapWalk(d ptr, table ptr) : bool
+{
+    unsafe
+    {
+        if d.isNull()
+        {
+            r> false
+        }
+        val tag := cByte(d)
+        if tag == 105
+        {
+            // 'i' 惰性标量
+            r> false
+        }
+        if tag == 115 || tag == 102 || tag == 68 || tag == 84
+        {
+            // 's' 字符串 / 'f' 函数值 / 'D' 用户析构 / 'T' 带载荷枚举
+            r> true
+        }
+        if tag == 97 || tag == 65 || tag == 109
+        {
+            // 'a' / 'A' / 'm' 容器：本体需要释放
+            r> true
+        }
+        if tag == 64
+        {
+            // '@' N 引用类型表：查表后递归判断
+            val n, _ := parseDec(d.offset(1))
+            val frag := fragment(table, n)
+            if frag.isNull()
+            {
+                r> true // 查不到类型表：保守
+            }
+            r> descHasHeapWalk(frag, table)
+        }
+        if tag == 83
+        {
+            // 'S' N desc*：任一字段需要堆遍历即为真
+            val n, afterN := parseDec(d.offset(1))
+            val mut p := afterN
+            val mut i := 0
+            for i < n
+            {
+                if descHasHeapWalk(p, table)
+                {
+                    r> true
+                }
+                p = ndrop(p, nilPt(), table, false) // 借 ndrop 求下一个字段的起点
+                i = i + 1
+            }
+            r> false
+        }
+        r> true // 未知 tag：保守
+    }
+}
+
+// cloneBodySize 解析结构描述的本体字节数：S N → N*8；@N → 查类型表后递归
+fn cloneBodySize(d ptr, table ptr) : i64
+{
+    unsafe
+    {
+        if d.isNull()
+        {
+            r> 0
+        }
+        val tag := cByte(d)
+        if tag == 64
+        {
+            val n, _ := parseDec(d.offset(1))
+            val frag := fragment(table, n)
+            if frag.isNull()
+            {
+                r> 0
+            }
+            r> cloneBodySize(frag, table)
+        }
+        if tag == 83
+        {
+            // 'S' N desc*：本体字节数 = Σ 各字段槽宽（D378）
+            val n, afterN := parseDec(d.offset(1))
+            val mut p := afterN
+            val mut total := 0
+            val mut i := 0
+            for i < n
+            {
+                total = total + descSlotBytes(p)
+                p = ndrop(p, nilPt(), table, false)
+                i = i + 1
+            }
+            r> total
+        }
+        r> 0
+    }
+}
+
+fn nClone(v ptr, d ptr, table ptr) : ptr
+{
+    unsafe
+    {
+        val tag := cByte(d)
+        if tag == 115
+        {
+            // 's' 字符串：retain 共享
+            if !v.isNull()
+            {
+                __string_retain(v)
+            }
+            r> v
+        }
+        if tag == 102
+        {
+            // 'f' 闭包：ARC 递增（副本共享同一对象）
+            if !v.isNull()
+            {
+                __closure_retain(v)
+            }
+            r> v
+        }
+        if tag == 68
+        {
+            // 'D' <dropID:16> <cloneID:16> <结构描述>
+            val dropId0, afterDrop := parseHex16(d.offset(1))
+            val _ := dropId0
+            val cloneId, inner := parseHex16(afterDrop)
+            if v.isNull()
+            {
+                r> nilPt()
+            }
+            val fnp := regLookup(gCloneRegs, gCloneN, cloneId)
+            if !fnp.isNull()
+            {
+                val mut cloned ptr
+                unsafe
+                {
+                    cloned = mem.call<ptr>(mem.ptrToInt(fnp), v)
+                }
+                // 用户 clone 通常返回区域继承字面量（本体在调用方 arena 帧），
+                // 不能直接交给容器（容器析构会 free arena 指针 → 堆损坏）。
+                // 本体按位复制到独立堆块，所有权随副本转移（arena 原件由帧回收）。
+                val size := cloneBodySize(inner, table)
+                if !cloned.isNull() && size > 0
+                {
+                    unsafe
+                    {
+                        val heap := structNewRaw(size)
+                        if !heap.isNull()
+                        {
+                            mem.copy(heap, cloned, size)
+                            r> heap
+                        }
+                    }
+                }
+                r> cloned
+            }
+            r> nClone(v, inner, table)
+        }
+        if tag == 64
+        {
+            // '@' N
+            val n, _ := parseDec(d.offset(1))
+            if v.isNull() || table.isNull()
+            {
+                r> v
+            }
+            val frag := fragment(table, n)
+            if frag.isNull()
+            {
+                r> v
+            }
+            r> nClone(v, frag, table)
+        }
+        if tag == 97
+        {
+            // 'a' desc
+            val elem := d.offset(1)
+            if v.isNull()
+            {
+                r> nilPt()
+            }
+            unsafe
+            {
+                val len := v.offset(-16).cast<i64>().load()
+                // 元素槽宽按元素描述（D378）：'w' 元素占 16 字节
+                val elemBytes := descSlotBytes(elem)
+                val fresh := arrayNew(elemBytes, len)
+                val mut i := 0
+                for i < len
+                {
+                    if cByte(elem) == 105 || cByte(elem) == 119
+                    {
+                        // 惰性标量 / 128 位宽标量：按位整槽复制
+                        mem.copy(fresh.offset(i * elemBytes), v.offset(i * elemBytes), elemBytes)
+                    }
+                    else
+                    {
+                        val ev := mem.loadPtr(v.offset(i * elemBytes))
+                        val cv := nClone(ev, elem, table)
+                        mem.storePtr(fresh.offset(i * elemBytes), cv)
+                    }
+                    i = i + 1
+                }
+                r> fresh
+            }
+        }
+        if tag == 109
+        {
+            // 'm' <键种类> <值描述>：键种类从**描述串**取（运行期 Map 控制块已
+            // 无 keyKind 字段，D353 单态化——不可再读 mapKeyKindOf(v)）。
+            val keyKind := cByte(d.offset(1))
+            val valDesc := d.offset(2)
+            if v.isNull()
+            {
+                r> nilPt()
+            }
+            unsafe
+            {
+                val fresh := mapNewRaw(keyKind)
+                val nb := dropMapNbuckets(v)
+                val buckets := dropMapBuckets(v)
+                val valBytes := descSlotBytes(valDesc)
+                val nextOff := 8 + valBytes
+                val valScalar := cByte(valDesc) == 105 || cByte(valDesc) == 119
+                val mut i := 0
+                for i < nb
+                {
+                    val mut e := mem.loadPtr(buckets.offset(i * 8))
+                    for !e.isNull()
+                    {
+                        val k := mem.loadPtr(e)
+                        // 字符串键必须深拷贝：副本 Map 要自己持有一份引用，
+                        // 否则两个 Map 释放同一个键 → 双重释放。
+                        if !k.isNull()
+                        {
+                            if valScalar
+                            {
+                                // 惰性 / 128 位宽标量：按槽宽整块拷贝
+                                mapSetPtrRaw(fresh, k, e.offset(8), valBytes, keyKind)
+                            }
+                            else
+                            {
+                                val ev := mem.loadPtr(e.offset(8))
+                                val cv := nClone(ev, valDesc, table)
+                                mapSetPtrRaw(fresh, k, cv, valBytes, keyKind)
+                            }
+                        }
+                        e = mem.loadPtr(e.offset(nextOff))
+                    }
+                    i = i + 1
+                }
+                r> fresh
+            }
+        }
+        if tag == 83
+        {
+            // 'S' N desc*
+            val n, afterN := parseDec(d.offset(1))
+            val mut p := afterN
+            if v.isNull()
+            {
+                val mut i := 0
+                for i < n
+                {
+                    p = ndrop(p, nilPt(), table, false)
+                    i = i + 1
+                }
+                r> nilPt()
+            }
+            unsafe
+            {
+                // 本体大小 = Σ 各字段槽宽（D378）
+                val mut total := 0
+                val mut q := afterN
+                val mut nf2 := 0
+                for nf2 < n
+                {
+                    total = total + descSlotBytes(q)
+                    q = ndrop(q, nilPt(), table, false)
+                    nf2 = nf2 + 1
+                }
+                val fresh := structNewRaw(total)
+                val mut i := 0
+                val mut off := 0
+                for i < n
+                {
+                    val fieldEnd := ndrop(p, nilPt(), table, false)
+                    val fb := descSlotBytes(p)
+                    if cByte(p) == 105 || cByte(p) == 119
+                    {
+                        // 惰性标量 / 128 位宽标量：按位整槽复制
+                        mem.copy(fresh.offset(off), v.offset(off), fb)
+                    }
+                    else
+                    {
+                        val fv := mem.loadPtr(v.offset(off))
+                        val cv := nClone(fv, p, table)
+                        mem.storePtr(fresh.offset(off), cv)
+                    }
+                    off = off + fb
+                    p = fieldEnd
+                    i = i + 1
+                }
+                r> fresh
+            }
+        }
+        if tag == 84
+        {
+            // 'T' N <每变体: nF desc*>
+            // 带载荷枚举（D337）：本体是「内联 + 按最大变体」，必须读 tag
+            // 才能知道哪些槽属于当前变体，只克隆那些字段。
+            val bodySlots, nvar, afterN := parseEnumHead(d)
+            if v.isNull()
+            {
+                r> nilPt()
+            }
+            unsafe
+            {
+                val tagIdx := loadI64(v)
+                val mut p := afterN
+                val mut vi := 0
+                val mut nf := 0
+                // 定位到 tagIdx 对应的变体段
+                for vi < nvar
+                {
+                    val cnt, rawAfter := parseDec(p)
+                    // 字段数后的 '-' 分隔符（D378）
+                    val mut afterCnt := rawAfter
+                    if cByte(afterCnt) == 45
+                    {
+                        afterCnt = afterCnt.offset(1)
+                    }
+                    if vi == tagIdx
+                    {
+                        nf = cnt
+                        p = afterCnt
+                        break
+                    }
+                    // 跳过该变体的 nF 个字段描述
+                    val mut p2 := afterCnt
+                    val mut skipN := 0
+                    for skipN < cnt
+                    {
+                        p2 = ndrop(p2, nilPt(), table, false)
+                        skipN = skipN + 1
+                    }
+                    p = p2
+                    vi = vi + 1
+                }
+                // 本体大小 = (1 + 最大变体字段数)；用描述里的最大 nF 求。
+                // 这里保守按「已扫描到的最大块」不可得，改为：克隆时分配
+                // 与源相同的块大小需外部给出。运行期无法从 desc 直接得到
+                // 最大值，因此寄存器约定：本体按 (1 + maxFields) —— 由
+                // 描述串的**首个变体前**不携带信息，改用固定读取源块大小。
+                val bodySize := bodySlots * 8
+                val fresh := structNewRaw(bodySize)
+                mem.copy(fresh, v, bodySize)
+                val mut i := 0
+                val mut off := 8
+                for i < nf
+                {
+                    val fieldEnd := ndrop(p, nilPt(), table, false)
+                    val fb := descSlotBytes(p)
+                    if cByte(p) == 105 || cByte(p) == 119
+                    {
+                        // 惰性 / 128 位宽标量：按位整槽复制（本体已整体 mem.copy）
+                    }
+                    else
+                    {
+                        val fv := mem.loadPtr(v.offset(off))
+                        val cv := nClone(fv, p, table)
+                        mem.storePtr(fresh.offset(off), cv)
+                    }
+                    off = off + fb
+                    p = fieldEnd
+                    i = i + 1
+                }
+                r> fresh
+            }
+        }
+        r> v
+    }
+}
+
+// parseEnumHead 解析 'T' 描述串头部：<bodySlots>-<nvar>-<每变体: nF desc*>。
+//
+// 第二个 '-' 是**必需的分隔符**：nvar 与首个变体的 nF 都是十进制数字，
+// 缺了它会把两者连读成一个数（`T2-21i0` 里 nvar=2、nF=1 会被读成 21 个
+// 变体），跳过剩余变体的循环因此越界，外层结构体的字段描述位置错乱，
+// 容器字段被按位浅拷贝 → 收尾双重释放。
+//
+// 返回 (本体槽数, 变体数, 各变体描述起始处)。
+fn parseEnumHead(d ptr) : (i64, i64, ptr)
+{
+    unsafe
+    {
+        val bodySlots, afterBody := parseDec(d.offset(1))
+        // 跳过第一个 '-'
+        val mut p := afterBody
+        if cByte(p) == 45
+        {
+            p = p.offset(1)
+        }
+        val nvar, afterN := parseDec(p)
+        // 跳过第二个 '-'（变体数与变体字段数的分隔符）
+        val mut bodyStart := afterN
+        if cByte(bodyStart) == 45
+        {
+            bodyStart = bodyStart.offset(1)
+        }
+        r> bodySlots, nvar, bodyStart
+    }
+}
+
+linkname("nsoar_clone_desc")
+fn cloneDescAbi(ptr0 ptr, desc ptr, table ptr) : ptr
+{
+    unsafe
+    {
+        if ptr0.isNull() || desc.isNull()
+        {
+            r> ptr0
+        }
+        r> nClone(ptr0, desc, table)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 供 nclone 使用的内部构造（避免与其他 .nsr 文件的同名函数冲突）
+// ---------------------------------------------------------------------------
+
+fn structNewRaw(size i64) : ptr
+{
+    unsafe
+    {
+        r> mem.zeroed(size)
+    }
+}
+
+fn ptrToIntRaw(p ptr) : i64
+{
+    unsafe
+    {
+        r> mem.ptrToInt(p)
+    }
+}
+
+// mapKeyKindOf 读 Map 控制块的键种类标签（与 map.nsr 布局一致：偏移 24）。
+fn mapKeyKindOf(m ptr) : i64
+{
+    unsafe
+    {
+        r> i64(m.offset(24).cast<i64>().load())
+    }
+}
+
+fn mapNewRaw(keyKind i64) : ptr
+{
+    unsafe
+    {
+        val m := mem.zeroed(32)
+        if m.isNull()
+        {
+            r> m
+        }
+        m.offset(8).cast<i64>().store(64)
+        val buckets := mem.zeroed(64 * 8)
+        mem.storePtr(m.offset(16), buckets)
+        m.offset(24).cast<i64>().store(i64(keyKind))
+        r> m
+    }
+}
+
+// mapSetPtrRaw 简化插入：不做扩容（克隆不会超过源 Map 的规模，
+// 源规模本就满足负载因子；且这里只用于 nclone 内部）。
+// 节点布局 [key:8][val:valSize][next:8]，按 valSize 拷贝值（D378）。
+fn mapSetPtrRaw(m ptr, key ptr, v ptr, valSize i64, keyKind i64)
+{
+    unsafe
+    {
+        val nb := dropMapNbuckets(m)
+        val mut nodeKey := key
+        val mut h := 0
+        if keyKind == 115
+        {
+            // 字符串键：深拷贝键字符串 + DJB2 内容哈希
+            nodeKey = copyKeyStr(key)
+            h = mapHashOf(key) & (nb - 1)
+        }
+        else
+        {
+            // 数值/枚举/指针键：键本身就是机器字，存原值 + mix64 哈希（不解引用）
+            h = mixHash(mem.ptrToInt(key)) & (nb - 1)
+        }
+        val slot := dropMapBuckets(m).offset(h * 8)
+        val nextOff := 8 + valSize
+        val node := mem.alloc(16 + valSize)
+        mem.storePtr(node, nodeKey)
+        if v.isNull()
+        {
+            mem.storePtr(node.offset(8), v)
+        }
+        else
+        {
+            mem.copy(node.offset(8), v, valSize)
+        }
+        mem.storePtr(node.offset(nextOff), mem.loadPtr(slot))
+        mem.storePtr(slot, node)
+        m.cast<i64>().store(m.cast<i64>().load() + 1)
+    }
+}
+
+// mixHash 非字符串键的整数混合哈希（与 map.nsr 的 mix64 逐位一致）。
+fn mixHash(x i64) : i64
+{
+    val mut h := x
+    h = (h ^ (h >> 30)) * -4658895280553007687
+    h = (h ^ (h >> 27)) * -7723592293110705685
+    h = h ^ (h >> 31)
+    r> h & 0x7FFFFFFFFFFFFFFF
+}
+
+// mapHashOf DJB2（与 map.nsr 的 mapHash 逐位一致）
+fn mapHashOf(key ptr) : i64
+{
+    unsafe
+    {
+        if key.isNull()
+        {
+            r> 0
+        }
+        unsafe
+        {
+            val n := key.offset(-8).cast<i64>().load()
+            val mut h := 5381
+            val mut i := 0
+            for i < n
+            {
+                val b := i64(key.offset(i).cast<i8>().load()) & 0xFF
+                h = ((h << 5) + h) + b
+                i = i + 1
+            }
+            r> h & 0x7FFFFFFFFFFFFFFF
+        }
+    }
+}
+
+// nsoar_string_copy 是 C 运行时符号（rt_string.inc），用 extern 直接绑定；
+// intrinsic 会映射成 nsoar_string_copy_xx 这样不存在的名字。
+extern fn nsoar_string_copy(s ptr) : ptr
+
+fn copyKeyStr(s ptr) : ptr
+{
+    unsafe
+    {
+        r> nsoar_string_copy(s)
+    }
+}

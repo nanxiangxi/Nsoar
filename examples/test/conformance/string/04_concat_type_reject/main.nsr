@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: 非字符串类型不能参与 +
+// 判定点: string + i64 编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    val bad := "count: " + 42
+    fmt.Println(bad)
+}

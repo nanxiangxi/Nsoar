@@ -1,0 +1,33 @@
+// 设计来源: docs/语言文档/01_语法/06_switch.md §1、§5
+// 设计要求: switch 可以嵌套，内层匹配独立
+// 判定点: 外层命中 1 后，内层再按 2 命中
+package main
+import "fmt"
+
+fn main()
+{
+    val outer := 1
+    val inner := 2
+    switch outer
+    {
+        case 1:
+        {
+            switch inner
+            {
+                case 2:
+                {
+                    fmt.Println("inner-two")
+                }
+                default:
+                {
+                    fmt.Println("inner-other")
+                }
+            }
+        }
+        default:
+        {
+            fmt.Println("outer-other")
+        }
+    }
+    fmt.Println("done")
+}

@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §4（Shared<T>）
+// 设计要求: Shared<T> 是引用计数共享所有权，不能直接 move
+// 判定点: 编译期报错「它被共享引用持有（由引用计数管理）」
+package main
+import "fmt"
+
+fn main()
+{
+    val s Shared<i64> = 42.share()
+    val u := s
+    fmt.Println(fmt.ToString(u.get()))
+}

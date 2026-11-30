@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §2
+// 设计要求: 条件必须是 bool
+// 判定点: for 1 必须编译失败
+
+package main
+
+fn main()
+{
+    for 1
+    {
+    }
+}

@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §6
+// 设计要求: 无符号转有符号的显式转换按零扩展，不按符号扩展
+// 判定点: u8 200 → i64 200；u32 4294967295 → i64 4294967295；u8→u16→i32 保持值
+package main
+import "fmt"
+
+fn main()
+{
+    val u u8 = 200
+    val w i64 = i64(u)
+    val w32 u32 = 4294967295
+    val x i64 = i64(w32)
+    val w16 u16 = u16(u)
+    val y i32 = i32(w16)
+    fmt.Println(fmt.ToString(w))
+    fmt.Println(fmt.ToString(x))
+    fmt.Println(fmt.ToString(i64(y)))
+}

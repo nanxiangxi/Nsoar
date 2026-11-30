@@ -1,0 +1,116 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 9
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1577 = struct.new Op_tagged
+    struct.set %v1577, tag : i64, 0
+    struct.set %v1577, v0f0 : i64, 5
+    %op = val_decl Op_tagged, %v1577
+    %v1598 = call i8* @nsoar_closure_new(2, 0, 8)
+    %v1599 = ptrtoint @closure_1578 to i64
+    arr.set %v1598, 0, %v1599
+    %v1600 = val_ref %op
+    arr.set %v1598, 1, %v1600
+    %f = val_decl fn_1_i64__pi64, %v1598
+    %v1607 = val_ref %f
+    %v1608 = arr.get %v1607, 0
+    %v1609 = inttoptr %v1608 to ptr
+    %v1610 = call i64 %v1609(%v1607, 10)
+    %v1611 = call string @fmt.ToString_i64(%v1610)
+    %v1612 = call void @fmt.Println_string(%v1611)
+    <nil> = call void @nsoar_string_release(%v1611)
+    %mode = val_decl i64, 1
+    %v1619 = call i8* @nsoar_closure_new(2, 0, 8)
+    %v1620 = ptrtoint @closure_1613 to i64
+    arr.set %v1619, 0, %v1620
+    %v1621 = val_ref %mode
+    arr.set %v1619, 1, %v1621
+    %g = val_decl fn_0_string, %v1619
+    %v1622 = val_ref %g
+    %v1623 = arr.get %v1622, 0
+    %v1624 = inttoptr %v1623 to ptr
+    %v1625 = call string %v1624(%v1622)
+    %v1626 = call void @fmt.Println_string(%v1625)
+    <nil> = call void @nsoar_string_release(%v1625)
+    %v1634 = call i8* @nsoar_closure_new(2, 0, 8)
+    %v1635 = ptrtoint @closure_1627 to i64
+    arr.set %v1634, 0, %v1635
+    %v1636 = val_ref %op
+    arr.set %v1634, 1, %v1636
+    %h = val_decl fn_1_i64__pi64, %v1634
+    %v1637 = val_ref %h
+    %v1638 = arr.get %v1637, 0
+    %v1639 = inttoptr %v1638 to ptr
+    %v1640 = call i64 %v1639(%v1637, 7)
+    %v1641 = call string @fmt.ToString_i64(%v1640)
+    %v1642 = call void @fmt.Println_string(%v1641)
+    <nil> = call void @nsoar_string_release(%v1641)
+    drop %h : fn
+    drop %g : fn
+    drop %f : fn
+    ret void
+}
+
+define i64 @closure_1578(i8* %__closure, i64 %x) {
+  bb0: [entry]
+    %v1579 = val_ref %__closure
+    %v1580 = arr.get %v1579, 1
+    %__cap_op_1581 = val_decl Op_tagged, %v1580
+    %__match_result_1582 = val_decl mut i64, 0
+    %v1583 = val_ref %__cap_op_1581
+    %v1584 = struct.get %v1583, tag
+    %v1585 = icmp eq %v1584, 0
+    br %v1585, label %bb2, label %bb4
+  bb1: [match.merge]
+    %v1597 = val_ref %__match_result_1582
+    ret %v1597
+  bb2: [match.case.0]
+    %v1587 = struct.get %v1583, v0f0
+    %__pat_1588 = val_decl i64, %v1587
+    %v1589 = val_ref %x
+    %v1590 = val_ref %__pat_1588
+    %v1591 = add %v1589, %v1590
+    write %__match_result_1582, %v1591
+    br label %bb1
+  bb3: [match.case.1]
+    %v1592 = struct.get %v1583, v1f0
+    %__pat_1593 = val_decl i64, %v1592
+    %v1594 = val_ref %x
+    %v1595 = val_ref %__pat_1593
+    %v1596 = mul %v1594, %v1595
+    write %__match_result_1582, %v1596
+    br label %bb1
+  bb4: [match.cmp.1]
+    %v1586 = icmp eq %v1584, 1
+    br %v1586, label %bb3, label %bb1
+}
+
+define string @closure_1613(i8* %__closure) {
+  bb0: [entry]
+    %v1614 = val_ref %__closure
+    %v1615 = arr.get %v1614, 1
+    %__cap_mode_1616 = val_decl i64, %v1615
+    %v1617 = val_ref %__cap_mode_1616
+    %v1618 = icmp eq %v1617, 1
+    br %v1618, label %bb2, label %bb3
+  bb1: [switch.merge]
+    ret 0
+  bb2: [switch.case.0]
+    ret @.str.7
+  bb3: [switch.default]
+    ret @.str.8
+}
+
+define i64 @closure_1627(i8* %__closure, i64 %x) {
+  bb0: [entry]
+    %v1628 = val_ref %__closure
+    %v1629 = arr.get %v1628, 1
+    %__cap_op_1630 = val_decl Op_tagged, %v1629
+    %v1631 = val_ref %__cap_op_1630
+    %v1632 = val_ref %x
+    %v1633 = call i64 @Op.apply(%v1631, %v1632)
+    ret %v1633
+}
+

@@ -1,0 +1,226 @@
+// check_op 运算符/枚举检查的 arena 版行为测试。
+//
+// 断言：算术运算要求数值、比较要求相同类型、逻辑要求 bool、
+// 位运算要求整数、符号混用、结构体/数组/Map 不可直接比较、
+// 枚举变体引用与构造载荷个数。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+struct Ctx
+{
+    mut nodes []parser.AstNode
+    roots []i64
+    checker semantic.Checker
+    ok bool
+}
+
+fn nodesCopy(ns []parser.AstNode) : []parser.AstNode
+{
+    val mut c := ns.clone()
+    r> c
+}
+
+fn rootsCopy(rs []i64) : []i64
+{
+    val mut c := rs.clone()
+    r> c
+}
+
+fn paramsOf(mut ns []parser.AstNode, mut rs []i64) : ([]string, []string, []bool)
+{
+    val mut names []string = []
+    val mut types []string = []
+    val mut muts []bool = []
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut ps := parser.ParamsAt(ns, r)
+            val mut j := 0
+            for j < ps.len()
+            {
+                names.push(ps[j].name)
+                types.push(ps[j].typ)
+                muts.push(ps[j].isMut)
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    r> names, types, muts
+}
+
+fn mkArena(src string) : Ctx
+{
+    val mut s1 := src.clone()
+    val t1 := lexer.Tokenize(s1, "t.nsr")
+    val mut ast, pd, decls := parser.ParseArena(t1, "t.nsr")
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    semantic.CollectProgramArenaInto(c, ast)
+    val mut st := c.st.clone()
+    val mut ch := semantic.NewChecker(st, "t.nsr", "main")
+    val mut nc := nodesCopy(ast.nodes)
+    val mut rc := rootsCopy(ast.roots)
+    val mut pnames, ptypes, pmuts := paramsOf(nc, rc)
+    val mut i := 0
+    for i < pnames.len()
+    {
+        ch.defineParamForTestMut(pnames[i], ptypes[i], pmuts[i])
+        i = i + 1
+    }
+    if pd.count > 0
+    {
+        val mut en []parser.AstNode = []
+        val mut er []i64 = []
+        r> Ctx { nodes: en, roots: er, checker: ch, ok: false }
+    }
+    r> Ctx { nodes: ast.nodes, roots: ast.roots, checker: ch, ok: true }
+}
+
+// lastExpr 取最后一个顶层函数体里第一条语句的表达式索引。
+fn lastExpr(mut ns []parser.AstNode, mut rs []i64) : i64
+{
+    val mut found := -1
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut ss := parser.KidsAt(ns, body)
+            if ss.len() > 0
+            {
+                val mut s := ss[0]
+                val sk := parser.KindAt(ns, s)
+                if sk == parser.Kind.ValStmt || sk == parser.Kind.ReturnStmt
+                {
+                    val mut ks := parser.KidsAt(ns, s)
+                    if ks.len() > 0
+                    {
+                        found = ks[0]
+                    }
+                }
+                if sk == parser.Kind.ExprStmt
+                {
+                    found = parser.SlotAt(ns, s, 0)
+                }
+            }
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+fn expect(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name + " (" + fmt.ToString(got) + " diags)")
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + ", want " + fmt.ToString(want))
+    r> 1
+}
+
+// expectBinary 对函数体首表达式跑 checkBinaryTypesArena。
+fn expectBinary(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := lastExpr(ns, rs)
+    if e < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到表达式")
+        r> 0
+    }
+    val mut ch := cx.checker
+    ch.checkBinaryTypesArena(ns, e)
+    r> expect(name, ch.diagCount(), want)
+}
+
+// expectCtor 对函数体首表达式跑枚举构造检查。
+fn expectCtor(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := lastExpr(ns, rs)
+    if e < 0 || parser.KindAt(ns, e) != parser.Kind.CallExpr
+    {
+        fmt.Println("SKIP " + name + ": 没找到调用")
+        r> 0
+    }
+    val mut callee := parser.SlotAt(ns, e, 0)
+    val mut args := parser.KidsAt(ns, e)
+    val mut ch := cx.checker
+    ch.checkEnumCtorArena(ns, callee, args)
+    r> expect(name, ch.diagCount(), want)
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut P := "package main\n"
+
+    // 算术运算要求数值
+    fails = fails + expectBinary("arith_ok", P + "fn f(a i64, b i64)\n{\n    val x := a + b\n}\n", 0)
+    fails = fails + expectBinary("arith_string", P + "fn f(a string, b i64)\n{\n    val x := a + b\n}\n", 1)
+    fails = fails + expectBinary("str_concat_ok", P + "fn f(a string, b string)\n{\n    val x := a + b\n}\n", 0)
+    fails = fails + expectBinary("mod_float", P + "fn f(a f64, b f64)\n{\n    val x := a % b\n}\n", 1)
+
+    // 比较要求相同类型
+    fails = fails + expectBinary("cmp_same_ok", P + "fn f(a i64, b i64)\n{\n    val x := a < b\n}\n", 0)
+    fails = fails + expectBinary("cmp_bool_lt", P + "fn f(a bool, b bool)\n{\n    val x := a < b\n}\n", 1)
+
+    // 逻辑要求 bool
+    fails = fails + expectBinary("logic_ok", P + "fn f(a bool, b bool)\n{\n    val x := a && b\n}\n", 0)
+    fails = fails + expectBinary("logic_i64", P + "fn f(a i64, b i64)\n{\n    val x := a && b\n}\n", 1)
+
+    // 位运算要求整数
+    fails = fails + expectBinary("bit_ok", P + "fn f(a i64, b i64)\n{\n    val x := a & b\n}\n", 0)
+    fails = fails + expectBinary("bit_float", P + "fn f(a f64, b f64)\n{\n    val x := a & b\n}\n", 1)
+
+    // 符号混用（字面量豁免）
+    fails = fails + expectBinary("sign_mix", P + "fn f(a u8, b i8)\n{\n    val x := a + b\n}\n", 1)
+
+    // 结构体不可直接比较
+    fails = fails + expectBinary("struct_cmp", P + "struct S\n{\n    a i64\n}\nfn f(x S, y S)\n{\n    val z := x == y\n}\n", 1)
+
+    // 一元运算
+    fails = fails + expectBinary("not_bool_ok", P + "fn f(a bool)\n{\n    val x := !a\n}\n", 0)
+    fails = fails + expectBinary("not_i64", P + "fn f(a i64)\n{\n    val x := !a\n}\n", 1)
+    fails = fails + expectBinary("neg_string", P + "fn f(a string)\n{\n    val x := -a\n}\n", 1)
+
+    // 枚举构造载荷个数
+    val mut E := P + "enum Color\n{\n    Red\n    Rgb(r i64, g i64, b i64)\n}\n"
+    fails = fails + expectCtor("ctor_ok", E + "fn f()\n{\n    val c := Color.Rgb(1, 2, 3)\n}\n", 0)
+    fails = fails + expectCtor("ctor_too_few", E + "fn f()\n{\n    val c := Color.Rgb(1, 2)\n}\n", 1)
+    fails = fails + expectCtor("ctor_tag_with_args", E + "fn f()\n{\n    val c := Color.Red(1)\n}\n", 1)
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}

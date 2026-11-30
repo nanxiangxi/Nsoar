@@ -1,0 +1,38 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.2、§2.6
+// 设计要求: 错误型函数的 Task<{value,error}> 成功值槽支持标量（f64/i8），
+//           打包与 wait()! 还原对称；错误仍经 !E 传播
+// 判定点: half()=0.5 与 tiny()=9 经 try_scope 汇聚，输出 9.5
+
+package main
+import "fmt"
+
+fn half() : f64 !CalcError
+{
+    r> 0.5
+}
+
+fn tiny() : i8 !CalcError
+{
+    r> 9
+}
+
+fn compute() : f64 !CalcError
+{
+    val r := try_scope {
+        val t1 := spawn half()
+        val a := t1.wait()!
+        val t2 := spawn tiny()
+        val b := t2.wait()!
+        y> a + f64(b)
+    }
+    r> r
+}
+
+fn main()
+{
+    val v := compute()! !> {
+        fmt.Println("fallback")
+        r> 0.0
+    }
+    fmt.Println(fmt.ToString(v))
+}

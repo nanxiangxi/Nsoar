@@ -1,0 +1,26 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define void @waiter(i64 %s, i64 %out) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call void @out.Add(1)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %sem = val_decl mut i64, 0
+    %acc = val_decl mut i64, 0
+    %v41 = call void @acc.Load()
+    %v42 = call string @fmt.ToString_i64(<nil>)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = call void @sem.Free()
+    %v45 = call void @acc.Free()
+    scope_end %fn_exit pops=0 vars=[sem acc]
+    ret void
+}
+

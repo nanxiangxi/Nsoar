@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: 遍历表达式可以是字面量
+// 判定点: for x in [1, 2] 正常遍历
+
+package main
+import "fmt"
+
+fn main()
+{
+    for x in [1, 2]
+    {
+        fmt.Println(fmt.ToString(x))
+    }
+}

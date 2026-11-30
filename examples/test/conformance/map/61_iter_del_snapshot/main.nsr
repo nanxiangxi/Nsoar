@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/09_Map（遍历期间破坏性改写 → 快照）
+// 判定点: for k,v 中 del(k) 后本轮 v 仍可安全读取（值已深克隆）。
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[string][]i64 = {}
+    m.set("a", [1, 2, 3])
+    m.set("b", [4, 5, 6])
+    val mut total := i64(0)
+    for k, v in m
+    {
+        total = total + v.len()
+        m.del(k)
+    }
+    fmt.Println(fmt.ToString(total))
+    fmt.Println(fmt.ToString(m.len()))
+}

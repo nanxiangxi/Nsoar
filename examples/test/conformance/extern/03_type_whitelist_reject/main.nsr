@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §2.1（更新：string 已可跨边界）
+// 设计要求: string 与标量可跨 extern 边界（编译器自动 pin / 按 ABI 直传），
+//           但布局由编译器管理的复合类型（数组/Map/结构体/枚举/128 位）
+//           仍不能跨边界——C 侧无法正确读写它们的头部与析构信息
+// 判定点: []i64 作 extern 参数编译失败
+package main
+import "fmt"
+
+extern fn consume(xs []i64) : i64
+
+fn main()
+{
+    fmt.Println("x")
+}

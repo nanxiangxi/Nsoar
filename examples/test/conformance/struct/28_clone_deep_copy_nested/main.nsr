@@ -1,0 +1,35 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5
+// 设计要求: `.clone()` 是编译器内置深拷贝（数组/Map/字符串均独立）
+// 判定点: 修改克隆的嵌套字段不影响原值
+package main
+import "fmt"
+
+struct Inner
+{
+    xs []i64
+    m map[string]i64
+    s string
+}
+
+struct Outer
+{
+    inner Inner
+}
+
+fn main()
+{
+    val o := Outer { inner: Inner { xs: [1, 2], m: {"k": 3}, s: "hi" } }
+    val mut c := o.clone()
+    assume(c.inner.xs.len() > 0)
+    c.inner.xs[0] = 9
+    c.inner.m.set("k", 8)
+    c.inner.s = c.inner.s + "!"
+    assume(o.inner.xs.len() > 0)
+    fmt.Println(fmt.ToString(o.inner.xs[0]))
+    fmt.Println(fmt.ToString(o.inner.m.get("k")))
+    fmt.Println(o.inner.s)
+    assume(c.inner.xs.len() > 0)
+    fmt.Println(fmt.ToString(c.inner.xs[0]))
+    fmt.Println(fmt.ToString(c.inner.m.get("k")))
+    fmt.Println(c.inner.s)
+}

@@ -1,0 +1,59 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %big = val_decl i128, -1
+    %v40 = arr.new i128
+    %v41 = val_ref %big
+    arr.set %v40, 0, %v41
+    %v42 = val_ref %big
+    %v43 = sub %v42, 1
+    arr.set %v40, 1, %v43
+    %v44 = val_ref %big
+    %v45 = sub %v44, 2
+    arr.set %v40, 2, %v45
+    %xs = val_decl []i128, %v40
+    %sum = val_decl mut i128, 0
+    %__idx_46 = val_decl mut i64, 0
+    %v47 = val_ref %xs
+    %v48 = arr.len %v47
+    br label %bb1
+  bb1: [for.cond]
+    %v49 = val_ref %__idx_46
+    %v50 = icmp slt %v49, %v48
+    br %v50, label %bb2, label %bb4
+  bb2: [for.body]
+    %v51 = arr.get %v47, %v49
+    %__v_52 = val_decl i128, %v51
+    %v53 = val_ref %sum
+    %v54 = val_ref %__v_52
+    %v55 = add %v53, %v54
+    write %sum, %v55
+    br label %bb3
+  bb3: [for.inc]
+    %v57 = val_ref %__idx_46
+    %v58 = add %v57, 1
+    write %__idx_46, %v58
+    br label %bb1
+  bb4: [for.exit]
+    %v59 = val_ref %sum
+    %v60 = call string @fmt.ToString_i128(%v59)
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    %s = val_decl i64, 0
+    %v62 = val_ref %s
+    %v63 = arr.get %v62, 0
+    %v64 = call string @fmt.ToString_i64(%v63)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    %v66 = val_ref %s
+    %v67 = arr.len %v66
+    %v68 = call string @fmt.ToString_i64(%v67)
+    %v69 = call void @fmt.Println_string(%v68)
+    <nil> = call void @nsoar_string_release(%v68)
+    scope_end %fn_exit pops=1 vars=[big xs sum s]
+    ret void
+}
+

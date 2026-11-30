@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: strlib 判断类函数
+// 判定点: Equal / Contains / StartsWith / EndsWith / Compare
+
+package main
+import "fmt"
+import "strlib"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(strlib.Equal("x", "x")))
+    fmt.Println(fmt.ToString(strlib.Equal("x", "y")))
+    fmt.Println(fmt.ToString(strlib.Contains("hello", "ell")))
+    fmt.Println(fmt.ToString(strlib.StartsWith("hello", "he")))
+    fmt.Println(fmt.ToString(strlib.EndsWith("hello", "lo")))
+    fmt.Println(fmt.ToString(strlib.Compare("a", "b")))
+    fmt.Println(fmt.ToString(strlib.Compare("a", "a")))
+    fmt.Println(fmt.ToString(strlib.Compare("b", "a")))
+}

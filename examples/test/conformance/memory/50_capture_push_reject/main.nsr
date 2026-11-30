@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §7（闭包捕获是借用）
+// 设计要求: 被闭包捕获的容器不能就地突变（push 可能 realloc，闭包持有旧指针）
+// 判定点: 捕获 a 之后 a.push(...) 必须编译失败
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a := []i64{11, 22, 33}
+    val g := fn() : i64 { r> a.len() }
+    a.push(44)
+    fmt.Println(fmt.ToString(g()))
+}

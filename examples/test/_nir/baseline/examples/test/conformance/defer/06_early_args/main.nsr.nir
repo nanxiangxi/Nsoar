@@ -1,0 +1,14 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %x = val_decl mut i64, 1
+    write %x, 2
+    %v41 = call void @fmt.Println_string(@.str.0)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    scope_end %fn_exit pops=0 vars=[x]
+    ret void
+}
+

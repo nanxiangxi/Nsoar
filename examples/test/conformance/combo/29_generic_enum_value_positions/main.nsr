@@ -1,0 +1,54 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.2（泛型枚举上下文推断 D381）
+// 设计要求: 泛型枚举构造在所有常见值位置都能从上下文推断实例类型——
+//           数组 push / 结构体字段 / Map 值 / 函数返回值 / Option 元素
+//           （此前这些位置退化成普通函数调用/字段访问，生成非法 IR）
+// 判定点: push 累加=4；字段=77；Map 值=10；返回=9；Option 元素=55
+package main
+import "fmt"
+enum Box<T> { Empty, Wrap(v T) }
+struct Holder
+{
+    b Box<i64>
+}
+fn mk(v i64) : Box<i64>
+{
+    r> Box.Wrap(v)
+}
+fn boxVal(b Box<i64>) : i64
+{
+    r> match b
+    {
+        Box.Wrap(v) => v
+        Box.Empty => -1
+    }
+}
+fn main()
+{
+    // 容器 push 位置
+    val mut xs []Box<i64> = []
+    xs.push(Box.Wrap(1))
+    xs.push(Box.Empty)
+    xs.push(Box.Wrap(3))
+    val mut s := 0
+    for b in xs
+    {
+        s = s + boxVal(b)
+    }
+    fmt.Println(fmt.ToString(s))
+
+    // 结构体字段位置
+    val h Holder = Holder { b: Box.Wrap(77) }
+    fmt.Println(fmt.ToString(boxVal(h.b)))
+
+    // Map 值位置
+    val mut m map[string]Box<i64> = {}
+    m["a"] = Box.Wrap(10)
+    fmt.Println(fmt.ToString(boxVal(m["a"])))
+
+    // 函数返回位置
+    fmt.Println(fmt.ToString(boxVal(mk(9))))
+
+    // Option 元素位置
+    val o Option<Box<i64>> = Option.Some(Box.Wrap(55))
+    fmt.Println(fmt.ToString(boxVal(o.value)))
+}

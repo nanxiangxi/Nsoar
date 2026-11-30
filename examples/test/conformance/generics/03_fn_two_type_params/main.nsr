@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3.1
+// 设计要求: 多类型参数用逗号分隔声明 `<T, U>`，按位置分别推断
+// 判定点: pair(1, "x") 推断 A=i64、B=string；pair(true, 7) 推断 A=bool、B=i64
+
+package main
+import "fmt"
+
+fn pair<A, B>(a A, b B) : string
+{
+    r> fmt.ToString(a) + ":" + fmt.ToString(b)
+}
+
+fn main()
+{
+    fmt.Println(pair(1, "x"))
+    fmt.Println(pair(true, 7))
+}

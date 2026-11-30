@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §os
+// 判定点: Stat 统一返回 exists/isDir/isFile/size/modTimeMs；目录 size=-1，缺失全 false/-1。
+package main
+
+import (
+    "fmt"
+    "os"
+)
+
+fn main()
+{
+    val p := os.CreateTemp("nsoar_stat")
+    os.WriteFile(p, "abc")
+    val f := os.Stat(p)
+    fmt.Println("file=" + fmt.ToString(f.exists) + "," + fmt.ToString(f.isFile) + "," + fmt.ToString(f.isDir) + "," + fmt.ToString(f.size) + "," + fmt.ToString(f.modTimeMs > 0))
+
+    val d := p + "_d"
+    os.Mkdir(d)
+    val di := os.Stat(d)
+    fmt.Println("dir=" + fmt.ToString(di.exists) + "," + fmt.ToString(di.isFile) + "," + fmt.ToString(di.isDir) + "," + fmt.ToString(di.size))
+
+    val m := os.Stat(d + "x")
+    fmt.Println("missing=" + fmt.ToString(m.exists) + "," + fmt.ToString(m.isFile) + "," + fmt.ToString(m.isDir) + "," + fmt.ToString(m.size) + "," + fmt.ToString(m.modTimeMs))
+
+    os.RemoveFile(p)
+    os.RemoveDir(d)
+}

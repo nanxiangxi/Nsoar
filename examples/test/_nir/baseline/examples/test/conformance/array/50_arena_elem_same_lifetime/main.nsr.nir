@@ -1,0 +1,63 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 3
+
+define i64 @build([]Point %xs, i64 %depth) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %depth
+    %v41 = icmp eq %v40, 0
+    br %v41, label %bb1, label %bb2
+  bb1: [if.then]
+    %v42 = val_ref %xs
+    %v43 = arr.len %v42
+    %idx = val_decl i64, %v43
+    %v44 = val_ref %xs
+    %v45 = struct.new Point
+    %v46 = val_ref %idx
+    struct.set %v45, x, %v46
+    %v47 = val_ref %idx
+    %v48 = mul %v47, 2
+    struct.set %v45, y, %v48
+    struct.set %v45, label, @.str.0
+    %v49 = arr.push %v44, %v45
+    %v50 = val_ref %idx
+    scope_end %fn_exit pops=0 vars=[idx]
+    ret %v50
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v51 = val_ref %xs
+    %v52 = val_ref %depth
+    %v53 = sub %v52, 1
+    %v54 = call i64 @build(%v51, %v53)
+    %l = val_decl i64, %v54
+    %v55 = val_ref %xs
+    %v56 = val_ref %depth
+    %v57 = sub %v56, 1
+    %v58 = call i64 @build(%v55, %v57)
+    %r = val_decl i64, %v58
+    %v59 = val_ref %xs
+    %v60 = arr.len %v59
+    %idx = val_decl i64, %v60
+    %v61 = val_ref %xs
+    %v62 = struct.new Point
+    %v63 = val_ref %l
+    struct.set %v62, x, %v63
+    %v64 = val_ref %r
+    struct.set %v62, y, %v64
+    struct.set %v62, label, @.str.1
+    %v65 = arr.push %v61, %v62
+    %v66 = val_ref %idx
+    scope_end %fn_exit pops=0 vars=[idx l r]
+    ret %v66
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v67 = call void @fmt.Println_string(@.str.2)
+    <nil> = call void @nsoar_string_release(@.str.2)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

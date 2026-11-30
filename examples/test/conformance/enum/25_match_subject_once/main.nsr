@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5
+// 设计要求: match 的 subject 只求值一次
+// 判定点: get() 只被调用一次
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+}
+
+val mut Calls := 0
+
+fn get() : Color
+{
+    Calls = Calls + 1
+    r> Color.Red
+}
+
+fn main()
+{
+    match get()
+    {
+        Color.Red => { }
+    }
+    fmt.Println(fmt.ToString(Calls))
+}

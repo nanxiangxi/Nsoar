@@ -1,0 +1,26 @@
+// 设计来源: docs/开发流程/类型系统/设计-线性核心与隐式借用.md
+// 设计要求: 视图作为整体值逃逸（入容器）时，编译器自动物化独立副本；
+//           用户不需要写 .clone()。
+// 判定点: 宿主后续改写不影响容器里的副本。
+
+package main
+import "fmt"
+
+struct Inner
+{
+    xs []i64
+}
+
+fn main()
+{
+    val mut a []Inner = []
+    a.push(Inner { xs: [1] })
+    assume(a.len() > 0)
+    val b := a[0]
+    val mut box []Inner = []
+    box.push(b)
+    a[0].xs = [9]
+    assume(box.len() > 0)
+    assume(box[0].xs.len() > 0)
+    fmt.Println(fmt.ToString(box[0].xs[0]))
+}

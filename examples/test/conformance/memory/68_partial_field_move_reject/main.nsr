@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.7（字段级部分移动）
+// 设计要求: 已移走的字段不能再读
+// 判定点: 编译期报错「无法读取字段 's.a'：它已经被移动」
+package main
+import "fmt"
+
+struct Pair
+{
+    a []i64
+    b []i64
+}
+
+fn main()
+{
+    val mut s := Pair { a: [1], b: [2] }
+    val x := s.a.move()
+    fmt.Println(fmt.ToString(x.len()))
+    fmt.Println(fmt.ToString(s.a.len()))
+}

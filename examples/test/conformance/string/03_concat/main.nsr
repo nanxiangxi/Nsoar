@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: string + string 拼接与链式拼接
+// 判定点: 变量、字面量、空串参与拼接，结果正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    val name := "Nsoar"
+    val version := "1.0"
+    val info := name + " v" + version
+    val empty := ""
+    fmt.Println(info)
+    fmt.Println("[" + empty + "]")
+}

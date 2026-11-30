@@ -1,0 +1,51 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 7
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1566 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v1567 = ptrtoint @closure_1561 to i64
+    arr.set %v1566, 0, %v1567
+    %f = val_decl fn_1_[]i64__pBox, %v1566
+    %v1568 = val_ref %f
+    %v1569 = struct.new Box
+    %v1570 = arr.new i64
+    arr.set %v1570, 0, 1
+    arr.set %v1570, 1, 2
+    struct.set %v1569, items : []i64, %v1570
+    %v1571 = arr.get %v1568, 0
+    %v1572 = inttoptr %v1571 to ptr
+    %v1573 = call []i64 %v1572(%v1568, %v1569)
+    %xs = val_decl []i64, %v1573
+    %v1574 = val_ref %xs
+    %v1575 = arr.len %v1574
+    %v1576 = icmp sgt %v1575, 0
+    assume %v1576
+    %v1577 = val_ref %xs
+    %v1578 = arr.len %v1577
+    %v1579 = icmp sgt %v1578, 1
+    assume %v1579
+    %v1586 = val_ref %xs
+    %v1587 = arr.get %v1586, 0
+    %v1588 = val_ref %xs
+    %v1589 = arr.get %v1588, 1
+    %v1590 = add %v1587, %v1589
+    %v1591 = call string @fmt.ToString_i64(%v1590)
+    %v1592 = call void @fmt.Println_string(%v1591)
+    <nil> = call void @nsoar_string_release(%v1591)
+    drop %xs : array
+    drop %f : fn
+    ret void
+}
+
+define []i64 @closure_1561(i8* %__closure, Box %b) {
+  bb0: [entry]
+    %v1562 = val_ref %b
+    %v1563 = val_ref %items
+    %v1564 = struct.get %v1562, items
+    %v1565 = val_ref %b
+    struct.set %v1565, items : []i64, 0
+    ret %v1564
+}
+

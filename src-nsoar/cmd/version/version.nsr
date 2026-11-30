@@ -1,0 +1,10 @@
+// Package version —— 版本命令
+//
+// 对应 Go 版 src/cmd/version/version.go。版本唯一来源在 module.CompilerVersion
+//（nsoar.mod 的版本校验也用它），故从此处取值。
+package version
+
+import "nsoar/module"
+
+// Version 编译器版本。
+val Version string = module.CompilerVersion

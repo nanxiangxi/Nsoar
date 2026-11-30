@@ -1,0 +1,11 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.3
+// 设计要求: 确定不会挂起的调用写 ! 是编译错误
+// 判定点: 编译报错「调用不会挂起，不能使用挂起标记 '!'」
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(1)!)
+}

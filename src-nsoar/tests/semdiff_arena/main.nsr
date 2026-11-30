@@ -1,0 +1,144 @@
+// 自举语义层 arena 流水线的诊断计数对照工具。
+//
+// 对目录下每个 .nsr 跑「arena 解析 → arena 收集 → arena 检查」，输出
+// 「路径\t错误数」，格式与 tests/semanticdiff 完全一致，便于逐行 diff。
+package main
+
+import "fmt"
+import "os"
+import "sort"
+import "strlib"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+fn collect(dir string, out []string) : []string
+{
+    val mut acc := out
+    if !os.IsDir(dir)
+    {
+        if strlib.EndsWith(dir, ".nsr")
+        {
+            acc.push(dir)
+        }
+        r> acc
+    }
+    val entries := os.ListDir(dir)
+    val mut names := sort.Strings(entries)
+    val mut i := 0
+    for i < names.len()
+    {
+        val name := names[i]
+        if name != "." && name != ".."
+        {
+            val full := os.PathJoin(dir, name)
+            if os.IsDir(full)
+            {
+                acc = collect(full, acc)
+            }
+            else if strlib.EndsWith(name, ".nsr")
+            {
+                acc.push(full)
+            }
+        }
+        i = i + 1
+    }
+    r> acc
+}
+
+fn arenaErrors(path string) : i64
+{
+    val src := os.ReadFile(path)
+    val mut s1 := src.clone()
+    val toks := lexer.Tokenize(s1, path)
+    val mut ast, pd, decls := parser.ParseArena(toks, path)
+    val mut n := pd.count
+    if n > 0
+    {
+        r> n
+    }
+    val mut c := semantic.NewCollector(path, "main")
+    // 阶段定位开关（诊断用；空串 = 全流程）：分段对比哪一步开始崩溃。
+    val stage := os.Getenv("SD_STAGE")
+    semantic.CollectImportsArenaInto(c, ast)
+    if stage == "imports"
+    {
+        r> n + c.diags.len()
+    }
+    semantic.CollectProgramArenaInto(c, ast)
+    n = n + c.diags.len()
+    if stage == "collect"
+    {
+        r> n
+    }
+    // 符号表直接转移给 Checker（含跨包递归 DataType，深拷贝会崩）。
+    val mut st := c.st
+    val mut ck := semantic.NewChecker(st, path, "main")
+    ck.setDepSuspendNames(c.depSuspendNames)
+    val mut pex := c.pkgExportsCopy()
+    val mut ptn := c.pkgTypeNamesCopy()
+    ck.setPkgExports(pex, ptn)
+    val mut gdefs := c.genericDefsCopy()
+    ck.setGenericDefs(gdefs)
+    val mut gsdefs := c.genericStructDefsCopy()
+    ck.setGenericStructDefs(gsdefs)
+    val mut gidefs := c.genericImplMethodsCopy()
+    ck.setGenericImplMethods(gidefs)
+    val mut gedefs := c.genericEnumDefsCopy()
+    ck.setGenericEnumDefs(gedefs)
+    val mut timpls := c.typeImplsCopy()
+    ck.setTypeImpls(timpls)
+    ck.setDeclPositions(decls)
+    if stage == "set"
+    {
+        r> n
+    }
+    if stage == "raw"
+    {
+        ck.checkProgramArena(ast.nodes, ast.roots)
+        r> n + ck.diags.len()
+    }
+    val mut ns := ast.nodes.clone()
+    val mut rs := ast.roots.clone()
+    if stage == "clone"
+    {
+        r> n
+    }
+    ck.checkProgramArena(ns, rs)
+    n = n + ck.diags.len()
+    if stage == "dumpdiag"
+    {
+        val mut k := 0
+        for k < c.diags.len()
+        {
+            fmt.Println("CDIAG " + fmt.ToString(c.diags[k].line) + ":" + fmt.ToString(c.diags[k].column) + " " + c.diags[k].msg)
+            k = k + 1
+        }
+        val mut j := 0
+        for j < ck.diags.len()
+        {
+            fmt.Println("KDIAG " + fmt.ToString(ck.diags[j].line) + ":" + fmt.ToString(ck.diags[j].column) + " " + ck.diags[j].msg)
+            j = j + 1
+        }
+    }
+    r> n
+}
+
+fn main()
+{
+    if os.ArgCount() < 2
+    {
+        fmt.Println("用法: semdiff_arena <root>")
+        r>
+    }
+    val mut files []string = []
+    files = collect(os.Arg(1), files)
+    val mut i := 0
+    for i < files.len()
+    {
+        val path := files[i]
+        val n := arenaErrors(path)
+        fmt.Println(path + "\t" + fmt.ToString(n))
+        i = i + 1
+    }
+}

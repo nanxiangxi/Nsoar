@@ -1,0 +1,493 @@
+// Package module —— nsoar.lock 读写与校验
+//
+// 对应 Go 版 src/module/lockfile.go。
+//
+// 格式（docs/语言设计/package/README.md §6.2）：
+//
+//	# nsoar.lock - 自动生成，请勿手动编辑
+//	lock_version = 1
+//
+//	[[packages]]
+//	name = "fmt"
+//	version = "1.0.0"
+//	source = "stdlib"
+//	checksum = "sha256:..."
+//
+// source 取值：stdlib / local（兼容设计文档中的 registry）。
+package module
+
+import (
+    "fmt"
+    "hash"
+    "os"
+    "strlib"
+)
+
+// LockVersion 当前支持的锁文件版本。
+val LockVersion i64 = 1
+
+// Lock source 常量。
+val LockSourceStdlib string = "stdlib"
+val LockSourceLocal string = "local"
+val LockSourceRegistry string = "registry"
+
+// LockEntry 一个锁定包。
+struct LockEntry
+{
+    name string
+    version string
+    source string
+    checksum string
+}
+
+// LockFile nsoar.lock。
+struct LockFile
+{
+    lockVersion i64
+    packages []LockEntry
+
+    path string
+}
+
+// ParseLockFile 解析锁文件。
+fn ParseLockFile(path string) : (LockFile, string) {
+    val data := os.ReadFile(path)
+    if data == ""
+    {
+        r> LockFile { lockVersion: 0, packages: [], path: "" }, "无法打开 " + path
+    }
+    val lf, err := ParseLockContent(data)
+    if err != ""
+    {
+        r> lf, path + ": " + err
+    }
+    val mut l := lf
+    l.path = path
+    r> l, ""
+}
+
+// ParseLockContent 解析锁文件文本。
+fn ParseLockContent(content string) : (LockFile, string) {
+    val mut lockVer := LockVersion
+    val mut packages []LockEntry = []
+    val mut section := ""
+    val mut current := -1
+
+    val lines := strlib.Split(content, "\n")
+    val mut li := 0
+    for li < lines.len()
+    {
+        val lineNo := li + 1
+        val line := strlib.Trim(stripModComment(lines[li]))
+        if line == ""
+        {
+            li = li + 1
+            continue
+        }
+        if strlib.StartsWith(line, "[[")
+        {
+            if !strlib.EndsWith(line, "]]")
+            {
+                r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "第 " + fmt.ToString(lineNo) + " 行: 非法的表头 '" + line + "'"
+            }
+            val name := strlib.Trim(strlib.SubStr(line, 2, line.len() - 4))
+            if name != "packages"
+            {
+                r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "第 " + fmt.ToString(lineNo) + " 行: 未知的表 [[" + name + "]]"
+            }
+            packages.push(LockEntry { name: "", version: "", source: "", checksum: "" })
+            current = packages.len() - 1
+            section = "packages"
+            li = li + 1
+            continue
+        }
+        if strlib.StartsWith(line, "[")
+        {
+            r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "第 " + fmt.ToString(lineNo) + " 行: 锁文件不支持段 [" + strlib.Trim(strlib.SubStr(line, 1, line.len() - 2)) + "]"
+        }
+        val key, value, ok := parseModKeyValue(line)
+        if !ok
+        {
+            r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "第 " + fmt.ToString(lineNo) + " 行: 无法解析的行 '" + line + "'"
+        }
+        if section == ""
+        {
+            if key == "lock_version"
+            {
+                lockVer = strlib.ToInt(value)
+            }
+            else
+            {
+                r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "第 " + fmt.ToString(lineNo) + " 行: 未知的顶层字段 '" + key + "'"
+            }
+            li = li + 1
+            continue
+        }
+        if current < 0
+        {
+            r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "第 " + fmt.ToString(lineNo) + " 行: 字段 '" + key + "' 不在 [[packages]] 内"
+        }
+        if key == "name"
+        {
+            packages[current].name = value
+        }
+        else if key == "version"
+        {
+            packages[current].version = value
+        }
+        else if key == "source"
+        {
+            packages[current].source = value
+        }
+        else if key == "checksum"
+        {
+            packages[current].checksum = value
+        }
+        else
+        {
+            r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "第 " + fmt.ToString(lineNo) + " 行: [[packages]] 中的未知字段 '" + key + "'"
+        }
+        li = li + 1
+    }
+
+    if lockVer != LockVersion
+    {
+        r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "不支持的 lock_version " + fmt.ToString(lockVer) + "（当前支持 " + fmt.ToString(LockVersion) + "）"
+    }
+    // 查重与校验
+    val mut i := 0
+    for i < packages.len()
+    {
+        if packages[i].name == ""
+        {
+            r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "第 " + fmt.ToString(i + 1) + " 个 [[packages]] 缺少 name"
+        }
+        if packages[i].version == ""
+        {
+            r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "锁定的包 '" + packages[i].name + "' 缺少 version"
+        }
+        // 查重
+        val mut j := 0
+        for j < i
+        {
+            if packages[j].name == packages[i].name
+            {
+                r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "锁定的包 '" + packages[i].name + "' 重复出现"
+            }
+            j = j + 1
+        }
+        val src := packages[i].source
+        if src != LockSourceStdlib && src != LockSourceLocal && src != LockSourceRegistry && src != ""
+        {
+            r> LockFile { lockVersion: lockVer, packages: [], path: "" }, "锁定的包 '" + packages[i].name + "' 的 source '" + src + "' 非法"
+        }
+        i = i + 1
+    }
+    val sorted := sortLockEntries(packages)
+    r> LockFile { lockVersion: lockVer, packages: sorted, path: "" }, ""
+}
+
+// LockFormat 生成规范化锁文件文本。
+fn LockFormat(lf LockFile) : string {
+    val entries := sortLockEntries(lf.packages)
+    val mut b := "# nsoar.lock - 自动生成，请勿手动编辑\n"
+    b = b + "lock_version = " + fmt.ToString(LockVersion) + "\n"
+    val mut i := 0
+    for i < entries.len()
+    {
+        b = b + "\n[[packages]]\n"
+        b = b + "name = " + quoteModValue(entries[i].name) + "\n"
+        b = b + "version = " + quoteModValue(entries[i].version) + "\n"
+        b = b + "source = " + quoteModValue(entries[i].source) + "\n"
+        if entries[i].checksum != ""
+        {
+            b = b + "checksum = " + quoteModValue(entries[i].checksum) + "\n"
+        }
+        i = i + 1
+    }
+    r> b
+}
+
+// WriteLockFile 原子写入锁文件。
+fn WriteLockFile(mut lf LockFile, path string) : string {
+    if lf.lockVersion == 0
+    {
+        lf.lockVersion = LockVersion
+    }
+    if lf.path == ""
+    {
+        lf.path = path
+    }
+    val dir := os.PathDir(path)
+    val tmp := os.CreateTemp(dir + "/.nsoar-tmp-")
+    if tmp == ""
+    {
+        r> "创建临时文件失败"
+    }
+    val okw := os.WriteFile(tmp, LockFormat(lf))
+    if !okw
+    {
+        os.RemoveFile(tmp)
+        r> "写入 " + path + " 失败"
+    }
+    val okr := os.RenameFile(tmp, path)
+    if !okr
+    {
+        os.RemoveFile(tmp)
+        r> "写入 " + path + " 失败"
+    }
+    r> ""
+}
+
+// sortLockEntries 按 name 升序（插入排序，返回新数组）。
+fn sortLockEntries(entries []LockEntry) : []LockEntry {
+    val mut out := entries
+    val mut i := 1
+    for i < out.len()
+    {
+        val key := out[i]
+        val mut j := i - 1
+        for j >= 0
+        {
+            if out[j].name > key.name
+            {
+                out[j + 1] = out[j]
+                j = j - 1
+            }
+            else
+            {
+                break
+            }
+        }
+        out[j + 1] = key
+        i = i + 1
+    }
+    r> out
+}
+
+// FindLockEntry 按包名查找锁定条目。
+fn FindLockEntry(lf LockFile, name string) : (LockEntry, bool) {
+    val mut i := 0
+    for i < lf.packages.len()
+    {
+        if lf.packages[i].name == name
+        {
+            r> lf.packages[i], true
+        }
+        i = i + 1
+    }
+    r> LockEntry { name: "", version: "", source: "", checksum: "" }, false
+}
+
+// ----------------------------------------------------------------------------
+// 校验和
+// ----------------------------------------------------------------------------
+
+// ComputeChecksum 计算包目录的校验和。
+// files 为参与编译的文件（相对或绝对路径）；按相对路径排序后
+// 依次写入「相对路径 \x00 内容 \x00」再 SHA-256。
+fn ComputeChecksum(pkgDir string, files []string) : (string, string) {
+    // 收集 (rel, abs) 对
+    val mut rels []string = []
+    val mut abss []string = []
+    val mut i := 0
+    for i < files.len()
+    {
+        val mut abs := files[i]
+        if !strlib.StartsWith(abs, "/") && !strlib.StartsWith(abs, "\\") && abs.len() < 2
+        {
+            abs = os.JoinPath(pkgDir, files[i])
+        }
+        else if !strlib.StartsWith(abs, "/") && !strlib.StartsWith(abs, "\\") && strlib.ByteAt(abs, 1) != 58
+        {
+            // Windows 盘符（C:）之外才拼接
+            abs = os.JoinPath(pkgDir, files[i])
+        }
+        val mut r2, relErr := RelPathSlash(pkgDir, abs)
+        if relErr != ""
+        {
+            r2 = os.PathBase(abs)
+        }
+        rels.push(r2)
+        abss.push(abs)
+        i = i + 1
+    }
+    // 按 rel 排序
+    val mut si := 1
+    for si < rels.len()
+    {
+        val keyRel := rels[si]
+        val keyAbs := abss[si]
+        val mut j := si - 1
+        for j >= 0
+        {
+            if rels[j] > keyRel
+            {
+                rels[j + 1] = rels[j]
+                abss[j + 1] = abss[j]
+                j = j - 1
+            }
+            else
+            {
+                break
+            }
+        }
+        rels[j + 1] = keyRel
+        abss[j + 1] = keyAbs
+        si = si + 1
+    }
+
+    // 拼接：相对路径 + \x00 + 内容 + \x00，整体做一次 SHA-256
+    val mut buf := ""
+    val mut bi := 0
+    for bi < rels.len()
+    {
+        val data := os.ReadFile(abss[bi])
+        if data == ""
+        {
+            r> "", "读取 " + abss[bi] + " 失败"
+        }
+        buf = buf + rels[bi] + "\x00" + data + "\x00"
+        bi = bi + 1
+    }
+    r> hash.Sha256Hex(buf), ""
+}
+
+// ----------------------------------------------------------------------------
+// 锁校验报告
+// ----------------------------------------------------------------------------
+
+// LockIssue 一条锁校验问题。
+struct LockIssue
+{
+    kind string
+    name string
+    detail string
+}
+
+// LockIssueString 可读形式。
+fn LockIssueString(i LockIssue) : string {
+    if i.detail == ""
+    {
+        r> i.name + ": " + i.kind
+    }
+    r> i.name + ": " + i.kind + "（" + i.detail + "）"
+}
+
+// LockReport 锁校验结果。
+struct LockReport
+{
+    issues []LockIssue
+}
+
+// LockReportOK 是否全部通过。
+fn LockReportOK(r LockReport) : bool {
+    r> r.issues.len() == 0
+}
+
+// LockReportError 汇总为错误。
+fn LockReportError(r LockReport) : string {
+    if LockReportOK(r)
+    {
+        r> ""
+    }
+    val mut lines := ""
+    val mut i := 0
+    for i < r.issues.len()
+    {
+        lines = lines + "  - " + LockIssueString(r.issues[i])
+        if i < r.issues.len() - 1
+        {
+            lines = lines + "\n"
+        }
+        i = i + 1
+    }
+    r> "锁文件校验失败:\n" + lines
+}
+
+// CompareLock 比较锁文件与本次实际解析结果。
+// locked 可为 nil（视为空锁文件）。
+fn CompareLock(locked LockFile, actual []LockEntry) : LockReport {
+    val mut rep := LockReport { issues: [] }
+    // 收集名字并集
+    val mut names []string = []
+    val mut i := 0
+    for i < locked.packages.len()
+    {
+        if !StrListHas(names, locked.packages[i].name)
+        {
+            names.push(locked.packages[i].name)
+        }
+        i = i + 1
+    }
+    val mut j := 0
+    for j < actual.len()
+    {
+        if !StrListHas(names, actual[j].name)
+        {
+            names.push(actual[j].name)
+        }
+        j = j + 1
+    }
+    names = SortStrings(names)
+    val mut k := 0
+    for k < names.len()
+    {
+        val n := names[k]
+        val le, inLock := FindLockEntry(locked, n)
+        val ae, inActual := lockEntryByName(actual, n)
+        if !inLock
+        {
+            rep.issues.push(LockIssue { kind: "未锁定", name: n, detail: "本次构建使用了该包，但锁文件中没有记录（运行 nsoar mod tidy）" })
+        }
+        else if !inActual
+        {
+            rep.issues.push(LockIssue { kind: "多余锁定", name: n, detail: "锁文件记录了该包，但本次构建未使用（运行 nsoar mod tidy）" })
+        }
+        else
+        {
+            if le.version != ae.version
+            {
+                rep.issues.push(LockIssue { kind: "版本不符", name: n, detail: "锁文件 " + le.version + "，实际 " + ae.version })
+            }
+            if le.source != "" && ae.source != "" && le.source != ae.source
+            {
+                rep.issues.push(LockIssue { kind: "来源不符", name: n, detail: "锁文件 " + le.source + "，实际 " + ae.source })
+            }
+            if le.checksum != "" && ae.checksum != "" && le.checksum != ae.checksum
+            {
+                rep.issues.push(LockIssue { kind: "校验和不符", name: n, detail: "包内容已变化（运行 nsoar mod update 或检查本地依赖）" })
+            }
+        }
+        k = k + 1
+    }
+    r> rep
+}
+
+// lockEntryByName 按名查 actual。
+fn lockEntryByName(actual []LockEntry, name string) : (LockEntry, bool) {
+    val mut i := 0
+    for i < actual.len()
+    {
+        if actual[i].name == name
+        {
+            r> actual[i], true
+        }
+        i = i + 1
+    }
+    r> LockEntry { name: "", version: "", source: "", checksum: "" }, false
+}
+
+// StrListHas 判断字符串数组是否包含某值。
+fn StrListHas(xs []string, v string) : bool {
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i] == v
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}

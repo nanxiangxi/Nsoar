@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §4
+// 设计要求: 多行 then 块之后可以接整块单行的 else 块
+// 判定点: `} else { ... }` 单行 else 正常执行
+
+package main
+import "fmt"
+
+fn main()
+{
+    val value := -1
+    if value > 0
+    {
+        fmt.Println("a")
+    } else { fmt.Println("b") }
+}

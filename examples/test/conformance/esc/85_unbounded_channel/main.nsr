@@ -1,0 +1,45 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §5（无界通道）
+// 设计要求: chan.new_unbounded(cap) 初容量 cap、满则自动扩容、发送端永不阻塞；
+//           close 后 recv 先排空残留值再返回 None
+// 判定点: 初容量 2 经 8 次倍增扩容后可容纳 1000 条；消费者收齐 1000 条，求和 499500
+
+package main
+import "fmt"
+
+fn producer(ch Chan<i64>, n i64) {
+    val mut i := 0
+    for i < n {
+        ch.send(i)!
+        i = i + 1
+    }
+    ch.close()
+}
+
+fn consumer(ch Chan<i64>) : i64 {
+    val mut sum := 0
+    val mut count := 0
+    val mut done := false
+    for !done {
+        val m := ch.recv()!
+        if m.ok {
+            sum = sum + m.value
+            count = count + 1
+        } else {
+            done = true
+        }
+    }
+    fmt.Println(fmt.ToString(sum))
+    fmt.Println(fmt.ToString(count))
+    r> sum
+}
+
+fn main() {
+    val ch Chan<i64> = chan.new_unbounded(2)
+    scope {
+        val p := spawn producer(ch.clone(), 1000)
+        val c := spawn consumer(ch.clone())
+        p.wait()!
+        val s := c.wait()!
+        fmt.Println(fmt.ToString(s))
+    }
+}

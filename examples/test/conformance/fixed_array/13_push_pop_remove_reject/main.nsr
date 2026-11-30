@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §11
+// 设计要求: 定长数组长度固定，不能 push/pop/remove
+// 判定点: 三种改变长度的操作都是编译错误
+
+package main
+
+fn main()
+{
+    val mut a [3]i64 = [1, 2, 3]
+    a.push(4)
+    a.pop()
+    a.remove(0)
+}

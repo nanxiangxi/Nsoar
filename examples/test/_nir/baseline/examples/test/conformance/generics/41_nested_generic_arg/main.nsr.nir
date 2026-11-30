@@ -1,0 +1,17 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = struct.new Pair<Box<i64>, i64>
+    %v41 = struct.new Box<i64>
+    %p = val_decl Pair<Box<i64>, i64>, %v40
+    %v42 = add 0, 0
+    %v43 = call string @fmt.ToString_i64(%v42)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    scope_end %fn_exit pops=0 vars=[p]
+    ret void
+}
+

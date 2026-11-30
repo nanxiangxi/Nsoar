@@ -1,0 +1,34 @@
+// 设计来源: 并发运行时审查（丢弃句柄的 scoped 任务引用计数）
+// 判定点: 任务内 `spawn f()` 语句（句柄丢弃、无法 detached）批量执行后
+//         任务对象可被回收复用，不随派生次数线性泄漏。
+package main
+import "fmt"
+
+fn noop()
+{
+}
+
+fn worker()
+{
+    val mut j := i64(0)
+    for j < 100
+    {
+        scope
+        {
+            val mut i := i64(0)
+            for i < 100
+            {
+                spawn noop()
+                i = i + 1
+            }
+        }
+        j = j + 1
+    }
+}
+
+fn main()
+{
+    val t := spawn worker()
+    t.wait()!
+    fmt.Println("done")
+}

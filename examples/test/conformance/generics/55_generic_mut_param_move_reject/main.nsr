@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4；01_语法/13_generics.md §4
+// 设计要求: 泛型函数中会修改的容器参数按移动处理，调用后源不可再用
+// 判定点: addOne<T> 之后读取 xs 必须编译失败（所有权已转移）
+package main
+import "fmt"
+
+fn addOne<T>(xs []T, v T)
+{
+    xs.push(v)
+}
+
+fn main()
+{
+    val xs := []i64{1}
+    addOne(xs, 2)
+    fmt.Println(fmt.ToString(xs.len()))
+}

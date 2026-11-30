@@ -1,0 +1,46 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 9
+
+define Ev_tagged @Make(i64 %x) {
+  bb0: [entry]
+    %__nsoar_rmark_209 = val_decl i64
+    scope_begin %fn region=1
+    %v1574 = val_ref %x
+    %v1575 = icmp sgt %v1574, 0
+    br %v1575, label %bb1, label %bb2
+  bb1: [if.then]
+    %v1576 = val_ref %x
+    %v1577 = struct.new Ev_tagged
+    struct.set %v1577, tag : i64, 0
+    struct.set %v1577, v0f0 : i64, %v1576
+    %v1578 = val_ref %__nsoar_rmark_209
+    <nil> = call void @nsoar_region_transfer(%v1578)
+    ret %v1577
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v1579 = struct.new Ev_tagged
+    struct.set %v1579, tag : i64, 1
+    %v1580 = val_ref %__nsoar_rmark_209
+    <nil> = call void @nsoar_region_transfer(%v1580)
+    ret %v1579
+}
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_211 = val_decl i64
+    scope_begin %fn region=1
+    %v1585 = call Ev_tagged @Make(9)
+    %v1586 = call string @Ev.describe(%v1585)
+    %v1587 = call void @fmt.Println_string(%v1586)
+    %v1588 = call Ev_tagged @Make(0)
+    %e = val_decl Ev_tagged, %v1588
+    %v1589 = val_ref %e
+    %v1590 = call string @Ev.describe(%v1589)
+    %v1591 = call void @fmt.Println_string(%v1590)
+    compact region=1
+    %v1592 = val_ref %__nsoar_rmark_211
+    <nil> = call void @nsoar_region_release(%v1592)
+    ret void
+}
+

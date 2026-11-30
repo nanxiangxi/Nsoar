@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4.2
+// 设计要求: 结构体字面量省略类型实参时，从字段值推断类型参数
+// 判定点: Result { value: 42, ok: true } 推断 T=i64，读取 value 得到 42
+
+package main
+import "fmt"
+
+struct Result<T>
+{
+    value T
+    ok    bool
+}
+
+fn main()
+{
+    val r := Result { value: 42, ok: true }
+    fmt.Println(fmt.ToString(r.value))
+    fmt.Println(fmt.ToString(r.ok))
+}

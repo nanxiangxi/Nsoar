@@ -1,0 +1,21 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: chan.new_spsc 声明单发送者/单接收者，违约运行时 panic
+// 判定点: 两个发送者写同一 spsc 通道，panic「只能有一个发送者」
+
+package main
+import "fmt"
+
+fn sender(ch Chan<i64>, v i64)
+{
+    ch.send(v)!
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new_spsc(4)
+    scope {
+        spawn sender(ch.clone(), 1)
+        spawn sender(ch.clone(), 2)
+    }
+    fmt.Println("done")
+}

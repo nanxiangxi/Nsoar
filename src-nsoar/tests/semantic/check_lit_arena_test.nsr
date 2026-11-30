@@ -1,0 +1,265 @@
+// check_lit 容器/结构体字面量检查的 arena 版行为测试。
+//
+// 直接断言 arena 版函数产生的诊断条数：越界/不一致必须报，
+// 合法写法必须不报。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+struct Ctx
+{
+    mut nodes []parser.AstNode
+    roots []i64
+    checker semantic.Checker
+    ok bool
+}
+
+fn nodesCopy(ns []parser.AstNode) : []parser.AstNode
+{
+    val mut c := ns.clone()
+    r> c
+}
+
+fn rootsCopy(rs []i64) : []i64
+{
+    val mut c := rs.clone()
+    r> c
+}
+
+fn paramsOf(mut ns []parser.AstNode, mut rs []i64) : ([]string, []string)
+{
+    val mut names []string = []
+    val mut types []string = []
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt && names.len() == 0
+        {
+            val mut ps := parser.ParamsAt(ns, r)
+            val mut j := 0
+            for j < ps.len()
+            {
+                names.push(ps[j].name)
+                types.push(ps[j].typ)
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    r> names, types
+}
+
+fn mkArena(src string) : Ctx
+{
+    val mut s1 := src.clone()
+    val t1 := lexer.Tokenize(s1, "t.nsr")
+    val mut ast, pd, decls := parser.ParseArena(t1, "t.nsr")
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    semantic.CollectProgramArenaInto(c, ast)
+    val mut st := c.st.clone()
+    val mut ch := semantic.NewChecker(st, "t.nsr", "main")
+    val mut nc := nodesCopy(ast.nodes)
+    val mut rc := rootsCopy(ast.roots)
+    val mut pnames, ptypes := paramsOf(nc, rc)
+    val mut i := 0
+    for i < pnames.len()
+    {
+        ch.defineParamForTest(pnames[i], ptypes[i])
+        i = i + 1
+    }
+    if pd.count > 0
+    {
+        val mut en []parser.AstNode = []
+        val mut er []i64 = []
+        r> Ctx { nodes: en, roots: er, checker: ch, ok: false }
+    }
+    r> Ctx { nodes: ast.nodes, roots: ast.roots, checker: ch, ok: true }
+}
+
+// exprInBody 取块里第一个可检查表达式索引。
+fn exprInBody(mut ns []parser.AstNode, b i64) : i64
+{
+    val mut lastE := -1
+    if b < 0
+    {
+        r> -1
+    }
+    val k := parser.KindAt(ns, b)
+    if k == parser.Kind.UnsafeStmt
+    {
+        val mut ub := parser.SlotAt(ns, b, 0)
+        r> exprInBody(ns, ub)
+    }
+    if k != parser.Kind.BlockStmt
+    {
+        r> -1
+    }
+    val mut ss := parser.KidsAt(ns, b)
+    val mut i := 0
+    for i < ss.len()
+    {
+        val mut s := ss[i]
+        val sk := parser.KindAt(ns, s)
+        if sk == parser.Kind.ReturnStmt || sk == parser.Kind.ValStmt
+        {
+            val mut ks := parser.KidsAt(ns, s)
+            if ks.len() > 0
+            {
+                lastE = ks[0]
+            }
+        }
+        if sk == parser.Kind.ExprStmt
+        {
+            lastE = parser.SlotAt(ns, s, 0)
+        }
+        if sk == parser.Kind.UnsafeStmt
+        {
+            val mut ub := parser.SlotAt(ns, s, 0)
+            val mut idx := exprInBody(ns, ub)
+            if idx >= 0
+            {
+                lastE = idx
+            }
+        }
+        i = i + 1
+    }
+    r> lastE
+}
+
+fn firstExprIdx(mut ns []parser.AstNode, mut rs []i64) : i64
+{
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut idx := exprInBody(ns, body)
+            if idx >= 0
+            {
+                r> idx
+            }
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+fn expect(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name + " (" + fmt.ToString(got) + " diags)")
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + ", want " + fmt.ToString(want))
+    r> 1
+}
+
+// expectArrUniform 数组元素一致性。
+fn expectArrUniform(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := firstExprIdx(ns, rs)
+    if e < 0 || parser.KindAt(ns, e) != parser.Kind.ArrayLit
+    {
+        fmt.Println("SKIP " + name + ": 不是数组字面量")
+        r> 0
+    }
+    val mut elems := parser.KidsAt(ns, e)
+    val mut hint := parser.NameAt(ns, e)
+    val mut ch := cx.checker
+    ch.checkArrayElemUniformArena(ns, elems, hint)
+    r> expect(name, ch.diagCount(), want)
+}
+
+// expectMap 数组/Map 字面量检查。
+fn expectMap(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := firstExprIdx(ns, rs)
+    if e < 0 || parser.KindAt(ns, e) != parser.Kind.MapLit
+    {
+        fmt.Println("SKIP " + name + ": 不是 Map 字面量")
+        r> 0
+    }
+    val mut keys := parser.KidsAt(ns, e)
+    val mut vals := parser.Kids2At(ns, e)
+    val mut ch := cx.checker
+    ch.checkMapLitArena(ns, keys, vals)
+    r> expect(name, ch.diagCount(), want)
+}
+
+// expectStruct 结构体字面量检查。
+fn expectStruct(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := firstExprIdx(ns, rs)
+    if e < 0 || parser.KindAt(ns, e) != parser.Kind.StructLit
+    {
+        fmt.Println("SKIP " + name + ": 不是结构体字面量")
+        r> 0
+    }
+    val mut sname := parser.NameAt(ns, e)
+    val mut fnames := parser.NamesAt(ns, e)
+    val mut fvals := parser.KidsAt(ns, e)
+    val mut ch := cx.checker
+    ch.checkStructLitArena(ns, sname, fnames, fvals)
+    r> expect(name, ch.diagCount(), want)
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut P := "package main\n"
+
+    // 数组元素一致性
+    fails = fails + expectArrUniform("arr_uniform_ok", P + "fn f() : []i64\n{\n    r> [1, 2, 3]\n}\n", 0)
+    fails = fails + expectArrUniform("arr_uniform_mixed", P + "fn f(a i64, s string) : []i64\n{\n    r> [a, s]\n}\n", 1)
+
+    // Map 键/值一致性
+    fails = fails + expectMap("map_ok", P + "fn f()\n{\n    val m := {\"a\": 1, \"b\": 2}\n}\n", 0)
+    fails = fails + expectMap("map_val_mixed", P + "fn f(a i64, s string)\n{\n    val m := {\"a\": a, \"b\": s}\n}\n", 1)
+
+    // 结构体字面量
+    fails = fails + expectStruct("struct_ok", P + "struct Pt\n{\n    x i64\n    y i64\n}\nfn f()\n{\n    val p := Pt { x: 1, y: 2 }\n}\n", 0)
+    fails = fails + expectStruct("struct_unknown_field", P + "struct Pt\n{\n    x i64\n}\nfn f()\n{\n    val p := Pt { z: 1 }\n}\n", 1)
+    fails = fails + expectStruct("struct_field_type", P + "struct Pt\n{\n    x i64\n}\nfn f(s string)\n{\n    val p := Pt { x: s }\n}\n", 1)
+    fails = fails + expectStruct("struct_field_overflow", P + "struct Sm\n{\n    a i8\n}\nfn f()\n{\n    val p := Sm { a: 200 }\n}\n", 1)
+    fails = fails + expectStruct("struct_undefined", P + "fn f()\n{\n    val p := Nope { x: 1 }\n}\n", 1)
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}

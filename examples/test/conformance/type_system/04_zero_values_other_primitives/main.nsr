@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §7（用户文档 docs/语言文档/02_类型系统/README.md）
+// 设计要求: 浮点零值为 0.0，bool 零值为 false，string 零值为 ""
+// 判定点: f32/f64/f64 读出 0，bool 为 false，string 为空串
+package main
+import "fmt"
+
+fn main() {
+    val a f32
+    val b f64
+    val c f64
+    val d bool
+    val e string
+    fmt.Println(fmt.ToString(i64(a)))
+    fmt.Println(fmt.ToString(i64(b)))
+    fmt.Println(fmt.ToString(i64(c)))
+    if d {
+        fmt.Println("true")
+    } else {
+        fmt.Println("false")
+    }
+    fmt.Println("[" + e + "]")
+}

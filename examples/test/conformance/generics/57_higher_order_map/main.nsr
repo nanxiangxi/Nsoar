@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9
+// 设计要求: 泛型函数的函数值形参可推断返回类型参数 U，并在函数体内调用
+// 判定点: Map<T,U> 用于 i64/string，闭包参数按只读借用
+
+package main
+
+import "fmt"
+
+fn Map<T, U>(arr []T, f fn(T) : U) : []U {
+    val mut out := []U{}
+    val mut i := 0
+    for i < arr.len() {
+        out.push(f(arr[i]))
+        i = i + 1
+    }
+    r> out
+}
+
+fn main() {
+    val nums := []i64{1, 2, 3}
+    val doubled := Map(nums, fn(x i64) : i64 { r> x * 2 })
+    assume(doubled.len() > 2)
+    fmt.Println(doubled[2])
+    fmt.Println(nums[0])
+
+    val words := []string{"a", "bb"}
+    val lens := Map(words, fn(s string) : i64 { r> s.len() })
+    assume(lens.len() > 1)
+    fmt.Println(lens[1])
+    // S5：先绑定调用结果，再以契约声明长度（同一数组身份）。
+    val more := Map(words, fn(s string) : string { r> s + "!" })
+    assume(more.len() > 0)
+    fmt.Println(more[0])
+}

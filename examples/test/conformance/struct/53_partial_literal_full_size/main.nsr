@@ -1,0 +1,51 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §3
+// 设计要求: 字面量可以只提供部分字段（其余取零值），但对象大小必须按
+//           声明的全部字段分配——否则后面的字段写到对象外（堆越界）
+// 判定点: 自引用结构体（字段类型含自身）只给一个字段时，
+//         后续字段仍可读写，且不破坏相邻对象
+
+package main
+
+import "fmt"
+
+struct Node
+{
+    name string
+    kids []Node
+    tag i64
+}
+
+fn newTagged(name string, tag i64) : Node
+{
+    r> Node { name: name, tag: tag }
+}
+
+fn main()
+{
+    val mut root := Node { name: "root" }
+    root.kids.push(Node { name: "a" })
+    root.kids.push(Node { name: "b" })
+
+    fmt.Println(fmt.ToString(root.kids.len()))
+    assume(root.kids.len() > 0)
+    assume(root.kids.len() > 1)
+    fmt.Println(root.kids[0].name + "," + root.kids[1].name)
+
+    assume(root.kids.len() > 0)
+    root.kids[0].kids.push(Node { name: "a1" })
+    assume(root.kids.len() > 0)
+    fmt.Println(fmt.ToString(root.kids[0].kids.len()))
+    assume(root.kids.len() > 0)
+    assume(root.kids[0].kids.len() > 0)
+    fmt.Println(root.kids[0].kids[0].name)
+
+    val t := newTagged("c", 42)
+    root.kids.push(t.clone())
+    assume(root.kids.len() > 2)
+    fmt.Println(root.kids[2].name)
+    assume(root.kids.len() > 2)
+    fmt.Println(fmt.ToString(root.kids[2].tag))
+    assume(root.kids.len() > 2)
+    fmt.Println(fmt.ToString(root.kids[2].kids.len()))
+    fmt.Println(fmt.ToString(root.kids.len()))
+}

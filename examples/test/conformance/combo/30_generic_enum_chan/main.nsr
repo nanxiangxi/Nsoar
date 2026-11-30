@@ -1,0 +1,32 @@
+// 设计来源: docs/语言文档/04_并发/README.md + 16_enum.md §2.2（D381）
+// 设计要求: Chan<泛型枚举> 的 send 实参能推断构造、recv 返回的 Option 元素类型
+//           保留泛型枚举名（此前 OptionTypeName 缺 TypeEnum 分支 → Option_i64，
+//           recv 值类型丢失；send 实参退化成普通函数调用）
+// 判定点: 经通道收发两个泛型枚举，累加=5（Wrap(5) + Empty(0)）
+package main
+import "fmt"
+enum Box<T> { Empty, Wrap(v T) }
+fn boxVal(b Box<i64>) : i64
+{
+    r> match b
+    {
+        Box.Wrap(v) => v
+        Box.Empty => 0
+    }
+}
+fn main()
+{
+    val ch Chan<Box<i64>> = chan.new(4)
+    ch.send(Box.Wrap(5))!
+    ch.send(Box.Empty)!
+    val mut s := 0
+    val mut i := 0
+    for i < 2
+    {
+        val opt := ch.recv()!
+        val b Box<i64> = opt.value
+        s = s + boxVal(b)
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(s))
+}

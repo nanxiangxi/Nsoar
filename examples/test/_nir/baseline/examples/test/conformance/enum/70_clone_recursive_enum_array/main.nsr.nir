@@ -1,0 +1,64 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 1
+
+define []i8* @mkps() {
+  bb0: [entry]
+    scope_begin %fn
+    %v41 = arr.new i64
+    %ps = val_decl mut []Param, %v41
+    %v42 = val_ref %ps
+    %v43 = struct.new Param
+    struct.set %v43, name, @.str.0
+    %v44 = arr.push %v42, %v43
+    %v45 = val_ref %ps
+    scope_end %fn_exit pops=1 vars=[ps]
+    ret %v45
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v46 = struct.new Analyzer
+    %v47 = arr.new i64
+    %v48 = struct.new Node
+    struct.set %v48, tag, 0
+    %v49 = call []i8* @mkps()
+    struct.set %v48, v0f0, %v49
+    %v50 = struct.new Node
+    struct.set %v50, tag, 1
+    struct.set %v50, v1f0, 5
+    struct.set %v48, v0f1, %v50
+    arr.set %v47, 0, %v48
+    struct.set %v46, stmts, %v47
+    %a = val_decl i8*, %v46
+    %total = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v51 = val_ref %i
+    %v52 = icmp slt %v51, 3
+    br %v52, label %bb2, label %bb4
+  bb2: [for.body]
+    %v53 = val_ref %total
+    %v54 = val_ref %a
+    %v55 = call i64 @Analyzer.dup(%v54)
+    %v56 = add %v53, %v55
+    write %total, %v56
+    %v58 = val_ref %i
+    %v59 = add %v58, 1
+    write %i, %v59
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v61 = val_ref %total
+    %v62 = call string @fmt.ToString_i64(%v61)
+    %v63 = call void @fmt.Println_string(%v62)
+    <nil> = call void @nsoar_string_release(%v62)
+    %v64 = call string @fmt.ToString_i64(0)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    scope_end %fn_exit pops=1 vars=[a total i]
+    ret void
+}
+

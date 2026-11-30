@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §4、§6
+// 设计要求: 枚举可作数组元素、结构体字段、Map 值、参数/返回值
+// 判定点: 各容器与函数中的枚举值比较正确
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+    Blue
+}
+
+struct Box
+{
+    c Color
+}
+
+fn pick(c Color) : Color
+{
+    r> c
+}
+
+fn main()
+{
+    val arr := [Color.Red, Color.Blue]
+    val box := Box{ c: Color.Green }
+    val m := {"k": Color.Blue}
+    if arr[0] == Color.Red { fmt.Println("arr") }
+    if box.c == Color.Green { fmt.Println("box") }
+    if m["k"] == Color.Blue { fmt.Println("map") }
+    if pick(Color.Blue) == Color.Blue { fmt.Println("fn") }
+}

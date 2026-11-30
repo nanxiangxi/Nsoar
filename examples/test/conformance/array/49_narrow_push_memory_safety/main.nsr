@@ -1,0 +1,37 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §2/§4
+// 设计要求: push 窄于 64 位的元素（i8/i16/f32/bool）时，代码生成必须
+//           按 8 字节元素槽安全读写（临时槽固定 8 字节），不得越界读取栈。
+// 判定点: 各窄类型 push 后的值必须正确读出；本用例在内存不安全实现下会读到脏值/崩溃
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a []i8 = []
+    a.push(i8(0 - 5))
+    a.push(i8(120))
+    fmt.Println(fmt.ToString(i64(a[0])) + " " + fmt.ToString(i64(a[1])))
+
+    val mut b []i16 = []
+    b.push(i16(0 - 1234))
+    fmt.Println(fmt.ToString(i64(b[0])))
+
+    val mut c []f32 = []
+    c.push(f32(3.5))
+    fmt.Println(fmt.ToString(c[0]))
+
+    val mut d []bool = []
+    d.push(true)
+    d.push(false)
+    fmt.Println(fmt.ToString(d[0]) + " " + fmt.ToString(d[1]))
+
+    val mut e []i8 = []
+    for val mut i := 0, i < 20, i = i + 1
+    {
+        e.push(i8(i - 10))
+    }
+    fmt.Println(fmt.ToString(e.len()))
+    assume(e.len() > 0)
+    assume(e.len() > 19)
+    fmt.Println(fmt.ToString(i64(e[0])) + " " + fmt.ToString(i64(e[19])))
+}

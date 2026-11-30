@@ -1,0 +1,51 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 1
+
+define i8* @makeRecord(i64 %id) {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = struct.new Record
+    %v41 = val_ref %id
+    %v42 = call string @fmt.ToString_i64(%v41)
+    %v43 = str.concat @.str.0, %v42
+    struct.set %v40, name, %v43
+    %v44 = arr.new i64
+    %v45 = val_ref %id
+    arr.set %v44, 0, %v45
+    %v46 = val_ref %id
+    %v47 = mul %v46, 2
+    arr.set %v44, 1, %v47
+    struct.set %v40, tags, %v44
+    %v48 = val_ref %id
+    %v49 = mul %v48, 10
+    struct.set %v40, score, %v49
+    scope_end %fn_exit pops=1 vars=[]
+    ret %v40
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %total = val_decl mut i64, 0
+    %k = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v50 = val_ref %k
+    %v51 = icmp slt %v50, 50
+    br %v51, label %bb2, label %bb4
+  bb2: [for.body]
+    %v52 = val_ref %k
+    %v53 = add %v52, 1
+    write %k, %v53
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v55 = val_ref %total
+    %v56 = call string @fmt.ToString_i64(%v55)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    scope_end %fn_exit pops=0 vars=[total k]
+    ret void
+}
+

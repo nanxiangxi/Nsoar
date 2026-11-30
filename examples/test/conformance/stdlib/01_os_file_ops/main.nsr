@@ -1,0 +1,40 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §os
+// 设计要求: os 提供文件读写、目录创建/列举、路径拼接与复制重命名
+// 判定点: 目录/文件/路径 API 组合可用，结束后自清理
+
+package main
+
+import "fmt"
+import "os"
+
+fn main() {
+    val dir := "__nsoar_os_case"
+    os.RemoveFile(os.PathJoin(dir, "a.txt"))
+    os.RemoveFile(os.PathJoin(dir, "b.txt"))
+    os.RemoveDir(dir)
+
+    fmt.Println(os.MkdirAll(dir))
+    fmt.Println(os.IsDir(dir))
+    fmt.Println(os.WriteFile(os.PathJoin(dir, "a.txt"), "hello"))
+    fmt.Println(os.FileSize(os.PathJoin(dir, "a.txt")))
+    fmt.Println(os.ReadFile(os.PathJoin(dir, "a.txt")))
+
+    val entries := os.ListDir(dir)
+    fmt.Println(entries.len())
+    assume(entries.len() > 0)
+    fmt.Println(entries[0])
+
+    fmt.Println(os.CopyFile(os.PathJoin(dir, "a.txt"), os.PathJoin(dir, "b.txt")))
+    fmt.Println(os.RenameFile(os.PathJoin(dir, "b.txt"), os.PathJoin(dir, "c.txt")))
+    fmt.Println(os.FileExists(os.PathJoin(dir, "c.txt")))
+
+    fmt.Println(os.PathJoin("a", "b"))
+    fmt.Println(os.PathBase("x/y/z.txt"))
+    fmt.Println(os.PathDir("x/y/z.txt"))
+    fmt.Println(os.PathExt("x/y/z.txt"))
+    fmt.Println(os.Getenv("NSOAR_NO_SUCH_VAR") == "")
+
+    os.RemoveFile(os.PathJoin(dir, "a.txt"))
+    os.RemoveFile(os.PathJoin(dir, "c.txt"))
+    fmt.Println(os.RemoveDir(dir))
+}

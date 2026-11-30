@@ -1,0 +1,28 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 8
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1563 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v1564 = ptrtoint @fnval_1_strlib_ToUpper to i64
+    arr.set %v1563, 0, %v1564
+    %f = val_decl fn_1_string__pstring, %v1563
+    %v1565 = val_ref %f
+    %v1566 = arr.get %v1565, 0
+    %v1567 = inttoptr %v1566 to ptr
+    %v1568 = call string %v1567(%v1565, @.str.6)
+    <nil> = call void @nsoar_string_release(@.str.6)
+    %s = val_decl string, %v1568
+    %v1573 = val_ref %s
+    %v1574 = call void @fmt.Println_string(%v1573)
+    ret void
+}
+
+define string @fnval_1_strlib_ToUpper(i8* %__closure, string %s) {
+  bb0: [entry]
+    %v1561 = val_ref %s
+    %v1562 = call string @strlib.ToUpper(%v1561)
+    ret %v1562
+}
+

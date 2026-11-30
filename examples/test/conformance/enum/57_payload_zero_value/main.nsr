@@ -1,0 +1,38 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §4（D331）
+// 设计要求: 未初始化的枚举值 = 首变体，载荷字段取各类型零值；
+//           结构体字面量未提供的枚举字段同样如此
+// 判定点: val mut 声明与结构体字段两种零值来源都可 match 且不崩溃
+
+package main
+
+import "fmt"
+
+enum Shape
+{
+    Circle(radius i64, label string)
+    Empty
+}
+
+struct Box
+{
+    s Shape
+    n i64
+}
+
+fn main()
+{
+    val mut a Shape
+    match a
+    {
+        Shape.Circle(r, l) => { fmt.Println("a circle " + fmt.ToString(r) + "|" + l) }
+        Shape.Empty => { fmt.Println("a empty") }
+    }
+
+    val mut b := Box { n: 7 }
+    match b.s
+    {
+        Shape.Circle(r, l) => { fmt.Println("b circle " + fmt.ToString(r) + "|" + l) }
+        Shape.Empty => { fmt.Println("b empty") }
+    }
+    fmt.Println(fmt.ToString(b.n))
+}

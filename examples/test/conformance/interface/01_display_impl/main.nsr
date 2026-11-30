@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/17_interface.md §2
+// 设计要求: 导入包导出的接口可写包限定名实现（impl Type : fmt.Display）
+// 判定点: 实现 Display 后 fmt.Println / fmt.ToString 可打印用户结构体
+
+package main
+
+import "fmt"
+
+struct Item {
+    name string
+    count i64
+}
+
+impl Item : fmt.Display {
+    fn self toString() : string {
+        r> fmt.Sprintf2("{}x{}", self.name, self.count)
+    }
+}
+
+fn main() {
+    val it := Item { name: "box", count: 3 }
+    fmt.Println(it)
+    fmt.Println(fmt.ToString(it))
+}

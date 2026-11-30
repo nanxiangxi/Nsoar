@@ -1,0 +1,82 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 8
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = arr.new i64
+    arr.set %v1561, 0, 1
+    arr.set %v1561, 1, 2
+    arr.set %v1561, 2, 3
+    %xs = val_decl []i64, %v1561
+    %v1564 = val_ref %xs
+    %v1565 = call []i64 @identity__LB__RB_i64(%v1564)
+    %ys = val_decl []i64, %v1565
+    %v1572 = val_ref %ys
+    %v1573 = arr.len %v1572
+    %v1574 = call string @fmt.ToString_i64(%v1573)
+    %v1575 = call void @fmt.Println_string(%v1574)
+    <nil> = call void @nsoar_string_release(%v1574)
+    %v1578 = arr.new i64
+    arr.set %v1578, 0, 9
+    %v1579 = arr.deref %v1578
+    %v1580 = arr.len %v1578
+    %v1581 = arr.new i64
+    arr.set %v1581, 0, 4
+    arr.set %v1581, 1, 5
+    %v1582 = call []i64 @pick__LB__RB_i64(%v1579, %v1580, %v1581)
+    <nil> = call void @nsoar_drop_desc_h(%v1578, desc, c"")
+    %w = val_decl []i64, %v1582
+    %v1583 = val_ref %w
+    %v1584 = arr.len %v1583
+    %v1585 = call string @fmt.ToString_i64(%v1584)
+    %v1586 = call void @fmt.Println_string(%v1585)
+    <nil> = call void @nsoar_string_release(%v1585)
+    %v1587 = struct.new Box<[]i64>
+    %v1588 = arr.new i64
+    arr.set %v1588, 0, 6
+    arr.set %v1588, 1, 7
+    arr.set %v1588, 2, 8
+    struct.set %v1587, value : []i64, %v1588
+    %x = val_decl Box<[]i64>, %v1587
+    %v1593 = val_ref %x
+    %v1594 = call []i64 @Box__LB__RB_i64.get(%v1593)
+    %v1595 = arr.len %v1594
+    %v1596 = call string @fmt.ToString_i64(%v1595)
+    %v1597 = call void @fmt.Println_string(%v1596)
+    <nil> = call void @nsoar_string_release(%v1596)
+    %v1599 = call string @identity_string(@.str.7)
+    %v1600 = call void @fmt.Println_string(%v1599)
+    <nil> = call void @nsoar_string_release(%v1599)
+    drop %x : struct
+    drop %w : array
+    drop %ys : array
+    ret void
+}
+
+define []i64 @identity__LB__RB_i64([]i64 %x) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1562 = val_ref %x
+    %__mut_param_x = val_decl mut []i64, %v1562
+    %v1563 = val_ref %__mut_param_x
+    ret %v1563
+}
+
+define []i64 @pick__LB__RB_i64(i8* %a__dp, i64 %a__ln, []i64 %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1576 = val_ref %b
+    %__mut_param_b = val_decl mut []i64, %v1576
+    %v1577 = val_ref %__mut_param_b
+    ret %v1577
+}
+
+define string @identity_string(string %x) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1598 = val_ref %x
+    <nil> = call void @nsoar_string_retain(%v1598)
+    ret %v1598
+}
+

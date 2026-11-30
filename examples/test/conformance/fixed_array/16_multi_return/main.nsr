@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md、08_array.md §11
+// 设计要求: 多返回值可包含定长数组，按值返回
+// 判定点: 解包后元素正确，调用方持有独立副本
+
+package main
+import "fmt"
+
+fn two() : ([2]i64, string)
+{
+    r> [4, 5], "ok"
+}
+
+fn main()
+{
+    val x, s := two()
+    fmt.Println(fmt.ToString(x[0]))
+    fmt.Println(fmt.ToString(x[1]))
+    fmt.Println(s)
+}

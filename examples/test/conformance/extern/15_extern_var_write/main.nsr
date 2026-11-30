@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §9、19_unsafe.md §8
+// 设计要求: extern mut 声明可写外部全局；MAL 落地后读写无需 unsafe 标记
+// 判定点: 写入 777 后读回 777
+package main
+import "fmt"
+
+extern mut g_ext_write i64
+
+fn main()
+{
+    g_ext_write = 777
+    fmt.Println(fmt.ToString(g_ext_write))
+}

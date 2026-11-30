@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: strlib.ToInt
+// 判定点: 合法整数解析；非法输入返回 0；负数可解析
+
+package main
+import "fmt"
+import "strlib"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(strlib.ToInt("42")))
+    fmt.Println(fmt.ToString(strlib.ToInt("abc")))
+    fmt.Println(fmt.ToString(strlib.ToInt("-7")))
+}

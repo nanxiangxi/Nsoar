@@ -1,0 +1,48 @@
+package lib
+
+import "fmt"
+
+struct Item {
+    id   i64
+    name string
+}
+
+fn NewItem(id i64, name string) : Item {
+    r> Item { id: id, name: name }
+}
+
+// Count 只读借用 items
+fn Count(items []Item) : i64 {
+    r> items.len()
+}
+
+// Describe：调用只读函数后 items 仍可用（同包未限定调用的参数效果解析）
+fn Describe(items []Item) : string {
+    val n := Count(items)
+    assume(items.len() > 0)
+    val first := items[0].name
+    r> fmt.Sprintf2("{} items, first {}", n, first)
+}
+
+// Double 只读借用 xs，返回新数组
+fn Double(xs []i64) : []i64 {
+    val mut out []i64 = []
+    for x in xs {
+        out.push(x * 2)
+    }
+    r> out
+}
+
+// SumAfterDouble：调用后 xs 仍可用，且返回的数组归调用方
+fn SumAfterDouble(xs []i64) : i64 {
+    val doubled := Double(xs)
+    val mut sum := 0
+    for x in xs {
+        sum = sum + x
+    }
+    val mut total := sum
+    for d in doubled {
+        total = total + d
+    }
+    r> total
+}

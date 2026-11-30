@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §1
+// 设计要求: Map 键类型是**类型参数**，整数键是合法用法
+// 判定点: map[i64]string 可创建、写入、读取，长度正确
+// 历史: 本用例原名「键必须是字符串」，D350 引入泛型键后改为正向验证
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[i64]string = {}
+    m.set(1, "x")
+    m.set(2, "y")
+    fmt.Println(fmt.ToString(m.len()))
+    fmt.Println(m.get(1))
+}

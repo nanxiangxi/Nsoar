@@ -1,0 +1,111 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 18
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = map.new string, string
+    %v1562 = alloca i64
+    store @.str.7, %v1562
+    %v1563 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1561, @.str.6, %v1563, desc, 8)
+    %v1564 = alloca i64
+    store @.str.9, %v1564
+    %v1565 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1561, @.str.8, %v1565, desc, 8)
+    %m = val_decl mut map[string]string, %v1561
+    %v1566 = arr.new string
+    arr.set %v1566, 0, @.str.10
+    arr.set %v1566, 1, @.str.11
+    %xs = val_decl mut []string, %v1566
+    %v1567 = struct.new Box
+    struct.set %v1567, name : string, @.str.12
+    %v1568 = val_ref %m
+    struct.set %v1567, m : map[string]string, %v1568
+    %v1569 = val_ref %xs
+    struct.set %v1567, xs : []string, %v1569
+    %b = val_decl Box, %v1567
+    %v1570 = val_ref %b
+    %v1571 = call i64 @nsoar_clone_desc_h(%v1570, desc, c"")
+    %c = val_decl mut Box, %v1571
+    %v1576 = val_ref %c
+    %v1577 = val_ref %name
+    %v1578 = struct.get %v1576, name
+    %v1579 = str.concat %v1578, @.str.14
+    %v1582 = val_ref %c
+    %v1583 = val_ref %m
+    %v1584 = struct.get %v1582, m
+    %v1585 = map.len %v1584
+    %v1586 = call string @fmt.ToString_i64(%v1585)
+    %v1587 = str.concat %v1579, %v1586
+    <nil> = call void @nsoar_string_release(%v1579)
+    <nil> = call void @nsoar_string_release(%v1586)
+    %v1588 = str.concat %v1587, @.str.14
+    <nil> = call void @nsoar_string_release(%v1587)
+    %v1589 = val_ref %c
+    %v1590 = val_ref %xs
+    %v1591 = struct.get %v1589, xs
+    %v1592 = arr.len %v1591
+    %v1593 = call string @fmt.ToString_i64(%v1592)
+    %v1594 = str.concat %v1588, %v1593
+    <nil> = call void @nsoar_string_release(%v1588)
+    <nil> = call void @nsoar_string_release(%v1593)
+    %v1595 = call void @fmt.Println_string(%v1594)
+    <nil> = call void @nsoar_string_release(%v1594)
+    %v1596 = val_ref %c
+    %v1597 = val_ref %m
+    %v1598 = struct.get %v1596, m
+    %v1599 = alloca i64
+    store @.str.16, %v1599
+    %v1600 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1598, @.str.15, %v1600, desc, 8)
+    %v1601 = val_ref %c
+    %v1602 = struct.get %v1601, xs
+    %v1604 = elem_addr %v1601+16
+    %v1603 = arr.push %v1602, @.str.17
+    %v1605 = val_ref %c
+    %v1606 = val_ref %name
+    %v1607 = struct.get %v1605, name
+    %v1608 = str.concat %v1607, @.str.14
+    %v1609 = val_ref %c
+    %v1610 = val_ref %m
+    %v1611 = struct.get %v1609, m
+    %v1612 = map.len %v1611
+    %v1613 = call string @fmt.ToString_i64(%v1612)
+    %v1614 = str.concat %v1608, %v1613
+    <nil> = call void @nsoar_string_release(%v1608)
+    <nil> = call void @nsoar_string_release(%v1613)
+    %v1615 = str.concat %v1614, @.str.14
+    <nil> = call void @nsoar_string_release(%v1614)
+    %v1616 = val_ref %c
+    %v1617 = val_ref %xs
+    %v1618 = struct.get %v1616, xs
+    %v1619 = arr.len %v1618
+    %v1620 = call string @fmt.ToString_i64(%v1619)
+    %v1621 = str.concat %v1615, %v1620
+    <nil> = call void @nsoar_string_release(%v1615)
+    <nil> = call void @nsoar_string_release(%v1620)
+    %v1622 = call void @fmt.Println_string(%v1621)
+    <nil> = call void @nsoar_string_release(%v1621)
+    %v1623 = val_ref %b
+    %v1624 = val_ref %m
+    %v1625 = struct.get %v1623, m
+    %v1626 = map.len %v1625
+    %v1627 = call string @fmt.ToString_i64(%v1626)
+    %v1628 = str.concat %v1627, @.str.14
+    <nil> = call void @nsoar_string_release(%v1627)
+    %v1629 = val_ref %b
+    %v1630 = val_ref %xs
+    %v1631 = struct.get %v1629, xs
+    %v1632 = arr.len %v1631
+    %v1633 = call string @fmt.ToString_i64(%v1632)
+    %v1634 = str.concat %v1628, %v1633
+    <nil> = call void @nsoar_string_release(%v1628)
+    <nil> = call void @nsoar_string_release(%v1633)
+    %v1635 = call void @fmt.Println_string(%v1634)
+    <nil> = call void @nsoar_string_release(%v1634)
+    drop %c : struct
+    drop %b : struct
+    ret void
+}
+

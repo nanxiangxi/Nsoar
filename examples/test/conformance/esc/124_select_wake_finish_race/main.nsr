@@ -1,0 +1,35 @@
+// 设计来源: 并发运行时审查（select 等待者 pin）
+// 判定点: 两个通道同时唤醒同一 select 任务、任务先完成并被释放后，
+//         另一条唤醒路径仍能安全执行（不得对已回收任务对象 taskWakeTo）。
+package main
+import "fmt"
+
+fn pick(a Chan<i64>, b Chan<i64>) : i64
+{
+    select {
+    case m := a: {
+        if m.ok { r> m.value }
+    }
+    case m := b: {
+        if m.ok { r> m.value }
+    }
+    }
+    r> 0
+}
+
+fn main()
+{
+    val mut r := i64(0)
+    val mut sum := i64(0)
+    for r < 5000
+    {
+        val a Chan<i64> = chan.new(1)
+        val b Chan<i64> = chan.new(1)
+        val t := spawn pick(a.clone(), b.clone())
+        a.send(1)!
+        b.send(1)!
+        sum = sum + t.wait()!
+        r = r + 1
+    }
+    fmt.Println(fmt.ToString(sum))
+}

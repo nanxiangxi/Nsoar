@@ -1,0 +1,103 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 3
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    arr.set %v40, 0, 10
+    arr.set %v40, 1, 20
+    arr.set %v40, 2, 30
+    %xs = val_decl []i64, %v40
+    %sum = val_decl mut i64, 0
+    %__idx_41 = val_decl mut i64, 0
+    %v42 = val_ref %xs
+    %v43 = arr.len %v42
+    br label %bb1
+  bb1: [for.cond]
+    %v44 = val_ref %__idx_41
+    %v45 = icmp slt %v44, %v43
+    br %v45, label %bb2, label %bb4
+  bb2: [for.body]
+    %v46 = arr.get %v42, %v44
+    %__v_47 = val_decl i64, %v46
+    %____48 = val_decl i64, %v44
+    %v49 = val_ref %sum
+    %v50 = val_ref %__v_47
+    %v51 = add %v49, %v50
+    write %sum, %v51
+    br label %bb3
+  bb3: [for.inc]
+    %v53 = val_ref %__idx_41
+    %v54 = add %v53, 1
+    write %__idx_41, %v54
+    br label %bb1
+  bb4: [for.exit]
+    %v55 = val_ref %sum
+    %v56 = call string @fmt.ToString_i64(%v55)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    %count = val_decl mut i64, 0
+    %__idx_58 = val_decl mut i64, 0
+    %v59 = val_ref %xs
+    %v60 = arr.len %v59
+    br label %bb5
+  bb5: [for.cond]
+    %v61 = val_ref %__idx_58
+    %v62 = icmp slt %v61, %v60
+    br %v62, label %bb6, label %bb8
+  bb6: [for.body]
+    %v63 = arr.get %v59, %v61
+    %____64 = val_decl i64, %v63
+    %v65 = val_ref %count
+    %v66 = add %v65, 1
+    write %count, %v66
+    br label %bb7
+  bb7: [for.inc]
+    %v68 = val_ref %__idx_58
+    %v69 = add %v68, 1
+    write %__idx_58, %v69
+    br label %bb5
+  bb8: [for.exit]
+    %v70 = val_ref %count
+    %v71 = call string @fmt.ToString_i64(%v70)
+    %v72 = call void @fmt.Println_string(%v71)
+    <nil> = call void @nsoar_string_release(%v71)
+    %v73 = arr.new Item
+    %v74 = struct.new Item
+    struct.set %v74, tag, @.str.0
+    struct.set %v74, n, 1
+    arr.set %v73, 0, %v74
+    %v75 = struct.new Item
+    struct.set %v75, tag, @.str.1
+    struct.set %v75, n, 2
+    arr.set %v73, 1, %v75
+    %items = val_decl []Item, %v73
+    %__idx_76 = val_decl mut i64, 0
+    %v77 = val_ref %items
+    %v78 = arr.len %v77
+    br label %bb9
+  bb9: [for.cond]
+    %v79 = val_ref %__idx_76
+    %v80 = icmp slt %v79, %v78
+    br %v80, label %bb10, label %bb12
+  bb10: [for.body]
+    %v81 = arr.get %v77, %v79
+    %__it_82 = val_decl Item, %v81
+    %____83 = val_decl i64, %v79
+    %v84 = str.concat 0, @.str.2
+    %v85 = call string @fmt.ToString_i64(0)
+    %v86 = str.concat %v84, %v85
+    %v87 = call void @fmt.Println_string(%v86)
+    <nil> = call void @nsoar_string_release(%v86)
+    br label %bb11
+  bb11: [for.inc]
+    %v88 = val_ref %__idx_76
+    %v89 = add %v88, 1
+    write %__idx_76, %v89
+    br label %bb9
+  bb12: [for.exit]
+    scope_end %fn_exit pops=1 vars=[xs sum count items]
+    ret void
+}
+

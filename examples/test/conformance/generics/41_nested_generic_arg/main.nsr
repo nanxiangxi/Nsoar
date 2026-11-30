@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9（D304）
+// 设计要求: 类型实参可以是泛型实例；多参数时按**顶层**逗号切分
+// 判定点: Pair<Box<i64>, i64> 编译并输出 3
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+fn main()
+{
+    val p Pair<Box<i64>, i64> = Pair<Box<i64>, i64> { first: Box<i64> { value: 1 }, second: 2 }
+    fmt.Println(fmt.ToString(p.first.value + p.second))
+}

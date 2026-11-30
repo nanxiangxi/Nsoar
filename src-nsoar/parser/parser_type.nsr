@@ -1,0 +1,436 @@
+// 类型解析：类型名、泛型参数、参数列表、返回类型。
+package parser
+
+import (
+    "fmt"
+    "nsoar/lexer"
+)
+
+impl Parser {
+    // parseParamList 解析参数列表 (a i64, b string) / (a i64, mut b []i64)
+    fn self mut parseParamList() : []Param {
+        val mut out []Param = []
+        if !self.curIs(lexer.TokenType.LPAREN)
+        {
+            r> out
+        }
+        self.nextToken() // 跳过 (
+        val openLine := self.prev.pos.line
+        if self.curIs(lexer.TokenType.RPAREN)
+        {
+            self.nextToken()
+            r> out
+        }
+        // 布局判定（对齐 Go parser_type.go parseParamList，12_block_syntax §5.6）：
+        // 单行用逗号分隔，多行用换行且不写逗号，不能混用。用 mode/sawComma/
+        // sameLine 三态逐个参数判定，各违规点分别报错（与 Go 计数一致）。
+        val mut mode := 0 // 0=unknown 1=single 2=multi
+        val mut prevParamLine := 0
+        val mut firstParam := true
+        val mut sawComma := false
+        for !self.curIs(lexer.TokenType.RPAREN) && !self.curIs(lexer.TokenType.EOF)
+        {
+            for self.curIs(lexer.TokenType.COMMA)
+            {
+                sawComma = true
+                self.nextToken()
+            }
+            if self.curIs(lexer.TokenType.RPAREN) || self.curIs(lexer.TokenType.EOF)
+            {
+                if sawComma
+                {
+                    self.errHere("参数列表末尾不能有多余的逗号")
+                }
+                break
+            }
+            val paramLine := self.cur.pos.line
+            val before := self.pos
+            val beforeTok := self.cur.typ
+            // 解析单个参数。
+            val mut isMut := false
+            if self.curIs(lexer.TokenType.MUT)
+            {
+                isMut = true
+                self.nextToken()
+            }
+            // 参数名必须是标识符（对齐 Go parseIdentifierName 的诊断）。
+            if !self.curIs(lexer.TokenType.IDENT) && !self.curIs(lexer.TokenType.UNDERSCORE)
+            {
+                self.errHere("期望标识符, 得到 " + lexer.TokenTypeName(self.cur.typ))
+                self.nextToken()
+                // 该参数无法解析，跳过（继续外层循环，直到 ')' 或 EOF）。
+                if self.noProgress(before, beforeTok)
+                {
+                    self.stuck("无法解析参数")
+                }
+                continue
+            }
+            val pname := self.takeLit()
+            self.nextToken()
+            // 参数类型只能用空格形式（`x int`），禁止冒号（对齐 Go parseOneParam）。
+            if self.curIs(lexer.TokenType.COLON)
+            {
+                self.errHere("函数参数类型必须使用空格形式（如 'x int'），禁止冒号")
+                self.nextToken()
+            }
+            val mut ptype := ""
+            if !self.curIs(lexer.TokenType.COMMA) && !self.curIs(lexer.TokenType.RPAREN)
+            {
+                ptype = self.parseTypeName()
+            }
+            out.push(Param { name: pname, typ: ptype, isMut: isMut })
+            // 布局校验。
+            if firstParam
+            {
+                if paramLine == openLine
+                {
+                    mode = 1
+                }
+                else
+                {
+                    mode = 2
+                }
+                firstParam = false
+            }
+            else
+            {
+                val sameLine := paramLine == prevParamLine
+                if sameLine && !sawComma
+                {
+                    self.errHere("单行参数列表的参数之间必须用逗号分隔")
+                }
+                if !sameLine && sawComma
+                {
+                    self.errHere("多行参数列表的参数之间不能用逗号分隔")
+                }
+                if (sameLine && mode != 1) || (!sameLine && mode != 2)
+                {
+                    self.errHere("参数列表不能混用单行（逗号）与多行（换行）分隔")
+                }
+            }
+            prevParamLine = paramLine
+            sawComma = false
+            // 防死循环
+            if self.noProgress(before, beforeTok) && pname == ""
+            {
+                self.stuck("无法解析参数")
+            }
+        }
+        if self.curIs(lexer.TokenType.RPAREN)
+        {
+            // 多行参数列表的 ')' 必须独占一行
+            if mode == 2 && self.prev.pos.line >= self.cur.pos.line
+            {
+                self.errHere("多行参数列表的 ')' 必须独占一行")
+            }
+            self.nextToken()
+        }
+        else
+        {
+            // 参数列表未闭合（EOF 或其他 token）→ 期望 ')'（对齐 Go）。
+            self.errHere("期望 ')', 得到 " + lexer.TokenTypeName(self.cur.typ))
+        }
+        r> out
+    }
+    // parseReturnTypes 解析返回类型 `: T` 或 `: (A, B)`
+    fn self mut parseReturnTypes() : []string {
+        val mut out []string = []
+        if !self.curIs(lexer.TokenType.COLON)
+        {
+            r> out
+        }
+        self.nextToken() // 跳过 :
+        if self.curIs(lexer.TokenType.LPAREN)
+        {
+            val openLine := self.cur.pos.line
+            self.nextToken()
+            // 布局（12_block_syntax.md §1，与其它括号块同一套）：
+            //   多行 = 首类型不在 `(` 行；此时类型间不能写逗号、`)` 独占一行。
+            //   单行 = 全在一行、逗号分隔。
+            val mut multi := false
+            if !self.curIs(lexer.TokenType.RPAREN)
+            {
+                multi = self.cur.pos.line != openLine
+            }
+            val mut lastLine := 0
+            val mut sawComma := false
+            for !self.curIs(lexer.TokenType.RPAREN) && !self.curIs(lexer.TokenType.EOF)
+            {
+                if self.curIs(lexer.TokenType.COMMA)
+                {
+                    sawComma = true
+                    if multi
+                    {
+                        self.errHere("多行返回类型的类型之间不能用逗号分隔")
+                    }
+                    self.nextToken()
+                    continue
+                }
+                if out.len() > 0
+                {
+                    val same := self.cur.pos.line == lastLine
+                    if same && !sawComma
+                    {
+                        self.errHere("单行返回类型的类型之间必须用逗号分隔")
+                    }
+                    // 多行里写逗号已在消费 COMMA 时报过，不重复
+                    if !same && sawComma && !multi
+                    {
+                        self.errHere("返回类型列表不能混用单行（逗号）与多行（换行）分隔")
+                    }
+                }
+                sawComma = false
+                lastLine = self.cur.pos.line
+                val before := self.pos
+                val beforeTok := self.cur.typ
+                out.push(self.parseTypeName())
+                if self.noProgress(before, beforeTok)
+                {
+                    self.stuck("无法解析返回类型")
+                }
+            }
+            if self.curIs(lexer.TokenType.RPAREN)
+            {
+                val closeLine := self.cur.pos.line
+                if multi && self.prev.pos.line == closeLine
+                {
+                    self.errHere("多行返回类型的 ')' 必须独占一行")
+                }
+                else if !multi && closeLine != openLine
+                {
+                    self.errHere("单行返回类型必须写在一行内")
+                }
+                self.nextToken()
+            }
+            if out.len() < 2
+            {
+                self.errHere("括号形式至少需要 2 个返回类型")
+            }
+            r> out
+        }
+        out.push(self.parseTypeName())
+        r> out
+    }
+    // parseTypeName 解析类型名：
+    //   标识符 / 包限定 / 泛型 / []T / [N]T / map[K]V / ptr<T> / fn(...) : R
+    //
+    // **任何分支都必须推进 token**：调用方是 `for !curIs(RPAREN)` 这类循环，
+    // 若某个 token 上返回空串却不前进，循环会无限 push → 内存爆掉
+    // （实测 `: ([2]i64, string)` 缺定长数组支持时吃满内存）。
+    fn self mut parseTypeName() : string {
+        // []T 或 [N]T
+        if self.curIs(lexer.TokenType.LBRACKET)
+        {
+            self.nextToken() // 跳过 [
+            if self.curIs(lexer.TokenType.RBRACKET)
+            {
+                self.nextToken()
+                r> "[]" + self.parseTypeName()
+            }
+            if self.curIs(lexer.TokenType.INT_LIT)
+            {
+                val mut n := self.takeLit()
+                if strToIntValue(n) <= 0
+                {
+                    self.errHere("定长数组长度必须是正整数")
+                    // Go 报错后用 1 占位，避免后续类型串带非法长度。
+                    n = "1"
+                }
+                self.nextToken() // 跳过长度
+                if self.curIs(lexer.TokenType.RBRACKET)
+                {
+                    self.nextToken()
+                }
+                else
+                {
+                    self.errHere("定长数组类型期望 ']'")
+                }
+                r> "[" + n + "]" + self.parseTypeName()
+            }
+            self.errHere("类型位置期望 ']' 或数组长度")
+            r> "[]"
+        }
+        // map[K]V
+        if self.curIs(lexer.TokenType.IDENT) && self.takeLit() == "map" &&
+           self.peekIs(lexer.TokenType.LBRACKET)
+        {
+            self.nextToken() // 跳过 map
+            self.nextToken() // 跳过 [
+            val key := self.parseTypeName()
+            if !self.curIs(lexer.TokenType.RBRACKET)
+            {
+                self.errHere("期望 ']', 得到 " + lexer.TokenTypeName(self.cur.typ))
+                r> "map"
+            }
+            self.nextToken() // 跳过 ]
+            val valType := self.parseTypeName()
+            r> "map[" + key + "]" + valType
+        }
+        // fn(参数类型...) : 返回类型 —— 函数值类型
+        //
+        // 编码：`fn_<参数个数>_<返回类型>__p<参数类型串>`，
+        // 保留参数类型是因为 `fn(ptr)` 与 `fn(i64)` 必须是不同类型
+        // （drop 登记按副作用签名区分）。
+        if self.curIs(lexer.TokenType.FN)
+        {
+            self.nextToken() // 跳过 fn
+            val mut params []string = []
+            if self.curIs(lexer.TokenType.LPAREN)
+            {
+                self.nextToken()
+                for !self.curIs(lexer.TokenType.RPAREN) && !self.curIs(lexer.TokenType.EOF)
+                {
+                    if self.curIs(lexer.TokenType.COMMA)
+                    {
+                        self.nextToken()
+                        continue
+                    }
+                    val before := self.pos
+                    val beforeTok := self.cur.typ
+                    params.push(self.parseTypeName())
+                    if self.noProgress(before, beforeTok)
+                    {
+                        self.stuck("无法解析函数类型参数")
+                    }
+                }
+                if self.curIs(lexer.TokenType.RPAREN)
+                {
+                    self.nextToken()
+                }
+            }
+            val mut ret := "void"
+            val mut multiRet []string = []
+            if self.curIs(lexer.TokenType.COLON)
+            {
+                self.nextToken()
+                if self.curIs(lexer.TokenType.LPAREN)
+                {
+                    self.nextToken()
+                    for !self.curIs(lexer.TokenType.RPAREN) && !self.curIs(lexer.TokenType.EOF)
+                    {
+                        multiRet.push(self.parseTypeName())
+                        if self.curIs(lexer.TokenType.COMMA)
+                        {
+                            self.nextToken()
+                        }
+                    }
+                    if self.curIs(lexer.TokenType.RPAREN)
+                    {
+                        self.nextToken()
+                    }
+                    if multiRet.len() < 2
+                    {
+                        self.errHere("函数类型的返回列表至少需要 2 个类型")
+                    }
+                }
+                else
+                {
+                    ret = self.parseTypeName()
+                }
+            }
+            val mut name := "fn_" + fmt.ToString(params.len()) + "_" + ret
+            if multiRet.len() > 0
+            {
+                name = name + "__m" + fmt.ToString(multiRet.len()) + "_"
+                val mut k := 0
+                for k < multiRet.len()
+                {
+                    if k > 0
+                    {
+                        name = name + "_"
+                    }
+                    name = name + multiRet[k]
+                    k = k + 1
+                }
+            }
+            if params.len() > 0
+            {
+                name = name + "__p"
+                val mut i := 0
+                for i < params.len()
+                {
+                    if i > 0
+                    {
+                        name = name + "_"
+                    }
+                    name = name + params[i]
+                    i = i + 1
+                }
+            }
+            r> name
+        }
+        if self.curIs(lexer.TokenType.IDENT) || isTypeKw(self.cur.typ)
+        {
+            val mut name := self.takeLit()
+            self.nextToken()
+            // 包限定 / 泛型实参 / 点号链
+            for self.curIs(lexer.TokenType.DOT) && self.peekIs(lexer.TokenType.IDENT)
+            {
+                self.nextToken()
+                name = name + "." + self.takeLit()
+                self.nextToken()
+            }
+            if self.curIs(lexer.TokenType.LT)
+            {
+                name = name + self.parseTypeArgs()
+            }
+            r> name
+        }
+        // 未知 token：报错并**前进**，绝不原地返回
+        self.errHere("期望类型名，得到 " + lexer.TokenTypeName(self.cur.typ))
+        r> ""
+    }
+    // parseTypeArgs 解析 <A, B> 并返回文本形式
+    //
+    // **循环必须有界**：只解析「第一个实参 + 逗号后继续」，
+    // 不是「只要不是 `>` 就继续」。后者在缺少闭合 `>` 时会无界推进
+    // （每轮 parseTypeName 返回空串但仍 push），把内存吃光——这是本次
+    // 崩溃的直接原因。另外即使有界，也留了 pendingGT 与 EOF 双保险。
+    fn self mut parseTypeArgs() : string {
+        self.nextToken() // 跳过 <
+        val mut parts []string = []
+        if !self.curIs(lexer.TokenType.GT) && !self.curIs(lexer.TokenType.RIGHT_SHIFT) &&
+           !self.curIs(lexer.TokenType.EOF)
+        {
+            parts.push(self.parseTypeName())
+            for self.curIs(lexer.TokenType.COMMA)
+            {
+                self.nextToken()
+                parts.push(self.parseTypeName())
+            }
+        }
+        if self.pendingGT > 0
+        {
+            // 内层已用 `>>` 关掉这一层：不消耗 token，只销账（D304）。
+            self.pendingGT = self.pendingGT - 1
+        }
+        else if self.curIs(lexer.TokenType.GT)
+        {
+            self.nextToken()
+        }
+        else if self.curIs(lexer.TokenType.RIGHT_SHIFT)
+        {
+            self.nextToken()
+            self.pendingGT = self.pendingGT + 1
+        }
+        else
+        {
+            // 缺闭合 `>`：报错并把当前 token 视为**不属于**类型实参表
+            // （不前进，交给上层按自己的语法继续）。不报错会让 `Box<i64 {`
+            // 静默吞掉后面所有 token。
+            self.errHere("泛型实参期望 '>'，得到 " + lexer.TokenTypeName(self.cur.typ))
+        }
+        val mut s := "<"
+        val mut i := 0
+        for i < parts.len()
+        {
+            if i > 0
+            {
+                s = s + ","
+            }
+            s = s + parts[i]
+            i = i + 1
+        }
+        r> s + ">"
+    }
+}

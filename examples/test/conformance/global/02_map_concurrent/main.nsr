@@ -1,0 +1,28 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §2
+// 设计要求: 全局 Map 的并发写不得破坏桶链/计数（编译器隐藏锁串行化访问）
+// 判定点: 两个任务各写 3000 个键，最终 len == 6000，无 panic
+
+package main
+import "fmt"
+
+val mut M map[string]i64 = {}
+
+fn fill(prefix string)
+{
+    val mut i := 0
+    for i < 3000
+    {
+        M.set(prefix + fmt.ToString(i), i)
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    scope
+    {
+        spawn fill("a")
+        spawn fill("b")
+    }
+    fmt.Println(fmt.ToString(M.len()))
+}

@@ -1,0 +1,538 @@
+// Package hostplat 的 SDK 系统根解析（D318）。
+//
+// 对应 Go 版 src/cmd/internal/hostplat/sdk.go。
+//
+// 背景：跨平台编译到 macOS/iOS/Android/HarmonyOS 需要目标平台的 SDK
+// （头文件 + 运行库）。这些 SDK 受许可限制（Apple）或体积巨大（NDK ~1GB），
+// 因此不随编译器分发——与 Zig/Rust 的做法一致：编译器只负责**找到**它，
+// 不负责**携带**它。
+//
+// 本文件负责「找」：从环境变量、常见安装位置、以及用户显式给的路径，
+// 解析出真正该传给 clang 的 sysroot 目录。不同 SDK 的目录布局差异很大，
+// 所以每种平台各有一个 resolver。
+package hostplat
+
+import (
+    "os"
+    "strlib"
+    "nsoar/codegen"
+)
+
+// SDKLayout 描述某种 SDK 的根目录结构。
+struct SDKLayout
+{
+    // envVars 按优先级尝试的环境变量（值为 SDK 根目录）
+    envVars []string
+    // kind 布局种类（"android" / "harmonyos" / "apple"）
+    kind string
+}
+
+// sdkLayouts 按平台 OS 名索引的 SDK 布局定义（平行数组）。
+fn sdkLayoutFor(osName string) : (SDKLayout, bool) {
+    if osName == "android"
+    {
+        r> SDKLayout { envVars: ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"], kind: "android" }, true
+    }
+    if osName == "harmonyos"
+    {
+        r> SDKLayout { envVars: ["OHOS_NDK_HOME", "HARMONYOS_SDK_HOME"], kind: "harmonyos" }, true
+    }
+    if osName == "darwin"
+    {
+        r> SDKLayout { envVars: ["NSOAR_MACOS_SDK", "SDKROOT"], kind: "apple" }, true
+    }
+    if osName == "ios"
+    {
+        r> SDKLayout { envVars: ["NSOAR_IOS_SDK", "SDKROOT"], kind: "apple" }, true
+    }
+    r> SDKLayout { envVars: [], kind: "" }, false
+}
+
+// androidHostTag NDK 预编译包宿主标签。
+fn androidHostTag() : string {
+    if codegen.SelfHostOS == "windows"
+    {
+        r> "windows-x86_64"
+    }
+    if codegen.SelfHostOS == "darwin"
+    {
+        r> "darwin-x86_64"
+    }
+    r> "linux-x86_64"
+}
+
+// androidCandidates 返回 Android NDK 内 sysroot 的相对路径。
+//
+// NDK r23+ 的布局：
+//
+//	ndk/<版本>/toolchains/llvm/prebuilt/<host-tag>/sysroot
+//
+// host-tag 形如 windows-x86_64 / linux-x86_64 / darwin-x86_64。
+fn androidCandidates() : []string {
+    val tag := androidHostTag()
+    r> [
+        "toolchains/llvm/prebuilt/" + tag + "/sysroot"
+        "ndk/toolchains/llvm/prebuilt/" + tag + "/sysroot"
+    ]
+}
+
+// androidSearchRoots 返回常见的 NDK 安装位置。
+fn androidSearchRoots() : []string {
+    val mut roots []string = []
+    val home := homeDir()
+    if codegen.SelfHostOS == "windows"
+    {
+        val mut local := os.Getenv("LOCALAPPDATA")
+        if local == "" && home != ""
+        {
+            local = os.JoinPath(home, "AppData/Local")
+        }
+        if local != ""
+        {
+            roots.push(os.JoinPath(local, "Android/Sdk/ndk"))
+        }
+        if home != ""
+        {
+            roots.push(os.JoinPath(home, "AppData/Local/Android/Sdk/ndk"))
+        }
+        roots.push("C:/Android/ndk")
+        roots.push("C:/android-ndk")
+    }
+    else if codegen.SelfHostOS == "darwin"
+    {
+        if home != ""
+        {
+            roots.push(os.JoinPath(home, "Library/Android/sdk/ndk"))
+        }
+        roots.push("/usr/local/share/android-ndk")
+        roots.push("/opt/homebrew/share/android-ndk")
+    }
+    else
+    {
+        if home != ""
+        {
+            roots.push(os.JoinPath(home, "Android/Sdk/ndk"))
+        }
+        roots.push("/opt/android-ndk")
+        roots.push("/usr/local/android-ndk")
+    }
+    r> roots
+}
+
+// harmonyCandidates 返回 HarmonyOS SDK 内 sysroot 的相对路径。
+fn harmonyCandidates() : []string {
+    r> ["native/sysroot", "sysroot"]
+}
+
+// harmonySearchRoots 返回常见的 HarmonyOS SDK 位置。
+fn harmonySearchRoots() : []string {
+    val mut roots []string = []
+    val home := homeDir()
+    if home != ""
+    {
+        roots.push(os.JoinPath(home, "AppData/Local/Huawei/Sdk"))
+        roots.push(os.JoinPath(home, "Library/OpenHarmony/Sdk"))
+        roots.push(os.JoinPath(home, "OpenHarmony/Sdk"))
+    }
+    val ohos := os.Getenv("OHOS_SDK_HOME")
+    if ohos != ""
+    {
+        roots.push(ohos)
+    }
+    r> roots
+}
+
+// appleCandidates 返回 Apple SDK 内的 sysroot 路径（"."=SDK 根自身）。
+fn appleCandidates() : []string {
+    r> ["."]
+}
+
+// appleSearchRoots 返回常见的 Apple SDK 位置（仅在 macOS 上有意义）。
+fn appleSearchRoots() : []string {
+    if codegen.SelfHostOS != "darwin"
+    {
+        r> []
+    }
+    r> [
+        "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs"
+        "/Library/Developer/CommandLineTools/SDKs"
+    ]
+}
+
+// iosSearchRoots iOS SDK 位置。
+fn iosSearchRoots() : []string {
+    if codegen.SelfHostOS != "darwin"
+    {
+        r> []
+    }
+    r> ["/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs"]
+}
+
+// homeDir 用户主目录（os.UserHomeDir 等价）。
+fn homeDir() : string {
+    val h := os.Getenv("USERPROFILE")
+    if h != ""
+    {
+        r> h
+    }
+    r> os.Getenv("HOME")
+}
+
+// ResolveSDKSysroot 为需要外部 SDK 的平台解析 sysroot 目录。
+//
+// 返回 (路径, 是否找到)。查找顺序：
+//  1. 平台定义里的 SDKSysrootEnv 环境变量
+//  2. 该 SDK 类型的通用环境变量（如 ANDROID_NDK_HOME）
+//  3. 已知安装位置的自动发现（NDK：<版本> 子目录取最新的）
+//
+// 找到的路径必须含 include/ 目录才算数——避免把 SDK 根误当成 sysroot。
+fn ResolveSDKSysroot(osName string, arch string, triple string, explicitEnv string) : (string, bool) {
+    if explicitEnv != ""
+    {
+        val v := strlib.Trim(os.Getenv(explicitEnv))
+        if v != ""
+        {
+            val p, ok := resolveUnderRoot(v, osName, arch, triple)
+            if ok
+            {
+                r> p, true
+            }
+        }
+    }
+    val layout, hasLayout := sdkLayoutFor(osName)
+    if !hasLayout
+    {
+        r> "", false
+    }
+    val mut ei := 0
+    for ei < layout.envVars.len()
+    {
+        val v := strlib.Trim(os.Getenv(layout.envVars[ei]))
+        if v != ""
+        {
+            val p, ok := resolveUnderRoot(v, osName, arch, triple)
+            if ok
+            {
+                r> p, true
+            }
+        }
+        ei = ei + 1
+    }
+    val roots := searchRootsFor(osName)
+    val mut ri := 0
+    for ri < roots.len()
+    {
+        val p, ok := resolveUnderRoot(roots[ri], osName, arch, triple)
+        if ok
+        {
+            r> p, true
+        }
+        ri = ri + 1
+    }
+    r> "", false
+}
+
+// searchRootsFor 按平台返回已知 SDK 安装位置。
+fn searchRootsFor(osName string) : []string {
+    if osName == "android"
+    {
+        r> androidSearchRoots()
+    }
+    if osName == "harmonyos"
+    {
+        r> harmonySearchRoots()
+    }
+    if osName == "darwin"
+    {
+        r> appleSearchRoots()
+    }
+    if osName == "ios"
+    {
+        r> iosSearchRoots()
+    }
+    r> []
+}
+
+// resolveUnderRoot 在一个 SDK 根下解析 sysroot。
+//
+// 根目录可能是三种形态，都要接受：
+//   - 已经是 sysroot 本身（如 macOS 的 *.sdk，根下直接有 include/）
+//   - NDK 安装根（<root>/toolchains/llvm/prebuilt/<host>/sysroot）
+//   - 版本目录的**父**目录（<root>/<版本>/toolchains/...，取最高版本）
+fn resolveUnderRoot(root string, osName string, arch string, triple string) : (string, bool) {
+    if root == ""
+    {
+        r> "", false
+    }
+    // 形态 1/2：根目录自身按布局解析。
+    val p, ok := pickSysroot(root, osName, arch, triple)
+    if ok
+    {
+        r> p, true
+    }
+    // 形态 3：逐个版本子目录尝试（降序，优先新版本）。
+    val cands := versionedEntries(root)
+    val mut ci := 0
+    for ci < cands.len()
+    {
+        val p2, ok2 := pickSysroot(cands[ci], osName, arch, triple)
+        if ok2
+        {
+            r> p2, true
+        }
+        ci = ci + 1
+    }
+    r> "", false
+}
+
+// pickSysroot 在给定 SDK 根下按布局找真正的 sysroot（必须含 include/）。
+fn pickSysroot(root string, osName string, arch string, triple string) : (string, bool) {
+    if root == ""
+    {
+        r> "", false
+    }
+    val _, hasLayout := sdkLayoutFor(osName)
+    if !hasLayout
+    {
+        r> "", false
+    }
+    val cands := candidatesFor(osName)
+    val mut ci := 0
+    for ci < cands.len()
+    {
+        val mut cand := root
+        if cands[ci] != "."
+        {
+            cand = os.JoinPath(root, cands[ci])
+        }
+        if hasInclude(cand)
+        {
+            r> cand, true
+        }
+        ci = ci + 1
+    }
+    r> "", false
+}
+
+// candidatesFor 按平台返回 sysroot 相对路径候选。
+fn candidatesFor(osName string) : []string {
+    if osName == "android"
+    {
+        r> androidCandidates()
+    }
+    if osName == "harmonyos"
+    {
+        r> harmonyCandidates()
+    }
+    if osName == "darwin" || osName == "ios"
+    {
+        r> appleCandidates()
+    }
+    r> []
+}
+
+// hasInclude 判断目录是否像一个 sysroot。
+//
+// 两种布局都要认：
+//   - musl/mingw 风格：<root>/include
+//   - NDK 风格：<root>/usr/include（Android sysroot 是 FHS 布局）
+fn hasInclude(dir string) : bool {
+    if os.IsDir(os.JoinPath(dir, "include"))
+    {
+        r> true
+    }
+    r> os.IsDir(os.JoinPath(dir, "usr/include"))
+}
+
+// versionedEntries 列出 root 下的子目录（按名字降序，让新版本排在前面）。
+// 目录不存在或为空时返回空切片。
+fn versionedEntries(root string) : []string {
+    val entries := os.ListDir(root)
+    val mut dirs []string = []
+    val mut i := 0
+    for i < entries.len()
+    {
+        val p := os.JoinPath(root, entries[i])
+        if os.IsDir(p)
+        {
+            dirs.push(p)
+        }
+        i = i + 1
+    }
+    // 版本号形如 26.1.10909125；字符串降序对同级版本足够。
+    r> SortStringsDesc(dirs)
+}
+
+// SortStringsDesc 对字符串切片做降序排序（插入排序，返回原数组）。
+fn SortStringsDesc(s []string) : []string {
+    val mut i := 1
+    for i < s.len()
+    {
+        val mut j := i
+        for j > 0
+        {
+            if s[j] > s[j - 1]
+            {
+                val mut tmp := s[j]
+                s[j] = s[j - 1]
+                s[j - 1] = tmp
+                j = j - 1
+            }
+            else
+            {
+                break
+            }
+        }
+        i = i + 1
+    }
+    r> s
+}
+
+// AndroidLinkFlags 返回 Android 目标链接所需的额外参数（D318）。
+//
+// NDK 的布局与常规 Linux sysroot 差别很大，三处必须显式指定：
+//  1. **API 级别目录**：库在 sysroot/usr/lib/<triple>/<api>/ 下（21、22…），
+//     不指定时链接器只看 sysroot/usr/lib/<triple>/，那里没有 crtbegin。
+//  2. **自带的 resource-dir**：compiler-rt 与 libunwind 在 NDK 的
+//     lib/clang/<ver>/lib/linux/ 里，随附工具链的同名路径不存在。
+//  3. **-landroid / -llog 等**：这些只在 NDK 里有。
+//
+// 找不到 sysroot 返回空数组（调用方会给出 SDK 缺失错误）。
+fn AndroidLinkFlags(sysroot string, triple string) : []string {
+    if sysroot == ""
+    {
+        r> []
+    }
+    // sysroot 形如 <ndk>/toolchains/llvm/prebuilt/<tag>/sysroot，
+    // prebuilt/<tag> 就是 NDK 工具链根（含 bin/ lib/clang）。
+    val prebuilt := os.PathDir(sysroot)
+    val mut out []string = []
+
+    // 1. API 级别目录：取 sysroot/usr/lib/<arch>/<N> 里最大的 N。
+    val archDir := os.JoinPath(sysroot, "usr/lib/" + androidArchOf(triple))
+    val api := highestAPIDir(archDir)
+    if api != ""
+    {
+        val apiDir := os.JoinPath(archDir, api)
+        out.push("-L" + apiDir)
+        out.push("-B" + apiDir)
+    }
+
+    // 2. NDK 自带的 clang resource-dir（compiler-rt / libunwind）
+    val rd := ndkResourceDir(prebuilt)
+    if rd != ""
+    {
+        out.push("-resource-dir=" + rd)
+    }
+
+    // 3. Android 专有库
+    out.push("-landroid")
+    out.push("-llog")
+
+    // 4. NDK 的 libc++/libunwind 静态库
+    out.push("-l:libunwind.a")
+    out.push("-l:libc++_static.a")
+    out.push("-l:libc++abi.a")
+
+    // 5. 32 位 ARM 的 8 字节原子操作没有内联展开，需要 libatomic。
+    if strlib.StartsWith(triple, "arm-")
+    {
+        val rd2 := ndkResourceDir(prebuilt)
+        if rd2 != ""
+        {
+            val libDir := os.JoinPath(rd2, "lib/linux/arm")
+            val la := os.JoinPath(libDir, "libatomic.a")
+            if os.FileExists(la) && os.FileSize(la) > 0
+            {
+                out.push("-L" + libDir)
+                out.push("-latomic")
+            }
+        }
+    }
+    r> out
+}
+
+// androidArchOf 把三元组映射为 NDK 库目录名。
+fn androidArchOf(triple string) : string {
+    if strlib.StartsWith(triple, "aarch64")
+    {
+        r> "aarch64-linux-android"
+    }
+    if strlib.StartsWith(triple, "arm")
+    {
+        r> "arm-linux-androideabi"
+    }
+    if strlib.StartsWith(triple, "x86_64")
+    {
+        r> "x86_64-linux-android"
+    }
+    if strlib.StartsWith(triple, "i686") || strlib.StartsWith(triple, "i386")
+    {
+        r> "i686-linux-android"
+    }
+    r> triple
+}
+
+// highestAPIDir 在 archDir 下找出数字最大的 API 目录（21、22…）。
+fn highestAPIDir(archDir string) : string {
+    val entries := os.ListDir(archDir)
+    val mut best := ""
+    val mut bestN := 0
+    val mut i := 0
+    for i < entries.len()
+    {
+        val p := os.JoinPath(archDir, entries[i])
+        if os.IsDir(p)
+        {
+            val n := parseAllDigits(entries[i])
+            if n >= 0 && n > bestN
+            {
+                best = entries[i]
+                bestN = n
+            }
+        }
+        i = i + 1
+    }
+    r> best
+}
+
+// parseAllDigits 整串都是数字时返回其数值，否则 -1。
+fn parseAllDigits(s string) : i64 {
+    if s == ""
+    {
+        r> -1
+    }
+    val mut n := 0
+    val mut i := 0
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if c < 48 || c > 57
+        {
+            r> -1
+        }
+        n = n * 10 + (c - 48)
+        i = i + 1
+    }
+    r> n
+}
+
+// ndkResourceDir 返回 NDK 自带的 clang 资源目录（含 lib/clang/<ver>）。
+fn ndkResourceDir(prebuilt string) : string {
+    val base := os.JoinPath(prebuilt, "lib/clang")
+    val entries := os.ListDir(base)
+    val mut i := 0
+    for i < entries.len()
+    {
+        val p := os.JoinPath(base, entries[i])
+        if os.IsDir(p)
+        {
+            if os.IsDir(os.JoinPath(p, "lib/linux"))
+            {
+                r> p
+            }
+        }
+        i = i + 1
+    }
+    r> ""
+}

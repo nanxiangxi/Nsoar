@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §5
+// 设计要求: 从泛型结构体字段取得的数组参与推断时，类型名须与字面量一致（i64/i64 同一类型）
+// 判定点: firstOf(b.items, 9) 推断 T=i64 而非误报推断冲突
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    items []T
+}
+
+fn firstOf<T>(a []T, b T) : T
+{
+    assume(a.len() > 0)
+    r> a[0]
+}
+
+fn main()
+{
+    val b Box<i64> = Box<i64> { items: [4, 5] }
+    fmt.Println(fmt.ToString(firstOf(b.items, 9)))
+}

@@ -1,0 +1,27 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §4.2
+// 设计要求: 绑定接收者的方法值支持多返回
+// 判定点: val m := cal.calc; val i, j := m(2) 得到 12,8
+
+package main
+import "fmt"
+
+struct Calc
+{
+    base i64
+}
+
+impl Calc
+{
+    fn self calc(x i64) : (i64, i64)
+    {
+        r> self.base + x, self.base - x
+    }
+}
+
+fn main()
+{
+    val cal := Calc { base: 10 }
+    val m := cal.calc
+    val i, j := m(2)
+    fmt.Println(fmt.ToString(i) + "," + fmt.ToString(j))
+}

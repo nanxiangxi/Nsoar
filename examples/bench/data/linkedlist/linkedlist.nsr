@@ -1,0 +1,71 @@
+package main
+import "fmt"
+import "os"
+import "strlib"
+
+// 链表反转 + 遍历基准。
+// Nsoar 无裸指针，链表用「索引式链表」表达：节点存在数组里，
+// next 存下标（-1 = 空）。这与 trees 基准同一表示法，三语言对齐。
+//
+// 考察：随机索引访问 + 指针追逐（对 Go/Rust 是真实指针跳转）。
+
+fn main()
+{
+    val n := strlib.ToInt(os.Arg(1))
+    val rounds := strlib.ToInt(os.Arg(2))
+
+    // 建节点：next[i] = i+1，最后一个 = -1
+    val mut next := []i64{}
+    next.reserve(n)
+    val mut i := 0
+    for i < n
+    {
+        if i + 1 < n
+        {
+            next.push(i + 1)
+        }
+        else
+        {
+            next.push(0 - 1)
+        }
+        i = i + 1
+    }
+
+    val mut head := 0
+    val mut total := 0
+
+    val mut r := 0
+    for r < rounds
+    {
+        // 反转：沿链把 next 指向前驱。
+        // S5：链的有效性（cur ∈ [0, next.len())）是本基准的构造不变量，
+        // 用编译期契约表达——不再每步付两次运行期边界检查。
+        val mut prev := 0 - 1
+        val mut cur := head
+        for cur >= 0
+        {
+            assume(cur >= 0)
+            assume(cur < next.len())
+            val nxt := next[cur]
+            next[cur] = prev
+            prev = cur
+            cur = nxt
+        }
+        head = prev
+
+        // 遍历求和
+        val mut s := 0
+        val mut p := head
+        for p >= 0
+        {
+            assume(p >= 0)
+            assume(p < next.len())
+            s = s + p
+            p = next[p]
+        }
+        total = total + s
+        r = r + 1
+    }
+
+    fmt.Println(fmt.Sprintf3("total={} head={} x={}", total, head, 0))
+}

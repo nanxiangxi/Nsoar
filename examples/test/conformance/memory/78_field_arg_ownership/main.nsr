@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/05_内存管理（字段读取是借用视图）
+// 判定点: take(s.xs) 传参前自动深拷贝，被调方释放后宿主仍持有独立对象。
+package main
+import "fmt"
+
+struct S
+{
+    xs []i64
+}
+
+fn take(xs []i64) : i64
+{
+    r> xs.len()
+}
+
+fn main()
+{
+    val s S = S { xs: [1, 2, 3] }
+    val n := take(s.xs)
+    fmt.Println(fmt.ToString(n))
+    fmt.Println(fmt.ToString(s.xs.len()))
+}

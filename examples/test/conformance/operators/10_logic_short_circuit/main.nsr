@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 逻辑短路在值位置与条件位置均生效
+// 判定点: && 左假、|| 左真时右侧不求值（除零不触发）
+
+package main
+import "fmt"
+
+fn main()
+{
+    val z := 0
+    val a := false && (1 / z == 0)
+    val b := true || (1 / z == 0)
+    val c := !a && b
+    fmt.Println(fmt.ToString(a))
+    fmt.Println(fmt.ToString(b))
+    fmt.Println(fmt.ToString(c))
+    if false && (1 / z == 0)
+    {
+        fmt.Println("bad")
+    }
+    fmt.Println("ok")
+}

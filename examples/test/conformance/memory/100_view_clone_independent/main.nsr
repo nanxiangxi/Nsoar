@@ -1,0 +1,22 @@
+// 设计来源: docs/开发流程/内存管理/设计-借用视图句柄语义.md §2（§9.1 A）
+// 设计要求: .clone() 是唯一显式复制入口；克隆后宿主改写不影响副本。
+// 判定点: clone 读 1，宿主改写后读 9。
+package main
+import "fmt"
+
+struct Inner
+{
+    xs []i64
+}
+
+fn main()
+{
+    val mut a []Inner = []
+    a.push(Inner { xs: [1, 2, 3] })
+    val b := a[0].clone()
+    a[0].xs = [9]
+    assume(b.xs.len() > 0)
+    assume(a[0].xs.len() > 0)
+    fmt.Println(fmt.ToString(b.xs[0]))
+    fmt.Println(fmt.ToString(a[0].xs[0]))
+}

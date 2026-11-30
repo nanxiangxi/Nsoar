@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §4
+// 设计要求: Map 值类型中的跨包类型同样只能使用全局导出类型
+// 判定点: map[string]values.packageBox 必须编译失败
+
+package main
+import "nsoartest/test/fixtures/naming/values"
+
+fn take(m map[string]values.packageBox) : i64
+{
+    r> 0
+}
+
+fn main()
+{
+}

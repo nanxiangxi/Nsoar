@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §1
+// 设计要求: else 与最近的未匹配 if 配对
+// 判定点: 内层 else 生效，输出 inner
+
+package main
+import "fmt"
+
+fn main()
+{
+    if true
+    {
+        if false
+        {
+            fmt.Println("inner-if")
+        }
+        else
+        {
+            fmt.Println("inner")
+        }
+    }
+}

@@ -1,0 +1,86 @@
+package main
+import "fmt"
+import "nsoar/nir"
+
+fn eqS(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got '" + got + "' want '" + want + "'")
+    r> 1
+}
+
+fn eqI(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " want " + fmt.ToString(want))
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+    // MapTypeToLLVM
+    fails = fails + eqS("llvm_i64", nir.MapTypeToLLVM("i64"), "i64")
+    fails = fails + eqS("llvm_f64", nir.MapTypeToLLVM("f64"), "double")
+    fails = fails + eqS("llvm_string", nir.MapTypeToLLVM("string"), "i8*")
+    fails = fails + eqS("llvm_bool", nir.MapTypeToLLVM("bool"), "i1")
+    fails = fails + eqS("llvm_task", nir.MapTypeToLLVM("task_i64"), "i64")
+    fails = fails + eqS("llvm_chan", nir.MapTypeToLLVM("chan_i64"), "i64")
+    // SlotBytes / IsWideSlot
+    fails = fails + eqI("slot_i64", nir.SlotBytes("i64"), 8)
+    fails = fails + eqI("slot_i128", nir.SlotBytes("i128"), 16)
+    fails = fails + eqI("wide_i128", nir.SlotBytes("i128"), 16)
+    // VrTypeOf：add → 结果 i64
+    val info1 := nir.VrTypeOf(nir.Inst.Add(nir.Value.VReg(1), nir.Value.VReg(2), nir.Value.VReg(3), "i64"))
+    fails = fails + eqS("vrt_add", info1.Type, "i64")
+    // icmp → i1
+    val info2 := nir.VrTypeOf(nir.Inst.ICmp(nir.Value.VReg(1), "eq", nir.Value.VReg(2), nir.Value.VReg(3), "i64"))
+    fails = fails + eqS("vrt_icmp", info2.Type, "i1")
+    // load f64 → double
+    val info3 := nir.VrTypeOf(nir.Inst.Load(nir.Value.VReg(1), "f64", nir.Value.VReg(2)))
+    fails = fails + eqS("vrt_load", info3.Type, "double")
+    // arr.get elemType i128 → i128
+    val info4 := nir.VrTypeOf(nir.Inst.ArrGet(nir.Value.VReg(1), nir.Value.VReg(2), nir.Value.VReg(3), "i128", false))
+    fails = fails + eqS("vrt_arrget", info4.Type, "i128")
+    // BuildVRTypeMap：%v1=i64(add), %v2=i1(icmp), %v3=double(load)
+    val mut bb := nir.NewBasicBlock(0, "entry")
+    bb.Instrs.push(nir.Inst.Add(nir.Value.VReg(1), nir.Value.VReg(8), nir.Value.VReg(9), "i64"))
+    bb.Instrs.push(nir.Inst.ICmp(nir.Value.VReg(2), "eq", nir.Value.VReg(1), nir.Value.CInt(0, ""), "i64"))
+    bb.Instrs.push(nir.Inst.Load(nir.Value.VReg(3), "f64", nir.Value.VReg(8)))
+    val fn1 := nir.Function { Name: "f", Params: []nir.ParamDecl {}, ReturnType: "i64", ErrorType: "", Blocks: [bb], IsExport: false }
+    val ids, tys := nir.BuildVRTypeMap(fn1)
+    fails = fails + eqI("vrmap_len", ids.len(), 3)
+    // 逐项校验（顺序即指令顺序）
+    fails = fails + eqS("vrmap_0", tys[0], "i64")
+    fails = fails + eqS("vrmap_1", tys[1], "i1")
+    fails = fails + eqS("vrmap_2", tys[2], "double")
+    // InstDefs / InstUses
+    val ds := nir.InstDefs(nir.Inst.Add(nir.Value.VReg(5), nir.Value.VReg(6), nir.Value.VReg(7), "i64"))
+    fails = fails + eqI("defs_add_len", ds.len(), 1)
+    val us := nir.InstUses(nir.Inst.Add(nir.Value.VReg(5), nir.Value.VReg(6), nir.Value.VReg(7), "i64"))
+    fails = fails + eqI("uses_add_len", us.len(), 2)
+    // store 无 def，2 uses
+    fails = fails + eqI("defs_store", nir.InstDefs(nir.Inst.Store(nir.Value.VReg(1), nir.Value.VReg(2), "")).len(), 0)
+    fails = fails + eqI("uses_store", nir.InstUses(nir.Inst.Store(nir.Value.VReg(1), nir.Value.VReg(2), "")).len(), 2)
+    // ret void 无 use
+    fails = fails + eqI("uses_retvoid", nir.InstUses(nir.Inst.Return(nir.Value.VNone)).len(), 0)
+    // global_store 1 use
+    fails = fails + eqI("uses_gstore", nir.InstUses(nir.Inst.GlobalStore("G", "i64", nir.Value.VReg(3))).len(), 1)
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

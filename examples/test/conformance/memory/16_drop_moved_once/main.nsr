@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: 所有权移动后只由最终持有者释放一次
+// 判定点: 输出一次 drop a，且发生在 end 前后仅一次
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn main()
+{
+    val a := Res{ name: "a" }
+    val b := a
+    fmt.Println("hold " + b.name)
+    fmt.Println("end")
+}

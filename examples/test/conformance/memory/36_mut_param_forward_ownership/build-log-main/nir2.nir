@@ -1,0 +1,36 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 12
+
+define void @inner(Res %r) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1570 = val_ref %r
+    %__mut_param_r = val_decl mut Res, %v1570
+    %v1571 = val_ref %__mut_param_r
+    %v1572 = struct.get %v1571, name
+    <nil> = call void @nsoar_drop_desc(%v1572, desc, c"")
+    struct.set %v1571, name : string, @.str.8
+    drop %__mut_param_r : struct
+    ret void
+}
+
+define void @outer(Res %r) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1573 = val_ref %r
+    %v1574 = call void @inner(%v1573)
+    %v1575 = call void @fmt.Println_string(@.str.9)
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1576 = struct.new Res
+    struct.set %v1576, name : string, @.str.10
+    %v1577 = call void @outer(%v1576)
+    <nil> = call void @nsoar_drop_desc(%v1576, desc, c"")
+    %v1578 = call void @fmt.Println_string(@.str.11)
+    ret void
+}
+

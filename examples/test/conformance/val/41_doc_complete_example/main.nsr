@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §6 完整示例
+// 设计要求: 文档完整示例必须与实际编译运行结果一致
+// 判定点: 输出 1024 / 6 / 31
+
+package main
+import "fmt"
+
+fn main()
+{
+    val MaxBufferSize i64 = 1024
+    val Pi f64 = 3.14159
+    val (
+        DefaultTimeout i64 = 30
+        RetryLimit i64 = 5
+    )
+    val mut (
+        attempts := 0
+        retries_left := 3
+    )
+    attempts = attempts + 1
+    fmt.Println(fmt.ToString(MaxBufferSize))
+    fmt.Println(fmt.ToString(i64(Pi * 2.0)))
+    fmt.Println(fmt.ToString(DefaultTimeout + attempts))
+}

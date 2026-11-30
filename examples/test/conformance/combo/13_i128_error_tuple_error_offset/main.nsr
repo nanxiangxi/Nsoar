@@ -1,0 +1,27 @@
+// 设计来源: 组合交叉验证（D378）—— i128 成功值 × 错误元组 error 字段偏移
+// 设计要求: 错误元组 value 槽是 i128（占两字）时，error 字段偏移必须是 16，
+//            不能被 value 高位覆盖；成功/失败两条路径都要正确
+// 判定点: f(true)=大数；f(false) 走错误回退 -2
+package main
+import "fmt"
+
+fn f(ok bool) : i128 !AppError
+{
+    if !ok
+    {
+        r> AppError::Failed
+    }
+    r> 170141183460469231731687303715884105727
+}
+
+fn main()
+{
+    val r := f(true) !> {
+        r> -1
+    }
+    fmt.Println(fmt.ToString(r))
+    val bad := f(false) !> {
+        r> -2
+    }
+    fmt.Println(fmt.ToString(bad))
+}

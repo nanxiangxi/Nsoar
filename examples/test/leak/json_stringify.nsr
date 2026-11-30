@@ -1,0 +1,21 @@
+// json.Stringify 高负载循环：递归 Value + Builder + 浮点格式化。
+// 曾因 fmt 浮点缓冲区泄漏 + 数组逃逸段未释放，10 万轮 +30MB。
+package main
+import "fmt"
+import "json"
+
+fn main()
+{
+    val v, ok := json.Parse("{\"a\":[1,2,3],\"b\":true,\"c\":\"xy\",\"d\":2.5}")
+    val mut t i64 = 0
+    if ok
+    {
+        val mut i i64 = 0
+        for i < 100000
+        {
+            t = t + json.Stringify(v).len()
+            i = i + 1
+        }
+    }
+    fmt.Println(fmt.ToString(t))
+}

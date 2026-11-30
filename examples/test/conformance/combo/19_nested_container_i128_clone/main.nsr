@@ -1,0 +1,41 @@
+// 设计来源: 组合交叉验证（D378）—— 嵌套容器含 i128 的深克隆（3 份 desc 生成器）
+// 设计要求: []i128 / map[K][]i128 / 结构体含 []i128 的借用视图克隆，元素按
+//            16 字节拷贝（desc 'w'），高 64 位不丢
+// 判定点: 各路径取出的 i128 元素保真
+package main
+import "fmt"
+
+struct Holder
+{
+    xs []i128
+}
+
+fn main()
+{
+    val big i128 = 170141183460469231731687303715884105727
+
+    // [][]i128 取嵌套元素
+    val mut nested [][]i128 = []
+    val mut inner []i128 = []
+    inner.push(big)
+    nested.push(inner)
+    assume(nested.len() > 0)
+    assume(nested[0].len() > 0)
+    fmt.Println(fmt.ToString(nested[0][0]))
+
+    // map[string][]i128 取值
+    val mut m map[string][]i128 = {}
+    val mut arr1 []i128 = []
+    arr1.push(big - 1)
+    m.set("k", arr1)
+    val got := m["k"]
+    assume(got.len() > 0)
+    fmt.Println(fmt.ToString(got[0]))
+
+    // 结构体含 []i128 的字段读取
+    val mut arr2 []i128 = []
+    arr2.push(big - 2)
+    val h := Holder { xs: arr2 }
+    assume(h.xs.len() > 0)
+    fmt.Println(fmt.ToString(h.xs[0]))
+}

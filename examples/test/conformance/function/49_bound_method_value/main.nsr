@@ -1,0 +1,42 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §6
+// 设计要求: obj.method 作为值时绑定接收者；可变方法值修改同一接收者
+// 判定点: 只读方法值读 5；可变方法值自增后读 6；方法值也可存入容器
+
+package main
+import "fmt"
+
+struct Counter
+{
+    n i64
+}
+
+impl Counter
+{
+    fn new(n i64) : Counter
+    {
+        r> Counter{n: n}
+    }
+
+    fn self get() : i64
+    {
+        r> self.n
+    }
+
+    fn self mut bump()
+    {
+        self.n = self.n + 1
+    }
+}
+
+fn main()
+{
+    val mut c := Counter.new(5)
+    val get := c.get
+    fmt.Println(fmt.ToString(get()))
+    val bump := c.bump
+    bump()
+    fmt.Println(fmt.ToString(c.get()))
+
+    val fs := [c.get]
+    fmt.Println(fmt.ToString(fs[0]()))
+}

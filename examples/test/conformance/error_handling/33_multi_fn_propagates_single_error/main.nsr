@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.2、§6
+// 设计要求: 多返回值函数内部可以传播单返回值子函数的错误
+// 判定点: inner(false) 的 !E 经 outer 传播，处理块收到 E.Bad
+
+package main
+import "fmt"
+
+fn inner(ok bool) : i64 !E
+{
+    if !ok
+    {
+        r> E::Bad
+    }
+    r> 1
+}
+
+fn outer(ok bool) : (i64, string) !E
+{
+    val x := inner(ok) !>
+    r> x, "ok"
+}
+
+fn main()
+{
+    val a, b := outer(false) !> {
+        fmt.Println("caught " + error)
+        r> 0, "fallback"
+    }
+    fmt.Println(fmt.ToString(a) + " " + b)
+}

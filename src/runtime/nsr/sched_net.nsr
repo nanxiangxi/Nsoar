@@ -1,0 +1,1200 @@
+package runtime
+
+// ============================================================================
+// net 切片 S23：句柄生命周期（D248）
+//
+// 本文件职责：net 句柄生命周期、超时裁决、异步读写编排。
+// 覆盖切片：S23 等
+//
+// 调度器/通道/任务代码原在单个 sched.nsr（9000+ 行）里，现按 D239–D257 的
+// 切片边界拆分。同一 package runtime，跨文件符号直接可见。
+//
+// 句柄 = 指针 + magic 校验 + 原子引用计数 + close 幂等。这部分是纯算法：
+// 唯一的平台调用是 closesocket / shutdown，Nsoar 直接 extern 即可。
+//
+// **closesocket 必须恰好执行一次**（原 C 注释的原话，值得保留）：
+// 显式 Close()（shutdown）与作用域析构（close）可能来自不同 worker，若用
+// 「if (closed) return; closed = 1;」的检查-置位，两者都会执行 closesocket
+// ——而 fd 号会被内核复用，第二次 close 关掉的是**另一条连接**。
+// 实测症状极具迷惑性：200 并发下 13–30% 的客户端读到 RST，服务端自己
+// 毫无错误。所以用原子 CAS 选举执行者。
+//
+// IOCP 的 NsoarNetOp / NsoarNetSt / NsoarAcceptPool 仍留 C：它们与
+// OVERLAPPED 的内存布局绑定，必须由 C 编译器决定。
+// ============================================================================
+
+intrinsic fn __neth_off_magic() : i64
+intrinsic fn __neth_off_fd() : i64
+intrinsic fn __neth_off_closed() : i64
+intrinsic fn __neth_off_is_listener() : i64
+intrinsic fn __neth_off_refcount() : i64
+intrinsic fn __neth_off_pool() : i64
+intrinsic fn __neth_off_read_timeout_ms() : i64
+intrinsic fn __neth_off_write_timeout_ms() : i64
+intrinsic fn __neth_off_last_timed_out() : i64
+intrinsic fn __neth_sizeof() : i64
+intrinsic fn __net_magic_val() : i64
+
+// 平台层收口（D316）：Windows 是 closesocket/shutdown（Winsock），
+// POSIX 是 close/shutdown（BSD socket）。差异在平台桩里 #ifdef 分派，
+// Nsoar 侧只认统一名字。
+extern fn nsoar_plat_sock_close(s i64) : i64
+extern fn nsoar_plat_sock_shutdown(s i64, how i64) : i64
+extern fn nsoar_accept_pool_close(p ptr)
+
+val NetInvalidSock i64 = 0 - 1
+
+// netCheck 校验句柄；magic 不对直接 panic（what 是调用方给的动作名）。
+fn netCheck(h i64, what ptr) : ptr
+{
+    val p := mem.intToPtr(h)
+    if p.isNull() || chanField(p, __neth_off_magic()) != __net_magic_val()
+    {
+        nsoar_panic(what)
+    }
+    r> p
+}
+
+// netCloseOnce 关闭 socket **恰好一次**：用原子 CAS 翻转 closed 选举执行者。
+fn netCloseOnce(h ptr) : i64
+{
+    if h.isNull()
+    {
+        r> 0
+    }
+    val closedPtr := h.offset(__neth_off_closed())
+    if mem.atomicCas(closedPtr, 0, 1) != 0
+    {
+        r> 0 // 已被别人关过
+    }
+    val fdPtr := h.offset(__neth_off_fd())
+    if fdPtr.cast<i64>().load() != i64(NetInvalidSock)
+    {
+        nsoar_plat_sock_close(i64(fdPtr.cast<i64>().load()))
+        fdPtr.cast<i64>().store(i64(NetInvalidSock))
+    }
+    r> 1
+}
+
+// netSetReadTimeout 设置读超时（毫秒；0 = 不超时）。返回 1 成功、0 无效句柄。
+linkname("nsoar_net_set_read_timeout")
+fn netSetReadTimeout(h i64, ms i64) : i64
+{
+    val p := mem.intToPtr(h)
+    if p.isNull() || chanField(p, __neth_off_magic()) != __net_magic_val()
+    {
+        r> 0
+    }
+    val mut v := ms
+    if v <= 0
+    {
+        v = 0
+    }
+    p.offset(__neth_off_read_timeout_ms()).cast<i64>().store(i64(v))
+    r> 1
+}
+
+linkname("nsoar_net_set_write_timeout")
+fn netSetWriteTimeout(h i64, ms i64) : i64
+{
+    val p := mem.intToPtr(h)
+    if p.isNull() || chanField(p, __neth_off_magic()) != __net_magic_val()
+    {
+        r> 0
+    }
+    val mut v := ms
+    if v <= 0
+    {
+        v = 0
+    }
+    p.offset(__neth_off_write_timeout_ms()).cast<i64>().store(i64(v))
+    r> 1
+}
+
+// netTimedOut 最近一次 Read/Write 是否超时（区分超时与 EOF）。
+linkname("nsoar_net_timed_out")
+fn netTimedOut(h i64) : i64
+{
+    val p := mem.intToPtr(h)
+    if p.isNull() || chanField(p, __neth_off_magic()) != __net_magic_val()
+    {
+        r> 0
+    }
+    if chanI32(p, __neth_off_last_timed_out()) != 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// netClone 引用计数 +1（跨任务传递句柄时用）。
+linkname("nsoar_net_clone")
+fn netClone(h i64) : i64
+{
+    val p := mem.intToPtr(h)
+    if p.isNull() || chanField(p, __neth_off_magic()) != __net_magic_val()
+    {
+        r> 0
+    }
+    val rc := p.offset(__neth_off_refcount())
+    mem.atomicAdd(rc, 1)
+    r> h
+}
+
+// netClose 引用计数 -1；归零才关 socket 并释放句柄。
+//
+// **不要**用「已 shutdown 就早退」当幂等：Close() 只关 socket 不减引用，
+// 之后作用域析构仍必须走完引用计数，否则每个显式 Close 过的连接都泄漏句柄。
+linkname("nsoar_net_close")
+fn netClose(h i64)
+{
+    val p := mem.intToPtr(h)
+    if p.isNull() || chanField(p, __neth_off_magic()) != __net_magic_val()
+    {
+        r>
+    }
+    val left := mem.atomicSub(p.offset(__neth_off_refcount()), 1)
+    if left > 0
+    {
+        r>
+    }
+    setChanField(p, __neth_off_magic(), 0)
+    if chanI32(p, __neth_off_is_listener()) != 0
+    {
+        val pool := mem.loadPtr(p.offset(__neth_off_pool()))
+        if !pool.isNull()
+        {
+            // 未显式 Close 直接析构的情形
+            nsoar_accept_pool_close(pool)
+            mem.storePtr(p.offset(__neth_off_pool()), nilPtrValue())
+        }
+    }
+    netCloseOnce(p)
+    mem.free(p)
+}
+
+// netShutdown 主动关闭（不等引用归零；用于关停监听循环）。
+// 句柄仍可 close；与 netCloseOnce 共用「原子选举 + 恰好关一次」语义。
+linkname("nsoar_net_shutdown")
+fn netShutdown(h i64)
+{
+    val p := mem.intToPtr(h)
+    if p.isNull() || chanField(p, __neth_off_magic()) != __net_magic_val()
+    {
+        r>
+    }
+    if mem.atomicCas(p.offset(__neth_off_closed()), 0, 1) != 0
+    {
+        r> // 已被别人关过
+    }
+    if chanI32(p, __neth_off_is_listener()) != 0
+    {
+        val pool := mem.loadPtr(p.offset(__neth_off_pool()))
+        if !pool.isNull()
+        {
+            // 与句柄生命周期解耦，池自行收尾
+            nsoar_accept_pool_close(pool)
+            mem.storePtr(p.offset(__neth_off_pool()), nilPtrValue())
+        }
+    }
+    // 先半关再关：挂起中的 recv/write 立即失败返回，不必等引用归零
+    val fdPtr := p.offset(__neth_off_fd())
+    if fdPtr.cast<i64>().load() != i64(NetInvalidSock)
+    {
+        nsoar_plat_sock_shutdown(i64(fdPtr.cast<i64>().load()), 2) // SD_BOTH / SHUT_RDWR
+        nsoar_plat_sock_close(i64(fdPtr.cast<i64>().load()))
+        fdPtr.cast<i64>().store(i64(NetInvalidSock))
+    }
+}
+
+// netListenPort 监听 socket 实际绑定的端口（port 传 0 时取回内核分配值）。
+linkname("nsoar_net_listen_port")
+fn netListenPort(h i64) : i64
+{
+    val p := netCheck(h, mem.dataOf("net.Listen: 无效监听句柄"))
+    r> nsoar_plat_sock_local_port(i64(p.offset(__neth_off_fd()).cast<i64>().load()))
+}
+
+// netWrapConn 把已建立的 socket 包装成连接句柄。
+linkname("nsoar_net_wrap_conn")
+fn netWrapConn(fd i64) : i64
+{
+    val c := mem.zeroed(__neth_sizeof())
+    if c.isNull()
+    {
+        chanPanic("net: 连接句柄分配失败")
+    }
+    setChanField(c, __neth_off_magic(), __net_magic_val())
+    c.offset(__neth_off_fd()).cast<i64>().store(i64(fd))
+    c.offset(__neth_off_refcount()).cast<i64>().store(1)
+    // 关 Nagle + 关联完成端口（平台垫片）
+    nsoar_plat_sock_prepare_conn(fd)
+    r> mem.ptrToInt(c)
+}
+
+extern fn nsoar_plat_sock_local_port(fd i64) : i64
+extern fn nsoar_plat_sock_prepare_conn(fd i64)
+extern fn nsoar_timer_arm(ms i64, task ptr, kind i64, obj ptr) : ptr
+
+// ============================================================================
+// 任务结果的 arena 提升（D249）
+//
+// 任务完成时把 arena 里的结果提升到堆：任务 arena 随后销毁，等待方若仍
+// 持有指向 arena 的结果指针就会悬垂（有栈后端实测 ~1.5%）。
+//
+// 规则与 C 版逐项一致：
+//   · 非 arena 结果 / 空结果 → 不动；
+//   · 描述串为空或是 "i"（整数）→ 不动；
+//   · 描述串以 's' 开头（ARC 字符串）→ 不动（字符串是堆对象，不能克隆）；
+//   · 其余指针型结果按 desc 深克隆；原 arena 副本随 arena 整体回收。
+//     若原值本就在堆上（保守误判），克隆产生额外副本、原值泄漏——安全方向。
+//
+// clone_desc 是 drop 解释器的核心（读描述串递归复制），现在同包直调。
+linkname("nsoar_promote_arena_result")
+fn promoteArenaResult(t ptr)
+{
+    if t.isNull()
+    {
+        r>
+    }
+    if loadI32(t, __task_off_result_arena()) == 0
+    {
+        r>
+    }
+    val result := mem.loadPtr(t.offset(__task_off_result()))
+    if result.isNull()
+    {
+        r>
+    }
+    // 克隆语义由编译期生成（0 = 字符串/标量等无需提升）。
+    val cloneFn := t.offset(__task_off_result_clone()).cast<i64>().load()
+    if cloneFn == 0
+    {
+        r>
+    }
+    // **克隆到静态 region**，不是当前 arena（否则任务结束时 arenaReset
+    // 会把"提升"的副本一并回收，等待方拿到悬垂指针，实测 esc/40）。
+    cloneIntoStatic(t.offset(__task_off_result()), cloneFn)
+}
+
+
+// ============================================================================
+// 任务对象释放（D249）
+//
+// 「哪些资源要释放」这半个职责也收回来了：帧、未消费的错误元组、按 desc
+// 释放的结果、arena 重置。之前它留在 C，导致 task_free 变成 Nsoar→C→Nsoar
+// 的往返（drop_desc 是 Nsoar 实现的）。
+//
+// 引用计数：slot 由快照/等待者共享，归零才真正回收。
+// Fiber 句柄不在此 DeleteFiber：任务可能由非创建者线程收尾，跨线程删除
+// Fiber 不安全；栈由所属 worker 在回收时处理。
+//
+// 顺序很重要：**先释放资源，最后才把对象交回池**——池会立刻整块清零。
+linkname("nsoar_task_free")
+fn taskFree(t ptr)
+{
+    if t.isNull()
+    {
+        r>
+    }
+    // 引用计数 -1。
+    // 快路径：refs == 1（独占）时不必原子递减——detached 任务恒为 1
+    // （不在 scope 链表里、没人 wait），空任务风暴下这是绝大多数。
+    // 有并发持有者时 refs >= 2，走原子路径（D258）。
+    if taskRefsLoad(t) != 1
+    {
+        if mem.atomicSub(t.offset(__task_off_refs()), 1) > 0
+        {
+            r>
+        }
+    }
+    // 状态机帧：直接释放（不收进当前任务的复用池——本函数可能由
+    // 别的任务或主线程执行）
+    val frame := mem.loadPtr(t.offset(__task_off_frame()))
+    if !frame.isNull()
+    {
+        mem.free(frame)
+        mem.storePtr(t.offset(__task_off_frame()), nilPtrValue())
+    }
+    // 帧池：分配/复用逻辑在 Nsoar，释放也必须在同一侧（否则两侧对
+    // 池的链表格式各有一套理解）
+    framePoolFlush(t)
+    // 结果释放：错误元组 / 普通可释放结果
+    val result := mem.loadPtr(t.offset(__task_off_result()))
+    val dropFn := t.offset(__task_off_result_drop()).cast<i64>().load()
+    val hasErr := loadI32(t, __task_off_has_error()) != 0
+    if hasErr && !result.isNull()
+    {
+        // 未消费的错误元组：value 槽是元组的第一个机器字，槽级析构
+        // 正好从它读出负载（0 = 惰性，无操作）。
+        if dropFn != 0
+        {
+            mem.call<void>(dropFn, t.offset(__task_off_result()))
+        }
+        // 元组归静态 region（MAL：没有堆），不单独 free。
+        mem.storePtr(t.offset(__task_off_result()), nilPtrValue())
+    }
+    else if !result.isNull() && dropFn != 0
+    {
+        // 无错误类型、但结果可释放（string/容器/结构体）且未被 wait 取走
+        mem.call<void>(dropFn, t.offset(__task_off_result()))
+        mem.storePtr(t.offset(__task_off_result()), nilPtrValue())
+    }
+    // arena：整体 reset 后随对象回池复用
+    //
+    // **结果已移交给等待方时不能 reset**：结果本体（数组/Map/结构体）
+    // 通常就分配在任务自己的 arena 里。reset 会把那些块放回块缓存，
+    // 下一轮分配立刻覆盖它们 —— 等待方拿到的是被复用的内存
+    // （实测 esc/40 的 `a[2]` 越界）。
+    //
+    // 处置：销毁 arena 上下文（块随 arenaDestroy 归还块缓存，但只有在
+    // 结果确实不再被引用时才发生——等待方取走结果后，其生命周期由
+    // 静态 region 的克隆副本承担，见 taskWaitRawCore 的 cloneIntoStatic）。
+    val ar := mem.loadPtr(t.offset(__task_off_arena()))
+    if !ar.isNull()
+    {
+        arenaReset(ar)
+    }
+    taskPoolPut(t)
+}
+
+
+// ============================================================================
+// 取消挂起任务 / 关闭通道 / 通道构造包装（D249）
+//
+// 这几块之前留在 C，理由是「要操作等待链与无栈/Fiber 两种唤醒协议」。但
+// 那些协议的全部原语（taskWake、taskEnqueue、等待计数、通道锁、park 锁、
+// 定时器锁）都已在 Nsoar 侧——留在 C 只让 Nsoar 跨出去再跨回来，而跨回来
+// 那一层读的还是同一批 offsetof 常量。整块收回后，C 侧只剩结构体布局。
+// ============================================================================
+
+extern fn getenv(name ptr) : ptr
+extern fn fputs(s ptr, stream ptr) : i64
+extern fn nsoar_stderr() : ptr
+
+// chanFastDisabled 读取消融开关 NSOAR_CHAN_LEGACY：只解析一次。
+// 这是热路径上的判断（每次 send/recv 都可能读），因此缓存到包级 val。
+val mut gChanLegacy i64 = 0
+val mut gChanLegacyInit i64 = 0
+
+fn chanFastDisabled() : i64
+{
+    if gChanLegacyInit == 0
+    {
+        val e := getenv(mem.dataOf("NSOAR_CHAN_LEGACY"))
+        if !e.isNull() && i64(e.cast<i8>().load()) == 49
+        {
+            gChanLegacy = 1
+        }
+        gChanLegacyInit = 1
+    }
+    r> gChanLegacy
+}
+
+// writeHex 把整数按十六进制写到 stderr；width > 0 时固定补前导零。
+// 运行时没有变参调用，诊断串只能自己拼——但拼串不需要 C，两个循环而已。
+fn writeHex(v i64, width i64)
+{
+    val digits := mem.dataOf("0123456789abcdef")
+    val buf := mem.alloc(32)
+    if buf.isNull()
+    {
+        r>
+    }
+    val mut n := 0
+    val mut x := v
+    if x < 0
+    {
+        x = 0 - x
+    }
+    for n < 16
+    {
+        val d := x % 16
+        buf.offset(15 - n).cast<u8>().store(u8(i64(digits.offset(i64(d)).cast<i8>().load())))
+        x = x / 16
+        n = n + 1
+    }
+    buf.offset(16).cast<u8>().store(u8(0))
+    if width > 0
+    {
+        fputs(buf.offset(16 - width), nsoar_stderr())
+    }
+    else
+    {
+        val mut skip := 0
+        for skip < 15 && i64(buf.offset(skip).cast<u8>().load()) == 48
+        {
+            skip = skip + 1
+        }
+        fputs(buf.offset(skip), nsoar_stderr())
+    }
+    mem.free(buf)
+}
+
+// chanBadHandle 报告一个 magic 不对的通道句柄。只打印不终止——与旧 C 版
+// 语义一致（调用方拿到 nil 后自行降级）。
+fn chanBadHandle(c ptr, magic i64)
+{
+    fputs(mem.dataOf("[chan] 无效通道句柄 0x"), nsoar_stderr())
+    writeHex(mem.ptrToInt(c), 16)
+    fputs(mem.dataOf("（magic=0x"), nsoar_stderr())
+    writeHex(magic, 0)
+    fputs(mem.dataOf("）\n"), nsoar_stderr())
+}
+
+// ---- 通道构造包装（编译器按 chan.new / new_spsc / new_unbounded 发射） ----
+
+linkname("nsoar_chan_new")
+fn chanNewDefault(capacity i64, elemDrop i64) : i64
+{
+    r> mem.ptrToInt(chanNewImpl(capacity, elemDrop, 0, 0))
+}
+
+linkname("nsoar_chan_new_unbounded")
+fn chanNewUnboundedPub(capacity i64, elemDrop i64) : i64
+{
+    r> mem.ptrToInt(chanNewImpl(capacity, elemDrop, 0, 1))
+}
+
+linkname("nsoar_chan_new_spsc")
+fn chanNewSpscPub(capacity i64, elemDrop i64) : i64
+{
+    r> mem.ptrToInt(chanNewImpl(capacity, elemDrop, 1, 0))
+}
+
+// chanNewSpscAuto 编译器**静态证明**过「单发送者 + 单接收者」的通道（D293）。
+//
+// 与显式 `chan.new_spsc` 的区别只在于**不做运行期身份认领**：spsc 标记存 2，
+// 收发快路径据此直接走精简版本（省掉 chanSpscProd/chanSpscCons 里那次
+// TLS 比较 + spscCtxId()）。语义上不放松任何东西——编译器证明不成立时
+// 根本不会发射这个构造器，仍走通用 MPMC（见 esc/91-94 的反例）。
+linkname("nsoar_chan_new_spsc_auto")
+fn chanNewSpscAutoPub(capacity i64, elemDrop i64) : i64
+{
+    r> mem.ptrToInt(chanNewImpl(capacity, elemDrop, 2, 0))
+}
+
+// chanNewRecvOnly 编译器推导出「该句柄只用于接收」的通道（§5.2.2）。
+//
+// 与普通 chan.new 的唯一区别：**创建时不计发送端计数**（sender_refs 从 0
+// 开始）。这样「spawn 生产者后主线程自己收」的形态里，主线程的句柄不会
+// 阻止通道自动关闭——生产者任务结束时最后一个发送端释放，通道关闭，
+// 接收循环自然收到 ok=false（§5.2.1）。
+//
+// 安全性：只有当编译器能证明该变量在作用域内从未被 send 时才发射本构造器
+// （semantic/chan_role.go 的 chanRole）；无法证明时仍走 nsoar_chan_new。
+linkname("nsoar_chan_new_recvonly")
+fn chanNewRecvOnlyPub(capacity i64, elemDrop i64) : i64
+{
+    val c := chanNewImpl(capacity, elemDrop, 0, 0)
+    if !c.isNull()
+    {
+        // 从 1 降到 0：本句柄不承担发送端角色。
+        setChanField(c, __chan_off_sender_refs(), 0)
+    }
+    r> mem.ptrToInt(c)
+}
+
+// ---- 取消一个挂起的任务 ----
+
+// taskCancelWake 从任务当前挂靠的等待队列中摘除并重新入队。
+// 任务恢复后会在挂起点检查 cancel_requested 并丢弃任务体。
+// 全程在对应资源锁内摘链，与正常唤醒互斥，不会重复入队。
+linkname("nsoar_task_cancel_wake")
+fn taskCancelWake(t ptr)
+{
+    if t.isNull()
+    {
+        r>
+    }
+    // I/O 进行中的任务（block_kind==5）**不提前唤醒**：唤醒会让它从挂起点
+    // 丢弃任务体，而它的 Fiber 栈上正放着内核还要写入的 OVERLAPPED/缓冲
+    // ——栈一旦被回收复用，就是内核写坏活任务栈。交给完成方唤醒，任务再到
+    // 挂起点统一检查取消标志。这正是文档里「进行中的 I/O 不可中断」的语义。
+    __lock_lock(t.offset(__task_off_lock()))
+    val ioInflight := loadI32(t, __task_off_block_kind()) == 5
+    __lock_unlock(t.offset(__task_off_lock()))
+    if ioInflight
+    {
+        r>
+    }
+    val kind := loadI32(t, __task_off_block_kind())
+    val obj := mem.loadPtr(t.offset(__task_off_block_obj()))
+    if kind == 1 || kind == 2
+    {
+        cancelChanWaiter(t, obj, kind)
+        r>
+    }
+    if kind == 3
+    {
+        cancelFiberWaiter(t, obj)
+        r>
+    }
+    if kind == 4
+    {
+        cancelTimerWaiter(t)
+        r>
+    }
+    if kind == 6
+    {
+        cancelSelectWaiter(t, obj)
+        r>
+    }
+    if kind == 7
+    {
+        cancelParkWaiter(t, obj)
+        r>
+    }
+}
+
+// cancelChanWaiter 从通道的 send/recv 等待链摘下 t（kind 1=发送 2=接收）。
+fn cancelChanWaiter(t ptr, ch ptr, kind i64)
+{
+    if ch.isNull()
+    {
+        r>
+    }
+    __lock_lock(ch.offset(__chan_off_lock()))
+    val mut linkSlot := ch.offset(__chan_off_send_waiters())
+    if kind == 2
+    {
+        linkSlot = ch.offset(__chan_off_recv_waiters())
+    }
+    val mut prev := nilPtrValue()
+    val mut cur := mem.loadPtr(linkSlot)
+    for !cur.isNull() && cur != t
+    {
+        prev = cur
+        cur = mem.loadPtr(cur.offset(__task_off_wait_next()))
+    }
+    val found := !cur.isNull() && loadI32(cur, __task_off_state()) == 2
+    if !found
+    {
+        __lock_unlock(ch.offset(__chan_off_lock()))
+        r>
+    }
+    val next := mem.loadPtr(cur.offset(__task_off_wait_next()))
+    if !prev.isNull()
+    {
+        mem.storePtr(prev.offset(__task_off_wait_next()), next)
+    }
+    else
+    {
+        mem.storePtr(linkSlot, next)
+    }
+    mem.storePtr(cur.offset(__task_off_wait_next()), nilPtrValue())
+    if next.isNull()
+    {
+        // 摘掉的是尾节点：尾指针回退到前驱（空链时为 null）。
+        if kind == 1
+        {
+            setChanPtr(ch, __chan_off_send_waiters_tail(), prev)
+        }
+        else
+        {
+            setChanPtr(ch, __chan_off_recv_waiters_tail(), prev)
+        }
+    }
+    if loadI32(cur, __task_off_stateless()) != 0
+    {
+        // 无栈任务：等待计数由摘链方递减，唤醒走 parked 协议
+        if kind == 1
+        {
+            mem.atomicSub(sendWaitPtr(ch), 1)
+        }
+        else
+        {
+            mem.atomicSub(recvWaitPtr(ch), 1)
+        }
+        __lock_unlock(ch.offset(__chan_off_lock()))
+        taskWake(cur)
+        r>
+    }
+    mem.storePtr(cur.offset(__task_off_block_obj()), nilPtrValue())
+    setTField(cur, __task_off_block_kind(), 0)
+    __lock_unlock(ch.offset(__chan_off_lock()))
+    // 统一 taskWake：fiber 可能尚未切出，不能直接置 Ready + 入队。
+    taskWake(cur)
+}
+
+// cancelFiberWaiter 从「等待某任务结束」的 Fiber 链上摘下 t。
+fn cancelFiberWaiter(t ptr, target ptr)
+{
+    if target.isNull()
+    {
+        r>
+    }
+    __lock_lock(target.offset(__task_off_lock()))
+    val linkSlot := target.offset(__task_off_fiber_waiters())
+    val mut prev := nilPtrValue()
+    val mut cur := mem.loadPtr(linkSlot)
+    for !cur.isNull() && cur != t
+    {
+        prev = cur
+        cur = mem.loadPtr(cur.offset(__task_off_wait_next()))
+    }
+    val found := !cur.isNull() && loadI32(cur, __task_off_state()) == 2
+    if !found
+    {
+        __lock_unlock(target.offset(__task_off_lock()))
+        r>
+    }
+    val next := mem.loadPtr(cur.offset(__task_off_wait_next()))
+    if !prev.isNull()
+    {
+        mem.storePtr(prev.offset(__task_off_wait_next()), next)
+    }
+    else
+    {
+        mem.storePtr(linkSlot, next)
+    }
+    mem.storePtr(cur.offset(__task_off_wait_next()), nilPtrValue())
+    if loadI32(cur, __task_off_stateless()) != 0
+    {
+        __lock_unlock(target.offset(__task_off_lock()))
+        taskWake(cur)
+        r>
+    }
+    mem.storePtr(cur.offset(__task_off_block_obj()), nilPtrValue())
+    setTField(cur, __task_off_block_kind(), 0)
+    __lock_unlock(target.offset(__task_off_lock()))
+    taskWake(cur)
+}
+
+// cancelTimerWaiter 从定时器链表摘下 t 的节点并释放。
+fn cancelTimerWaiter(t ptr)
+{
+    __lock_lock(timerLock())
+    val mut prev := nilPtrValue()
+    val mut cur := timerList()
+    for !cur.isNull() && mem.loadPtr(cur.offset(__timer_off_task())) != t
+    {
+        prev = cur
+        cur = timerNext(cur)
+    }
+    val found := !cur.isNull() && loadI32(t, __task_off_state()) == 2
+    if found
+    {
+        val next := timerNext(cur)
+        if !prev.isNull()
+        {
+            setTimerNext(prev, next)
+        }
+        else
+        {
+            setTimerList(next)
+        }
+        mem.free(cur)
+        if loadI32(t, __task_off_stateless()) == 0
+        {
+            setTField(t, __task_off_block_kind(), 0)
+        }
+    }
+    __lock_unlock(timerLock())
+    if found
+    {
+        // 统一 taskWake：fiber 可能尚未切出。
+        taskWake(t)
+    }
+}
+
+// cancelSelectWaiter 从所有通道的注册链摘除 select 后重新入队。
+fn cancelSelectWaiter(t ptr, s ptr)
+{
+    if s.isNull()
+    {
+        r>
+    }
+    selUnregister(s)
+    __lock_lock(t.offset(__task_off_lock()))
+    val w := loadI32(t, __task_off_state()) == 2
+    if w && loadI32(t, __task_off_stateless()) == 0
+    {
+        setTField(t, __task_off_block_kind(), 0)
+        mem.storePtr(t.offset(__task_off_block_obj()), nilPtrValue())
+    }
+    __lock_unlock(t.offset(__task_off_lock()))
+    if w
+    {
+        if traceOn() != 0
+        {
+            nsoar_rt_trace_wake_kind(loadI32(t, __task_off_trace_id()), workerIdOf(mem.loadPtr(t.offset(__task_off_owner()))), mem.dataOf("select-cancel"))
+        }
+        taskWake(t)
+    }
+}
+
+// parkCancelDetach 从 parker 的 FIFO 等待链摘下 t（调用方持 parker 锁）。
+fn parkCancelDetach(p ptr, t ptr)
+{
+    val linkSlot := p.offset(__park_off_waiters_head())
+    val mut prev := nilPtrValue()
+    val mut cur := mem.loadPtr(linkSlot)
+    for !cur.isNull() && cur != t
+    {
+        prev = cur
+        cur = mem.loadPtr(cur.offset(__task_off_wait_next()))
+    }
+    if cur.isNull()
+    {
+        r>
+    }
+    val next := mem.loadPtr(cur.offset(__task_off_wait_next()))
+    if !prev.isNull()
+    {
+        mem.storePtr(prev.offset(__task_off_wait_next()), next)
+    }
+    else
+    {
+        mem.storePtr(linkSlot, next)
+    }
+    if mem.loadPtr(p.offset(__park_off_waiters_tail())) == cur
+    {
+        mem.storePtr(p.offset(__park_off_waiters_tail()), prev)
+    }
+    mem.storePtr(cur.offset(__task_off_wait_next()), nilPtrValue())
+    mem.storePtr(cur.offset(__task_off_block_obj()), nilPtrValue())
+    setTField(cur, __task_off_block_kind(), 0)
+}
+
+// cancelParkWaiter sync 原语（NsoarParker）上的等待：摘链后重新入队。
+fn cancelParkWaiter(t ptr, p ptr)
+{
+    if p.isNull()
+    {
+        r>
+    }
+    __lock_lock(p.offset(__park_off_lock()))
+    parkCancelDetach(p, t)
+    __lock_unlock(p.offset(__park_off_lock()))
+    __lock_lock(t.offset(__task_off_lock()))
+    val w := loadI32(t, __task_off_state()) == 2
+    if w && loadI32(t, __task_off_stateless()) == 0
+    {
+        setTField(t, __task_off_block_kind(), 0)
+        mem.storePtr(t.offset(__task_off_block_obj()), nilPtrValue())
+    }
+    __lock_unlock(t.offset(__task_off_lock()))
+    if w
+    {
+        if traceOn() != 0
+        {
+            nsoar_rt_trace_wake_kind(loadI32(t, __task_off_trace_id()), workerIdOf(mem.loadPtr(t.offset(__task_off_owner()))), mem.dataOf("park-cancel"))
+        }
+        taskWake(t)
+    }
+}
+
+// ---- 关闭通道 ----
+
+// chanClose 把等待者全部唤醒：接收者得 None、发送者 panic，
+// select 等待者因「关闭即就绪」被唤醒。
+linkname("nsoar_chan_close")
+fn chanClose(h i64)
+{
+    val c := chanOf(h)
+    if c.isNull()
+    {
+        r>
+    }
+    // 关闭逻辑与自动关闭共用（§5.2.1 / §6.3 幂等）。
+    chanCloseImpl(c)
+}
+
+
+// ============================================================================
+// 任务取消后的资源兜底（D249）
+//
+// 原来在 rt_sched.inc。它要做的三件事——释放 I/O 作业缓冲、释放 net 状态、
+// 沿作用域链传播取消并释放快照引用——全是「按偏移读写任务/作用域对象 +
+// 调用已有的 Nsoar 函数」；net 状态释放和任务释放本身也都在 Nsoar。
+// 留 C 只会让取消路径变成 Nsoar→C→Nsoar→C 的来回穿越。
+//
+// 子帧由编译期清理链逐个释放；任务自身帧由 taskFree 释放；arena 由 taskFree
+// 整体回收——所以这里只管上面三件。
+// ============================================================================
+
+intrinsic fn __task_off_net_st() : i64
+
+// taskWakeFiberWaiters 唤醒等待本任务结束的其他任务（Fiber 后端）。
+// 走 parked/wake_pending 协议：直接置 Ready + 入队会在对方尚未真正切出时
+// 把它同时挂进队列。
+fn taskWakeFiberWaiters(t ptr)
+{
+    __lock_lock(t.offset(__task_off_lock()))
+    val mut w := mem.loadPtr(t.offset(__task_off_fiber_waiters()))
+    mem.storePtr(t.offset(__task_off_fiber_waiters()), nilPtrValue())
+    __lock_unlock(t.offset(__task_off_lock()))
+    for !w.isNull()
+    {
+        val next := mem.loadPtr(w.offset(__task_off_wait_next()))
+        mem.storePtr(w.offset(__task_off_wait_next()), nilPtrValue())
+        taskWake(w)
+        w = next
+    }
+}
+
+// taskCancelCleanup 任务被取消、清理链执行完之后的资源兜底回收。
+linkname("nsoar_task_cancel_cleanup")
+fn taskCancelCleanup(t ptr)
+{
+    if t.isNull()
+    {
+        r>
+    }
+    val job := mem.loadPtr(t.offset(__task_off_io_job()))
+    if !job.isNull()
+    {
+        mem.free(mem.loadPtr(t.offset(__task_off_io_arg())))
+        mem.free(job)
+        mem.storePtr(t.offset(__task_off_io_job()), nilPtrValue())
+        mem.storePtr(t.offset(__task_off_io_arg()), nilPtrValue())
+    }
+    val netSt := mem.loadPtr(t.offset(__task_off_net_st()))
+    if !netSt.isNull()
+    {
+        nsoar_net_cancel_state_free(netSt)
+        mem.storePtr(t.offset(__task_off_net_st()), nilPtrValue())
+    }
+    cancelScopeChain(t)
+    gScope = nilPtrValue()
+    setTField(t, __task_off_tls_scope(), 0)
+    mem.storePtr(t.offset(__task_off_end_to_cur()), nilPtrValue())
+    setTField(t, __task_off_end_to_first(), 0)
+    setTField(t, __task_off_select_pending(), 0)
+    setTField(t, __task_off_suspend_op(), 0)
+    setTField(t, __task_off_block_kind(), 0)
+    mem.storePtr(t.offset(__task_off_block_obj()), nilPtrValue())
+}
+
+// cancelScopeChain 沿 t 当前的作用域链向上传播取消，并释放快照引用。
+//
+// 有子任务的 scope 对象**不释放**（子任务仍持有 t->scope 指针，释放会悬垂）；
+// 对象与子任务对象在取消路径上有界泄漏，属安全方向，文档化。
+fn cancelScopeChain(t ptr)
+{
+    val mut s := gScope
+    val mut keep := 0
+    // 子任务数量没有上限：固定 256 会让第 257 个及之后的任务永远收不到
+    // cancel_requested，在挂起点上永久阻塞（scope 取消语义缺陷）。
+    // 与 sched_scope.nsr 的 scope 收尾快照一致，按需求翻倍扩容。
+    val mut cap := i64(256)
+    val mut kids := mem.alloc(cap * 8)
+    for !s.isNull()
+    {
+        val parent := mem.loadPtr(s.offset(__scope_off_parent()))
+        val mut n := i64(0)
+        __lock_lock(s.offset(__scope_off_lock()))
+        val mut cur := mem.loadPtr(s.offset(__scope_off_head()))
+        for !cur.isNull()
+        {
+            if n == cap
+            {
+                cap = cap * 2
+                kids = mem.realloc(kids, cap * 8)
+            }
+            setTField(cur, __task_off_cancel_requested(), 1)
+            cancelEpochBump()
+            // 唤醒期间保持存活
+            taskRefInc(cur)
+            mem.storePtr(kids.offset(n * 8), cur)
+            n = n + 1
+            cur = mem.loadPtr(cur.offset(__task_off_scope_next()))
+        }
+        __lock_unlock(s.offset(__scope_off_lock()))
+        val mut i := 0
+        for i < n
+        {
+            val kid := mem.loadPtr(kids.offset(i * 8))
+            taskCancelWake(kid)
+            nsoar_task_free(kid)
+            i = i + 1
+        }
+        if loadI32(s, __scope_off_snap_active()) != 0
+        {
+            val snap := mem.loadPtr(s.offset(__scope_off_snap()))
+            if !snap.isNull()
+            {
+                val snapN := loadI32(s, __scope_off_snap_n())
+                val mut j := 0
+                for j < snapN
+                {
+                    nsoar_task_free(mem.loadPtr(snap.offset(j * 8)))
+                    j = j + 1
+                }
+                mem.free(snap)
+                mem.storePtr(s.offset(__scope_off_snap()), nilPtrValue())
+                setTField(s, __scope_off_snap_n(), 0)
+                setTField(s, __scope_off_snap_active(), 0)
+            }
+        }
+        __lock_lock(s.offset(__scope_off_lock()))
+        val empty := mem.loadPtr(s.offset(__scope_off_head())).isNull()
+        __lock_unlock(s.offset(__scope_off_lock()))
+        if empty && keep == 0
+        {
+            mem.free(s)
+        }
+        else
+        {
+            // 保留整条祖先链，避免子任务的 parent 指针悬垂
+            keep = 1
+            setTField(s, __scope_off_orphaned(), 1)
+        }
+        s = parent
+    }
+    mem.free(kids)
+}
+
+
+// ============================================================================
+// 定时器到期循环（D249）
+//
+// 之前整段留在 C（rt_sched.inc / nsoar_timer_entry）。它的主体只是「取表头 →
+// 比 deadline → 摘下来 → 唤醒」——链表、锁、条件变量、唤醒协议全都已在
+// Nsoar。按 worker 的样式拆开：线程入口壳（CreateThread 的返回类型是平台
+// ABI）留 C，循环本体在这里。
+//
+// 注意 timerList() 返回的是「链表头槽位的地址」（&g_timers），不是节点本身：
+// 取表头必须 mem.loadPtr(timerList())。直接当节点用会 free 全局变量自己。
+// ============================================================================
+
+extern fn nsoar_net_op_timeout(op ptr)
+
+// timerLoop 定时器到期主循环。返回表示「shutdown 且表空」，由入口壳退出线程。
+// 语义：表头就是最早到期项；未到期则限时等待（最长 20ms，便于观察 shutdown）。
+linkname("nsoar_timer_loop")
+fn timerLoop()
+{
+    val lk := timerLock()
+    val cv := timerCV()
+    for true
+    {
+        __lock_lock(lk)
+        // timerList() 给的是「链表头槽位的地址」（&g_timers），不是节点本身
+        val head := mem.loadPtr(timerList())
+        if head.isNull()
+        {
+            if shutdownFlag() != 0
+            {
+                __lock_unlock(lk)
+                r>
+            }
+            nsoar_cond_timedwait(cv, lk, 20)
+            __lock_unlock(lk)
+            continue
+        }
+        val now := timerNowMs()
+        val deadline := timerDeadline(head)
+        if deadline > now
+        {
+            // 关停时不能继续等未来定时器：否则 atexit join 会一直阻塞到
+            // 最长定时器到期（甚至永久）。已排队的唤醒留给任务清理路径。
+            if shutdownFlag() != 0
+            {
+                __lock_unlock(lk)
+                r>
+            }
+            val mut wait := i64(deadline - now)
+            if wait > 2
+            {
+                // 专用 timer 线程按 2ms 轮询：Windows 的 WaitOnAddress 超时
+                // 只按系统计时器粒度返回，且 cond_signal 不保证打断已进入
+                // 的等待（实测 Sleep(1)≈15ms、Sleep(50)≈63ms）。轮询只发生
+                // 在**有定时器挂起**时，空闲时仍等 20ms。
+                wait = 2
+            }
+            nsoar_cond_timedwait(cv, lk, wait)
+            __lock_unlock(lk)
+            continue
+        }
+        // 到期：锁内摘链并释放节点，锁外唤醒
+        setTimerList(timerNext(head))
+        val task := mem.loadPtr(head.offset(__timer_off_task()))
+        val kind := chanI32(head, __timer_off_kind())
+        val obj := mem.loadPtr(head.offset(__timer_off_obj()))
+        // net 定时器：先清掉 op->timer 再释放节点。否则完成方可能读到
+        // 已释放节点的地址，后续 allocator 复用时取消到无关定时器。
+        if kind == 1 && !obj.isNull()
+        {
+            mem.storePtr(obj.offset(__netop_off_timer()), nilPtrValue())
+        }
+        mem.free(head)
+        __lock_unlock(lk)
+        if kind == 1
+        {
+            // net 超时裁决（IOCP OVERLAPPED 生命周期，仍在 C）
+            nsoar_net_op_timeout(obj)
+            continue
+        }
+        // 到期：任务重新就绪。无栈与有栈任务都走 taskWake 的
+        // parked/wake_pending 协议：直接置 Ready + 入队会在任务尚未真正切出
+        // 时让它被两个 worker 同时推进（有栈 Fiber 会并发执行同一栈）。
+        if traceOn() != 0
+        {
+            nsoar_rt_trace_wake_kind(loadI32(task, __task_off_trace_id()), workerIdOf(mem.loadPtr(task.offset(__task_off_owner()))), mem.dataOf("timer"))
+        }
+        taskWake(task)
+    }
+}
+
+
+// ============================================================================
+// net 超时裁决与引用计数（D252）
+//
+// 这三块以前在 rt_net.inc 里用 C 写，但它们**不碰任何 Windows API**——
+// 只是「按偏移读写 op/st 的几个字段 + CAS 裁决 + 调既有 Nsoar 函数」：
+//   · netStUnref   ：引用计数归零释放缓冲与本体
+//   · netDropTimer ：摘掉一 chunk 的定时器并释放对应引用
+//   · netOpTimeout ：定时器回调的裁决权 CAS（完成 vs 超时）
+// 唯一属于平台 ABI 的是 CancelIoEx（撤销在飞操作），留在 C 并从这里调用。
+//
+// 布局由 C 导出（nsoar_netop_off_* / nsoar_netst_off_*）：NsoarNetOp 首成员
+// 是 OVERLAPPED，必须与内核结构体逐字节一致，只有 C 能保证。
+// ============================================================================
+
+intrinsic fn __netop_off_kind() : i64
+intrinsic fn __netop_off_task() : i64
+intrinsic fn __netop_off_fd() : i64
+intrinsic fn __netop_off_got() : i64
+intrinsic fn __netop_off_err() : i64
+intrinsic fn __netop_off_state() : i64
+intrinsic fn __netop_off_refs() : i64
+intrinsic fn __netop_off_heap() : i64
+intrinsic fn __netop_off_timed_out() : i64
+intrinsic fn __netop_off_timer() : i64
+intrinsic fn __netop_off_owner() : i64
+intrinsic fn __netst_off_op() : i64
+intrinsic fn __netst_off_buf() : i64
+
+// 平台：撤销一个在飞 I/O（Windows CancelIoEx；POSIX 空实现）。
+extern fn nsoar_plat_net_cancel_io(fd i64, ov ptr)
+// 定时器摘除（本文件 timerCancel，linkname nsoar_timer_cancel）
+extern fn nsoar_timer_cancel(tm ptr) : i64
+
+// netStUnref 释放一个引用；归零时释放缓冲与本体。
+linkname("nsoar_net_st_unref")
+fn netStUnref(st ptr)
+{
+    if st.isNull()
+    {
+        r>
+    }
+    val op := st.offset(__netst_off_op())
+    val refsPtr := op.offset(__netop_off_refs())
+    val after := mem.atomicSub(refsPtr, 1)
+    if after > 0
+    {
+        r>
+    }
+    val buf := mem.loadPtr(st.offset(__netst_off_buf()))
+    if !buf.isNull()
+    {
+        mem.free(buf)
+    }
+    mem.free(st)
+}
+
+// netDropTimer 释放一个 chunk 的定时器（若仍挂链）。返回后调用方仍持自己的引用。
+linkname("nsoar_net_drop_timer")
+fn netDropTimer(st ptr)
+{
+    if st.isNull()
+    {
+        r>
+    }
+    val op := st.offset(__netst_off_op())
+    val tm := mem.loadPtr(op.offset(__netop_off_timer()))
+    if tm.isNull()
+    {
+        r>
+    }
+    if nsoar_timer_cancel(tm) != 0
+    {
+        mem.storePtr(op.offset(__netop_off_timer()), nilPtrValue())
+        netStUnref(st) // 定时器引用
+    }
+    mem.storePtr(op.offset(__netop_off_timer()), nilPtrValue())
+}
+
+// netCancelStateFree 任务被取消时释放 net 状态。
+// 超时 op 仍可能在飞（撤销的完成包未到）→ 只减引用，由完成方最终释放。
+linkname("nsoar_net_cancel_state_free")
+fn netCancelStateFree(p0 ptr)
+{
+    if p0.isNull()
+    {
+        r>
+    }
+    val st := p0
+    val op := st.offset(__netst_off_op())
+    if chanI32(op, __netop_off_heap()) != 0
+    {
+        netDropTimer(st)
+        netStUnref(st) // 任务引用
+        r>
+    }
+    val buf := mem.loadPtr(st.offset(__netst_off_buf()))
+    if !buf.isNull()
+    {
+        mem.free(buf)
+    }
+    mem.free(st)
+}
+
+// netOpTimeout 定时器到期时的超时裁决。
+//
+// 只有 CAS 0→2 成功者拥有「裁决权」；完成方若先到（state=1）则忽略。
+// 撤销在飞 I/O 后内核仍会投递完成包，完成方看到 state==2 只释放自己的引用、
+// 不再唤醒任务——因此这里唤醒任务后不必担心二次唤醒。
+linkname("nsoar_net_op_timeout")
+fn netOpTimeout(p ptr)
+{
+    val op := p
+    val st := mem.loadPtr(op.offset(__netop_off_owner()))
+    val statePtr := op.offset(__netop_off_state())
+    // mem.atomicCas 返回**旧值**：旧值 == 0 才说明 0→2 换成功，即本回调赢得裁决。
+    if mem.atomicCas(statePtr, 0, 2) != 0
+    {
+        // 已完成：完成方释放自己的引用；定时器回调持有的定时器引用
+        // 仍须在此释放（netDropTimer 可能因节点已摘链而无法释放它）。
+        if !st.isNull()
+        {
+            netStUnref(st)
+        }
+        r>
+    }
+    setChanI32(op, __netop_off_timed_out(), 1)
+    nsoar_plat_net_cancel_io(chanField(op, __netop_off_fd()), op)
+    if traceOn() != 0
+    {
+        val task := mem.loadPtr(op.offset(__netop_off_task()))
+        val mut wid := 0 - 1
+        if !task.isNull()
+        {
+            wid = workerIdOf(mem.loadPtr(task.offset(__task_off_owner())))
+        }
+        nsoar_rt_trace_wake_kind(netOpTraceId(op), wid, mem.dataOf("net-timeout"))
+    }
+    val task := mem.loadPtr(op.offset(__netop_off_task()))
+    if !task.isNull()
+    {
+        ioCompleteWake(task)
+    }
+    if !st.isNull()
+    {
+        netStUnref(st) // 定时器引用
+    }
+}
+
+fn netOpTraceId(op ptr) : i64
+{
+    val task := mem.loadPtr(op.offset(__netop_off_task()))
+    if task.isNull()
+    {
+        r> 0
+    }
+    r> loadI32(task, __task_off_trace_id())
+}
+
+

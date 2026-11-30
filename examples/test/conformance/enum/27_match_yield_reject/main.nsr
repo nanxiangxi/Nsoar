@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5
+// 设计要求: match 是语句，分支不产出值；y> 是误用
+// 判定点: match 分支中 y> 必须编译失败
+
+package main
+
+enum Color
+{
+    Red
+    Green
+}
+
+fn main()
+{
+    val c := Color.Red
+    match c
+    {
+        Color.Red => { y> 1 }
+        Color.Green => { }
+    }
+}

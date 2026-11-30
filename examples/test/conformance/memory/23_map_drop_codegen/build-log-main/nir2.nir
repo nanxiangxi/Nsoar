@@ -1,0 +1,73 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 8
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %total = val_decl mut i64, 0
+    %r = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v1561 = val_ref %r
+    %v1562 = icmp slt %v1561, 20
+    br %v1562, label %bb2, label %bb4
+  bb2: [for.body]
+    %v1563 = map.new string, string
+    %v1566 = val_ref %r
+    %v1567 = call string @fmt.ToString_i64(%v1566)
+    %v1568 = str.concat @.str.6, %v1567
+    <nil> = call void @nsoar_string_release(%v1567)
+    %v1569 = val_ref %r
+    %v1570 = call string @fmt.ToString_i64(%v1569)
+    %v1571 = alloca i64
+    store %v1570, %v1571
+    %v1572 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1563, %v1568, %v1572, desc, 8)
+    %m1 = val_decl map[string]string, %v1563
+    %v1573 = map.new i64, string
+    %v1574 = val_ref %r
+    %v1575 = call string @fmt.ToString_i64(%v1574)
+    %v1576 = alloca i64
+    store %v1575, %v1576
+    %v1577 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_i(%v1573, 1, %v1577, desc, 8)
+    %m2 = val_decl map[string]string, %v1573
+    %v1578 = map.new i64, Box
+    %v1579 = stackalloc 8
+    %v1580 = val_ref %r
+    %v1581 = call string @fmt.ToString_i64(%v1580)
+    struct.set %v1579, label : string, %v1581
+    %v1582 = stackalloc 8
+    inline_copy %v1582 <- %v1579 : Box
+    <nil> = call void @nsoar_drop_desc(%v1579, desc, c"")
+    <nil> = call void @nsoar_map_set_desc_i(%v1578, 2, %v1582, desc, 8)
+    <nil> = call void @nsoar_release_desc(%v1579, desc, c"")
+    %m3 = val_decl map[string]Box, %v1578
+    %v1583 = val_ref %total
+    %v1584 = val_ref %m1
+    %v1585 = map.len %v1584
+    %v1586 = add %v1583, %v1585
+    %v1587 = val_ref %m2
+    %v1588 = map.len %v1587
+    %v1589 = add %v1586, %v1588
+    %v1590 = val_ref %m3
+    %v1591 = map.len %v1590
+    %v1592 = add %v1589, %v1591
+    write %total, %v1592
+    %v1593 = val_ref %r
+    %v1594 = add %v1593, 1
+    write %r, %v1594
+    drop %m3 : stack
+    drop %m2 : stack
+    drop %m1 : stack
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v1599 = val_ref %total
+    %v1600 = call string @fmt.ToString_i64(%v1599)
+    %v1601 = call void @fmt.Println_string(%v1600)
+    <nil> = call void @nsoar_string_release(%v1600)
+    ret void
+}
+

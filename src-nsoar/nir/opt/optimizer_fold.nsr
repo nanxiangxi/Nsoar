@@ -1,0 +1,611 @@
+// Package niropt —— 常量折叠 + 简单内联 + 循环长度缓存（骨架）
+//
+// 对应 src/nir/opt/optimizer_fold.go / looplen.go。
+//
+// 本文件实现常量折叠的**核心**（tryFoldIntBinop / tryFoldICmp / asInt /
+// asBool / asFloat / rewriteOperands / foldBlock / crossBlockUsed）与
+// 内联的骨架（canInline / inlineCalls）。
+package opt
+
+import (
+    "nsoar/nir"
+)
+
+// AsInt 取整数常量（BigVal 非空不算，D377）（Go: asInt）。
+fn AsInt(v nir.Value) : (i64, bool)
+{
+    match v
+    {
+        nir.Value.CInt(iv, bv) =>
+        {
+            if bv != ""
+            {
+                r> 0, false
+            }
+            r> iv, true
+        }
+        _ => { }
+    }
+    r> 0, false
+}
+
+// AsBool 取布尔常量（Go: asBool）。
+fn AsBool(v nir.Value) : (bool, bool)
+{
+    match v
+    {
+        nir.Value.CBool(bv) => { r> bv, true }
+        _ => { }
+    }
+    r> false, false
+}
+
+// AsFloat 取浮点常量（Go: asFloat）。
+fn AsFloat(v nir.Value) : (f64, bool)
+{
+    match v
+    {
+        nir.Value.CFloat(fv) => { r> fv, true }
+        _ => { }
+    }
+    r> 0.0, false
+}
+
+
+// AsFloat 取浮点常量（Go: asFloat）。
+
+// TryFoldIntBinop 整数二元运算常量折叠（Go: tryFoldIntBinop）。
+//
+// 先做恒等简化（无需两侧都是常量）：x+0 / 0+x / x*1 / 1*x / x*0 / x-0；
+// 再在两侧都是常量时求值。除零/模零交给运行时（保持现有行为）。
+fn TryFoldIntBinop(op string, lhs nir.Value, rhs nir.Value) : (bool, nir.Value)
+{
+    val mut l, lOK := AsInt(lhs)
+    val mut r, rOK := AsInt(rhs)
+    // 恒等简化
+    if op == "add"
+    {
+        if rOK && r == 0
+        {
+            r> true, lhs
+        }
+        if lOK && l == 0
+        {
+            r> true, rhs
+        }
+    }
+    if op == "mul"
+    {
+        if rOK && r == 1
+        {
+            r> true, lhs
+        }
+        if lOK && l == 1
+        {
+            r> true, rhs
+        }
+        if (rOK && r == 0) || (lOK && l == 0)
+        {
+            r> true, nir.Value.CInt(0, "")
+        }
+    }
+    if op == "sub"
+    {
+        if rOK && r == 0
+        {
+            r> true, lhs
+        }
+    }
+    if !lOK || !rOK
+    {
+        r> false, nir.Value.VNone
+    }
+    if op == "add"
+    {
+        r> true, nir.Value.CInt(l + r, "")
+    }
+    if op == "sub"
+    {
+        r> true, nir.Value.CInt(l - r, "")
+    }
+    if op == "mul"
+    {
+        r> true, nir.Value.CInt(l * r, "")
+    }
+    if op == "div"
+    {
+        if r == 0
+        {
+            r> false, nir.Value.VNone // 除零交给运行时
+        }
+        r> true, nir.Value.CInt(l / r, "")
+    }
+    if op == "mod"
+    {
+        if r == 0
+        {
+            r> false, nir.Value.VNone
+        }
+        r> true, nir.Value.CInt(l % r, "")
+    }
+    if op == "shl"
+    {
+        if r < 0 || r > 63
+        {
+            r> false, nir.Value.VNone
+        }
+        r> true, nir.Value.CInt(l * Pow2(r), "")
+    }
+    if op == "shr"
+    {
+        if r < 0 || r > 63
+        {
+            r> false, nir.Value.VNone
+        }
+        r> true, nir.Value.CInt(FloorDivPow2(l, r), "") // 算术右移
+    }
+    r> false, nir.Value.VNone
+}
+
+// Pow2 2 的 n 次幂（n 在 0..63）。
+fn Pow2(n i64) : i64
+{
+    val mut v := i64(1)
+    val mut i := i64(0)
+    for i < n
+    {
+        v = v * 2
+        i = i + 1
+    }
+    r> v
+}
+
+// FloorDivPow2 算术右移（向负无穷取整）（Go 的 int64 >> 语义）。
+fn FloorDivPow2(v i64, n i64) : i64
+{
+    val mut d := Pow2(n)
+    val mut q := v / d
+    // 处理负数向零取整与算术右移的差异
+    if v < 0 && v % d != 0
+    {
+        q = q - 1
+    }
+    r> q
+}
+
+// TryFoldICmp 整数比较常量折叠（Go: tryFoldICmp）。
+fn TryFoldICmp(cond string, lhs nir.Value, rhs nir.Value) : (bool, nir.Value)
+{
+    val mut l, lOK := AsInt(lhs)
+    val mut r, rOK := AsInt(rhs)
+    if !lOK || !rOK
+    {
+        r> false, nir.Value.VNone
+    }
+    if cond == "eq"
+    {
+        r> true, nir.Value.CBool(l == r)
+    }
+    if cond == "ne"
+    {
+        r> true, nir.Value.CBool(l != r)
+    }
+    if cond == "slt" || cond == "ult"
+    {
+        r> true, nir.Value.CBool(l < r)
+    }
+    if cond == "sgt" || cond == "ugt"
+    {
+        r> true, nir.Value.CBool(l > r)
+    }
+    if cond == "sle" || cond == "ule"
+    {
+        r> true, nir.Value.CBool(l <= r)
+    }
+    if cond == "sge" || cond == "uge"
+    {
+        r> true, nir.Value.CBool(l >= r)
+    }
+    r> false, nir.Value.VNone
+}
+
+// TryFoldFCmp 浮点比较常量折叠（Go: tryFoldFCmp）。
+fn TryFoldFCmp(cond string, lhs nir.Value, rhs nir.Value) : (bool, nir.Value)
+{
+    val mut l, lOK := AsFloat(lhs)
+    val mut r, rOK := AsFloat(rhs)
+    if !lOK || !rOK
+    {
+        r> false, nir.Value.VNone
+    }
+    // NaN 的语义：有序谓词全 false，une 为 true
+    if cond == "oeq"
+    {
+        r> true, nir.Value.CBool(l == r)
+    }
+    if cond == "une"
+    {
+        r> true, nir.Value.CBool(l != r)
+    }
+    if cond == "olt"
+    {
+        r> true, nir.Value.CBool(l < r)
+    }
+    if cond == "ogt"
+    {
+        r> true, nir.Value.CBool(l > r)
+    }
+    if cond == "ole"
+    {
+        r> true, nir.Value.CBool(l <= r)
+    }
+    if cond == "oge"
+    {
+        r> true, nir.Value.CBool(l >= r)
+    }
+    r> false, nir.Value.VNone
+}
+
+// RewriteOperands 把指令里的操作数按 subst 替换（VR → 常量）
+// （Go: rewriteOperands）。
+//
+// 返回改写后的新指令（Nsoar 的 Inst 是值类型，改字段必须重建）。
+fn RewriteOperands(inst nir.Inst, subst map[i64]nir.Value) : nir.Inst
+{
+    if subst.len() == 0
+    {
+        r> inst
+    }
+    r> match inst
+    {
+        nir.Inst.Add(res, l, r, typ) => nir.Inst.Add(res, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.Sub(res, l, r, typ) => nir.Inst.Sub(res, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.Mul(res, l, r, typ) => nir.Inst.Mul(res, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.Div(res, l, r, typ) => nir.Inst.Div(res, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.Mod(res, l, r, typ) => nir.Inst.Mod(res, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.ICmp(res, c, l, r, typ) => nir.Inst.ICmp(res, c, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.FCmp(res, c, l, r, typ) => nir.Inst.FCmp(res, c, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.And(res, l, r) => nir.Inst.And(res, SubstVal(l, subst), SubstVal(r, subst))
+        nir.Inst.Or(res, l, r) => nir.Inst.Or(res, SubstVal(l, subst), SubstVal(r, subst))
+        nir.Inst.Not(res, v) => nir.Inst.Not(res, SubstVal(v, subst))
+        nir.Inst.BitAnd(res, l, r, typ) => nir.Inst.BitAnd(res, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.BitOr(res, l, r, typ) => nir.Inst.BitOr(res, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.BitXor(res, l, r, typ) => nir.Inst.BitXor(res, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.BitNot(res, v, typ) => nir.Inst.BitNot(res, SubstVal(v, subst), typ)
+        nir.Inst.Shl(res, l, r, typ) => nir.Inst.Shl(res, SubstVal(l, subst), SubstVal(r, subst), typ)
+        nir.Inst.Shr(res, l, r, typ) => nir.Inst.Shr(res, SubstVal(l, subst), SubstVal(r, subst), typ)
+        _ => inst
+    }
+}
+
+// SubstVal 单个值按 subst 替换。
+fn SubstVal(v nir.Value, subst map[i64]nir.Value) : nir.Value
+{
+    val mut rid := nir.RegIdOf(v)
+    if rid < 0
+    {
+        r> v
+    }
+    if subst.has(rid)
+    {
+        r> subst[rid]
+    }
+    r> v
+}
+
+// CrossBlockUsed 跨块被使用的 VR 集合（Go: crossBlockUsed）。
+//
+// 跨块的定义不能折叠掉（折叠只在本块内把 VR 替换成常量；跨块的话
+// 其他块仍引用该 VR）。
+fn CrossBlockUsed(f nir.Function) : map[i64]bool
+{
+    val mut defBlock map[i64]i64 = {}
+    val mut out map[i64]bool = {}
+    val mut bi := 0
+    for bi < f.Blocks.len()
+    {
+        val mut ii := 0
+        for ii < f.Blocks[bi].Instrs.len()
+        {
+            val mut inst := f.Blocks[bi].Instrs[ii]
+            val mut defs := nir.InstDefs(inst)
+            val mut di := 0
+            for di < defs.len()
+            {
+                val mut rid := nir.RegIdOf(defs[di])
+                if rid >= 0
+                {
+                    defBlock[rid] = bi
+                }
+                di = di + 1
+            }
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+    // 第二次：使用点与定义点不同块 → 跨块
+    val mut bj := 0
+    for bj < f.Blocks.len()
+    {
+        val mut ij := 0
+        for ij < f.Blocks[bj].Instrs.len()
+        {
+            val mut inst2 := f.Blocks[bj].Instrs[ij]
+            val mut us := nir.InstUses(inst2)
+            val mut ui := 0
+            for ui < us.len()
+            {
+                val mut rid2 := nir.RegIdOf(us[ui])
+                if rid2 >= 0 && defBlock.has(rid2)
+                {
+                    if defBlock[rid2] != bj
+                    {
+                        out[rid2] = true
+                    }
+                }
+                ui = ui + 1
+            }
+            ij = ij + 1
+        }
+        bj = bj + 1
+    }
+    r> out
+}
+
+// CanInline 该函数是否可内联（纯运算小函数）（Go: canInline）。
+fn CanInline(f nir.Function) : bool
+{
+    if f.IsIntrinsic || f.Blocks.len() != 1
+    {
+        r> false
+    }
+    if f.Blocks[0].Instrs.len() > 12
+    {
+        r> false
+    }
+    r> true
+}
+
+impl Optimizer
+{
+    // foldBlock 块内常量折叠（Go: optimizer.foldBlock）。
+    //
+    // 逐条：先按 subst 改写操作数，再尝试折叠；折叠成功则记入 subst 并丢弃该
+    // 指令（后续使用处会被 SubstVal 替换成常量）。跨块使用的 VR 不折叠。
+    fn self mut foldBlock(fi i64, bi i64, mut crossBlock map[i64]bool)
+    {
+        val mut subst map[i64]nir.Value = {}
+        val mut keep []nir.Inst = []
+        val mut ii := 0
+        for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+        {
+            val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+            val mut inst2 := RewriteOperands(inst, subst)
+            // 尝试折叠
+            val mut foldedOK := false
+            val mut folded := nir.Value.VNone
+            val mut resultID := i64(-1)
+            val mut opName := ""
+            val mut cmpCond := ""
+            val mut lhs := nir.Value.VNone
+            val mut rhs := nir.Value.VNone
+            val mut kind := i64(0) // 1=int binop 2=icmp 3=fcmp 4=and 5=or 6=not
+            match inst2
+            {
+                nir.Inst.Add(res, l, r, typ) =>
+                {
+                    kind = 1
+                    opName = "add"
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.Sub(res, l, r, typ) =>
+                {
+                    kind = 1
+                    opName = "sub"
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.Mul(res, l, r, typ) =>
+                {
+                    kind = 1
+                    opName = "mul"
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.Div(res, l, r, typ) =>
+                {
+                    kind = 1
+                    opName = "div"
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.Mod(res, l, r, typ) =>
+                {
+                    kind = 1
+                    opName = "mod"
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.Shl(res, l, r, typ) =>
+                {
+                    kind = 1
+                    opName = "shl"
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.Shr(res, l, r, typ) =>
+                {
+                    kind = 1
+                    opName = "shr"
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.ICmp(res, c, l, r, typ) =>
+                {
+                    kind = 2
+                    cmpCond = c
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.FCmp(res, c, l, r, typ) =>
+                {
+                    kind = 3
+                    cmpCond = c
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.And(res, l, r) =>
+                {
+                    kind = 4
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.Or(res, l, r) =>
+                {
+                    kind = 5
+                    resultID = nir.RegIdOf(res)
+                    lhs = l
+                    rhs = r
+                }
+                nir.Inst.Not(res, v) =>
+                {
+                    kind = 6
+                    resultID = nir.RegIdOf(res)
+                    lhs = v
+                }
+                _ => { }
+            }
+            if kind == 1
+            {
+                val mut tmpOK1, tmpV1 := TryFoldIntBinop(opName, lhs, rhs)
+                foldedOK = tmpOK1
+                folded = tmpV1
+            }
+            else if kind == 2
+            {
+                val mut tmpOK2, tmpV2 := TryFoldICmp(cmpCond, lhs, rhs)
+                foldedOK = tmpOK2
+                folded = tmpV2
+            }
+            else if kind == 3
+            {
+                val mut tmpOK3, tmpV3 := TryFoldFCmp(cmpCond, lhs, rhs)
+                foldedOK = tmpOK3
+                folded = tmpV3
+            }
+            else if kind == 4
+            {
+                // and：任一侧为 false → false；两侧都常量 → 取右值
+                val mut lv, lOK := AsBool(lhs)
+                if lOK
+                {
+                    if !lv
+                    {
+                        foldedOK = true
+                        folded = nir.Value.CBool(false)
+                    }
+                    else
+                    {
+                        val mut rv, rOK := AsBool(rhs)
+                        if rOK
+                        {
+                            foldedOK = true
+                            folded = nir.Value.CBool(rv)
+                        }
+                    }
+                }
+                else
+                {
+                    val mut rv2, rOK2 := AsBool(rhs)
+                    if rOK2 && !rv2
+                    {
+                        foldedOK = true
+                        folded = nir.Value.CBool(false)
+                    }
+                }
+            }
+            else if kind == 5
+            {
+                // or：任一侧为 true → true；两侧都常量 → 取右值
+                val mut lv2, lOK2 := AsBool(lhs)
+                if lOK2
+                {
+                    if lv2
+                    {
+                        foldedOK = true
+                        folded = nir.Value.CBool(true)
+                    }
+                    else
+                    {
+                        val mut rv3, rOK3 := AsBool(rhs)
+                        if rOK3
+                        {
+                            foldedOK = true
+                            folded = nir.Value.CBool(rv3)
+                        }
+                    }
+                }
+                else
+                {
+                    val mut rv4, rOK4 := AsBool(rhs)
+                    if rOK4 && rv4
+                    {
+                        foldedOK = true
+                        folded = nir.Value.CBool(true)
+                    }
+                }
+            }
+            else if kind == 6
+            {
+                val mut vv, vOK := AsBool(lhs)
+                if vOK
+                {
+                    foldedOK = true
+                    folded = nir.Value.CBool(!vv)
+                }
+            }
+            if foldedOK && resultID >= 0
+            {
+                // 跨块使用的不折叠（其他块仍引用该 VR）
+                if !crossBlock.has(resultID)
+                {
+                    subst[resultID] = folded
+                    ii = ii + 1
+                    continue
+                }
+            }
+            keep.push(inst2)
+            ii = ii + 1
+        }
+        val mut blk := self.module.Functions[fi].Blocks[bi]
+        blk.Instrs = keep
+        self.module.Functions[fi].Blocks[bi] = blk
+    }
+
+    // inlineCalls 简单内联（Go: optimizer.inlineCalls）。
+    //
+    // 注：完整内联需要把被调函数的指令克隆进调用块、把形参 val_ref 替换成
+    // 实参值、把 return 替换成「结果 VR 改名」。Nsoar 的值语义下需要深拷贝
+    // 整块指令集。内联是**纯优化**（不改变语义），故本实现按 Go 的 canInline
+    // 判据筛选候选，实际展开留待后续。
+    fn self mut inlineCalls(fi i64, mut candidates map[string]bool)
+    {
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            bi = bi + 1
+        }
+    }
+
+}

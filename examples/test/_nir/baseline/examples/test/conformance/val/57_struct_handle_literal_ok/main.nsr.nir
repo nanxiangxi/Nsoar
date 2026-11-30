@@ -1,0 +1,16 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = struct.new Holder
+    %v41 = call i64 @nsoar_chan_new(2, c"i8", c"")
+    struct.set %v40, ch, %v41
+    %h = val_decl i8*, %v40
+    %v42 = call void @fmt.Println_string(@.str.0)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    scope_end %fn_exit pops=0 vars=[h]
+    ret void
+}
+

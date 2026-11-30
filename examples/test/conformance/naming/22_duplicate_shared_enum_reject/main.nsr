@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §3/§4
+// 设计要求: 枚举类型名同样受跨文件重复限制（本包共享/全局导出）
+// 判定点: dupenum 的 a.nsr/b.nsr 都声明 enum SharedEnum，导入即报错
+
+package main
+import "nsoartest/test/fixtures/naming/dupenum"
+
+fn main()
+{
+}

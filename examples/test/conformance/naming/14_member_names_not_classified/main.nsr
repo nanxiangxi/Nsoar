@@ -1,0 +1,32 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §3
+// 设计要求: 方法名、字段名、参数与局部变量不参与可见性判定，命名风格自由
+// 判定点: Bad_Field/Get_Value/Upper_Param/Local_Var 均不触发命名错误
+
+package main
+import "fmt"
+
+struct Item
+{
+    Bad_Field i64
+    lower_field i64
+}
+
+impl Item
+{
+    fn self Get_Value() : i64
+    {
+        r> self.Bad_Field + self.lower_field
+    }
+}
+
+fn compute(Upper_Param i64, lower_param i64) : i64
+{
+    val Local_Var := Upper_Param + lower_param
+    r> Local_Var
+}
+
+fn main()
+{
+    val item Item = Item { Bad_Field: 7, lower_field: 8 }
+    fmt.Println(fmt.ToString(item.Get_Value() + compute(1, 2)))
+}

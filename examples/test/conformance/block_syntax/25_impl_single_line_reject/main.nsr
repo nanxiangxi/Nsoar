@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §4.5（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: impl 块单行定义是编译错误（用户文档 §5）
+// 判定点: impl Point { 后不换行必须被拒绝
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+}
+
+impl Point { fn New() : Point
+{
+    r> Point { x: 1 }
+}
+}
+
+fn main()
+{
+    val p := Point.New()
+    fmt.Println(fmt.ToString(p.x))
+}

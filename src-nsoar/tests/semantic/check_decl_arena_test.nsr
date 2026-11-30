@@ -1,0 +1,207 @@
+// check_decl val 声明的 arena 版行为测试。
+//
+// 断言：类型不匹配拒绝、字面量窄化、定长数组元素数、空数组需标注、
+// 零值句柄拒绝、多值解包。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+struct Ctx
+{
+    mut nodes []parser.AstNode
+    roots []i64
+    checker semantic.Checker
+    ok bool
+}
+
+fn nodesCopy(ns []parser.AstNode) : []parser.AstNode
+{
+    val mut c := ns.clone()
+    r> c
+}
+
+fn rootsCopy(rs []i64) : []i64
+{
+    val mut c := rs.clone()
+    r> c
+}
+
+fn paramsOf(mut ns []parser.AstNode, mut rs []i64) : ([]string, []string, []bool)
+{
+    val mut names []string = []
+    val mut types []string = []
+    val mut muts []bool = []
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut ps := parser.ParamsAt(ns, r)
+            val mut j := 0
+            for j < ps.len()
+            {
+                names.push(ps[j].name)
+                types.push(ps[j].typ)
+                muts.push(ps[j].isMut)
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    r> names, types, muts
+}
+
+fn mkArena(src string) : Ctx
+{
+    val mut s1 := src.clone()
+    val t1 := lexer.Tokenize(s1, "t.nsr")
+    val mut ast, pd, decls := parser.ParseArena(t1, "t.nsr")
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    semantic.CollectProgramArenaInto(c, ast)
+    val mut st := c.st.clone()
+    val mut ch := semantic.NewChecker(st, "t.nsr", "main")
+    val mut nc := nodesCopy(ast.nodes)
+    val mut rc := rootsCopy(ast.roots)
+    val mut pnames, ptypes, pmuts := paramsOf(nc, rc)
+    val mut i := 0
+    for i < pnames.len()
+    {
+        ch.defineParamForTestMut(pnames[i], ptypes[i], pmuts[i])
+        i = i + 1
+    }
+    if pd.count > 0
+    {
+        val mut en []parser.AstNode = []
+        val mut er []i64 = []
+        r> Ctx { nodes: en, roots: er, checker: ch, ok: false }
+    }
+    r> Ctx { nodes: ast.nodes, roots: ast.roots, checker: ch, ok: true }
+}
+
+// lastValStmt 取最后一个 ValStmt 节点索引。
+fn lastValStmt(mut ns []parser.AstNode, mut rs []i64) : i64
+{
+    val mut found := -1
+    val mut i := 0
+    for i < rs.len()
+    {
+        val mut r := rs[i]
+        if parser.KindAt(ns, r) == parser.Kind.ValStmt
+        {
+            found = r
+        }
+        if parser.KindAt(ns, r) == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(ns, r, 1)
+            val mut idx := valInBlk(ns, body)
+            if idx >= 0
+            {
+                found = idx
+            }
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+fn valInBlk(mut ns []parser.AstNode, b i64) : i64
+{
+    val mut found := -1
+    if b < 0 || parser.KindAt(ns, b) != parser.Kind.BlockStmt
+    {
+        r> -1
+    }
+    val mut ss := parser.KidsAt(ns, b)
+    val mut i := 0
+    for i < ss.len()
+    {
+        val mut s := ss[i]
+        if parser.KindAt(ns, s) == parser.Kind.ValStmt
+        {
+            found = s
+        }
+        i = i + 1
+    }
+    r> found
+}
+
+fn expect(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name + " (" + fmt.ToString(got) + " diags)")
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + ", want " + fmt.ToString(want))
+    r> 1
+}
+
+// expectVal 对最后一个 val 声明跑 checkValArena。
+//
+// rootLevel=true 时把 val 放在包级（level 0 不重复定义），
+// false 时放在函数内。
+fn expectVal(name string, src string, want i64) : i64
+{
+    val cx := mkArena(src)
+    val mut ns := cx.nodes
+    val mut rs := cx.roots
+    if !cx.ok
+    {
+        fmt.Println("SKIP " + name)
+        r> 0
+    }
+    val mut e := lastValStmt(ns, rs)
+    if e < 0
+    {
+        fmt.Println("SKIP " + name + ": 没找到 val")
+        r> 0
+    }
+    val mut ch := cx.checker
+    ch.checkValArena(ns, e)
+    r> expect(name, ch.diagCount(), want)
+}
+
+fn main()
+{
+    val mut fails := 0
+    val mut P := "package main\n"
+
+    // 类型匹配
+    fails = fails + expectVal("val_same_kind", P + "fn f()\n{\n    val x i64 = 1\n}\n", 0)
+    fails = fails + expectVal("val_lit_narrow_ok", P + "fn f()\n{\n    val b u8 = 200\n}\n", 0)
+    fails = fails + expectVal("val_lit_overflow", P + "fn f()\n{\n    val b u8 = 300\n}\n", 1)
+    fails = fails + expectVal("val_type_mismatch", P + "fn f(s string)\n{\n    val x i64 = s\n}\n", 1)
+
+    // 定长数组元素数
+    fails = fails + expectVal("fixed_arr_ok", P + "fn f()\n{\n    val a [2]i64 = [1, 2]\n}\n", 0)
+    fails = fails + expectVal("fixed_arr_count", P + "fn f()\n{\n    val a [2]i64 = [1, 2, 3]\n}\n", 1)
+
+    // 空数组字面量
+    fails = fails + expectVal("empty_arr_noannot", P + "fn f()\n{\n    val a := []\n}\n", 1)
+    fails = fails + expectVal("empty_arr_annot_ok", P + "fn f()\n{\n    val a []i64 = []\n}\n", 0)
+
+    // 零值句柄
+    fails = fails + expectVal("zero_chan_reject", P + "fn f()\n{\n    val c Chan<i64>\n}\n", 1)
+    fails = fails + expectVal("zero_i64_ok", P + "fn f()\n{\n    val n i64\n}\n", 0)
+
+    // 容器字面量逐元素窄化
+    fails = fails + expectVal("arr_lit_narrow_ok", P + "fn f()\n{\n    val xs []u8 = [200, 100]\n}\n", 0)
+    fails = fails + expectVal("arr_lit_overflow", P + "fn f()\n{\n    val xs []u8 = [300]\n}\n", 1)
+
+    // 多值解包
+    fails = fails + expectVal("multi_unpack_ok", P + "fn swap() : (i64, i64)\n{\n    r> 1, 2\n}\nfn f()\n{\n    val a, b := swap()\n}\n", 0)
+    fails = fails + expectVal("multi_unpack_bad_rhs", P + "fn f()\n{\n    val a, b := 1\n}\n", 1)
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}

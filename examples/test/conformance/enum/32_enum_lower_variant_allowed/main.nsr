@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2、§3
+// 设计要求: 选项名推荐 PascalCase，但不强制；选项通过 Enum.variant 访问
+// 判定点: 小写选项名可正常访问
+
+package main
+import "fmt"
+
+enum Color
+{
+    red
+    green
+}
+
+fn main()
+{
+    val c := Color.green
+    if c == Color.green { fmt.Println("ok") }
+}

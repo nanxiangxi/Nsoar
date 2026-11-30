@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §4.2（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: if/else 块支持整块单行写法（用户文档 §4）
+// 判定点: 单行 if / else if / else 正常编译执行，输出 two
+package main
+import "fmt"
+
+fn main()
+{
+    val x := 2
+    if x == 1 { fmt.Println("one") }
+    else if x == 2 { fmt.Println("two") }
+    else { fmt.Println("other") }
+}

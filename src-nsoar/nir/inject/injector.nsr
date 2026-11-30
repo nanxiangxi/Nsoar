@@ -1,0 +1,410 @@
+// Package nirinject —— 内存指令注入（NIR1 → NIR2）
+//
+// 对应 src/nir/inject/injector.go。
+//
+// 在函数退出点（ScopeEndInst）为仍持有所有权的堆变量插入 drop 指令。
+// 展开规则（缺一不可）：
+//   1. 标记 NeedDrop（语义分析在作用域结束时按变量最终状态打标）
+//   2. 变量在本函数中声明（防跨函数同名误配）
+//   3. 标记的 FuncName 与当前函数匹配（限定名后缀匹配）
+//   4. 未被 move（所有权已转移 → 由持有者释放）
+//   5. 未被闭包捕获（闭包可能逃逸 → 泄漏优先于悬垂）
+package inject
+
+import (
+    "strlib"
+    "nsoar/core"
+    "nsoar/nir"
+    "nsoar/semantic"
+)
+
+// Injector 内存指令注入器（Go: type injector）。
+struct Injector
+{
+    module nir.Module
+    markers semantic.MemoryMarkers
+    // extra 附加 marker 表（如泛型特化函数的补充分析结果——特化体与泛型共享
+    // AST，NodeID 与主表冲突，必须以独立表传入，按 marker.FuncName 区分归属）。
+    extra []semantic.MemoryMarkers
+    // inherits 区域继承函数集合（返回 arena 字面量的函数退出不回滚帧，
+    // 由调用方作用域回收）
+    inherits map[string]bool
+    // inheritsOrder inherits 的键顺序表（Nsoar map 不能枚举键）
+    inheritsOrder []string
+}
+
+// Inject 根据 MemoryMarkers 注入内存管理指令（Go: Inject）。
+fn Inject(m nir.Module, markers semantic.MemoryMarkers, extra []semantic.MemoryMarkers, inherits map[string]bool) : nir.Module
+{
+    val mut order := InheritOrderFrom(m.clone(), inherits.clone())
+    val mut inj := Injector { module: m, markers: markers, extra: extra, inherits: inherits, inheritsOrder: order }
+    inj.inject()
+    r> inj.module
+}
+
+impl Injector
+{
+    // isInherited NIR 函数是否区域继承（Go: injector.isInherited）。
+    //
+    // semantic 侧函数名可能非限定 → 后缀匹配。
+    fn self isInherited(nirFunc string) : bool
+    {
+        if self.inherits.has(nirFunc)
+        {
+            r> true
+        }
+        val mut keys := InheritKeys(self.inherits, self.inheritsOrder)
+        val mut i := 0
+        for i < keys.len()
+        {
+            if strlib.EndsWith(nirFunc, "." + keys[i])
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // inject 执行注入（Go: injector.inject）。
+    fn self mut inject()
+    {
+        val mut fi := 0
+        for fi < self.module.Functions.len()
+        {
+            self.injectFunction(fi)
+            fi = fi + 1
+        }
+    }
+
+    // injectFunction 处理单个函数：在每个作用域结束点按词法作用域变量表展开 drop
+    // （Go: injector.injectFunction）。
+    fn self mut injectFunction(fi i64)
+    {
+        // 本函数声明的所有变量（跨基本块；drop 可能在与声明不同的块中）
+        val mut declared map[string]bool = {}
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                match inst
+                {
+                    nir.Inst.ValDecl(name, typ, init, isMut, line) => { declared[name] = true }
+                    _ => { }
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        // last-use 提前收割：帧级 arena 变量全部死亡后立即回滚（内存峰值治理）。
+        // 必须在 ScopeEnd 展开之前运行——依赖 ScopeBegin/End 指令做 scope 深度检查。
+        self.tryInsertLastUseHarvest(fi, declared)
+        // 本函数可释放变量表：VarName → DropInst 描述（Go 用 *nir.DropInst；
+        // 自举用 DropDescRec 平行表，因为 Inst 是值类型）。
+        val mut droppable map[string]DropRec = {}
+        // 遍历主表 + 附加表
+        self.collectDroppable(fi, declared, droppable)
+        // 取消清理描述：每个挂起点记录「仍在作用域内的可释放变量」（逆声明序）。
+        // 必须在 ScopeEnd 消费之前做——droppable 与调用点都还在。
+        self.stampCancelDrops(fi, droppable)
+        // 在每个 ScopeEndInst 处按其 Vars 列表展开（消费标记指令）
+        val mut bj := 0
+        for bj < self.module.Functions[fi].Blocks.len()
+        {
+            val mut newInstrs []nir.Inst = []
+            val mut changed := false
+            val mut ij := 0
+            for ij < self.module.Functions[fi].Blocks[bj].Instrs.len()
+            {
+                val mut inst2 := self.module.Functions[fi].Blocks[bj].Instrs[ij]
+                val mut isScopeEnd := false
+                val mut seLabel := ""
+                val mut seVars []string = []
+                val mut sePops := i64(0)
+                match inst2
+                {
+                    nir.Inst.ScopeEnd(label, vars, pops) =>
+                    {
+                        isScopeEnd = true
+                        seLabel = label
+                        seVars = vars
+                        sePops = pops
+                    }
+                    _ => { }
+                }
+                if isScopeEnd
+                {
+                    changed = true
+                    val mut seen map[string]bool = {}
+                    val mut vi := 0
+                    for vi < seVars.len()
+                    {
+                        val mut name := seVars[vi]
+                        if !seen.has(name)
+                        {
+                            seen[name] = true
+                            if droppable.has(name)
+                            {
+                                val mut d := droppable[name]
+                                // 每个插入点独立实例，防止后续处理互相影响
+                                newInstrs.push(nir.Inst.Drop(nir.Value.VarR(name), d.name, d.kind, d.desc, d.table, d.dropperFn, d.pooledFree))
+                            }
+                        }
+                        vi = vi + 1
+                    }
+                    // arena 水位回滚：先释放元素（上方 drops）再回滚本体。
+                    // Pops 由 translator 编译期延迟回填——运行时只看到数量准确的
+                    // pop 序列。区域继承函数的 fn_exit Pops 恒 0（不发 fn push）。
+                    val mut pi := 0
+                    for pi < sePops
+                    {
+                        val mut avP []string = []
+                        val mut cdP []nir.CancelDrop = []
+                        val mut cfP []nir.CancelDefer = []
+                        val mut argsP []nir.Value = []
+                        newInstrs.push(nir.Inst.Call(nir.Value.VNone, "nsoar_arena_pop", argsP, "void", false, avP, cdP, cfP, false, false))
+                        pi = pi + 1
+                    }
+                    ij = ij + 1
+                    continue // 消费 ScopeEndInst
+                }
+                newInstrs.push(inst2)
+                ij = ij + 1
+            }
+            if changed
+            {
+                val mut blk := self.module.Functions[fi].Blocks[bj]
+                blk.Instrs = newInstrs
+                self.module.Functions[fi].Blocks[bj] = blk
+            }
+            bj = bj + 1
+        }
+    }
+}
+
+// DropRec 一条可释放变量的描述（Go: *nir.DropInst 的数据部分）。
+struct DropRec
+{
+    name string
+    kind string
+    desc string
+    table string
+    dropperFn string
+    pooledFree bool
+}
+
+// InheritKeys inherits 的键列表（Nsoar map 不能枚举键）。
+fn InheritKeys(m map[string]bool, order []string) : []string
+{
+    val mut out []string = []
+    val mut i := 0
+    for i < order.len()
+    {
+        out.push(order[i])
+        i = i + 1
+    }
+    r> out
+}
+
+// FuncMatches 判断标记的所属函数是否是当前函数（Go: funcMatches）。
+//
+// 语义阶段用（可能非限定的）源码函数名，NIR 阶段可能带包前缀。
+fn FuncMatches(markerFunc string, nirFunc string) : bool
+{
+    if markerFunc == ""
+    {
+        r> false
+    }
+    if markerFunc == nirFunc
+    {
+        r> true
+    }
+    r> strlib.EndsWith(nirFunc, "." + markerFunc)
+}
+
+impl Injector
+{
+    // collectDroppable 收集本函数可释放变量（Go: injectFunction 的 markers 遍历段）。
+    //
+    // 过滤条件（缺一不可）：NeedDrop + DropScopeEnd + 本函数声明 +
+    // FuncName 匹配 + 未 move + 未被闭包捕获。
+    fn self mut collectDroppable(fi i64, mut declared map[string]bool, mut droppable map[string]DropRec)
+    {
+        val mut mi := 0
+        for mi < self.markers.markers.len()
+        {
+            self.considerMarker(self.markers.markers[mi], fi, declared, droppable)
+            mi = mi + 1
+        }
+        val mut ei := 0
+        for ei < self.extra.len()
+        {
+            val mut mi2 := 0
+            for mi2 < self.extra[ei].markers.len()
+            {
+                self.considerMarker(self.extra[ei].markers[mi2], fi, declared, droppable)
+                mi2 = mi2 + 1
+            }
+            ei = ei + 1
+        }
+    }
+
+    // considerMarker 判断单个标记是否可释放；可则记入 droppable
+    // （Go: injectFunction 的 allMarkers 回调体）。
+    fn self considerMarker(marker semantic.NodeMarker, fi i64, mut declared map[string]bool, mut droppable map[string]DropRec)
+    {
+        if !marker.NeedDrop || marker.DropReason != semantic.DropScopeEnd
+        {
+            r>
+        }
+        if marker.VarName == ""
+        {
+            r>
+        }
+        if !declared.has(marker.VarName)
+        {
+            r>
+        }
+        if !FuncMatches(marker.FuncName, self.module.Functions[fi].Name)
+        {
+            r>
+        }
+        if marker.IsMoved || marker.Captured
+        {
+            r>
+        }
+        // 区域继承返回值：本体与字段都随 arena 帧回收 → 完全不发 drop。
+        // 例外：有用户析构（句柄包装）的变量仍要跑析构 —— 句柄不在 arena 里，
+        // 帧回滚回收不了它（sync.* 的句柄靠这条自动释放）。
+        if marker.AllocRef && marker.DropperFn == ""
+        {
+            r>
+        }
+        if droppable.has(marker.VarName)
+        {
+            r> // 同名变量只取首个标记（作用域遮蔽场景只释放一次）
+        }
+        val mut kind := marker.DropKind
+        val mut desc := marker.DropDesc
+        // 栈分配的本体：只释放字段/元素，不 free 本体（归栈管）
+        // arena 分配的本体（AllocRegion 数组/Map）：同样只释放字段/元素，
+        // 本体由作用域 arena 回滚整体回收 —— 用 drop_desc(free 本体) 会堆损坏
+        if marker.AllocKind == semantic.AllocStack || marker.AllocKind == semantic.AllocRegion
+        {
+            kind = core.DropStack
+        }
+        // arena 数组的**元素本体**也在同一 arena 里（D366：push 结构体字面量
+        // 时元素用 nsoar_struct_arena 分配）。描述串首字符 'a' 必须改成 'A'，
+        // 否则 ndrop 会对每个 arena 元素 mem.free → bad-free（ASan 实测）。
+        // 'A' 与 'a' 的唯一区别是「元素本体不 free，只释放其堆字段」。
+        if marker.AllocKind == semantic.AllocRegion
+        {
+            if strlib.StartsWith(marker.DropDesc, "a")
+            {
+                desc = "A" + strlib.SubStr(marker.DropDesc, 1, marker.DropDesc.len() - 1)
+            }
+        }
+        droppable[marker.VarName] = DropRec {
+            name: marker.VarName
+            kind: kind
+            desc: desc
+            table: marker.DropTable
+            dropperFn: marker.DropperFn
+            pooledFree: marker.PooledFree
+        }
+    }
+
+    // stampCancelDrops 给每个挂起点写 CancelDrops（Go: injectFunction 的第二段循环）。
+    //
+    // 每个挂起点记录「仍在作用域内的可释放变量」（逆声明序）。
+    fn self mut stampCancelDrops(fi i64, mut droppable map[string]DropRec)
+    {
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                val mut needStamp := false
+                val mut activeVars []string = []
+                match inst
+                {
+                    nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) =>
+                    {
+                        if av.len() > 0
+                        {
+                            needStamp = true
+                            activeVars = av
+                        }
+                    }
+                    _ => { }
+                }
+                if needStamp
+                {
+                    val mut seen map[string]bool = {}
+                    val mut drops []nir.CancelDrop = []
+                    val mut vi := activeVars.len() - 1
+                    for vi >= 0
+                    {
+                        val mut name := activeVars[vi]
+                        if !seen.has(name)
+                        {
+                            seen[name] = true
+                            if droppable.has(name)
+                            {
+                                val mut d := droppable[name]
+                                drops.push(nir.CancelDrop {
+                                    Name: d.name
+                                    Desc: d.desc
+                                    Table: d.table
+                                    Kind: d.kind
+                                    DropperFn: d.dropperFn
+                                    PooledFree: d.pooledFree
+                                })
+                            }
+                        }
+                        vi = vi - 1
+                    }
+                    // 改写该 Call 的 CancelDrops
+                    val mut blk := self.module.Functions[fi].Blocks[bi]
+                    match blk.Instrs[ii]
+                    {
+                        nir.Inst.Call(res2, fname2, args2, retType2, suspend2, av2, cd2, cf2, bp2, tail2) =>
+                        {
+                            blk.Instrs[ii] = nir.Inst.Call(res2, fname2, args2, retType2, suspend2, av2, drops, cf2, bp2, tail2)
+                            self.module.Functions[fi].Blocks[bi] = blk
+                        }
+                        _ => { }
+                    }
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+    }
+
+}
+
+// InheritOrderFrom 收集 inherits 的键顺序（Go 无此需求；Nsoar map 不能枚举键）。
+//
+// 自举的 inherits 由 semantic 侧构造，这里按「map 里存在的已知函数名」顺序
+// 无法枚举——改由调用方传入有序版本。当前实现返回空（后缀匹配退化为精确匹配），
+// 语义等价性由 semantic 侧保证（它传的是 NIR 函数全名）。
+fn InheritOrderFrom(m nir.Module, inherits map[string]bool) : []string
+{
+    val mut out []string = []
+    val mut fi := 0
+    for fi < m.Functions.len()
+    {
+        if inherits.has(m.Functions[fi].Name)
+        {
+            out.push(m.Functions[fi].Name)
+        }
+        fi = fi + 1
+    }
+    r> out
+}

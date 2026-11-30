@@ -1,0 +1,132 @@
+// Package core —— 统一诊断系统
+//
+// 对应 Go 版 src/core/diag.go。
+// 所有阶段（Lexer / Parser / Semantic / NIR）共用此诊断格式。
+package core
+
+// Severity 诊断严重级别。
+enum Severity
+{
+    // Seve 编译错误，必须修复（零值，对应 Go SevError = iota 的第 0 项）
+    SevError
+    // SevWarning 警告，不阻止编译但建议修复
+    SevWarning
+    // SevInfo 信息提示
+    SevInfo
+    // SevHint 优化建议
+    SevHint
+}
+
+// Diagnostic 单条诊断信息。
+struct Diagnostic
+{
+    // severity 严重级别
+    severity Severity
+    // pos 源码位置
+    pos Pos
+    // message 人类可读的消息
+    message string
+}
+
+impl Diagnostic {
+    // String 返回可读的诊断字符串（对应 Go 的 Diagnostic.String）。
+    fn self String() : string {
+        val prefix := match self.severity
+        {
+            Severity.SevError => "错误"
+            Severity.SevWarning => "警告"
+            Severity.SevInfo => "信息"
+            Severity.SevHint => "提示"
+        }
+        r> prefix + ": " + self.pos.String() + " " + self.message
+    }
+}
+
+// DiagItem 诊断内部条目（Diagnostics 的元素类型）。
+//
+// 与 Diagnostic 字段相同但独立定义：Diagnostics 的 items 需要能被
+// push/读取，而 Diagnostic 是「构造后即只读」的输出类型。
+struct DiagItem
+{
+    severity Severity
+    pos Pos
+    message string
+}
+
+// Diagnostics 诊断结果集合。
+struct Diagnostics
+{
+    // items 全部诊断（按产生顺序）
+    items []DiagItem
+}
+
+// NewDiagnostics 创建空的诊断集合。
+fn NewDiagnostics() : Diagnostics {
+    val mut d := Diagnostics {
+        items: []
+    }
+    r> d
+}
+
+impl Diagnostics {
+    // Error 添加一条错误。
+    fn self mut Error(pos Pos, message string) {
+        val mut it := DiagItem {
+            severity: Severity.SevError
+            pos: pos
+            message: message
+        }
+        self.items.push(it)
+    }
+
+    // HasErrors 是否有错误。
+    fn self HasErrors() : bool {
+        val mut i := 0
+        for i < self.items.len()
+        {
+            if self.items[i].severity == Severity.SevError
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // Errors 获取所有错误。
+    fn self Errors() : []DiagItem {
+        val mut result []DiagItem = []
+        val mut i := 0
+        for i < self.items.len()
+        {
+            if self.items[i].severity == Severity.SevError
+            {
+                val mut it := self.items[i]
+                result.push(it)
+            }
+            i = i + 1
+        }
+        r> result
+    }
+
+    // All 获取所有诊断。
+    fn self All() : []DiagItem {
+        r> self.items
+    }
+
+    // Count 获取诊断数量。
+    fn self Count() : i64 {
+        r> self.items.len()
+    }
+
+    // Merge 合并另一个诊断集合。
+    fn self mut Merge(other Diagnostics) {
+        val mut i := 0
+        for i < other.items.len()
+        {
+            val mut it := other.items[i]
+            self.items.push(it)
+            i = i + 1
+        }
+    }
+}

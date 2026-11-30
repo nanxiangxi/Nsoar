@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §2/§4
+// 设计要求: 显式标注 map[string]V 时，值字面量按 V 窄化；下标赋值同理
+// 判定点: map[string]i8 = {"a": 100, "b": -100}、m["x"] = 99、
+//         map[string]u8 = {"u": 200} 均按值类型解释
+package main
+import "fmt"
+
+fn main()
+{
+    val m map[string]i8 = {"a": 100, "b": -100}
+    fmt.Println(fmt.ToString(i64(m["a"])) + " " + fmt.ToString(i64(m["b"])))
+
+    val mut mm map[string]i8 = {"x": 1}
+    mm["x"] = 99
+    fmt.Println(fmt.ToString(i64(mm["x"])))
+
+    val mu map[string]u8 = {"u": 200}
+    fmt.Println(fmt.ToString(i64(mu["u"])))
+}

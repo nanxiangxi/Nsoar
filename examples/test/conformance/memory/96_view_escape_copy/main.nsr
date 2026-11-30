@@ -1,0 +1,22 @@
+// 设计来源: docs/开发流程/内存管理/设计-S6跨region与聚类.md §6（S6-3）
+// 设计要求: 视图变量逃逸（存入容器）后，零拷贝优化必须放弃——容器会按
+//           值语义持有副本，源宿主随后被改写不得影响容器里的值。
+// 判定点: box[0].x 仍为 1（视图在绑定后被 push，逃逸 → 保留深拷贝）。
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+fn main()
+{
+    val mut a []P = []
+    a.push(P { x: 1 })
+    val b := a[0]
+    val mut box []P = []
+    box.push(b)
+    a[0].x = 9
+    fmt.Println(fmt.ToString(box[0].x))
+}

@@ -1,0 +1,16 @@
+// 判定点: 跨包泛型 impl 的静态构造 lib.Box<i64>.New 与实例方法 .Get 可用
+package main
+
+import "fmt"
+import "gimpldemo/lib"
+
+fn main() {
+    val a lib.Box<i64> = lib.Box<i64>.New(11)
+    fmt.Println(a.Get())
+
+    val b lib.Box<string> = lib.Box<string>.New("xyz")
+    fmt.Println(b.Get())
+
+    val c := lib.Box<f64> { value: 2.5 }
+    fmt.Println(c.Get())
+}

@@ -1,0 +1,118 @@
+package core
+
+// ============================================================================
+// todo 核心逻辑
+// 数据文件每行："- [ ] 未完成条目" / "- [x] 已完成条目"
+// 所有命令幂等：重复 add 跳过、重复 done 不变 —— 可放心反复执行
+// ============================================================================
+
+import "fmt"
+import "os"
+import "strlib"
+
+// Run 执行一条 todo 命令（cmd: add/list/done；arg: 条目内容或编号）
+fn Run(file string, cmd string, arg string) {
+    if cmd == "list" {
+        PrintList(file)
+    } else if cmd == "add" {
+        AddItem(file, arg)
+    } else if cmd == "done" {
+        MarkDone(file, strlib.ToInt(arg))
+    } else {
+        fmt.Println("unknown command: " + cmd)
+        fmt.Println("usage: todo <add|list|done> [item/number]")
+    }
+}
+
+// LoadLines 读取数据文件的所有行（文件不存在 → 空行列表）
+fn LoadLines(file string) : []string {
+    val content := os.ReadFile(file)
+    r> strlib.Split(content, "\n")
+}
+
+// PrintList 打印带编号的待办列表
+fn PrintList(file string) {
+    val lines := LoadLines(file)
+    val mut i := 0
+    val mut n := 0
+    for i < lines.len() {
+        val line := lines[i]
+        i = i + 1
+        if strlib.Len(line) > 0 {
+            n = n + 1
+            fmt.Println(fmt.Sprintf2("{}. {}", n, line))
+        }
+    }
+    if n == 0 {
+        fmt.Println("(empty)")
+    }
+}
+
+// AddItem 追加一条待办（重复条目跳过；文件不存在时自动创建）
+fn AddItem(file string, item string) {
+    if strlib.Len(item) == 0 {
+        fmt.Println("error: empty item")
+        os.Exit(1)
+    } else {
+        val lines := LoadLines(file)
+        val mut exists := false
+        val mut i := 0
+        for i < lines.len() {
+            val line := lines[i]
+            i = i + 1
+            if strlib.Equal(line, "- [ ] " + item) || strlib.Equal(line, "- [x] " + item) {
+                exists = true
+            }
+        }
+        if exists {
+            fmt.Println("exists: " + item)
+        } else {
+            val mut fresh := []string{}
+            val mut j := 0
+            for j < lines.len() {
+                val line := lines[j]
+                j = j + 1
+                if strlib.Len(line) > 0 {
+                    fresh.push(line)
+                }
+            }
+            fresh.push("- [ ] " + item)
+            os.WriteFile(file, strlib.Join(fresh, "\n") + "\n")
+            fmt.Println("added: " + item)
+        }
+        PrintList(file)
+    }
+}
+
+// MarkDone 标记第 num 项完成（已是 [x] 则保持不变 → 幂等）
+fn MarkDone(file string, num i64) {
+    val lines := LoadLines(file)
+    val mut fresh := []string{}
+    val mut cnt := 0
+    val mut found := false
+    val mut i := 0
+    for i < lines.len() {
+        val line := lines[i]
+        i = i + 1
+        if strlib.Len(line) > 0 {
+            cnt = cnt + 1
+            if cnt == num {
+                found = true
+                if strlib.Contains(line, "[x]") {
+                    fresh.push(line)
+                } else {
+                    fresh.push(strlib.Replace(line, "[ ]", "[x]"))
+                }
+            } else {
+                fresh.push(line)
+            }
+        }
+    }
+    if !found {
+        fmt.Println(fmt.Sprintf("error: no item {}", num))
+        os.Exit(1)
+    } else {
+        os.WriteFile(file, strlib.Join(fresh, "\n") + "\n")
+        PrintList(file)
+    }
+}

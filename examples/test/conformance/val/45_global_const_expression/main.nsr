@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局常量初始化可以是编译期常量表达式
+// 判定点: 算术与优先级在编译期求值
+
+package main
+import "fmt"
+
+val A := 1 + 2 * 3
+val B i64 = 10 / 2
+val C := 1 + 2.5
+
+fn main()
+{
+    fmt.Println(fmt.ToString(A))
+    fmt.Println(fmt.ToString(B))
+    fmt.Println(fmt.ToString(i64(C)))
+}

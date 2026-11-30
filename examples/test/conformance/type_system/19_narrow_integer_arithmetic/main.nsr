@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §2
+// 设计要求: 窄整数始终按声明位宽运算，不提升为 i64；溢出按补码回绕；有符号除法/取模向零
+// 判定点: i8 乘法回绕、-100/3=-33、-100%3=-1、1<<7=-128；u8 除法与取模
+package main
+import "fmt"
+
+fn main()
+{
+    val a i8 = 100
+    val m i8 = a * 3
+    val q i8 = -100
+    val d i8 = q / 3
+    val r i8 = q % 3
+    val one i8 = 1
+    val sh i8 = one << 7
+    val ub u8 = 200
+    val ud u8 = ub / 3
+    val ur u8 = ub % 7
+    fmt.Println(fmt.ToString(i64(m)))
+    fmt.Println(fmt.ToString(i64(d)))
+    fmt.Println(fmt.ToString(i64(r)))
+    fmt.Println(fmt.ToString(i64(sh)))
+    fmt.Println(fmt.ToString(i64(ud)))
+    fmt.Println(fmt.ToString(i64(ur)))
+}

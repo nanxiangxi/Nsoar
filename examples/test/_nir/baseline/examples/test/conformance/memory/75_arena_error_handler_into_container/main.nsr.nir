@@ -1,0 +1,54 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define i8* @buildEntry(string %k, i64 %w) {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = val_ref %w
+    %v41 = icmp sle %v40, 0
+    br %v41, label %bb1, label %bb2
+  bb1: [if.then]
+    scope_end %fn_exit pops=1 vars=[]
+    ret 0
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v42 = struct.new Entry
+    %v43 = val_ref %k
+    struct.set %v42, key, %v43
+    %v44 = val_ref %w
+    struct.set %v42, weight, %v44
+    %v45 = arr.new string
+    struct.set %v42, tags, %v45
+    scope_end %fn_exit pops=1 vars=[]
+    ret %v42
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v46 = struct.new Registry
+    %v47 = arr.new i8*
+    struct.set %v46, items, %v47
+    %reg = val_decl mut i8*, %v46
+    %e1 = val_decl mut i64, 0
+    %v48 = val_ref %reg
+    %v49 = val_ref %e1
+    %v50 = call void @Registry.register(%v48, %v49)
+    %e2 = val_decl mut i64, 0
+    %v51 = val_ref %reg
+    %v52 = val_ref %e2
+    %v53 = call void @Registry.register(%v51, %v52)
+    %v54 = call string @fmt.ToString_i64(0)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = call string @fmt.ToString_i64(0)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    %v58 = call string @fmt.ToString_i64(0)
+    %v59 = call void @fmt.Println_string(%v58)
+    <nil> = call void @nsoar_string_release(%v58)
+    scope_end %fn_exit pops=1 vars=[reg e1 e2]
+    ret void
+}
+

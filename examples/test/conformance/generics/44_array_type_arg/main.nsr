@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3.4（D305）
+// 设计要求: 数组/切片可以作为泛型类型实参；单态化符号名走 mangleSymbol
+// 判定点: Box<[]i64> / Box<[3]i64> 都能构造并取值，输出 2 与 8
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+fn main()
+{
+    val b Box<[]i64> = Box<[]i64> { value: [1, 2] }
+    fmt.Println(fmt.ToString(b.value.len()))
+    val f Box<[3]i64> = Box<[3]i64> { value: [7, 8, 9] }
+    fmt.Println(fmt.ToString(f.value[1]))
+}

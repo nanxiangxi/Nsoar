@@ -1,0 +1,496 @@
+// Package semantic —— 顶层小工具函数。
+//
+// 这些函数是从 Go 语义层逐行对照搬过来的适配层：
+// Go 里直接用 strings/filepath/内联判断，arena 版抽成函数供多个文件复用。
+package semantic
+
+import (
+    "nsoar/core"
+    "nsoar/lexer"
+    "nsoar/parser"
+    "os"
+    "strlib"
+)
+
+// isExported 名字是否全局导出（05_naming.md §3：首字母大写）。
+fn isExported(name string) : bool {
+    r> exportLevelOfStr(name) == 2
+}
+
+// hasUpperAfterFirst 首字母之后是否含大写字母（Go classifyName 的同款判断）。
+fn hasUpperAfterFirst(name string) : bool {
+    val mut i := 1
+    for i < name.len()
+    {
+        val c := strlib.ByteAt(name, i)
+        if c >= 65 && c <= 90
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// badDeclName 导出/本包共享名是否含下划线（Go classifyName 的 ok=false 分支）。
+// __ 前缀是编译器生成名，调用方已豁免。
+fn badDeclName(name string) : bool {
+    if name == ""
+    {
+        r> false
+    }
+    val first := strlib.ByteAt(name, 0)
+    val upper := (first >= 65 && first <= 90) || hasUpperAfterFirst(name)
+    r> upper && strlib.Contains(name, "_")
+}
+
+// fnFullName 方法全名：Go 的 `s.StructName.Value + "." + method.Name.Value`。
+// 无接收者时就是函数名。
+fn fnFullName(recvType string, name string) : string {
+    if recvType == ""
+    {
+        r> name
+    }
+    r> recvType + "." + name
+}
+
+// typeBaseName 取类型名基名：剥泛型实参与包限定前缀。
+fn typeBaseName(name string) : string {
+    r> shortTypeBaseA(typeBaseNameInferStr(name))
+}
+
+// startsWith / substringFrom / endsWithDot
+// 对应 Go 的 strings.HasPrefix / s[i:] / strings.HasSuffix(s, "."+suffix)。
+fn startsWith(s string, prefix string) : bool {
+    r> strlib.StartsWith(s, prefix)
+}
+
+fn substringFrom(s string, i i64) : string {
+    if i >= s.len()
+    {
+        r> ""
+    }
+    r> strlib.SubStr(s, i, s.len() - i)
+}
+
+fn endsWithDot(name string, suffix string) : bool {
+    r> strlib.EndsWith(name, "." + suffix)
+}
+
+// isCrossValueType 跨任务/通道边界必须显式选择所有权策略的值类型。
+// 逐行对应 src/semantic/analyzer_rules.go:1604。
+fn isCrossValueType(t core.DataType) : bool {
+    val k := t.kind
+    r> k == core.Kind.String || k == core.Kind.Array || k == core.Kind.Map ||
+       k == core.Kind.Struct || k == core.Kind.Func
+}
+
+// taskResultSupported 结果槽 16 字节能承载的类型。
+// 逐行对应 src/semantic/analyzer_control.go:1242。
+fn taskResultSupported(t core.DataType) : bool {
+    val k := t.kind
+    r> k == core.Kind.Void || k == core.Kind.I64 || k == core.Kind.String ||
+       k == core.Kind.Array || k == core.Kind.Map || k == core.Kind.Struct ||
+       k == core.Kind.Enum || k == core.Kind.I8 || k == core.Kind.I16 ||
+       k == core.Kind.I32 || k == core.Kind.U8 || k == core.Kind.U16 ||
+       k == core.Kind.U32 || k == core.Kind.U64 || k == core.Kind.I128 ||
+       k == core.Kind.U128 || k == core.Kind.F32 || k == core.Kind.F64 ||
+       k == core.Kind.Bool
+}
+
+// isSharedScalarType Shared<T>.get() 能按值读取的类型：
+// 数值 / 布尔 / 字符串（Go src/semantic/types.go:1272）。
+fn isSharedScalarType(t core.DataType) : bool {
+    val k := t.kind
+    r> k == core.Kind.I8 || k == core.Kind.I16 || k == core.Kind.I32 ||
+       k == core.Kind.I64 || k == core.Kind.I128 || k == core.Kind.U8 ||
+       k == core.Kind.U16 || k == core.Kind.U32 || k == core.Kind.U64 ||
+       k == core.Kind.U128 || k == core.Kind.F32 || k == core.Kind.F64 ||
+       k == core.Kind.Bool || k == core.Kind.String
+}
+
+// ifKind 可变性 → 符号种类（Go globals.go: kind := SymConstant; if IsMut { kind = SymVariable }）。
+fn ifKind(isMut bool) : SymKind {
+    if isMut
+    {
+        r> SymKind.Variable
+    }
+    r> SymKind.Constant
+}
+
+// cloneNodeList arena 节点索引列表的显式副本。
+fn cloneNodeList(xs []i64) : []i64 {
+    r> xs.clone()
+}
+
+// literalTypeOfA 初始值的字面量种类推断（Go InferExprType 的字面量分支）。
+fn literalTypeOfA(mut nodes []parser.AstNode, e i64) : []core.DataType {
+    val mut out []core.DataType = []
+    val k := parser.KindAt(nodes, e)
+    if k == parser.Kind.IntLit
+    {
+        val big := parser.SvalAt(nodes, e)
+        if big == ""
+        {
+            out.push(core.Prim(core.Kind.I64))
+        }
+        else
+        {
+            out.push(core.Prim(core.Kind.I128))
+        }
+        r> out
+    }
+    if k == parser.Kind.FloatLit
+    {
+        out.push(core.Prim(core.Kind.F64))
+        r> out
+    }
+    if k == parser.Kind.StringLit
+    {
+        out.push(core.Prim(core.Kind.String))
+        r> out
+    }
+    if k == parser.Kind.BoolLit
+    {
+        out.push(core.Prim(core.Kind.Bool))
+        r> out
+    }
+    if k == parser.Kind.NilLit
+    {
+        out.push(core.Prim(core.Kind.Ptr))
+        r> out
+    }
+    r> out
+}
+
+// pathBaseOf 路径最后一段（Go filepath.Base）。
+fn pathBaseOf(p string) : string {
+    r> os.PathBase(p)
+}
+
+// joinPathSegs 拼接路径段（Go filepath.Join）。
+fn joinPathSegs(a string, b string) : string {
+    r> os.JoinPath(a, b)
+}
+
+// samePath / normPath 比较两个路径是否指向同一位置（忽略大小写与分隔符）。
+// 与 src-nsoar/cmd/internal/hostplat/hostplat.nsr 同款。
+fn samePath(a string, b string) : bool {
+    if a == "" || b == ""
+    {
+        r> false
+    }
+    r> normPath(a) == normPath(b)
+}
+
+fn normPath(p0 string) : string {
+    val mut p := strlib.Replace(p0, "\\", "/")
+    for strlib.EndsWith(p, "/") && p.len() > 1
+    {
+        p = strlib.SubStr(p, 0, p.len() - 1)
+    }
+    r> strlib.ToLower(p)
+}
+
+// importPkgName 导入路径的包名：显式 alias 优先，否则取路径末段。
+// 对应 Go extractPackageName（src/semantic/analyzer_rules.go:1336）。
+fn importPkgName(path string, alias string) : string {
+    if alias != ""
+    {
+        r> alias
+    }
+    val mut i := path.len() - 1
+    for i >= 0
+    {
+        if strlib.ByteAt(path, i) == 47
+        {
+            r> strlib.SubStr(path, i + 1, path.len() - i - 1)
+        }
+        i = i - 1
+    }
+    r> path
+}
+
+// isRelativeImport Go 禁止相对路径导入（05_naming.md）。
+fn isRelativeImport(path string) : bool {
+    r> strlib.StartsWith(path, "./") || strlib.StartsWith(path, "../")
+}
+
+// importPos import 出错时的位置。Go 用 ImportStmt.GetPos()；
+// arena 版只把路径传进来，这里用导入路径作为 file，行号为 0。
+fn importPos(path string) : parser.Pos {
+    r> parser.Pos { file: path, line: 0, column: 0 }
+}
+
+// findModRoot 从源文件向上找 nsoar.mod，返回其所在目录（空串 = 未找到）。
+fn findModRoot(file string) : string {
+    val mut dir := os.PathDir(file)
+    val mut i := 0
+    for i < 64
+    {
+        val c := os.JoinPath(dir, "nsoar.mod")
+        if os.FileExists(c)
+        {
+            r> dir
+        }
+        val parent := os.PathDir(dir)
+        if parent == dir || parent == ""
+        {
+            r> ""
+        }
+        dir = parent
+        i = i + 1
+    }
+    r> ""
+}
+
+// readModName 读 nsoar.mod 的 `name = "..."` 行。
+fn readModName(root string) : string {
+    val p := os.JoinPath(root, "nsoar.mod")
+    if !os.FileExists(p)
+    {
+        r> ""
+    }
+    val src := os.ReadFile(p)
+    val mut i := 0
+    for i < src.len()
+    {
+        if strlib.ByteAt(src, i) == 110 && i + 5 <= src.len()
+        {
+            if strlib.SubStr(src, i, 5) == "name "
+            {
+                val eq := strlib.Index(src, "=")
+                if eq >= 0
+                {
+                    val q1 := strlib.Index(strlib.SubStr(src, eq + 1, src.len() - eq - 1), "\"")
+                    if q1 >= 0
+                    {
+                        val rest := strlib.SubStr(src, eq + 1 + q1 + 1, src.len() - eq - 1 - q1 - 1)
+                        val q2 := strlib.Index(rest, "\"")
+                        if q2 > 0
+                        {
+                            r> strlib.SubStr(rest, 0, q2)
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    r> ""
+}
+
+// collectNsrUnder 收集目录下的 .nsr 文件（不递归）。
+fn collectNsrUnder(dir string) : []string {
+    val entries := os.ListDir(dir)
+    val mut files []string = []
+    val mut i := 0
+    for i < entries.len()
+    {
+        val p := os.JoinPath(dir, entries[i])
+        if !os.IsDir(p) && strlib.EndsWith(entries[i], ".nsr")
+        {
+            files.push(p)
+        }
+        i = i + 1
+    }
+    r> files
+}
+
+// stdlibDirFromExe 定位 pkg/std（与 src-nsoar/cmd/env/env.nsr 同款查找顺序）。
+fn stdlibDirFromExe() : string {
+    val mut roots []string = []
+    val exe := os.Executable()
+    if exe != ""
+    {
+        val dir := os.PathDir(exe)
+        roots.push(os.JoinPath(dir, "../pkg/std"))
+        roots.push(os.JoinPath(dir, "pkg/std"))
+        roots.push(os.JoinPath(dir, "Nsoar/pkg/std"))
+        roots.push(os.JoinPath(dir, "../Nsoar/pkg/std"))
+    }
+    val cwd := os.CurrentDir()
+    if cwd != ""
+    {
+        val mut d := cwd
+        val mut i := 0
+        for i < 5
+        {
+            roots.push(os.JoinPath(d, "Nsoar/pkg/std"))
+            roots.push(os.JoinPath(d, "pkg/std"))
+            d = os.PathDir(d)
+            i = i + 1
+        }
+    }
+    val mut ri := 0
+    for ri < roots.len()
+    {
+        if os.IsDir(roots[ri])
+        {
+            r> roots[ri]
+        }
+        ri = ri + 1
+    }
+    r> ""
+}
+
+// stdPkgFiles 标准库包的源文件：pkg/std/<path>/<version>/*.nsr。
+// 无版本目录时退化为扁平布局。
+fn stdPkgFiles(path string) : []string {
+    val root := stdlibDirFromExe()
+    if root == ""
+    {
+        r> []
+    }
+    val base := os.JoinPath(root, path)
+    if !os.IsDir(base)
+    {
+        r> []
+    }
+    val direct := collectNsrUnder(base)
+    if direct.len() > 0
+    {
+        r> direct
+    }
+    // 取字典序最大的版本目录（Go SelectVersionDir 的 latest 语义）。
+    val entries := os.ListDir(base)
+    val mut best := ""
+    val mut i := 0
+    for i < entries.len()
+    {
+        val d := os.JoinPath(base, entries[i])
+        if os.IsDir(d) && entries[i] > best
+        {
+            best = entries[i]
+        }
+        i = i + 1
+    }
+    if best == ""
+    {
+        r> []
+    }
+    r> collectNsrUnder(os.JoinPath(base, best))
+}
+
+// stripFilePrivatePrefix 剥掉 `__fp<N>_` 文件私有前缀。
+fn stripFilePrivatePrefix(name string) : string {
+    if !strlib.StartsWith(name, "__fp")
+    {
+        r> name
+    }
+    val mut i := 4
+    for i < name.len()
+    {
+        if strlib.ByteAt(name, i) == 95
+        {
+            r> strlib.SubStr(name, i + 1, name.len() - i - 1)
+        }
+        i = i + 1
+    }
+    r> name
+}
+
+// DropDescOfType 返回类型的释放描述与类型表（对应 Go 的 a.dropTypeOfType）。
+// DescBuilder 保存片段表，Checker 每次调用新建一份。
+impl Checker {
+    fn self DropDescOfType(t core.DataType) : (string, string) {
+        val mut b := NewDescBuilder()
+        val mut desc, table := b.DropDescOfType(t)
+        r> desc, table
+    }
+}
+
+impl Collector {
+    // collectSiblingFiles 收集同目录下属于**同一个包**的其他 .nsr 文件。
+    // 与历史 enum 版同款：入口只拿到自己那棵 AST，同目录其余文件按
+    // `package <self.pkg>` 匹配后逐个解析收集（package/02）。
+    fn self mut collectSiblingFiles() {
+        val dir := os.PathDir(self.file)
+        if dir == "" || dir == self.file
+        {
+            r>
+        }
+        val files := collectNsrUnder(dir)
+        val mut i := 0
+        for i < files.len()
+        {
+            val f := files[i]
+            if !samePath(f, self.file)
+            {
+                val src := os.ReadFile(f)
+                if src.len() > 0
+                {
+                    val toks := lexer.Tokenize(src, f)
+                    val mut prog, pdiags := parser.Parse(toks.clone(), f)
+                    val mut pkgOf := ""
+                    match prog
+                    {
+                        parser.Node.Program(pkg, imports, stmts) =>
+                        {
+                            pkgOf = pkg
+                        }
+                        _ =>
+                        {
+                        }
+                    }
+                    if pkgOf == self.pkg
+                    {
+                        val mut sast, sd, sdecls := parser.ParseArena(toks, f)
+                        self.collectProgramArenaSelf(sast)
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // checkPackageDecl 校验包里各文件的 `package X` 与导入路径末段一致（06）。
+    // 返回首个声明的包名（历史 enum 版同款）。
+    fn self mut checkPackageDecl(files []string, importPath string) : string {
+        val mut first := ""
+        val mut firstFile := ""
+        val mut j := 0
+        for j < files.len()
+        {
+            val f := files[j]
+            val src := os.ReadFile(f)
+            if src.len() > 0
+            {
+                val toks := lexer.Tokenize(src, f)
+                val mut prog, pdiags := parser.Parse(toks.clone(), f)
+                val mut decl := ""
+                match prog
+                {
+                    parser.Node.Program(pkg, imports, stmts) =>
+                    {
+                        decl = pkg
+                    }
+                    _ =>
+                    {
+                    }
+                }
+                if decl == ""
+                {
+                    j = j + 1
+                    continue
+                }
+                if first == ""
+                {
+                    first = decl
+                    firstFile = f
+                }
+                else if decl != first
+                {
+                    self.addDiag(parser.Pos { file: f, line: 1, column: 0 }, "包 \"" + importPath + "\" 内包名不一致: " + pathBaseOf(firstFile) + " 声明为 '" + first + "'，" + pathBaseOf(f) + " 声明为 '" + decl + "'")
+                }
+                val seg := importPkgName(importPath, "")
+                if decl != seg && decl != "main"
+                {
+                    self.addDiag(parser.Pos { file: f, line: 1, column: 0 }, "包名 '" + decl + "' 与导入路径 \"" + importPath + "\" 的末段 '" + seg + "' 不一致")
+                }
+            }
+            j = j + 1
+        }
+        r> first
+    }
+}

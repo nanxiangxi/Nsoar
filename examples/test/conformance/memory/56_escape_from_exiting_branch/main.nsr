@@ -1,0 +1,40 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3（逃逸分析）
+// 设计要求: 变量在**总会退出的分支**（`r>`）里被 move 后，分配策略必须按堆——
+//           它的本体已交给返回体持有，不能再判成栈本体。
+// 判定点: 递归函数里「在函数顶部声明的结构体 → 在 if 分支里塞进返回值」，
+//         多层递归后返回值内容仍然正确（D339 前：栈槽被下层调用覆盖，读到空串）。
+package main
+
+import "fmt"
+
+struct Pos
+{
+    file string
+    line i64
+}
+
+struct Tok
+{
+    typ i64
+    pos Pos
+}
+
+fn next(n i64) : Tok
+{
+    // pos 在分支外声明、只在 `n == 0` 的分支里被移进返回值。
+    // 该分支总 return（不参与所有权合并），但 move 事实必须传播到
+    // 逃逸判定 —— 否则 pos 被判成栈本体，地址随函数返回失效。
+    val pos := Pos { file: "a.nsr", line: 7 }
+    if n == 0
+    {
+        r> Tok { typ: 0, pos: pos }
+    }
+    val inner := next(n - 1)
+    r> Tok { typ: n, pos: inner.pos }
+}
+
+fn main()
+{
+    val t := next(5)
+    fmt.Println(fmt.ToString(t.typ) + " " + t.pos.file + " " + fmt.ToString(t.pos.line))
+}

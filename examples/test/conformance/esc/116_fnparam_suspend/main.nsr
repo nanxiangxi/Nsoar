@@ -1,0 +1,36 @@
+// 设计来源: D378 —— 函数值形参 + 挂起共存
+// 设计要求: 「先调函数值 body() 再 park」的方法（sync.Once.Do）可放进 spawn 任务
+// 判定点: 4 个 worker 并发调用 Do，body 只执行一次（计数=1）；4 个结果正确
+package main
+import "fmt"
+import "sync"
+
+fn worker(o sync.Once, hits sync.Atomic, id i64) : i64
+{
+    o.Do(fn() {
+        hits.FetchAdd(1)
+    })!
+    r> id * 10
+}
+
+fn main()
+{
+    val once := sync.Once.New()
+    val hits := sync.Atomic.New(0)
+    scope {
+        val mut ts []Task<i64> = []
+        val mut i := 0
+        for i < 4
+        {
+            ts.push(spawn worker(once.clone(), hits.clone(), i64(i)))
+            i = i + 1
+        }
+        val mut k := 0
+        for k < ts.len()
+        {
+            fmt.Println(fmt.Sprintf("result {}", ts[k].wait()!))
+            k = k + 1
+        }
+    }
+    fmt.Println(fmt.Sprintf("count {}", hits.Load()))
+}

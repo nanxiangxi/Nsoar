@@ -1,0 +1,19 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §5
+// 设计要求: 多返回值的容器字面量也按各返回位置类型窄化
+// 判定点: []i8 / map[string]i8 的多返回值元素布局正确（2 / 15）
+
+package main
+import "fmt"
+
+fn pair() : ([]i8, map[string]i8)
+{
+    r> [50 + 50, 2], {"a": 7 + 8}
+}
+
+fn main()
+{
+    val a, m := pair()
+    assume(a.len() > 1)
+    fmt.Println(fmt.ToString(a[1]))
+    fmt.Println(fmt.ToString(m.get("a")))
+}

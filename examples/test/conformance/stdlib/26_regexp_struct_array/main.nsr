@@ -1,0 +1,46 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5（结构体元素数组）
+//           + Nsoar/pkg/std/regexp/1.0.0/regexp.nsr（NFA 指令数组）
+// 设计要求: regexp 的 prog 是 `[]Inst`（结构体元素数组）。Compile 返回后
+//           必须能安全地逐条遍历、读字段；这是 NFA 解释器的基本前提。
+// 判定点: 本用例是「结构体元素数组」在**真实标准库负载**下的回归锚点：
+//           历史缺陷 1: push 扩容慢路径把结构体本体当槽内容 memcpy，槽里
+//             写进了结构体首字段的值（4），后续按指针解引用 → 访问违例
+//             0xC0000005 / ASan read at 0x4。表现：prog.len() 正常，但一
+//             进循环就崩，且 stdout 缓冲随进程丢失，看起来"完全没有输出"。
+//           历史缺陷 2: FindString 遇 Op.Match 立即返回，`[0-9]+` 对 "123"
+//             只匹配到 "1"（非贪心）。
+//           两条都必须由本用例守住：prog 长度、逐条指令、贪心最长匹配。
+
+package main
+import "fmt"
+import "regexp"
+
+fn main()
+{
+    // 1) 长模式的 prog 数组（17 条指令，含 Split/Class/Match），逐条遍历
+    val prog, classes, err := regexp.Compile("clang version ([0-9]+)")
+    fmt.Println("err=[" + err + "]")
+    fmt.Println("prog=" + fmt.ToString(prog.len()) + " cls=" + fmt.ToString(classes.len()))
+    val mut i := i64(0)
+    for i < prog.len()
+    {
+        val e := prog[i]
+        fmt.Println(fmt.ToString(i) + ":" + fmt.ToString(e.op))
+        i = i + 1
+    }
+
+    // 2) 字符类区间表可读（'0'-'9' = 48..57）
+    assume(classes.len() > 0)
+    assume(classes[0].lo.len() > 0)
+    assume(classes[0].hi.len() > 0)
+    fmt.Println(fmt.ToString(classes[0].lo[0]) + "-" + fmt.ToString(classes[0].hi[0]))
+
+    // 3) 贪心最长匹配
+    val digits, c2, _ := regexp.Compile("[0-9]+")
+    val m1, ok1 := regexp.FindString(digits, c2, "abc123def")
+    fmt.Println(m1 + " " + fmt.ToString(ok1))
+
+    // 4) 在真实工具链负载上的匹配
+    val m2, ok2 := regexp.FindString(prog, classes, "clang version 23.1.4")
+    fmt.Println(m2 + " " + fmt.ToString(ok2))
+}

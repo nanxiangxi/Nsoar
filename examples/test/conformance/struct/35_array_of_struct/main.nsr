@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §1、§3
+// 设计要求: 结构体可作数组元素，val mut 数组的元素字段可修改
+// 判定点: a[0].x 赋值只影响该元素
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+fn main()
+{
+    val mut a := [P { x: 1 }, P { x: 2 }]
+    a[0].x = 9
+    fmt.Println(fmt.ToString(a[0].x))
+    fmt.Println(fmt.ToString(a[1].x))
+}

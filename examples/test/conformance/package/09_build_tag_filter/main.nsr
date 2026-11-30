@@ -1,0 +1,9 @@
+// 判定点: //build: 条件为假的文件不参与编译（windows && linux 在任何平台都为假）
+package main
+import "fmt"
+import "pkgdemo/util"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(util.Ok()))
+}

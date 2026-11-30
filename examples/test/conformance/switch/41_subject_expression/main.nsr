@@ -1,0 +1,64 @@
+// 设计来源: docs/语言文档/01_语法/06_switch.md §1（D335）
+// 设计要求: switch 的 subject 是**表达式**，不只是单个标识符/字面量
+// 判定点: 函数调用 / 算术表达式 / 结构体字段 / 字符字面量都能作 subject
+//         （此前手写字面量表，这些全部报「无法解析 switch 表达式」）
+
+package main
+
+import "fmt"
+
+struct P
+{
+    n i64
+}
+
+fn one() : i64
+{
+    r> 1
+}
+
+fn classify(v i64) : string
+{
+    r> switch v
+    {
+        case 1:
+        {
+            y> "one"
+        }
+        case 3:
+        {
+            y> "three"
+        }
+        default:
+        {
+            y> "other"
+        }
+    }
+}
+
+fn main()
+{
+    // 函数调用作 subject
+    fmt.Println(classify(one()))
+
+    // 算术表达式作 subject
+    val a := 2
+    fmt.Println(classify(a + 1))
+
+    // 结构体字段作 subject
+    val p := P { n: 1 }
+    fmt.Println(classify(p.n))
+
+    // 字符字面量作 subject（u8 是 u8，属窄整数）
+    switch ';'
+    {
+        case ';':
+        {
+            fmt.Println("semicolon")
+        }
+        default:
+        {
+            fmt.Println("other u8")
+        }
+    }
+}

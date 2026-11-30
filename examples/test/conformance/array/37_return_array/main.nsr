@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §8
+// 设计要求: 返回数组转移所有权给调用方
+// 判定点: 返回的新数组可正常使用
+
+package main
+import "fmt"
+
+fn build() : []i64
+{
+    val a := [1, 2]
+    r> a
+}
+
+fn main()
+{
+    val b := build()
+    fmt.Println(fmt.ToString(b.len()))
+}

@@ -1,0 +1,60 @@
+package main
+
+import "fmt"
+import "nsoar/nir"
+
+fn eq(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got '" + got + "' want '" + want + "'")
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+    fails = fails + eq("add", nir.RenderInst(nir.Inst.Add(nir.Value.VReg(1), nir.Value.VReg(2), nir.Value.VReg(3), "i64")), "%v1 = add %v2, %v3")
+    fails = fails + eq("sub", nir.RenderInst(nir.Inst.Sub(nir.Value.VReg(1), nir.Value.VReg(2), nir.Value.VReg(3), "i64")), "%v1 = sub %v2, %v3")
+    fails = fails + eq("icmp", nir.RenderInst(nir.Inst.ICmp(nir.Value.VReg(1), "eq", nir.Value.VReg(2), nir.Value.VReg(3), "i64")), "%v1 = icmp eq %v2, %v3")
+    fails = fails + eq("not", nir.RenderInst(nir.Inst.Not(nir.Value.VReg(1), nir.Value.VReg(2))), "%v1 = not %v2")
+    fails = fails + eq("load", nir.RenderInst(nir.Inst.Load(nir.Value.VReg(1), "i64", nir.Value.VReg(2))), "%v1 = load i64, %v2")
+    fails = fails + eq("store", nir.RenderInst(nir.Inst.Store(nir.Value.VReg(1), nir.Value.VReg(2), "")), "store %v1, %v2")
+    fails = fails + eq("bitcast", nir.RenderInst(nir.Inst.Bitcast(nir.Value.VReg(1), nir.Value.VReg(2), "i64", "i8*")), "%v1 = bitcast %v2 to i8*")
+    fails = fails + eq("strnew", nir.RenderInst(nir.Inst.StrNew(nir.Value.VReg(1), "hi")), "%v1 = str.new \"hi\"")
+    fails = fails + eq("strlen", nir.RenderInst(nir.Inst.StrLen(nir.Value.VReg(1), nir.Value.VReg(2))), "%v1 = str.len %v2")
+    fails = fails + eq("arrnew", nir.RenderInst(nir.Inst.ArrNew(nir.Value.VReg(1), "i64", nir.Value.CInt(0, ""), false)), "%v1 = arr.new i64")
+    fails = fails + eq("arrget", nir.RenderInst(nir.Inst.ArrGet(nir.Value.VReg(1), nir.Value.VReg(2), nir.Value.CInt(3, ""), "i64", false)), "%v1 = arr.get %v2, 3")
+    fails = fails + eq("arrset", nir.RenderInst(nir.Inst.ArrSet(nir.Value.VReg(1), nir.Value.CInt(0, ""), nir.Value.CInt(5, ""), "i64", false)), "arr.set %v1, 0, 5")
+    fails = fails + eq("mapnew", nir.RenderInst(nir.Inst.MapNew(nir.Value.VReg(1), "string", "i64")), "%v1 = map.new string, i64")
+    fails = fails + eq("structnew", nir.RenderInst(nir.Inst.StructNew(nir.Value.VReg(1), "P", []Value {}, []string {}, false)), "%v1 = struct.new P")
+    fails = fails + eq("structget", nir.RenderInst(nir.Inst.StructGet(nir.Value.VReg(1), nir.Value.VReg(2), "a", "i64", 0, 0)), "%v1 = struct.get %v2, a")
+    fails = fails + eq("valdecl_noinit", nir.RenderInst(nir.Inst.ValDecl("x", "i64", nir.Value.VNone, false, 0)), "%x = val_decl i64")
+    fails = fails + eq("valdecl_init", nir.RenderInst(nir.Inst.ValDecl("x", "i64", nir.Value.CInt(1, ""), true, 0)), "%x = val_decl mut i64, 1")
+    fails = fails + eq("valref", nir.RenderInst(nir.Inst.ValRef(nir.Value.VReg(1), "x", "i64")), "%v1 = val_ref %x")
+    fails = fails + eq("write", nir.RenderInst(nir.Inst.Write("x", nir.Value.CInt(2, ""))), "write %x, 2")
+    fails = fails + eq("globalload", nir.RenderInst(nir.Inst.GlobalLoad(nir.Value.VReg(1), "G", "i64")), "%v1 = global_load @G : i64")
+    fails = fails + eq("drop_plain", nir.RenderInst(nir.Inst.Drop(nir.Value.VReg(1), "x", "array", "", "", "", false)), "drop %x")
+    fails = fails + eq("drop_desc", nir.RenderInst(nir.Inst.Drop(nir.Value.VReg(1), "x", "struct", "S1s", "", "", false)), "drop %x : S1s")
+    fails = fails + eq("scopeend", nir.RenderInst(nir.Inst.ScopeEnd("fn_exit", ["a", "b"], 2)), "scope_end %fn_exit pops=2 vars=[a b]")
+    fails = fails + eq("scopeend_empty", nir.RenderInst(nir.Inst.ScopeEnd("loop_exit", []string {}, 0)), "scope_end %loop_exit pops=0 vars=[]")
+    fails = fails + eq("tupleget", nir.RenderInst(nir.Inst.TupleGet(nir.Value.VReg(1), nir.Value.VReg(2), 0, "i64")), "%v1 = tuple.get %v2[0] : i64")
+    fails = fails + eq("suspend", nir.RenderInst(nir.Inst.Suspend(3)), "suspend state=3")
+    fails = fails + eq("stateret", nir.RenderInst(nir.Inst.StateReturn(nir.Value.VNone)), "state_ret")
+    fails = fails + eq("framefree", nir.RenderInst(nir.Inst.FrameFree(nir.Value.VReg(1))), "frame_free %v1")
+    fails = fails + eq("framerealloc", nir.RenderInst(nir.Inst.FrameAlloc(nir.Value.VReg(1), 64)), "%v1 = frame_alloc 64")
+    fails = fails + eq("cancelret", nir.RenderInst(nir.Inst.CancelReturn), "cancel_ret")
+    fails = fails + eq("statedispatch", nir.RenderInst(nir.Inst.StateDispatch(0, [1, 2], [], [])), "state_dispatch start=bb.0 resumes=2")
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

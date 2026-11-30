@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3.4（D305）
+// 设计要求: 参数类型为裸 T 时，**推断**出的定长数组实参同样成立
+//           （与显式 Box<[3]i64> 一致；符号名走 mangleSymbol）
+// 判定点: identity([1,2]) 推断为 identity<[2]i64>，取回 2
+
+package main
+import "fmt"
+
+fn identity<T>(x T) : T
+{
+    r> x
+}
+
+fn main()
+{
+    val a [2]i64 = [1, 2]
+    val b := identity(a)
+    fmt.Println(fmt.ToString(b[1]))
+}

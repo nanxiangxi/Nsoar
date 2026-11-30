@@ -1,0 +1,27 @@
+// 设计来源: Nsoar/pkg/std/slices/1.0.0/slices.nsr
+// 设计要求: 空数组与「找不到」两种边界必须给出确定结果，而不是越界/脏值
+// 判定点: Sum([])=0、Contains 真假、Index 未命中 -1、Equal 真假、
+//         Min/Max 在非空数组上正确、Reverse 保留长度
+
+package main
+import "fmt"
+import "slices"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(slices.Sum([])))
+    fmt.Println(fmt.ToString(slices.Contains([], 1)))
+    fmt.Println(fmt.ToString(slices.Contains([4, 2, 8], 8)))
+    fmt.Println(fmt.ToString(slices.Index([], 1)))
+    fmt.Println(fmt.ToString(slices.Index([4, 2, 8], 2)))
+    fmt.Println(fmt.ToString(slices.Index([4, 2, 8], 9)))
+    fmt.Println(fmt.ToString(slices.Equal([1, 2], [1, 2])))
+    fmt.Println(fmt.ToString(slices.Equal([1, 2], [1, 3])))
+    fmt.Println(fmt.ToString(slices.Min([4, 2, 8])))
+    fmt.Println(fmt.ToString(slices.Max([4, 2, 8])))
+    fmt.Println(fmt.ToString(slices.Reverse([]).len()))
+    // S5：先绑定 std 调用结果，再以契约声明长度。
+    val rev := slices.Reverse([1, 2, 3])
+    assume(rev.len() > 0)
+    fmt.Println(fmt.ToString(rev[0]))
+}

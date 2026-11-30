@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §5
+// 设计要求: try_scope 产出含字符串的局部数组时，元素不在块结束时释放
+// 判定点: 调用方仍能读出 aa / cc，长度 3
+package main
+import "fmt"
+
+fn main()
+{
+    val a := try_scope {
+        val mut xs := []string{"aa", "bb", "cc"}
+        y> xs
+    }
+    fmt.Println(a[0])
+    fmt.Println(a[2])
+    fmt.Println(fmt.ToString(a.len()))
+}

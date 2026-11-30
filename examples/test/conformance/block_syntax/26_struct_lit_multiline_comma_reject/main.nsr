@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §5.1（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: 多行结构体字面量的字段之间不能用逗号分隔（用户文档 §6.2、§7）
+// 判定点: Point 多行字面量中 x: 1, 后换行 y: 2 必须被拒绝
+package main
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+fn main()
+{
+    val p := Point
+    {
+        x: 1,
+        y: 2
+    }
+}

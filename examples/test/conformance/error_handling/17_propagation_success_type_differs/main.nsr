@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.2
+// 设计要求: 传播形态把原错误交给调用者；成功值只需满足当前函数的使用方式
+// 判定点: 外层函数成功类型与内层不同也能传播同一错误组
+package main
+import "fmt"
+
+fn inner(ok bool) : string !InnerError
+{
+    if !ok
+    {
+        r> InnerError::Boom
+    }
+    r> "value"
+}
+
+fn outer(ok bool) : i64 !InnerError
+{
+    inner(ok) !>
+    r> 99
+}
+
+fn main()
+{
+    val v := outer(false) !> {
+        fmt.Println("outer got " + error)
+        r> -1
+    }
+    fmt.Println(fmt.ToString(v))
+    fmt.Println(fmt.ToString(outer(true) !> { r> 0 }))
+}

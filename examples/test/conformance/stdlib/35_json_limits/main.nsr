@@ -1,0 +1,58 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §json
+// 判定点: 嵌套深度上限（防止深递归栈溢出）、重复键后者覆盖、畸形输入拒绝。
+package main
+
+import (
+    "fmt"
+    "json"
+    "strlib"
+)
+
+fn nested(n i64) : string
+{
+    val mut b := strlib.NewBuilder()
+    val mut i := 0
+    for i < n
+    {
+        b.Push("[")
+        i = i + 1
+    }
+    b.Push("0")
+    val mut j := 0
+    for j < n
+    {
+        b.Push("]")
+        j = j + 1
+    }
+    r> b.Build()
+}
+
+fn main()
+{
+    val _, ok500 := json.Parse(nested(500))
+    fmt.Println("d500=" + fmt.ToString(ok500))
+    val _, ok600 := json.Parse(nested(600))
+    fmt.Println("d600=" + fmt.ToString(ok600))
+
+    val dv, dvok := json.Parse("{\"a\":1,\"a\":2}")
+    if dvok
+    {
+        match dv
+        {
+            json.Value.Obj(fields) =>
+            {
+                fmt.Println("dup=" + json.Stringify(fields["a"]))
+            }
+            _ => { fmt.Println("dup=NOTOBJ") }
+        }
+    }
+    else
+    {
+        fmt.Println("dup=BAD")
+    }
+
+    val _, t1 := json.Parse("[1,2,]")
+    val _, t2 := json.Parse("{\"a\" 1}")
+    val _, t3 := json.Parse("true x")
+    fmt.Println("bad=" + fmt.ToString(t1) + "," + fmt.ToString(t2) + "," + fmt.ToString(t3))
+}

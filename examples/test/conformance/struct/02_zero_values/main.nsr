@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §1（零值安全）
+// 设计要求: 未显式初始化的字段自动取类型零值
+// 判定点: i64=0 / f64=0 / bool=false / string=""
+package main
+import "fmt"
+
+struct Values
+{
+    a i64
+    b f64
+    c bool
+    d string
+}
+
+fn main()
+{
+    val v := Values { a: 1 }
+    fmt.Println(fmt.ToString(v.a))
+    fmt.Println(fmt.ToString(i64(v.b * 2.0)))
+    fmt.Println(fmt.ToString(v.c))
+    fmt.Println("[" + v.d + "]")
+}

@@ -1,0 +1,243 @@
+; Token 列表: 241 个
+
+  0: Type=package         Literal="package"            Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 3:1
+  1: Type=IDENT           Literal="main"               Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 3:9
+  2: Type=import          Literal="import"             Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 4:1
+  3: Type=STRING_LIT      Literal="fmt"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 4:8
+  4: Type=struct          Literal="struct"             Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 6:1
+  5: Type=IDENT           Literal="P"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 6:8
+  6: Type={               Literal="{"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 7:1
+  7: Type=IDENT           Literal="x"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 8:5
+  8: Type=i64             Literal="i64"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 8:7
+  9: Type=IDENT           Literal="y"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 9:5
+ 10: Type=i64             Literal="i64"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 9:7
+ 11: Type=IDENT           Literal="tag"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 10:5
+ 12: Type=string          Literal="string"             Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 10:9
+ 13: Type=}               Literal="}"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 11:1
+ 14: Type=fn              Literal="fn"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 13:1
+ 15: Type=IDENT           Literal="main"               Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 13:4
+ 16: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 13:8
+ 17: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 13:9
+ 18: Type={               Literal="{"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 14:1
+ 19: Type=val             Literal="val"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:5
+ 20: Type=mut             Literal="mut"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:9
+ 21: Type=IDENT           Literal="m"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:13
+ 22: Type=IDENT           Literal="map"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:15
+ 23: Type=[               Literal="["                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:18
+ 24: Type=string          Literal="string"             Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:19
+ 25: Type=]               Literal="]"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:25
+ 26: Type=IDENT           Literal="P"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:26
+ 27: Type==               Literal="="                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:28
+ 28: Type={               Literal="{"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:30
+ 29: Type=}               Literal="}"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 15:31
+ 30: Type=val             Literal="val"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:5
+ 31: Type=IDENT           Literal="pa"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:9
+ 32: Type=IDENT           Literal="P"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:12
+ 33: Type==               Literal="="                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:14
+ 34: Type=IDENT           Literal="P"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:16
+ 35: Type={               Literal="{"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:18
+ 36: Type=IDENT           Literal="x"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:20
+ 37: Type=:               Literal=":"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:21
+ 38: Type=INT_LIT         Literal="1"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:23
+ 39: Type=,               Literal=","                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:24
+ 40: Type=IDENT           Literal="y"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:26
+ 41: Type=:               Literal=":"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:27
+ 42: Type=INT_LIT         Literal="2"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:29
+ 43: Type=,               Literal=","                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:30
+ 44: Type=IDENT           Literal="tag"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:32
+ 45: Type=:               Literal=":"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:35
+ 46: Type=STRING_LIT      Literal="aa"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:37
+ 47: Type=}               Literal="}"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 16:42
+ 48: Type=val             Literal="val"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:5
+ 49: Type=IDENT           Literal="pb"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:9
+ 50: Type=IDENT           Literal="P"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:12
+ 51: Type==               Literal="="                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:14
+ 52: Type=IDENT           Literal="P"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:16
+ 53: Type={               Literal="{"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:18
+ 54: Type=IDENT           Literal="x"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:20
+ 55: Type=:               Literal=":"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:21
+ 56: Type=INT_LIT         Literal="3"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:23
+ 57: Type=,               Literal=","                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:24
+ 58: Type=IDENT           Literal="y"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:26
+ 59: Type=:               Literal=":"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:27
+ 60: Type=INT_LIT         Literal="4"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:29
+ 61: Type=,               Literal=","                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:30
+ 62: Type=IDENT           Literal="tag"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:32
+ 63: Type=:               Literal=":"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:35
+ 64: Type=STRING_LIT      Literal="bb"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:37
+ 65: Type=}               Literal="}"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 17:42
+ 66: Type=val             Literal="val"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:5
+ 67: Type=IDENT           Literal="pc"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:9
+ 68: Type=IDENT           Literal="P"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:12
+ 69: Type==               Literal="="                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:14
+ 70: Type=IDENT           Literal="P"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:16
+ 71: Type={               Literal="{"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:18
+ 72: Type=IDENT           Literal="x"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:20
+ 73: Type=:               Literal=":"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:21
+ 74: Type=INT_LIT         Literal="5"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:23
+ 75: Type=,               Literal=","                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:24
+ 76: Type=IDENT           Literal="y"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:26
+ 77: Type=:               Literal=":"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:27
+ 78: Type=INT_LIT         Literal="6"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:29
+ 79: Type=,               Literal=","                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:30
+ 80: Type=IDENT           Literal="tag"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:32
+ 81: Type=:               Literal=":"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:35
+ 82: Type=STRING_LIT      Literal="cc"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:37
+ 83: Type=}               Literal="}"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 18:42
+ 84: Type=IDENT           Literal="m"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 19:5
+ 85: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 19:6
+ 86: Type=IDENT           Literal="set"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 19:7
+ 87: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 19:10
+ 88: Type=STRING_LIT      Literal="a"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 19:11
+ 89: Type=,               Literal=","                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 19:14
+ 90: Type=IDENT           Literal="pa"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 19:16
+ 91: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 19:18
+ 92: Type=IDENT           Literal="m"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 20:5
+ 93: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 20:6
+ 94: Type=IDENT           Literal="set"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 20:7
+ 95: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 20:10
+ 96: Type=STRING_LIT      Literal="b"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 20:11
+ 97: Type=,               Literal=","                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 20:14
+ 98: Type=IDENT           Literal="pb"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 20:16
+ 99: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 20:18
+100: Type=IDENT           Literal="m"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 21:5
+101: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 21:6
+102: Type=IDENT           Literal="set"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 21:7
+103: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 21:10
+104: Type=STRING_LIT      Literal="c"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 21:11
+105: Type=,               Literal=","                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 21:14
+106: Type=IDENT           Literal="pc"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 21:16
+107: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 21:18
+108: Type=val             Literal="val"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 22:5
+109: Type=mut             Literal="mut"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 22:9
+110: Type=IDENT           Literal="found"              Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 22:13
+111: Type=:=              Literal=":="                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 22:19
+112: Type=i64             Literal="i64"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 22:22
+113: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 22:25
+114: Type=INT_LIT         Literal="0"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 22:26
+115: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 22:27
+116: Type=val             Literal="val"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 23:5
+117: Type=mut             Literal="mut"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 23:9
+118: Type=IDENT           Literal="i"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 23:13
+119: Type=:=              Literal=":="                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 23:15
+120: Type=i64             Literal="i64"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 23:18
+121: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 23:21
+122: Type=INT_LIT         Literal="0"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 23:22
+123: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 23:23
+124: Type=for             Literal="for"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 24:5
+125: Type=IDENT           Literal="i"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 24:9
+126: Type=<               Literal="<"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 24:11
+127: Type=INT_LIT         Literal="1000"               Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 24:13
+128: Type={               Literal="{"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 25:5
+129: Type=val             Literal="val"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:9
+130: Type=IDENT           Literal="k"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:13
+131: Type=:=              Literal=":="                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:15
+132: Type=STRING_LIT      Literal="z"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:18
+133: Type=+               Literal="+"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:22
+134: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:24
+135: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:27
+136: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:28
+137: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:36
+138: Type=IDENT           Literal="i"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:37
+139: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 26:38
+140: Type=if              Literal="if"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:9
+141: Type=IDENT           Literal="m"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:12
+142: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:13
+143: Type=IDENT           Literal="has"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:14
+144: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:17
+145: Type=IDENT           Literal="k"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:18
+146: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:19
+147: Type={               Literal="{"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:21
+148: Type=IDENT           Literal="found"              Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:23
+149: Type==               Literal="="                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:29
+150: Type=IDENT           Literal="found"              Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:31
+151: Type=+               Literal="+"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:37
+152: Type=INT_LIT         Literal="1"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:39
+153: Type=}               Literal="}"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 27:41
+154: Type=IDENT           Literal="i"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 28:9
+155: Type==               Literal="="                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 28:11
+156: Type=IDENT           Literal="i"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 28:13
+157: Type=+               Literal="+"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 28:15
+158: Type=INT_LIT         Literal="1"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 28:17
+159: Type=}               Literal="}"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 29:5
+160: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:5
+161: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:8
+162: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:9
+163: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:16
+164: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:17
+165: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:20
+166: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:21
+167: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:29
+168: Type=IDENT           Literal="found"              Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:30
+169: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:35
+170: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 30:36
+171: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:5
+172: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:8
+173: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:9
+174: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:16
+175: Type=IDENT           Literal="m"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:17
+176: Type=[               Literal="["                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:18
+177: Type=STRING_LIT      Literal="b"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:19
+178: Type=]               Literal="]"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:22
+179: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:23
+180: Type=IDENT           Literal="tag"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:24
+181: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 31:27
+182: Type=val             Literal="val"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 32:5
+183: Type=IDENT           Literal="keys"               Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 32:9
+184: Type=:=              Literal=":="                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 32:14
+185: Type=IDENT           Literal="m"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 32:17
+186: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 32:18
+187: Type=IDENT           Literal="keys"               Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 32:19
+188: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 32:23
+189: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 32:24
+190: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:5
+191: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:8
+192: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:9
+193: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:16
+194: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:17
+195: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:20
+196: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:21
+197: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:29
+198: Type=IDENT           Literal="keys"               Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:30
+199: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:34
+200: Type=IDENT           Literal="len"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:35
+201: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:38
+202: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:39
+203: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:40
+204: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 33:41
+205: Type=val             Literal="val"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 34:5
+206: Type=mut             Literal="mut"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 34:9
+207: Type=IDENT           Literal="kbytes"             Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 34:13
+208: Type=:=              Literal=":="                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 34:20
+209: Type=i64             Literal="i64"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 34:23
+210: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 34:26
+211: Type=INT_LIT         Literal="0"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 34:27
+212: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 34:28
+213: Type=for             Literal="for"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:5
+214: Type=IDENT           Literal="k"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:9
+215: Type=in              Literal="in"                 Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:11
+216: Type=IDENT           Literal="m"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:14
+217: Type={               Literal="{"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:16
+218: Type=IDENT           Literal="kbytes"             Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:18
+219: Type==               Literal="="                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:25
+220: Type=IDENT           Literal="kbytes"             Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:27
+221: Type=+               Literal="+"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:34
+222: Type=IDENT           Literal="k"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:36
+223: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:37
+224: Type=IDENT           Literal="len"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:38
+225: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:41
+226: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:42
+227: Type=}               Literal="}"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 35:44
+228: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:5
+229: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:8
+230: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:9
+231: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:16
+232: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:17
+233: Type=.               Literal="."                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:20
+234: Type=IDENT           Literal="ToString"           Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:21
+235: Type=(               Literal="("                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:29
+236: Type=IDENT           Literal="kbytes"             Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:30
+237: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:36
+238: Type=)               Literal=")"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 36:37
+239: Type=}               Literal="}"                  Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 37:1
+240: Type=EOF             Literal=""                   Pos=examples/test/conformance/map/60_inline_struct_query/main.nsr 37:2

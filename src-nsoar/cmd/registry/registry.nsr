@@ -1,0 +1,276 @@
+// Package registry —— 命令注册表
+//
+// 对应 Go 版 src/cmd/registry/registry.go。
+//
+// Nsoar 无运行期多态（没有 interface），用「命令名 → 分支」直接分派，
+// 与 Go 的 Registry.commands map 语义等价；命令的 Name/Usage/Description
+// 由下方各 *Usage 函数提供，与 Go 的 Command 接口三方法一一对应。
+package registry
+
+import (
+    "fmt"
+    "os"
+    "nsoar/cli"
+    buildCmd "nsoar/cmd/build"
+    envCmd "nsoar/cmd/env"
+    modCmd "nsoar/cmd/mod"
+    newCmd "nsoar/cmd/new"
+    stdCmd "nsoar/cmd/std"
+    testCmd "nsoar/cmd/test"
+    tcCmd "nsoar/cmd/toolchain"
+)
+
+// 命令名清单（注册顺序，与 Go 的 r.order 一致；version/help 为内置命令，
+// 由 Run 单独处理，不在本表）。
+fn commandNames() : []string {
+    r> ["build", "new", "std", "mod", "test", "toolchain", "env"]
+}
+
+// commandUsage 命令的 Usage 行（对应 Go 的 cmd.Usage()）。
+fn commandUsage(name string) : string {
+    if name == "build"
+    {
+        r> buildCmd.Usage()
+    }
+    if name == "new"
+    {
+        r> newCmd.Usage()
+    }
+    if name == "std"
+    {
+        r> stdCmd.Usage()
+    }
+    if name == "mod"
+    {
+        r> modCmd.Usage()
+    }
+    if name == "test"
+    {
+        r> testCmd.Usage()
+    }
+    if name == "toolchain"
+    {
+        r> tcCmd.Usage()
+    }
+    if name == "env"
+    {
+        r> envCmd.Usage()
+    }
+    r> ""
+}
+
+// commandDescription 命令的说明（对应 Go 的 cmd.Description()）。
+fn commandDescription(name string) : string {
+    if name == "build"
+    {
+        r> buildCmd.Description()
+    }
+    if name == "new"
+    {
+        r> newCmd.Description()
+    }
+    if name == "std"
+    {
+        r> stdCmd.Description()
+    }
+    if name == "mod"
+    {
+        r> modCmd.Description()
+    }
+    if name == "test"
+    {
+        r> testCmd.Description()
+    }
+    if name == "toolchain"
+    {
+        r> tcCmd.Description()
+    }
+    if name == "env"
+    {
+        r> envCmd.Description()
+    }
+    r> ""
+}
+
+// runCmd 执行命令入口并处理错误（对应 Go 的 Registry.Run 的 err 分支）。
+fn runCmd(e string) {
+    if e != ""
+    {
+        fmt.Println("错误: " + e)
+        os.Exit(cli.ExitCode(e))
+    }
+}
+
+// Run 处理命令行参数（args 含 argv[0]）。对应 Go 的 Registry.Run。
+fn Run(args []string)
+{
+    if args.len() < 2
+    {
+        showHelp()
+        r>
+    }
+    val name := args[1]
+    if name == "version"
+    {
+        fmt.Println("Nsoar version " + cli.Version)
+        r>
+    }
+    if name == "help"
+    {
+        if args.len() > 2
+        {
+            showCommandHelp(args[2])
+        }
+        else
+        {
+            showHelp()
+        }
+        r>
+    }
+    if name == "build"
+    {
+        runCmd(buildCmd.RunBuild(tailFrom2(args, 2)))
+        r>
+    }
+    if name == "new"
+    {
+        runCmd(newCmd.RunNew(tailFrom2(args, 2)))
+        r>
+    }
+    if name == "std"
+    {
+        runCmd(stdCmd.RunStd(tailFrom2(args, 2)))
+        r>
+    }
+    if name == "mod"
+    {
+        runCmd(modCmd.RunMod(tailFrom2(args, 2)))
+        r>
+    }
+    if name == "test"
+    {
+        runCmd(testCmd.RunTest(tailFrom2(args, 2)))
+        r>
+    }
+    if name == "toolchain"
+    {
+        runCmd(tcCmd.RunToolchain(tailFrom2(args, 2)))
+        r>
+    }
+    if name == "env"
+    {
+        runCmd(envCmd.RunEnv(tailFrom2(args, 2)))
+        r>
+    }
+    cli.PrintError("未知命令: " + name)
+    showHelp()
+    os.Exit(1)
+}
+
+// showHelp 显示帮助信息（文案与 Go 版 registry.showHelp 逐行一致）。
+fn showHelp()
+{
+    cli.PrintInfo("Nsoar 编程语言编译器 v" + cli.Version + "\n\n")
+    cli.PrintInfo("用法:\n")
+    cli.PrintInfo("  nsoar <command> [options] [args]\n\n")
+    cli.PrintInfo("命令:\n")
+    val names := commandNames()
+    val mut i := 0
+    for i < names.len()
+    {
+        cli.PrintInfo("  " + padRight(names[i], 12) + " " + commandDescription(names[i]) + "\n")
+        i = i + 1
+    }
+    cli.PrintInfo("\n内置命令:\n")
+    cli.PrintInfo("  " + padRight("version", 12) + " 显示版本信息\n")
+    cli.PrintInfo("  " + padRight("help", 12) + " 显示帮助信息\n")
+    cli.PrintInfo("\n示例:\n")
+    cli.PrintInfo("  nsoar build test.nsr                     # 编译单个文件\n")
+    cli.PrintInfo("  nsoar build                              # 编译当前目录项目（需要 nsoar.mod）\n")
+    cli.PrintInfo("  nsoar build --log all test.nsr           # 编译并输出所有日志\n")
+    cli.PrintInfo("  nsoar build --debug test.nsr             # 调试构建（-O0 -g，行号映射）\n")
+    cli.PrintInfo("  nsoar build --platforms                  # 列出目标平台\n")
+    cli.PrintInfo("  nsoar build --target linux-amd64 test.nsr          # 指定目标平台\n")
+    cli.PrintInfo("  nsoar build --target linux-amd64 --sysroot <dir> ...  # 跨平台工具链 sysroot\n")
+    cli.PrintInfo("  nsoar build --locked                     # 严格校验 nsoar.lock\n")
+    cli.PrintInfo("  nsoar build --asan test.nsr              # 地址消毒器构建（内存安全回归）\n")
+    cli.PrintInfo("  nsoar build --deny-unsafe                # 发布门禁：禁止一切 unsafe\n")
+    cli.PrintInfo("  nsoar new myproject                      # 创建新项目\n")
+    cli.PrintInfo("  nsoar std                                # 编译标准库\n")
+    cli.PrintInfo("  nsoar mod init myproject                 # 初始化新模块\n")
+    cli.PrintInfo("  nsoar mod add github.com/user/pkg@^1.2.0 # 添加本地依赖\n")
+    cli.PrintInfo("  nsoar mod tidy                           # 按导入补齐/清理依赖\n")
+    cli.PrintInfo("  nsoar mod verify                         # 校验清单与锁\n")
+    cli.PrintInfo("\n使用 nsoar help <command> 查看特定命令的详细帮助\n")
+    cli.PrintInfo("使用 nsoar version 查看版本信息\n")
+}
+
+// showCommandHelp 显示特定命令的帮助（对应 Go 的 showCommandHelp）。
+fn showCommandHelp(name string)
+{
+    val mut found := false
+    val names := commandNames()
+    val mut i := 0
+    for i < names.len()
+    {
+        if names[i] == name
+        {
+            found = true
+        }
+        i = i + 1
+    }
+    if name == "version" || name == "help"
+    {
+        found = true
+        if name == "version"
+        {
+            cli.PrintInfo("nsoar version - 显示版本信息\n\n")
+            cli.PrintInfo("用法:\n  nsoar version\n\n")
+        }
+        else
+        {
+            cli.PrintInfo("nsoar help - 显示帮助信息\n\n")
+            cli.PrintInfo("用法:\n  nsoar help [command]\n\n")
+        }
+        r>
+    }
+    if found
+    {
+        cli.PrintInfo("nsoar " + name + " - " + commandDescription(name) + "\n\n")
+        cli.PrintInfo("用法:\n")
+        cli.PrintInfo("  " + commandUsage(name) + "\n\n")
+        r>
+    }
+    cli.PrintError("未知命令: " + name)
+    cli.PrintInfo("可用命令:")
+    val listed := commandNames()
+    val mut li := 0
+    for li < listed.len()
+    {
+        cli.PrintInfo(" " + listed[li])
+        li = li + 1
+    }
+    cli.PrintInfo(" version help\n")
+}
+
+// padRight 右侧补空格到指定宽度（对应 Go 的 "%-12s"）。
+fn padRight(s string, width i64) : string {
+    val mut r := s
+    for r.len() < width
+    {
+        r = r + " "
+    }
+    r> r
+}
+
+// tailFrom2 取 args[from:]。
+fn tailFrom2(args []string, from i64) : []string {
+    val mut out []string = []
+    val mut i := from
+    for i < args.len()
+    {
+        out.push(args[i])
+        i = i + 1
+    }
+    r> out
+}

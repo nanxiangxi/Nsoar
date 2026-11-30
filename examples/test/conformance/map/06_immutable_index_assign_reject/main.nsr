@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §4
+// 设计要求: val 绑定的 Map 不能下标赋值
+// 判定点: 必须编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    val m := {"a": 1}
+    m["a"] = 9
+}

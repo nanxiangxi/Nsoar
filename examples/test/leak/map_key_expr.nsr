@@ -1,0 +1,28 @@
+// Map 的字符串表达式键（拼接/调用结果/动态字面量）由 Map 内部拷贝一份，
+// 调用方临时引用在写入后释放；get/del/has 同理。
+package main
+import "fmt"
+import "strlib"
+
+fn key(i i64) : string
+{
+    r> fmt.ToString(i) + "k"
+}
+
+fn main()
+{
+    val mut t i64 = 0
+    val mut i i64 = 0
+    for i < 300000
+    {
+        val mut m map[string]i64 = {}
+        m.set(key(i), 1)
+        m["p" + "q"] = 2
+        if m.get(strlib.ToUpper("pq")) == 2 { t = t + 1 }
+        if m.has("a" + "b") { t = t + 1 }
+        m.del(key(i))
+        t = t + m.len()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(t))
+}

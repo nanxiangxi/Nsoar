@@ -1,0 +1,188 @@
+// regexp 包单元测试（对应 Go 的 regexp 基本用法）。
+package main
+
+import (
+    "fmt"
+    "regexp"
+)
+
+fn main()
+{
+    val mut fails := 0
+    val mut total := 0
+
+    // 1. 字面量
+    val p1, c1, e1 := regexp.Compile("abc")
+    total = total + 1
+    if e1 != ""
+    {
+        fmt.Println("FAIL compile abc: " + e1)
+        fails = fails + 1
+    }
+    else
+    {
+        fmt.Println("PASS compile abc")
+    }
+    total = total + 1
+    val m1 := regexp.MatchString(p1, c1, "xxabcxx")
+    if m1
+    {
+        fmt.Println("PASS match abc")
+    }
+    else
+    {
+        fmt.Println("FAIL match abc")
+        fails = fails + 1
+    }
+    total = total + 1
+    val nm1 := regexp.MatchString(p1, c1, "xxabxx")
+    if !nm1
+    {
+        fmt.Println("PASS nomatch abc")
+    }
+    else
+    {
+        fmt.Println("FAIL nomatch abc")
+        fails = fails + 1
+    }
+
+    // 2. 字符类
+    val p2, c2, _ := regexp.Compile("[0-9]+")
+    total = total + 1
+    if regexp.MatchString(p2, c2, "abc123")
+    {
+        fmt.Println("PASS class match")
+    }
+    else
+    {
+        fmt.Println("FAIL class match")
+        fails = fails + 1
+    }
+    total = total + 1
+    if !regexp.MatchString(p2, c2, "abcdef")
+    {
+        fmt.Println("PASS class nomatch")
+    }
+    else
+    {
+        fmt.Println("FAIL class nomatch")
+        fails = fails + 1
+    }
+
+    // 3. 量词
+    val p3, c3, _ := regexp.Compile("ab+c")
+    total = total + 1
+    if regexp.MatchString(p3, c3, "abc")
+    {
+        fmt.Println("PASS plus abc")
+    }
+    else
+    {
+        fmt.Println("FAIL plus abc")
+        fails = fails + 1
+    }
+    total = total + 1
+    if regexp.MatchString(p3, c3, "abbc")
+    {
+        fmt.Println("PASS plus abbc")
+    }
+    else
+    {
+        fmt.Println("FAIL plus abbc")
+        fails = fails + 1
+    }
+    total = total + 1
+    if !regexp.MatchString(p3, c3, "ac")
+    {
+        fmt.Println("PASS plus ac reject")
+    }
+    else
+    {
+        fmt.Println("FAIL plus ac reject")
+        fails = fails + 1
+    }
+
+    // 4. 锚点
+    val p4, c4, _ := regexp.Compile("^probe_")
+    total = total + 1
+    if regexp.MatchString(p4, c4, "probe_x: foo")
+    {
+        fmt.Println("PASS anchor")
+    }
+    else
+    {
+        fmt.Println("FAIL anchor")
+        fails = fails + 1
+    }
+
+    // 5. FindString（贪心）
+    val p5, c5, _ := regexp.Compile("[0-9]+")
+    val got, found := regexp.FindString(p5, c5, "abc123def")
+    total = total + 1
+    if found
+    {
+        fmt.Println("PASS find found")
+    }
+    else
+    {
+        fmt.Println("FAIL find found")
+        fails = fails + 1
+    }
+    total = total + 1
+    if got == "123"
+    {
+        fmt.Println("PASS find value=" + got)
+    }
+    else
+    {
+        fmt.Println("FAIL find value got=[" + got + "]")
+        fails = fails + 1
+    }
+
+    // 6. toolchain 实际模式
+    val p6, c6, _ := regexp.Compile("clang version [0-9]+")
+    val v, vf := regexp.FindString(p6, c6, "Ubuntu clang version 18.1.3")
+    total = total + 1
+    if vf
+    {
+        fmt.Println("PASS clang found=[" + v + "]")
+    }
+    else
+    {
+        fmt.Println("FAIL clang found")
+        fails = fails + 1
+    }
+
+    // 7. 转义
+    val p7, c7, _ := regexp.Compile("a\.b")
+    total = total + 1
+    if regexp.MatchString(p7, c7, "a.b")
+    {
+        fmt.Println("PASS escape dot")
+    }
+    else
+    {
+        fmt.Println("FAIL escape dot")
+        fails = fails + 1
+    }
+    total = total + 1
+    if !regexp.MatchString(p7, c7, "axb")
+    {
+        fmt.Println("PASS escape not any")
+    }
+    else
+    {
+        fmt.Println("FAIL escape not any")
+        fails = fails + 1
+    }
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS (" + fmt.ToString(total) + ")")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED of " + fmt.ToString(total))
+    }
+}

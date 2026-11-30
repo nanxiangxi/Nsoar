@@ -1,0 +1,13 @@
+// 判定点: 接口不能作为值类型（无动态派发）→ 拒绝
+package main
+
+interface Shape {
+    fn area(self) : i64
+}
+
+fn takesShape(s Shape) : i64 {
+    r> 0
+}
+
+fn main() {
+}

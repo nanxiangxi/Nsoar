@@ -1,0 +1,22 @@
+package typea
+
+// 与 typeb 同名但变体顺序不同：跨包使用必须解析到本包自己的变体表
+
+enum Color
+{
+    Red
+    Green
+    Blue
+}
+
+fn Get() : Color
+{
+    r> Color.Blue
+}
+
+type Alias Color
+
+fn GetAlias() : Alias
+{
+    r> Color.Red
+}

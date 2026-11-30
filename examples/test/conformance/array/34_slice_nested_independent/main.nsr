@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §6
+// 设计要求: 嵌套数组切片元素深拷贝，修改源不影响切片
+// 判定点: 修改 outer[0][0] 后 part[0][0] 仍为 1
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut outer := [[1, 2], [3, 4]]
+    val part := outer[0:1]
+    assume(outer.len() > 0)
+    assume(outer[0].len() > 0)
+    outer[0][0] = 99
+    assume(part.len() > 0)
+    assume(part[0].len() > 0)
+    fmt.Println(fmt.ToString(part[0][0]))
+}

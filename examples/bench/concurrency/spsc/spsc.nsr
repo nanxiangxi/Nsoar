@@ -1,0 +1,51 @@
+package main
+
+import "fmt"
+import "os"
+import "strlib"
+import "time"
+
+// SPSC 通道基准：1 生产者 → 1 消费者，容量 1024，传 0..n-1 求和。
+//
+// 与 ../channel/channel.nsr 逐运算一致（连构造器都是通用的 chan.new(1024)）：
+// 编译期能静态证明「唯一发送者 + 唯一接收者」，语义层直接把构造点降级为
+// SPSC 环（位置推进免 CAS），运行时零成本、无额外检查。语言语义不变：
+// chan.new 仍是通用 MPMC，证明不了时保持 CAS 路径。
+// 对照实现 Go chan i64 / Rust mpsc::sync_channel 本来就是单发单收
+// （因此这两个 exe 直接复用 channel 的对等实现，见 spsc.go / spsc.rs）。
+//
+// 计时用微秒（time.NowMs 只有 15.6ms 桶，测不出这条路径的差异）。
+
+fn producer(ch Chan<i64>, count i64) {
+    val mut index := 0
+    for index < count {
+        ch.send(index)!
+        index = index + 1
+    }
+    ch.close()
+}
+
+fn consumer(ch Chan<i64>) : i64 {
+    val mut sum := 0
+    for {
+        val msg := ch.recv()!
+        if !msg.ok { break }
+        sum = sum + msg.value
+    }
+    r> sum
+}
+
+fn main() {
+    val count := strlib.ToInt(os.Arg(1))
+    val ch Chan<i64> = chan.new(1024)
+    val begin := time.NowUs()
+    val mut sum := 0
+    scope {
+        val prod := spawn producer(ch.clone(), count)
+        val cons := spawn consumer(ch.clone())
+        prod.wait()!
+        sum = cons.wait()!
+    }
+    val elapsed := (time.NowUs() - begin) / 1000
+    fmt.Println(fmt.Sprintf3("n={} ms={} sum={}", count, elapsed, sum))
+}

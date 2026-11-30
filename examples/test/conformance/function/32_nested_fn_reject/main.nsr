@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §1（2026-10-27 用户确认）
+// 设计要求: 函数只能在顶层声明，不支持嵌套命名函数（闭包请用闭包表达式）
+// 判定点: 函数体内再写 fn inner() 编译失败
+
+package main
+import "fmt"
+
+fn outer() : i64
+{
+    fn inner() : i64
+    {
+        r> 99
+    }
+    r> 1
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(outer()))
+}

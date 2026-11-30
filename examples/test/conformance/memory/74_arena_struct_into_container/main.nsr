@@ -1,0 +1,48 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §6（arena 的用户可见边界）
+// 设计要求: 区域继承函数返回的结构体存入容器时，编译器自动晋升为独立堆副本；
+//           容器析构按堆描述释放元素，不能 free arena 内存。
+// 判定点: 注册 2 项后长度 2、字段可读（此前 ASan bad-free）
+package main
+import "fmt"
+
+struct Entry
+{
+    key string
+    weight i64
+    tags []string
+}
+
+struct Registry
+{
+    items []Entry
+}
+
+impl Registry
+{
+    fn self mut register(mut e Entry)
+    {
+        self.items.push(e)
+    }
+}
+
+fn makeEntry(k string, w i64) : Entry
+{
+    r> Entry { key: k, weight: w, tags: []string{} }
+}
+
+fn main()
+{
+    val mut reg := Registry { items: []Entry{} }
+    val mut a := makeEntry("alpha", 10)
+    reg.register(a)
+    val mut b := makeEntry("beta", 25)
+    reg.register(b)
+    fmt.Println(fmt.ToString(reg.items.len()))
+    assume(reg.items.len() > 0)
+    fmt.Println(reg.items[0].key)
+    assume(reg.items.len() > 1)
+    fmt.Println(reg.items[1].key)
+    assume(reg.items.len() > 0)
+    assume(reg.items.len() > 1)
+    fmt.Println(fmt.ToString(reg.items[0].weight + reg.items[1].weight))
+}

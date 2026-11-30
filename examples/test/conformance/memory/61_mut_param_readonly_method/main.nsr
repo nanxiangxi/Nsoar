@@ -1,0 +1,45 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（D309）
+// 设计要求: 结构体字段作为 mut 实参，可用于 `fn self mut` 方法体内
+//           （self 本身是可变借用时，其字段同样可借出）。
+// 判定点: 方法与自由函数两条路径都能把修改写回 self 的字段。
+package main
+
+import "fmt"
+
+struct Inner
+{
+    n i64
+    xs []i64
+}
+
+struct Wrap
+{
+    inner Inner
+}
+
+fn bump(mut s Inner, k i64)
+{
+    s.n = s.n + k
+    s.xs.push(k)
+}
+
+impl Wrap {
+    fn self mut add(k i64)
+    {
+        bump(self.inner, k)
+    }
+
+    fn self read() : i64
+    {
+        r> self.inner.n
+    }
+}
+
+fn main()
+{
+    val mut w := Wrap { inner: Inner { n: 0, xs: [] } }
+    w.add(3)
+    w.add(4)
+    fmt.Println(fmt.ToString(w.read()))            // 7
+    fmt.Println(fmt.ToString(w.inner.xs.len()))    // 2
+}

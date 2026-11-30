@@ -1,0 +1,14 @@
+package typesdup
+
+// 与 a.nsr 的 helper 同名、字段布局不同：本文件私有类型彼此独立
+struct helper
+{
+    base i64
+    value i64
+}
+
+fn GetB() : i64
+{
+    val h helper = helper { base: 5, value: 8 }
+    r> h.value - h.base
+}

@@ -1,0 +1,26 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: chan.new_spsc 在遵守单发送者/单接收者契约时正常工作
+// 判定点: 单发送者发送 1 并 close，接收方读到 1，随后 ok=false
+
+package main
+import "fmt"
+
+fn sender(ch Chan<i64>)
+{
+    ch.send(1)!
+    ch.close()
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new_spsc(4)
+    scope {
+        spawn sender(ch.clone())
+        val m := ch.recv()!
+        if m.ok {
+            fmt.Println(fmt.ToString(m.value))
+        }
+        val n := ch.recv()!
+        fmt.Println(fmt.ToString(n.ok))
+    }
+}

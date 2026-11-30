@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §6.5
+// 设计要求: 多行参数列表的 ')' 必须独占一行
+// 判定点: 最后一个参数与 ')' 同行必须被拒绝
+package main
+import "fmt"
+
+fn add(
+    a i64
+    b i64) : i64
+{
+    r> a + b
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(add(1, 2)))
+}

@@ -1,0 +1,40 @@
+// 设计来源: docs/开发流程/内存管理/设计-S6跨region与聚类.md §8（S6-5）
+// 设计要求: 根 region 值最后使用之后存在安全点；`NSOAR_REGION_COMPACT=1`
+//           时插入 compact 提示（运行时 no-op，不改变语义）。
+// 判定点: 输出 7 / 42；compact 开关关闭时同样通过。
+package main
+import "fmt"
+
+fn mk(n i64) : []i64
+{
+    r> [n]
+}
+
+// churn 在调用方 arena 上分配一个 8KB 量级的数组，返回后其块进入 spare
+// 缓存；随后的 compact 提示应把这些空闲块还给系统（不触碰活块）。
+fn churn()
+{
+    val mut a []i64 = []
+    a.reserve(1024)
+    val mut i := 0
+    for i < 1000
+    {
+        a.push(i)
+        i = i + 1
+    }
+}
+
+fn f() : i64
+{
+    val a := mk(7)
+    assume(a.len() > 0)
+    val n := a[0]
+    churn()
+    fmt.Println(fmt.ToString(n))
+    r> 42
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(f()))
+}

@@ -1,0 +1,23 @@
+// 设计来源: 组合交叉验证（D378）—— 字段移动置零 × i128 字段
+// 设计要求: 把结构体字段移进容器时，源字段置零（emitFieldZero）必须按真实
+//            偏移写零，不能误写 i128 字段
+// 判定点: name 移入 list；h.b=222、h.n=7 未被置零破坏
+package main
+import "fmt"
+
+struct Holder
+{
+    b i128
+    name string
+    n i64
+}
+
+fn main()
+{
+    val mut h := Holder { b: 222, name: "hello", n: 7 }
+    val mut list []string = []
+    list.push(h.name)
+    fmt.Println(list[0])
+    fmt.Println(fmt.ToString(h.b))
+    fmt.Println(fmt.ToString(h.n))
+}

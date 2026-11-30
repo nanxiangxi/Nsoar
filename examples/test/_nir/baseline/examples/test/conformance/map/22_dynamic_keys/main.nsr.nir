@@ -1,0 +1,56 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 7
+
+define string @key() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = str.concat @.str.0, @.str.1
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v40
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %k = val_decl string, @.str.2
+    %v41 = map.new string, i8*
+    %v42 = val_ref %k
+    %v43 = alloca i64
+    store 1, %v43
+    %v44 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v41, %v42, %v44, c"i", 8)
+    %v45 = str.concat @.str.3, @.str.4
+    %v46 = alloca i64
+    store 2, %v46
+    %v47 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v41, %v45, %v47, c"i", 8)
+    %v48 = call string @key()
+    %v49 = alloca i64
+    store 3, %v49
+    %v50 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v41, %v48, %v50, c"i", 8)
+    %m = val_decl map[string]i64, %v41
+    %v51 = val_ref %m
+    %v52 = map.get %v51, @.str.2
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    %v55 = val_ref %m
+    %v56 = map.get %v55, @.str.5
+    %v57 = call string @fmt.ToString_i64(%v56)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    %v59 = val_ref %m
+    %v60 = map.get %v59, @.str.6
+    %v61 = call string @fmt.ToString_i64(%v60)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    %v63 = val_ref %m
+    %v64 = map.len %v63
+    %v65 = call string @fmt.ToString_i64(%v64)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    scope_end %fn_exit pops=0 vars=[k m]
+    ret void
+}
+

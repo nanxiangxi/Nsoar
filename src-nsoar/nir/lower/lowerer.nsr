@@ -1,0 +1,620 @@
+// Package nir —— 降级（NIR3 → Core NIR）
+//
+// 对应 src/nir/lower/lowerer.go。把高级语义指令（arr/map/struct/str/drop）
+// 展开为核心指令（Call/Load/Store/Alloca/Bitcast），使 codegen 只需处理核心
+// 指令子集。独立 pass：translator 发高级指令 → Lower 降级 → codegen。
+//
+// 实现注意：**不用「Lowerer 结构体持有 module 拷贝」的写法**——mut 参数被
+// 装进另一个 struct 字段会造成存储别名 + 双重所有权，改写后模块数组损坏
+// （实测 RenderFunction 段错误）。改为把 `mut m nir.Module` 直接递归传递。
+package lower
+
+import "nsoar/nir"
+
+// Lower 将模块内所有函数的高级指令降级为核心指令（原地改写）。
+fn Lower(mut m nir.Module)
+{
+    val mut vr := MaxVRID(m)
+    val mut fi := 0
+    for fi < m.Functions.len()
+    {
+        lowerFunction(m, fi, vr)
+        vr = vr + 100000
+        fi = fi + 1
+    }
+}
+
+// MaxVRID 扫描模块内最大 VR ID + 1（避免降级新建 VR 冲突）。
+fn MaxVRID(m nir.Module) : i64
+{
+    val mut maxVR := 0
+    val mut fi := 0
+    for fi < m.Functions.len()
+    {
+        val mut bi := 0
+        for bi < m.Functions[fi].Blocks.len()
+        {
+            val insts := m.Functions[fi].Blocks[bi].Instrs
+            val mut k := 0
+            for k < insts.len()
+            {
+                val d := nir.InstDefs(insts[k])
+                val mut di := 0
+                for di < d.len()
+                {
+                    match d[di]
+                    {
+                        nir.Value.VReg(id) =>
+                        {
+                            if id >= maxVR
+                            {
+                                maxVR = id + 1
+                            }
+                        }
+                        _ => { }
+                    }
+                    di = di + 1
+                }
+                k = k + 1
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    r> maxVR
+}
+
+fn lowerFunction(mut m nir.Module, fi i64, vrBase i64)
+{
+    val mut vr := vrBase
+    val mut bi := 0
+    for bi < m.Functions[fi].Blocks.len()
+    {
+        val insts := m.Functions[fi].Blocks[bi].Instrs
+        val mut newInstrs []nir.Inst = []
+        val mut k := 0
+        for k < insts.len()
+        {
+            val lowered := lowerInstruction(insts[k], vr)
+            vr = vr + 4096
+            val mut li := 0
+            for li < lowered.len()
+            {
+                newInstrs.push(lowered[li])
+                li = li + 1
+            }
+            k = k + 1
+        }
+        m.Functions[fi].Blocks[bi].Instrs = newInstrs
+        bi = bi + 1
+    }
+}
+
+fn lowerInstruction(inst nir.Inst, vr i64) : []nir.Inst
+{
+    r> match inst
+    {
+        nir.Inst.ArrNew(res, et, size, arena) => { y> lowerArrNew(res, et, size, arena) }
+        nir.Inst.ArrGet(res, arr, idx, et, bp) => { y> lowerArrGet(res, arr, idx, et, vr) }
+        nir.Inst.ArrSet(arr, idx, v, et, bp) => { y> lowerArrSet(arr, idx, v, et, vr) }
+        nir.Inst.ArrLen(res, arr) => { y> lowerArrLen(res, arr) }
+        nir.Inst.MapNew(res, kt, vt) => { y> lowerMapNew(res) }
+        nir.Inst.MapGet(res, m, key, kt, vt) => { y> lowerMapGet(res, m, key, kt, vt, vr) }
+        nir.Inst.MapSet(m, key, v, kt, vt) => { y> lowerMapSet(m, key, v, kt, vt, vr) }
+        nir.Inst.StructNew(res, name, fields, fts, arena) => { y> lowerStructNew(res, fts, fields, arena) }
+        nir.Inst.StrNew(res, lit) => { y> lowerStrNew(res, lit) }
+        nir.Inst.StrConcat(res, lhs, rhs) => { y> lowerStrConcat(res, lhs, rhs) }
+        nir.Inst.StrLen(res, s) => { y> lowerStrLen(res, s) }
+        // Drop：降级为「load 变量 → 调释放函数」（Go: lowerDrop）。
+        // 漏掉这条会让 Drop 原样透传到 codegen，而 codegen 不认识它
+        // → 释放指令被丢弃 → 内存泄漏。
+        nir.Inst.Drop(v, varName, kind, desc, table, dropperFn, pooledFree) => { y> LowerDrop(inst, vr) }
+        _ => { y> single(inst) }
+    }
+}
+
+fn single(inst nir.Inst) : []nir.Inst
+{
+    val mut out []nir.Inst = []
+    out.push(inst)
+    r> out
+}
+
+// ── 数组降级 ──
+
+fn lowerArrNew(res nir.Value, et string, size nir.Value, arena bool) : []nir.Inst
+{
+    val mut fnName := "nsoar_array_new"
+    if arena
+    {
+        fnName = "nsoar_array_arena"
+    }
+    val mut out []nir.Inst = []
+    val av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    out.push(nir.Inst.Call(res, fnName, [nir.Value.CInt(nir.SlotBytes(et), ""), size], "i8*", false, av, cd, cf, false, false))
+    r> out
+}
+
+fn lowerArrGet(res nir.Value, arr nir.Value, idx nir.Value, et string, vr i64) : []nir.Inst
+{
+    val mut loadType := "i8*"
+    if et != ""
+    {
+        loadType = et
+    }
+    val mut out []nir.Inst = []
+    val av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    out.push(nir.Inst.Call(nir.Value.VReg(vr), "nsoar_array_get", [arr, idx, nir.Value.CInt(nir.SlotBytes(et), "")], "i8*", false, av, cd, cf, false, false))
+    out.push(nir.Inst.Load(res, loadType, nir.Value.VReg(vr)))
+    r> out
+}
+
+fn lowerArrSet(arr nir.Value, idx nir.Value, v nir.Value, et string, vr i64) : []nir.Inst
+{
+    val mut elemType := et
+    if elemType == ""
+    {
+        elemType = "i64"
+    }
+    val mut slotBytes := nir.SlotBytes(elemType)
+    if slotBytes < 8
+    {
+        slotBytes = 8
+    }
+    val mut out []nir.Inst = []
+    out.push(nir.Inst.Alloca(nir.Value.VReg(vr), SlotIntType(slotBytes)))
+    // typ 必须给：emitStore 依赖它渲染 `store <typ> ... , <typ>* ...`，
+    // 传空串会输出裸 `ptr`（LLVM 不认）。
+    out.push(nir.Inst.Store(v, nir.Value.VReg(vr), SlotIntType(slotBytes)))
+    // 运行时形参是 i8*：把类型化指针 bitcast 过去。
+    out.push(nir.Inst.Bitcast(nir.Value.VReg(vr + 1), nir.Value.VReg(vr), SlotIntType(slotBytes) + "*", "i8*"))
+    val av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    out.push(nir.Inst.Call(nir.Value.VNone, "nsoar_array_set", [arr, idx, nir.Value.VReg(vr + 1), nir.Value.CInt(nir.SlotBytes(elemType), "")], "void", false, av, cd, cf, false, false))
+    r> out
+}
+
+fn lowerArrLen(res nir.Value, arr nir.Value) : []nir.Inst
+{
+    val mut out []nir.Inst = []
+    val av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    out.push(nir.Inst.Call(res, "nsoar_array_len", [arr], "i64", false, av, cd, cf, false, false))
+    r> out
+}
+
+// ── Map 降级 ──
+
+// lowerMapGet map.get → 运行时取值，再按静态类型还原。
+//
+// 对应 Go 的 lowerMapGet（lowerer.go:254）：一字宽值运行时直接返回机器字，
+// 这里按类型还原（字符串是 i8* 原样、窄整数 trunc、bool 判非零）。
+// 128 位宽值走 `_ws`/`_wi` 变体返回「值槽地址」，再 load 出本体（D378）。
+fn lowerMapGet(res nir.Value, m nir.Value, key nir.Value, kt string, vt string, vr i64) : []nir.Inst
+{
+    val mut out []nir.Inst = []
+    val mut valType := vt
+    if valType == ""
+    {
+        valType = "i64"
+    }
+    val mut valSize := nir.SlotBytes(valType)
+    val mut sfx := nir.MapEntrySuffix(kt)
+    val mut av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    // 128 位宽值：返回地址 → load
+    if nir.IsWideSlot(valType)
+    {
+        val mut wideFn := "nsoar_map_get_wi"
+        if sfx == "_s"
+        {
+            wideFn = "nsoar_map_get_ws"
+        }
+        val mut addr := vr + 2001
+        val mut a1 []nir.Value = []
+        a1.push(m)
+        a1.push(key)
+        a1.push(nir.Value.CInt(valSize, ""))
+        out.push(nir.Inst.Call(nir.Value.VReg(addr), wideFn, a1, "i8*", false, av, cd, cf, false, false))
+        out.push(nir.Inst.Load(res, valType, nir.Value.VReg(addr)))
+        r> out
+    }
+    // 一字宽值：运行时返回 i8*，按目标类型 bitcast + load 还原
+    val mut raw := vr + 2001
+    val mut a2 []nir.Value = []
+    a2.push(m)
+    a2.push(key)
+    a2.push(nir.Value.CInt(valSize, ""))
+    val mut getFn := "nsoar_map_get" + sfx
+    out.push(nir.Inst.Call(nir.Value.VReg(raw), getFn, a2, "i8*", false, av, cd, cf, false, false))
+    val mut llType := nir.MapTypeToLLVM(valType)
+    if llType == "void"
+    {
+        llType = "i8*"
+    }
+    // 指针槽宽 8 字节：运行时返回的就是值本身，bitcast 到值类型指针再 load
+    val mut bc := vr + 2002
+    out.push(nir.Inst.Bitcast(nir.Value.VReg(bc), nir.Value.VReg(raw), "i8*", llType + "*"))
+    out.push(nir.Inst.Load(res, llType, nir.Value.VReg(bc)))
+    r> out
+}
+
+// lowerMapSet map.set → 值落到临时槽 → call nsoar_map_set(map, key, &value, valSize)。
+//
+// 运行时按 valSize 字节把值拷进节点值槽（D378）。值先落栈临时槽再传地址，
+// 这样 128 位值能整块拷贝，运行期不关心值有多宽。
+fn lowerMapSet(m nir.Value, key nir.Value, v nir.Value, kt string, vt string, vr i64) : []nir.Inst
+{
+    val mut out []nir.Inst = []
+    val mut valType := vt
+    if valType == ""
+    {
+        valType = "i64"
+    }
+    val mut valSize := nir.SlotBytes(valType)
+    val mut slotBytes := valSize
+    if slotBytes < 8
+    {
+        slotBytes = 8
+    }
+    val mut llType := nir.MapTypeToLLVM(valType)
+    if llType == "void"
+    {
+        llType = "i8*"
+    }
+    val mut valPtr := vr + 2001
+    out.push(nir.Inst.Alloca(nir.Value.VReg(valPtr), llType))
+    out.push(nir.Inst.Store(v, nir.Value.VReg(valPtr), llType))
+    val mut bytePtr := vr + 2002
+    out.push(nir.Inst.Bitcast(nir.Value.VReg(bytePtr), nir.Value.VReg(valPtr), llType + "*", "i8*"))
+    val mut av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    val mut a1 []nir.Value = []
+    a1.push(m)
+    a1.push(key)
+    a1.push(nir.Value.VReg(bytePtr))
+    a1.push(nir.Value.CInt(valSize, ""))
+    val mut setFn := "nsoar_map_set" + nir.MapEntrySuffix(kt)
+    out.push(nir.Inst.Call(nir.Value.VNone, setFn, a1, "void", false, av, cd, cf, false, false))
+    r> out
+}
+
+fn lowerMapNew(res nir.Value) : []nir.Inst
+{
+    val mut out []nir.Inst = []
+    val nav []nir.Value = []
+    val av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    out.push(nir.Inst.Call(res, "nsoar_map_new", nav, "i8*", false, av, cd, cf, false, false))
+    r> out
+}
+
+// ── 结构体降级 ──
+
+fn lowerStructNew(res nir.Value, fts []string, fields []nir.Value, arena bool) : []nir.Inst
+{
+    val mut size := 0
+    if fts.len() > 0
+    {
+        val mut i := 0
+        for i < fts.len()
+        {
+            size = size + nir.SlotBytes(fts[i])
+            i = i + 1
+        }
+    }
+    if size <= 0
+    {
+        val mut fc := fields.len()
+        if fc == 0
+        {
+            fc = 1
+        }
+        size = fc * 8
+    }
+    val mut fnName := "nsoar_struct_new"
+    if arena
+    {
+        fnName = "nsoar_struct_arena"
+    }
+    val mut out []nir.Inst = []
+    val av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    out.push(nir.Inst.Call(res, fnName, [nir.Value.CInt(size, "")], "i8*", false, av, cd, cf, false, false))
+    r> out
+}
+
+// ── 字符串降级 ──
+
+fn lowerStrNew(res nir.Value, lit string) : []nir.Inst
+{
+    val mut out []nir.Inst = []
+    val av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    out.push(nir.Inst.Call(res, "nsoar_string_new", [nir.Value.CStr(lit, 0), nir.Value.CInt(lit.len(), "")], "i8*", false, av, cd, cf, false, false))
+    r> out
+}
+
+fn lowerStrConcat(res nir.Value, lhs nir.Value, rhs nir.Value) : []nir.Inst
+{
+    val mut out []nir.Inst = []
+    val av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    out.push(nir.Inst.Call(res, "nsoar_string_concat", [lhs, rhs], "i8*", false, av, cd, cf, false, false))
+    r> out
+}
+
+fn lowerStrLen(res nir.Value, s nir.Value) : []nir.Inst
+{
+    val mut out []nir.Inst = []
+    val av []string = []
+    val cd []nir.CancelDrop = []
+    val cf []nir.CancelDefer = []
+    out.push(nir.Inst.Call(res, "nsoar_string_len", [s], "i64", false, av, cd, cf, false, false))
+    r> out
+}
+
+// SlotIntType 与槽字节数等宽的 NIR 整型名（供 Alloca.typ）。
+fn SlotIntType(bytes i64) : string
+{
+    if bytes == 1
+    {
+        r> "i8"
+    }
+    if bytes == 2
+    {
+        r> "i16"
+    }
+    if bytes == 4
+    {
+        r> "i32"
+    }
+    if bytes == 16
+    {
+        r> "i128"
+    }
+    r> "i64"
+}
+
+// ───────── Drop 降级（Go: lowerDrop / descIsPlainFree / descFragment）─────────
+
+// descFragment 取类型表的第 n 段（\x01 分隔）（Go: descFragment）。
+fn DescFragment(table string, n i64) : string
+{
+    if table == ""
+    {
+        r> ""
+    }
+    val mut parts []string = []
+    val mut cur := ""
+    val mut i := 0
+    for i < table.len()
+    {
+        if strlib.ByteAt(table, i) == 1
+        {
+            parts.push(cur)
+            cur = ""
+        }
+        else
+        {
+            cur = cur + strlib.SubStr(table, i, 1)
+        }
+        i = i + 1
+    }
+    parts.push(cur)
+    if n < 0 || n >= parts.len()
+    {
+        r> ""
+    }
+    r> parts[n]
+}
+
+// DescIsPlainFree 该堆结构体的深释放是否等价于一次 free(本体)
+// （Go: descIsPlainFree）。
+//
+// `S<n>iiii`（全部字段惰性）这类描述 → 深释放退化为 free。省去每次释放的
+// desc 解析、类型表扫描与逐字段遍历（收发热路径上每消息一次）。
+fn DescIsPlainFree(desc string, table string, depth i64) : bool
+{
+    if depth > 8 || desc == ""
+    {
+        r> false
+    }
+    if strlib.ByteAt(desc, 0) == 64
+    {
+        // '@N' → 取表里第 N 段递归
+        val mut ns := strlib.SubStr(desc, 1, desc.len() - 1)
+        val mut nOK := false
+        val mut n := strlib.ToInt(ns)
+        if ns.len() > 0
+        {
+            nOK = true
+        }
+        if !nOK
+        {
+            r> false
+        }
+        val mut frag := DescFragment(table, n)
+        if frag == ""
+        {
+            r> false
+        }
+        r> DescIsPlainFree(frag, table, depth + 1)
+    }
+    if strlib.ByteAt(desc, 0) != 83
+    {
+        // 非 'S' 开头
+        r> false
+    }
+    val mut i := i64(1)
+    for i < desc.len()
+    {
+        val mut c := strlib.ByteAt(desc, i)
+        if c < 48 || c > 57
+        {
+            i = desc.len()
+        }
+        else
+        {
+            i = i + 1
+        }
+    }
+    if i == 1
+    {
+        r> false
+    }
+    val mut numStr := strlib.SubStr(desc, 1, i - 1)
+    val mut n2 := strlib.ToInt(numStr)
+    if desc.len() - i != n2
+    {
+        r> false
+    }
+    val mut j := i
+    for j < desc.len()
+    {
+        if strlib.ByteAt(desc, j) != 105
+        {
+            r> false
+        }
+        j = j + 1
+    }
+    r> true
+}
+
+// LowerDrop drop → load 变量当前值 → 调用对应释放函数
+// （Go: lowerer.lowerDrop）。
+//
+// 不同类型堆内存的头部布局不同：
+//   数组: [len][cap][data...] → 释放需回退 16 字节
+//   字符串: [refcount][len][data...] → 引用计数释放
+//   Map/结构体: 直接分配 → 原样释放
+//
+// 有 Desc（完整嵌套类型描述串）时统一降级为 nsoar_drop_desc 深释放。
+fn LowerDrop(inst nir.Inst, vr i64) : []nir.Inst
+{
+    val mut out []nir.Inst = []
+    // 取出 Drop 的各字段
+    val mut instKind := ""
+    val mut instDesc := ""
+    val mut instTable := ""
+    val mut instVarName := ""
+    val mut instDropperFn := ""
+    val mut instPooledFree := false
+    match inst
+    {
+        nir.Inst.Drop(v, varName, kind, desc, table, dropperFn, pooledFree) =>
+        {
+            instVarName = varName
+            instKind = kind
+            instDesc = desc
+            instTable = table
+            instDropperFn = dropperFn
+            instPooledFree = pooledFree
+        }
+        _ => { }
+    }
+    // 用户自定义析构（约定 impl 的 fn drop）：句柄/资源由用户函数释放，
+    // 不走 desc 深释放（本体是栈/arena 值）。
+    if instDropperFn != ""
+    {
+        out.push(nir.Inst.ValRef(nir.Value.VReg(vr), instVarName, "i8*"))
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        out.push(nir.Inst.Call(nir.Value.VNone, instDropperFn, [nir.Value.VReg(vr)], "void", false, av, cd, cf, false, false))
+        r> out
+    }
+    // 内建 Option<T> 本体：走运行时 Option 池回收（避免每消息 malloc+free）
+    if instPooledFree
+    {
+        out.push(nir.Inst.ValRef(nir.Value.VReg(vr), instVarName, "i8*"))
+        val mut av2 []string = []
+        val mut cd2 []nir.CancelDrop = []
+        val mut cf2 []nir.CancelDefer = []
+        out.push(nir.Inst.Call(nir.Value.VNone, "nsoar_option_free", [nir.Value.VReg(vr)], "void", false, av2, cd2, cf2, false, false))
+        r> out
+    }
+    if instDesc != ""
+    {
+        // 编译期特化：堆结构体本体若其全部字段树都是惰性（i）——如 Option<int>
+        // 这类 {ok, value} 布局——深释放退化为一次 free(本体)。
+        if instKind == core.DropStruct
+        {
+            if DescIsPlainFree(instDesc, instTable, 0)
+            {
+                out.push(nir.Inst.ValRef(nir.Value.VReg(vr), instVarName, "i8*"))
+                val mut av3 []string = []
+                val mut cd3 []nir.CancelDrop = []
+                val mut cf3 []nir.CancelDefer = []
+                out.push(nir.Inst.Call(nir.Value.VNone, "nsoar_free_body", [nir.Value.VReg(vr)], "void", false, av3, cd3, cf3, false, false))
+                r> out
+            }
+        }
+        // 栈本体 → release_desc（释放字段但保留本体）；堆本体 → drop_desc（全释放）
+        val mut dropFunc := "nsoar_drop_desc"
+        if instKind == core.DropStack
+        {
+            dropFunc = "nsoar_release_desc"
+        }
+        out.push(nir.Inst.ValRef(nir.Value.VReg(vr), instVarName, "i8*"))
+        val mut av4 []string = []
+        val mut cd4 []nir.CancelDrop = []
+        val mut cf4 []nir.CancelDefer = []
+        val mut a4 []nir.Value = []
+        a4.push(nir.Value.VReg(vr))
+        a4.push(nir.Value.CCStr(instDesc))
+        a4.push(nir.Value.CCStr(instTable))
+        out.push(nir.Inst.Call(nir.Value.VNone, dropFunc, a4, "void", false, av4, cd4, cf4, false, false))
+        r> out
+    }
+    if instKind == core.DropShared
+    {
+        out.push(nir.Inst.ValRef(nir.Value.VReg(vr), instVarName, "i8*"))
+        val mut av5 []string = []
+        val mut cd5 []nir.CancelDrop = []
+        val mut cf5 []nir.CancelDefer = []
+        out.push(nir.Inst.Call(nir.Value.VNone, "nsoar_shared_drop", [nir.Value.VReg(vr)], "void", false, av5, cd5, cf5, false, false))
+        r> out
+    }
+    if instKind == core.DropChan
+    {
+        // 通道句柄为 i64：引用计数递减（nsoar_chan_drop），不是内存指针
+        out.push(nir.Inst.ValRef(nir.Value.VReg(vr), instVarName, "i64"))
+        val mut av6 []string = []
+        val mut cd6 []nir.CancelDrop = []
+        val mut cf6 []nir.CancelDefer = []
+        out.push(nir.Inst.Call(nir.Value.VNone, "nsoar_chan_drop", [nir.Value.VReg(vr)], "void", false, av6, cd6, cf6, false, false))
+        r> out
+    }
+    val mut callFunc := "nsoar_drop"
+    if instKind == core.DropArray
+    {
+        callFunc = "nsoar_drop_array"
+    }
+    else if instKind == core.DropStruct
+    {
+        callFunc = "nsoar_drop_struct"
+    }
+    else if instKind == core.DropString
+    {
+        callFunc = "nsoar_string_release"
+    }
+    out.push(nir.Inst.ValRef(nir.Value.VReg(vr), instVarName, "i8*"))
+    val mut av7 []string = []
+    val mut cd7 []nir.CancelDrop = []
+    val mut cf7 []nir.CancelDefer = []
+    out.push(nir.Inst.Call(nir.Value.VNone, callFunc, [nir.Value.VReg(vr)], "void", false, av7, cd7, cf7, false, false))
+    r> out
+}

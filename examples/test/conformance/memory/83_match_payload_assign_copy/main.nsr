@@ -1,0 +1,32 @@
+// 设计来源: docs/语言文档/05_内存管理（值语义 + 所有权）+ 16_enum.md §5（带载荷枚举）
+// 设计要求: match 展开枚举载荷得到的是 subject 的**借用视图**；把它赋给会被
+//           作用域析构的局部容器时，二者不能共享同一块堆内存，必须深拷贝。
+// 判定点: 把载荷赋给局部数组后正常使用、退出，长度正确，无双重释放。
+// 回归点: 此前直接别名赋值 → 局部数组析构 + subject 枚举析构释放同一块
+//         → ASan: attempting double-free（默认运行也可能崩溃）。
+package main
+
+import "fmt"
+
+enum NodeK
+{
+    Fn(xs []string)
+    Empty
+}
+
+fn take(n NodeK) : i64
+{
+    val mut rs []string = []
+    match n
+    {
+        NodeK.Fn(xs) => { rs = xs }
+        _ => { }
+    }
+    r> rs.len()
+}
+
+fn main()
+{
+    val a := NodeK.Fn(["x", "y", "z"])
+    fmt.Println(fmt.ToString(take(a)))
+}

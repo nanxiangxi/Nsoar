@@ -1,0 +1,21 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.6
+// 设计要求: try_scope 的块值可通过最后表达式产出
+// 判定点: 最后表达式作为块值，输出 3
+
+package main
+import "fmt"
+
+fn work(x i64) : i64
+{
+    r> x + 1
+}
+
+fn main()
+{
+    val r := try_scope {
+        val t := spawn work(2)
+        val v := t.wait()!
+        v
+    }
+    fmt.Println(fmt.ToString(r))
+}

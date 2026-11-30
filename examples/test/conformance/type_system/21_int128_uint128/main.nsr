@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §2/§7
+// 设计要求: i128/u128 可进行整数运算与字面量初始化，零值为 0
+// 判定点: i128 5*7+1=36、字面量 123456789 可存；u128 5*3=15；两种类型零值均为 0
+package main
+import "fmt"
+
+fn main()
+{
+    val a i128 = 5
+    val b i128 = 7
+    val p i128 = a * b + 1
+    val big i128 = 123456789
+    val u u128 = 5
+    val v u128 = 3
+    val w u128 = u * v
+    val zi i128
+    val zu u128
+    fmt.Println(fmt.ToString(i64(p)))
+    fmt.Println(fmt.ToString(i64(big)))
+    fmt.Println(fmt.ToString(i64(w)))
+    fmt.Println(fmt.ToString(i64(zi)))
+    fmt.Println(fmt.ToString(i64(zu)))
+}

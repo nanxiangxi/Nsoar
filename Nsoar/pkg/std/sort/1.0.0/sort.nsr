@@ -1,0 +1,126 @@
+package sort
+
+// ============================================================================
+// sort 标准库 — 数组排序（插入排序，O(n²)，适合小数组）
+// ============================================================================
+
+// Ints 对整数数组原地排序
+fn Ints(arr []i64) : []i64 {
+    val mut i := 1
+    for i < arr.len() {
+        val mut key := arr[i]
+        val mut j := i - 1
+        // 不用 j >= 0 && arr[j] > key：Nsoar 的 && 为立即求值（无短路），
+        // j=-1 时仍会求值 arr[j] 触发越界 panic —— 改写为嵌套 if/break
+        for j >= 0 {
+            if arr[j] > key {
+                arr[j + 1] = arr[j].clone()
+                j = j - 1
+            } else {
+                break
+            }
+        }
+        arr[j + 1] = key
+        i = i + 1
+    }
+    r> arr
+}
+
+// Floats 对浮点数组原地排序
+fn Floats(arr []f64) : []f64 {
+    val mut i := 1
+    for i < arr.len() {
+        val mut key := arr[i]
+        val mut j := i - 1
+        // 不用 j >= 0 && arr[j] > key：Nsoar 的 && 为立即求值（无短路），
+        // j=-1 时仍会求值 arr[j] 触发越界 panic —— 改写为嵌套 if/break
+        for j >= 0 {
+            if arr[j] > key {
+                arr[j + 1] = arr[j].clone()
+                j = j - 1
+            } else {
+                break
+            }
+        }
+        arr[j + 1] = key
+        i = i + 1
+    }
+    r> arr
+}
+
+// Strings 对字符串数组原地排序
+fn Strings(arr []string) : []string {
+    val mut i := 1
+    for i < arr.len() {
+        val mut key := arr[i]
+        val mut j := i - 1
+        // 不用 j >= 0 && arr[j] > key：Nsoar 的 && 为立即求值（无短路），
+        // j=-1 时仍会求值 arr[j] 触发越界 panic —— 改写为嵌套 if/break
+        for j >= 0 {
+            if arr[j] > key {
+                arr[j + 1] = arr[j].clone()
+                j = j - 1
+            } else {
+                break
+            }
+        }
+        arr[j + 1] = key
+        i = i + 1
+    }
+    r> arr
+}
+
+// By 按比较函数 less 对数组排序（插入排序，返回原数组）
+// less(a, b) == true 表示 a 应排在 b 前面；可用于任意元素类型
+fn By<T>(arr []T, less fn(T, T) : bool) : []T {
+    val mut i := 1
+    for i < arr.len() {
+        val mut key := arr[i]
+        val mut j := i - 1
+        // 与 Ints 相同：&& 无短路，避免越界访问
+        for j >= 0 {
+            if less(key, arr[j]) {
+                arr[j + 1] = arr[j].clone()
+                j = j - 1
+            } else {
+                break
+            }
+        }
+        arr[j + 1] = key
+        i = i + 1
+    }
+    r> arr
+}
+
+
+// SearchInts 在已排序的整数数组中二分查找 target 的插入位置
+// （lower bound：第一个 >= target 的下标；全部更小返回 len）。
+fn SearchInts(arr []i64, target i64) : i64 {
+    val mut lo := 0
+    val mut hi := arr.len()
+    for lo < hi {
+        val mid := lo + (hi - lo) / 2
+        if arr[mid] < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    r> lo
+}
+
+// SearchT 在已排序数组中按比较器二分查找插入位置。
+// cmp(a, b) < 0 表示 a 排在 b 前。
+fn SearchT<T>(arr []T, x T, cmp fn(T, T) : i64) : i64 {
+    val mut lo := 0
+    val mut hi := arr.len()
+    for lo < hi {
+        val mid := lo + (hi - lo) / 2
+        if cmp(arr[mid], x) < 0 {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    r> lo
+}

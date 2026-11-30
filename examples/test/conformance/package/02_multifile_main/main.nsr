@@ -1,0 +1,9 @@
+// 判定点: 同目录多个 package main 文件共享命名空间，可相互调用本包共享（camelCase）符号
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(greetingMsg())
+    fmt.Println(fmt.ToString(twiceValue(3)))
+}

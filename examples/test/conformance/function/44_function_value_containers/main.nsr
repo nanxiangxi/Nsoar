@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §6
+// 设计要求: 函数值可存入结构体字段与数组元素，并从中间接调用
+// 判定点: h.f(5)=10；arr[0](6)=12
+package main
+import "fmt"
+
+fn twice(x i64) : i64
+{
+    r> x * 2
+}
+
+struct Holder
+{
+    f fn(i64) : i64
+}
+
+fn main()
+{
+    val h := Holder { f: twice }
+    fmt.Println(fmt.ToString(h.f(5)))
+    val arr := [twice]
+    fmt.Println(fmt.ToString(arr[0](6)))
+}

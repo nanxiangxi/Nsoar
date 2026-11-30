@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局变量显式类型与初值必须兼容
+// 判定点: val mut X i64 = "bad" 必须编译失败
+
+package main
+
+val mut X i64 = "bad"
+
+fn main()
+{
+}

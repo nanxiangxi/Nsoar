@@ -1,0 +1,131 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 9
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_205 = val_decl i64
+    scope_begin %fn region=1
+    %v1561 = arr.new i64
+    arr.set %v1561, 0, 1
+    arr.set %v1561, 1, 2
+    arr.set %v1561, 2, 3
+    %a = val_decl []i64, %v1561
+    %v1562 = call i8* @nsoar_option_alloc()
+    %v1563 = val_ref %a
+    struct.set %v1562, value : []i64, %v1563
+    struct.set %v1562, ok : i1, 1
+    %o = val_decl Option_[]i64, %v1562
+    %v1564 = val_ref %o
+    %v1565 = val_ref %ok
+    %v1566 = struct.get %v1564, ok
+    br %v1566, label %bb1, label %bb2
+  bb1: [if.then]
+    %v1573 = val_ref %o
+    %v1574 = val_ref %value
+    %v1575 = struct.get %v1573, value
+    %v1576 = arr.len %v1575
+    %v1577 = call string @fmt.ToString_i64(%v1576)
+    %v1578 = call void @fmt.Println_string(%v1577)
+    <nil> = call void @nsoar_string_release(%v1577)
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v1579 = arr.new Option_[]i64
+    %xs = val_decl mut []Option_[]i64, %v1579
+    %v1580 = val_ref %xs
+    %v1581 = val_ref %o
+    %v1582 = call i8* @nsoar_clone_desc(%v1581, desc, c"")
+    %v1583 = arr.push %v1580, %v1582
+    write %xs, %v1583
+    %v1584 = val_ref %xs
+    %v1585 = call i8* @nsoar_option_alloc()
+    struct.set %v1585, value : i64, 0
+    struct.set %v1585, ok : i1, 0
+    %v1586 = arr.push %v1584, %v1585
+    write %xs, %v1586
+    %v1587 = val_ref %xs
+    %v1588 = arr.len %v1587
+    %v1589 = icmp sgt %v1588, 0
+    br %v1589, label %bb4, label %bb5
+  bb4: [if.then]
+    %v1590 = val_ref %xs
+    %v1591 = arr.get %v1590, 0
+    %v1592 = val_ref %ok
+    %v1593 = struct.get %v1591, ok
+    br %v1593, label %bb7, label %bb8
+  bb5: [if.else]
+    br label %bb6
+  bb6: [if.merge]
+    %v1601 = map.new string, Option_[]i64
+    %m = val_decl mut map[string]Option_[]i64, %v1601
+    %v1602 = arr.new i64
+    arr.set %v1602, 0, 7
+    arr.set %v1602, 1, 8
+    %b = val_decl []i64, %v1602
+    %v1603 = val_ref %m
+    %v1604 = call i8* @nsoar_option_alloc()
+    %v1605 = val_ref %b
+    struct.set %v1604, value : []i64, %v1605
+    struct.set %v1604, ok : i1, 1
+    %v1606 = alloca i64
+    store %v1604, %v1606
+    %v1607 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1603, @.str.7, %v1607, desc, 8)
+    %v1608 = val_ref %m
+    %v1609 = call i64 @nsoar_clone_desc_h(%v1608, desc, c"")
+    %cp = val_decl mut map[string]Option_[]i64, %v1609
+    %v1610 = val_ref %cp
+    %v1611 = map.get %v1610, @.str.7
+    %got = val_decl Option_[]i64, %v1611
+    %v1612 = val_ref %got
+    %v1613 = val_ref %ok
+    %v1614 = struct.get %v1612, ok
+    br %v1614, label %bb10, label %bb11
+  bb7: [if.then]
+    %v1594 = val_ref %xs
+    %v1595 = arr.get %v1594, 0
+    %v1596 = val_ref %value
+    %v1597 = struct.get %v1595, value
+    %v1598 = arr.len %v1597
+    %v1599 = call string @fmt.ToString_i64(%v1598)
+    %v1600 = call void @fmt.Println_string(%v1599)
+    <nil> = call void @nsoar_string_release(%v1599)
+    br label %bb9
+  bb8: [if.else]
+    br label %bb9
+  bb9: [if.merge]
+    br label %bb6
+  bb10: [if.then]
+    %v1615 = val_ref %got
+    %v1616 = val_ref %value
+    %v1617 = struct.get %v1615, value
+    %v1618 = arr.len %v1617
+    %v1619 = call string @fmt.ToString_i64(%v1618)
+    %v1620 = call void @fmt.Println_string(%v1619)
+    <nil> = call void @nsoar_string_release(%v1619)
+    br label %bb12
+  bb11: [if.else]
+    br label %bb12
+  bb12: [if.merge]
+    %v1621 = call i8* @nsoar_option_alloc()
+    struct.set %v1621, value : i8*, @.str.8
+    struct.set %v1621, ok : i1, 1
+    %s = val_decl Option_string, %v1621
+    %v1622 = val_ref %s
+    %v1623 = val_ref %ok
+    %v1624 = struct.get %v1622, ok
+    br %v1624, label %bb13, label %bb14
+  bb13: [if.then]
+    %v1625 = val_ref %s
+    %v1626 = val_ref %value
+    %v1627 = struct.get %v1625, value
+    %v1628 = call void @fmt.Println_string(%v1627)
+    br label %bb15
+  bb14: [if.else]
+    br label %bb15
+  bb15: [if.merge]
+    scope_end %fn_exit pops=1 vars=[a o xs m b cp got s]
+    ret void
+}
+

@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §3
+// 设计要求: 多行注释必须有配对的 */
+// 判定点: 未终止的块注释必须编译失败
+
+package main
+
+fn main()
+{
+    /* never closed
+}

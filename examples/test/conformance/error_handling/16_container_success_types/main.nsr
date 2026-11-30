@@ -1,0 +1,44 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §1、§4.1
+// 设计要求: 成功值可以是数组/Map；失败时处理块返回同类型回退值
+// 判定点: 成功与失败两条路径返回的容器都能正常下标读取
+package main
+import "fmt"
+
+fn nums(ok bool) : []i64 !NumError
+{
+    if !ok
+    {
+        r> NumError::Empty
+    }
+    r> [1, 2, 3]
+}
+
+fn table(ok bool) : map[string]i64 !TableError
+{
+    if !ok
+    {
+        r> TableError::Empty
+    }
+    r> {"a": 1}
+}
+
+fn main()
+{
+    val a := nums(true) !> {
+        r> [9]
+    }
+    val b := nums(false) !> {
+        r> [7, 8]
+    }
+    val m := table(true) !> {
+        r> {"z": 5}
+    }
+    val n := table(false) !> {
+        r> {"y": 6}
+    }
+    assume(a.len() > 2)
+    fmt.Println(fmt.ToString(a[2]))
+    fmt.Println(fmt.ToString(b[1]))
+    fmt.Println(fmt.ToString(m["a"]))
+    fmt.Println(fmt.ToString(n["y"]))
+}

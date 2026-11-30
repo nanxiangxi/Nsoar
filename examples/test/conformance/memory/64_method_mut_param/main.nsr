@@ -1,0 +1,40 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（D309）
+// 设计要求: 方法里的 `mut` 形参同样是可变借用——调用后实参仍可用且能看到修改。
+// 判定点: 两个 mut 形参分别被修改，调用方都看得到。
+// 回归点: 与 memory/63 同一根因（效果查询名错位），mut 形参被当成移动。
+package main
+
+import "fmt"
+
+struct Bag
+{
+    xs []i64
+}
+
+struct Total
+{
+    n i64
+}
+
+impl Total {
+    // 两个 mut 形参：一个容器、一个标量
+    fn self fill(mut b Bag, mut n i64)
+    {
+        b.xs.push(7)
+        n = n + 5
+    }
+}
+
+fn main()
+{
+    val mut t := Total { n: 0 }
+    val mut b := Bag { xs: [] }
+    val mut counter := 10
+    t.fill(b, counter)
+    fmt.Println(fmt.ToString(b.xs.len()))     // 1
+    fmt.Println(fmt.ToString(counter))        // 15
+    // 实参调用后仍可用
+    t.fill(b, counter)
+    fmt.Println(fmt.ToString(b.xs.len()))     // 2
+    fmt.Println(fmt.ToString(counter))        // 20
+}

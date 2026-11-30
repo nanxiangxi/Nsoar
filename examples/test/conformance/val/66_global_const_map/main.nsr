@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: Map 字面量可作为全局常量
+// 判定点: 键值可读，长度正确
+
+package main
+import "fmt"
+
+val Scores := {"a": 1 + 1, "b": 3}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(Scores["a"]))
+    fmt.Println(fmt.ToString(Scores.len()))
+}

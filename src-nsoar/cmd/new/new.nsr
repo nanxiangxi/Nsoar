@@ -1,0 +1,111 @@
+// Package new —— 创建新项目
+//
+// 对应 Go 版 src/cmd/new/new.go。
+package new
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+    "nsoar/cli"
+    "nsoar/module"
+)
+
+// Create 在 dir 创建新项目；dir 必须不存在或为空。
+fn Create(dir0 string) : string {
+    val dir := strlib.Trim(dir0)
+    if dir == ""
+    {
+        r> "目录名不能为空"
+    }
+    val mut abs := dir
+    // 相对路径保留原样（Go filepath.Abs 会拼 cwd；这里 cwd 拼接由调用方保证）
+    val name := os.PathBase(abs)
+    if name == "." || name == "/" || name == "\\" || name == ""
+    {
+        r> "无法从目录名推导模块名"
+    }
+    val vnErr := module.ValidateModuleName(name)
+    if vnErr != ""
+    {
+        r> "无法从目录名推导模块名: " + vnErr + "（请使用全小写字母/数字/_/-/.）"
+    }
+    if os.FileExists(abs) || os.IsDir(abs)
+    {
+        if !os.IsDir(abs)
+        {
+            r> "'" + dir + "' 已存在且不是目录"
+        }
+        val entries := os.ListDir(abs)
+        if entries.len() > 0
+        {
+            r> "目录 '" + dir + "' 非空，拒绝覆盖"
+        }
+    }
+    val okm := os.MkdirAll(abs)
+    if !okm
+    {
+        r> "无法创建目录 '" + dir + "'"
+    }
+
+    val mut mod := module.NewModFile()
+    mod.name = name
+    mod.version = "0.1.0"
+    mod.nsoar = module.CompilerVersion
+    val werr := module.WriteModFile(mod, os.JoinPath(abs, "nsoar.mod"))
+    if werr != ""
+    {
+        r> "无法创建 nsoar.mod: " + werr
+    }
+
+    val mainSrc := "package main\n\nimport \"fmt\"\n\nfn main()\n{\n    fmt.Println(\"Hello, " + name + "!\")\n}\n"
+    val okw := os.WriteFile(os.JoinPath(abs, "main.nsr"), mainSrc)
+    if !okw
+    {
+        r> "无法创建 main.nsr"
+    }
+
+    val gitignore := "# 构建产物\n*.exe\n*.ll\n*_runtime.o\nbuild-log-*/\n# 锁文件可选提交\n"
+    val okg := os.WriteFile(os.JoinPath(abs, ".gitignore"), gitignore)
+    if !okg
+    {
+        r> "无法创建 .gitignore"
+    }
+
+    cli.PrintSuccess("项目 '" + name + "' 创建完成")
+    cli.PrintInfo("  " + os.JoinPath(dir, "nsoar.mod"))
+    cli.PrintInfo("  " + os.JoinPath(dir, "main.nsr"))
+    cli.PrintInfo("")
+    cli.PrintInfo("运行:")
+    cli.PrintInfo("  cd " + dir)
+    cli.PrintInfo("  nsoar build")
+    r> ""
+}
+
+// RunNew 命令入口（对应 Go Command.Run）。
+fn RunNew(args []string) : string {
+    if args.len() == 0
+    {
+        r> "用法: nsoar new <directory>"
+    }
+    if args[0] == "--help" || args[0] == "-h"
+    {
+        fmt.Println("nsoar new <directory>")
+        r> ""
+    }
+    if args.len() > 1
+    {
+        r> "nsoar new 只接受一个目录参数"
+    }
+    r> Create(args[0])
+}
+
+// Usage 命令用法行。
+fn Usage() : string {
+    r> "nsoar new <directory>"
+}
+
+// Description 命令说明。
+fn Description() : string {
+    r> "创建新项目（nsoar.mod + main.nsr + .gitignore）"
+}

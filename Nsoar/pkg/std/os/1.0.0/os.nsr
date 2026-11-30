@@ -1,0 +1,642 @@
+package os
+
+import "strlib"
+
+// ============================================================================
+// os 标准库 — 文件 IO 操作
+// ============================================================================
+
+// 内部指令声明（由运行时实现）
+intrinsic fn __os_read_file(path string) : string
+intrinsic fn __os_write_file(path string, content string) : bool
+intrinsic fn __os_append_file(path string, content string) : bool
+intrinsic fn __os_file_exists(path string) : bool
+intrinsic fn __os_remove_file(path string) : bool
+intrinsic fn __os_file_size(path string) : i64
+intrinsic fn __os_file_mtime_ms(path string) : i64
+intrinsic fn __os_argc() : i64
+intrinsic fn __os_arg(i i64) : string
+intrinsic fn __os_getenv(name string) : string
+intrinsic fn __os_setenv(name string, value string) : bool
+intrinsic fn __os_current_dir() : string
+intrinsic fn __os_is_dir(path string) : bool
+intrinsic fn __os_mkdir(path string) : bool
+intrinsic fn __os_remove_dir(path string) : bool
+intrinsic fn __os_list_dir(path string) : []string
+intrinsic fn __os_rename_file(from string, to string) : bool
+intrinsic fn __os_copy_file(from string, to string) : bool
+
+// ReadFile 读取文件内容（失败返回空字符串）
+fn ReadFile(path string) : string {
+    r> __os_read_file(path)
+}
+
+// WriteFile 写入文件（覆盖），成功返回 true
+fn WriteFile(path string, content string) : bool {
+    r> __os_write_file(path, content)
+}
+
+// AppendFile 追加文件内容，成功返回 true
+fn AppendFile(path string, content string) : bool {
+    r> __os_append_file(path, content)
+}
+
+// FileExists 判断文件是否存在
+fn FileExists(path string) : bool {
+    r> __os_file_exists(path)
+}
+
+// RemoveFile 删除文件，成功返回 true
+fn RemoveFile(path string) : bool {
+    r> __os_remove_file(path)
+}
+
+// FileSize 获取文件大小（字节）
+fn FileSize(path string) : i64 {
+    r> __os_file_size(path)
+}
+
+// FileModTimeMs 文件最后修改时间（毫秒，秒级精度；失败返回 -1）。
+fn FileModTimeMs(path string) : i64 {
+    r> __os_file_mtime_ms(path)
+}
+
+// ArgCount 命令行参数个数（含程序名）
+fn ArgCount() : i64 {
+    r> __os_argc()
+}
+
+// Arg 第 i 个参数（i=0 为程序名；越界返回空字符串）
+fn Arg(i i64) : string {
+    r> __os_arg(i)
+}
+
+// Exit 终止进程并返回退出码（用于 CLI 错误路径）
+//
+// 直接声明并调用 libc 的 exit——与 Rust 的
+// `extern "C" { fn exit(status: i32) -> !; }`、Zig 的 `c.exit(0)` 同构。
+// 之前这里是 `__os_exit` → 运行时 `nsoar_os_exit(code){ exit((i64)code); }`
+// 的两层转发：中间层只做类型转换，没有平台差异，所以不需要它。
+extern fn exit(code i32)
+
+fn Exit(code i64) {
+    exit(i32(code))
+}
+
+// ============================================================================
+// 环境变量 / 目录 / 路径
+// ============================================================================
+
+// Getenv 读取环境变量（不存在返回空字符串）
+fn Getenv(name string) : string {
+    r> __os_getenv(name)
+}
+
+// Setenv 设置环境变量，成功返回 true
+fn Setenv(name string, value string) : bool {
+    r> __os_setenv(name, value)
+}
+
+// CurrentDir 当前工作目录（失败返回空字符串）
+fn CurrentDir() : string {
+    r> __os_current_dir()
+}
+
+// IsDir 判断路径是否为目录
+fn IsDir(path string) : bool {
+    r> __os_is_dir(path)
+}
+
+// IsFile 判断路径是否指向普通文件（存在且不是目录）。
+fn IsFile(path string) : bool {
+    if !FileExists(path)
+    {
+        r> false
+    }
+    r> !IsDir(path)
+}
+
+// Mkdir 创建目录（已存在视为成功）
+fn Mkdir(path string) : bool {
+    r> __os_mkdir(path)
+}
+
+// MkdirAll 逐级创建目录（父目录不存在时一并创建）。
+// 实现：按路径分隔符切段、逐级 Mkdir（已存在视为成功）。
+// 这是纯算法，不需要新的平台能力——底层只有 is_dir / mkdir 两个 syscall。
+fn MkdirAll(path string) : bool {
+    if path == "" {
+        r> false
+    }
+    if __os_is_dir(path) {
+        r> true
+    }
+    val mut buf := ""
+    val mut i := 0
+    for i < path.len() {
+        // 逐字节累加（字符串不支持下标访问，用 SubStr 取单字节）
+        buf = buf + strlib.SubStr(path, i, 1)
+        val b := strlib.ByteAt(path, i)
+        if b == 47 || b == 92 {
+            if buf.len() > 1 {
+                Mkdir(buf)
+            }
+        }
+        i = i + 1
+    }
+    if buf != "" {
+        Mkdir(buf)
+    }
+    r> __os_is_dir(path)
+}
+
+// RemoveAll 递归删除文件或目录（路径已不存在也视为成功）。
+// 实现：是目录则先递归删除所有子项，再删空目录；否则按文件删除。
+fn RemoveAll(path string) : bool {
+    if path == "" {
+        r> false
+    }
+    if !__os_is_dir(path) {
+        val removed := __os_remove_file(path)
+        r> removed || !__os_file_exists(path)
+    }
+    val entries := __os_list_dir(path)
+    val mut i := 0
+    for i < entries.len() {
+        RemoveAll(JoinPath(path, entries[i]))
+        i = i + 1
+    }
+    r> __os_remove_dir(path)
+}
+
+// JoinPath 拼接目录与条目名（保证**恰好一个**分隔符）
+//
+// name 开头的分隔符会被吃掉：`JoinPath("a/", "/b")` 得到 `a/b` 而不是 `a//b`
+// （D307 修，与 PathJoin 同一处契约）。
+fn JoinPath(dir string, name string) : string {
+    if dir == "" {
+        r> name
+    }
+    val last := strlib.ByteAt(dir, dir.len() - 1)
+    if last == 47 || last == 92 {
+        // dir 已以分隔符结尾：吃掉 name 开头的分隔符，避免 "a//b"
+        val mut start := 0
+        for start < name.len() && pathSep(strlib.SubStr(name, start, 1)) {
+            start = start + 1
+        }
+        if start >= name.len() {
+            r> dir
+        }
+        r> dir + strlib.SubStr(name, start, name.len() - start)
+    }
+    r> dir + "/" + name
+}
+
+// RemoveDir 删除空目录，成功返回 true
+fn RemoveDir(path string) : bool {
+    r> __os_remove_dir(path)
+}
+
+// ListDir 列出目录条目（不含 "." 与 ".."；不可读返回空数组）
+fn ListDir(path string) : []string {
+    r> __os_list_dir(path)
+}
+
+// RenameFile 重命名/移动文件，成功返回 true
+fn RenameFile(from string, to string) : bool {
+    r> __os_rename_file(from, to)
+}
+
+// CopyFile 复制文件（覆盖目标），成功返回 true
+fn CopyFile(from string, to string) : bool {
+    r> __os_copy_file(from, to)
+}
+
+// ============================================================================
+// 路径字符串处理（Nsoar 实现，运行时自举 D211）——纯字符串算法，
+// 不依赖平台 ABI。语义与操作系统的路径分隔符约定（'/' 与 '\\' 都算）一致。
+// ============================================================================
+
+// pathSep 判断单字符是否为路径分隔符（Nsoar 实现时用）
+fn pathSep(c string) : bool {
+    r> c == "/" || c == "\\"
+}
+
+// PathJoin 拼接两个路径（必要时补一个分隔符，**结果里不会出现连续分隔符**）
+//
+// b 开头的分隔符一律吃掉：`PathJoin("a/", "/b")` 必须得到 `a/b`，而不是
+// `a//b`（原实现只要任一侧碰到分隔符就裸拼，D307 修）。
+fn PathJoin(a string, b string) : string {
+    if a.len() == 0
+    {
+        r> b
+    }
+    if b.len() == 0
+    {
+        r> a
+    }
+    if pathSep(strlib.SubStr(a, a.len() - 1, 1))
+    {
+        // a 已以分隔符结尾：把 b 开头连续的分隔符吃掉，避免 "a//b"
+        val mut start := 0
+        for start < b.len() && pathSep(strlib.SubStr(b, start, 1))
+        {
+            start = start + 1
+        }
+        if start >= b.len()
+        {
+            r> a
+        }
+        r> a + strlib.SubStr(b, start, b.len() - start)
+    }
+    if pathSep(strlib.SubStr(b, 0, 1))
+    {
+        r> a + b
+    }
+    r> a + "/" + b
+}
+
+// PathBase 路径最后一段（"a/b/c.txt" → "c.txt"）
+fn PathBase(path string) : string {
+    val mut len := path.len()
+    for len > 1 && pathSep(strlib.SubStr(path, len - 1, 1))
+    {
+        len = len - 1
+    }
+    val mut start := len
+    for start > 0 && !pathSep(strlib.SubStr(path, start - 1, 1))
+    {
+        start = start - 1
+    }
+    r> strlib.SubStr(path, start, len - start)
+}
+
+// PathDir 路径所在目录（"a/b/c.txt" → "a/b"）
+fn PathDir(path string) : string {
+    val mut len := path.len()
+    for len > 1 && pathSep(strlib.SubStr(path, len - 1, 1))
+    {
+        len = len - 1
+    }
+    for len > 0 && !pathSep(strlib.SubStr(path, len - 1, 1))
+    {
+        len = len - 1
+    }
+    for len > 1 && pathSep(strlib.SubStr(path, len - 1, 1))
+    {
+        len = len - 1
+    }
+    r> strlib.SubStr(path, 0, len)
+}
+
+// PathExt 路径扩展名（含点；无扩展名返回空字符串）
+fn PathExt(path string) : string {
+    val len := path.len()
+    val mut dot := -1
+    val mut i := len - 1
+    for i >= 0
+    {
+        val c := strlib.SubStr(path, i, 1)
+        if pathSep(c)
+        {
+            break
+        }
+        if c == "."
+        {
+            dot = i
+            break
+        }
+        i = i - 1
+    }
+    if dot < 0
+    {
+        r> ""
+    }
+    r> strlib.SubStr(path, dot, len - dot)
+}
+
+// ============================================================================
+// 子进程执行
+// ============================================================================
+
+// 内部指令声明（由运行时实现）
+intrinsic fn __os_exec(cmd ptr) : i64
+
+// 内部指令声明：执行命令并捕获输出（两次调用：先执行取码，再取文本）。
+intrinsic fn __os_exec_capture_code(cmd ptr) : i64
+intrinsic fn __os_exec_capture_text(cmd ptr) : string
+
+// 内部指令声明：执行命令并捕获合并输出。返回 [退出码:8][文本] 的 malloc 块。
+
+// Exec 执行一条命令行，阻塞直到子进程结束，返回退出码。
+//
+// 0 = 成功；非 0 = 子进程失败；-1 = 无法启动。
+//
+// 用于工具链调用外部程序（clang / lld / 链接器）。
+//
+// **注意**：命令行按平台 shell 语义解析——
+//   - Windows：`cmd /c`，路径含空格必须自己加引号；
+//   - POSIX：`/bin/sh -c`，同样要加引号。
+// 这不是「参数数组」API：要精确控制参数请自行拼接并加引号。
+fn Exec(cmd string) : i64 {
+    r> __os_exec(mem.dataOf(cmd))
+}
+
+// ============================================================================
+// 可执行文件路径
+// ============================================================================
+
+// 内部指令声明（由运行时实现）
+intrinsic fn __os_executable() : string
+
+// Executable 返回当前可执行文件的绝对路径。
+//
+// 用于需要「从 exe 位置往上找资源」的场景（如工具链定位：`<root>/bin/nsoar.exe`
+// 要找 `<root>/llvm/`）。
+//
+// Windows 走 GetModuleFileNameW（UTF-8 转换），POSIX 走 /proc/self/exe；
+// 都失败时回退 argv[0]（可能是相对路径）。
+fn Executable() : string {
+    r> __os_executable()
+}
+
+// ============================================================================
+// 带超时的子进程执行 / 临时文件
+// ============================================================================
+
+// 内部指令声明（由运行时实现）
+intrinsic fn __os_exec_timeout(cmd ptr, timeoutMs i64) : i64
+intrinsic fn __os_create_temp(pattern ptr) : string
+
+// ExecTimeout 执行命令行，最多等待 timeoutMs 毫秒。
+//
+// 返回：>= 0 子进程退出码；-1 启动失败；-2 超时（子进程已被强杀）。
+//
+// 与 Exec 的区别：Exec 会无限阻塞。工具链探测（`clang -c 空源`）可能因环境
+// 异常卡死，必须用这个版本。timeoutMs <= 0 表示不超时（等同 Exec）。
+fn ExecTimeout(cmd string, timeoutMs i64) : i64 {
+    r> __os_exec_timeout(mem.dataOf(cmd), timeoutMs)
+}
+
+// CreateTemp 创建临时文件并返回其路径（失败返回空串）。
+//
+// pattern 只是文件名前缀（目录部分被忽略，统一用系统临时目录）。
+// 调用方负责写入内容与删除文件。文件已由系统原子创建（不会与其他进程冲突）。
+fn CreateTemp(pattern string) : string {
+    r> __os_create_temp(mem.dataOf(pattern))
+}
+
+// ============================================================================
+// 平台标识
+// ============================================================================
+
+// 内部指令声明（由运行时实现）
+intrinsic fn __os_is_windows() : bool
+
+// IsWindows 当前是否运行在 Windows 上。
+//
+// 用于需要平台分支的场合（路径分隔符、可执行文件扩展名、链接参数）。
+// 编译期常量折叠友好：底层是 C 侧的 `#ifdef _WIN32`，无运行时查表。
+fn IsWindows() : bool {
+    r> __os_is_windows()
+}
+
+
+// ExecCapture 执行命令并捕获合并的 stdout+stderr，返回 (输出, 退出码)。
+// 等价 Go 的 exec.Command(...).CombinedOutput()。
+fn ExecCapture(cmd string) : (string, i64) {
+    val code := __os_exec_capture_code(mem.dataOf(cmd))
+    val text := __os_exec_capture_text(mem.dataOf(cmd))
+    r> text, code
+}
+
+// UserCacheDir 用户缓存根目录（Windows: %LOCALAPPDATA%；POSIX: $XDG_CACHE_HOME
+// 或 $HOME/.cache）。找不到时返回空串。
+intrinsic fn __os_user_cache_dir() : string
+fn UserCacheDir() : string {
+    r> __os_user_cache_dir()
+}
+
+// Getpid 当前进程号。
+intrinsic fn __os_getpid() : i64
+fn Getpid() : i64 {
+    r> __os_getpid()
+}
+
+// TempDir 系统临时目录。
+intrinsic fn __os_temp_dir() : string
+fn TempDir() : string {
+    r> __os_temp_dir()
+}
+
+// ============================================================================
+// 路径规范化（2026-11-30）：IsAbs / Clean / Abs
+// ============================================================================
+
+fn isSepByte(c i64) : bool
+{
+    r> c == 47 || c == 92
+}
+
+// IsAbs 是否绝对路径（/、\ 开头，或 Windows 盘符 `C:`）。
+fn IsAbs(path string) : bool
+{
+    val n := path.len()
+    if n == 0
+    {
+        r> false
+    }
+    if isSepByte(strlib.ByteAt(path, 0))
+    {
+        r> true
+    }
+    if n >= 2 && strlib.ByteAt(path, 1) == 58
+    {
+        val c := strlib.ByteAt(path, 0)
+        r> (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    }
+    r> false
+}
+
+// cleanSep 选择输出的分隔符：输入用反斜杠且没有正斜杠时沿用反斜杠。
+fn cleanSep(path string) : string
+{
+    if strlib.IndexByte(path, 92) >= 0 && strlib.IndexByte(path, 47) < 0
+    {
+        r> "\\"
+    }
+    r> "/"
+}
+
+// Clean 词法规范化路径：折叠重复分隔符、去掉 `.`、消解 `..`。
+// 空串返回 "."；绝对路径的 `..` 不会越过根。
+fn Clean(path string) : string
+{
+    val n := path.len()
+    if n == 0
+    {
+        r> "."
+    }
+    val sep := cleanSep(path)
+    val mut i := 0
+    val mut prefix := ""
+    val mut absolute := false
+    if isSepByte(strlib.ByteAt(path, 0))
+    {
+        absolute = true
+        for i < n && isSepByte(strlib.ByteAt(path, i))
+        {
+            i = i + 1
+        }
+    }
+    else if n >= 2 && strlib.ByteAt(path, 1) == 58
+    {
+        prefix = strlib.SubStr(path, 0, 2)
+        i = 2
+        if i < n && isSepByte(strlib.ByteAt(path, i))
+        {
+            absolute = true
+            for i < n && isSepByte(strlib.ByteAt(path, i))
+            {
+                i = i + 1
+            }
+        }
+    }
+    val mut comps []string = []
+    for i < n
+    {
+        for i < n
+        {
+            if !isSepByte(strlib.ByteAt(path, i))
+            {
+                break
+            }
+            i = i + 1
+        }
+        if i >= n
+        {
+            break
+        }
+        val start := i
+        for i < n
+        {
+            if isSepByte(strlib.ByteAt(path, i))
+            {
+                break
+            }
+            i = i + 1
+        }
+        val comp := strlib.SubStr(path, start, i - start)
+        if comp == "." || comp == ""
+        {
+            // 跳过
+        }
+        else if comp == ".."
+        {
+            if comps.len() > 0 && comps[comps.len() - 1] != ".."
+            {
+                comps.pop()
+            }
+            else if !absolute
+            {
+                comps.push(comp)
+            }
+        }
+        else
+        {
+            comps.push(comp)
+        }
+    }
+    val mut out := prefix
+    if absolute
+    {
+        out = out + sep
+        if comps.len() == 0
+        {
+            r> out
+        }
+    }
+    val mut k := 0
+    for k < comps.len()
+    {
+        if out.len() > 0 && !strlib.EndsWith(out, sep)
+        {
+            out = out + sep
+        }
+        out = out + comps[k]
+        k = k + 1
+    }
+    if out == ""
+    {
+        r> "."
+    }
+    r> out
+}
+
+// Abs 返回绝对路径：已是绝对路径时等价 Clean，否则拼上当前工作目录后 Clean。
+fn Abs(path string) : string
+{
+    if IsAbs(path)
+    {
+        r> Clean(path)
+    }
+    val cwd := CurrentDir()
+    if cwd == ""
+    {
+        r> Clean(path)
+    }
+    r> Clean(PathJoin(cwd, path))
+}
+
+// ============================================================================
+// Stat 统一文件信息（2026-11-30，纯 std 组合）
+// ============================================================================
+
+// FileInfo 路径的元信息快照。
+struct FileInfo
+{
+    // path 查询路径
+    path string
+    // exists 是否存在（文件或目录）
+    exists bool
+    // isDir / isFile 类型判定（互斥）
+    isDir bool
+    isFile bool
+    // size 字节数；目录或不存在为 -1
+    size i64
+    // modTimeMs 最后修改时间（毫秒，秒级精度）；不存在为 -1
+    modTimeMs i64
+}
+
+// Stat 查询路径元信息。目录的 size 固定为 -1。
+fn Stat(path string) : FileInfo
+{
+    val ex := FileExists(path)
+    val dir := IsDir(path)
+    val mut isFile := false
+    if ex
+    {
+        if !dir
+        {
+            isFile = true
+        }
+    }
+    val mut size := i64(0) - 1
+    val mut mt := i64(0) - 1
+    if ex
+    {
+        mt = FileModTimeMs(path)
+        if isFile
+        {
+            size = FileSize(path)
+        }
+    }
+    r> FileInfo {
+        path: path
+        exists: ex
+        isDir: dir
+        isFile: isFile
+        size: size
+        modTimeMs: mt
+    }
+}

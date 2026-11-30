@@ -1,0 +1,29 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call i64 @nsoar_chan_new(2, c"i8", c"")
+    %ch = val_decl Chan<map[string]i64>, %v40
+    %v41 = map.new string, i8*
+    %v42 = alloca i64
+    store 8, %v42
+    %v43 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v41, @.str.0, %v43, c"i", 8)
+    %m0 = val_decl map[string]i64, %v41
+    %m = val_decl i64, 0
+    br 0, label %bb1, label %bb2
+  bb1: [if.then]
+    %v44 = arr.get 0, @.str.0
+    %v45 = call string @fmt.ToString_i64(%v44)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    scope_end %fn_exit pops=0 vars=[ch m0 m]
+    ret void
+}
+

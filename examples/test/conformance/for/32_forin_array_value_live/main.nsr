@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: 数组元素值实时读取（范围固定）
+// 判定点: 第一轮修改 xs[2] 后，第三轮读到新值 99
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut xs := [1, 2, 3]
+    for i, x in xs
+    {
+        if i == 0
+        {
+            xs[2] = 99
+        }
+        fmt.Println(fmt.ToString(x))
+    }
+}

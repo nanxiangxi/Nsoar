@@ -1,0 +1,127 @@
+// Package mod —— 模块管理（初始化、依赖、锁、校验）
+//
+// 对应 Go 版 src/cmd/mod/mod.go。
+//
+// 操作实现（init/add/remove/update/tidy/list）在 ops.nsr；
+// 校验（verify）在 verify.nsr。
+package mod
+
+import (
+    "fmt"
+)
+
+// RunMod 命令入口。返回错误消息（空串 = 成功）。
+fn RunMod(args []string) : string {
+    if args.len() == 0
+    {
+        r> "用法:\n" + Usage()
+    }
+    val sub := args[0]
+    val rest := tailFrom2(args, 1)
+    if sub == "help" || sub == "--help" || sub == "-h"
+    {
+        fmt.Println(Usage())
+        r> ""
+    }
+    // 子命令 --help：打印该子命令的详细用法（与 Go 版一致）
+    val mut hi := 0
+    for hi < rest.len()
+    {
+        if rest[hi] == "--help" || rest[hi] == "-h"
+        {
+            fmt.Println(subUsage(sub))
+            r> ""
+        }
+        hi = hi + 1
+    }
+    if sub == "init"
+    {
+        r> runInit(rest)
+    }
+    if sub == "add"
+    {
+        r> runAdd(rest)
+    }
+    if sub == "remove"
+    {
+        r> runRemove(rest)
+    }
+    if sub == "update"
+    {
+        r> runUpdate(rest)
+    }
+    if sub == "tidy"
+    {
+        r> runTidy(rest)
+    }
+    if sub == "verify"
+    {
+        r> RunVerify(rest)
+    }
+    if sub == "list"
+    {
+        r> runList(rest)
+    }
+    r> "未知子命令: " + sub
+}
+
+fn tailFrom2(args []string, from i64) : []string {
+    val mut out []string = []
+    val mut i := from
+    for i < args.len()
+    {
+        out.push(args[i])
+        i = i + 1
+    }
+    r> out
+}
+
+// Usage 命令用法（多行，与 Go 版 mod.Command.Usage 的反引号原文一致）。
+fn Usage() : string {
+    r> "nsoar mod <init|add|remove|update|tidy|verify|list> [args]\n\n" +
+       "  init [name]                 初始化当前目录为模块\n" +
+       "  add <path>[@constraint]     添加依赖（离线校验本地可用版本）\n" +
+       "  remove <path>               移除依赖\n" +
+       "  update [path...]            重新选择本地最高满足版本并更新锁\n" +
+       "  tidy                        按导入补齐/清理依赖并重写锁\n" +
+       "  verify                      校验清单/约束/锁/校验和/包名/循环\n" +
+       "  list                        列出依赖与锁定状态"
+}
+
+// Description 命令说明。
+fn Description() : string {
+    r> "模块管理（初始化、依赖、锁、校验）"
+}
+
+// subUsage 各子命令的详细用法（与 Go 版 subUsage 逐字一致）。
+fn subUsage(sub string) : string {
+    if sub == "init"
+    {
+        r> "用法: nsoar mod init [name]\n  在当前目录创建 nsoar.mod（已存在则拒绝）；未指定 name 时使用目录名（全小写）。"
+    }
+    if sub == "add"
+    {
+        r> "用法: nsoar mod add <import-path>[@constraint] [more...]\n  constraint 支持 1.0 / ^1.2.0 / ~1.5.0 / latest（默认 latest）。\n  仅使用本地 pkg/deps 与标准库；无网络下载。"
+    }
+    if sub == "remove"
+    {
+        r> "用法: nsoar mod remove <import-path> [more...]"
+    }
+    if sub == "update"
+    {
+        r> "用法: nsoar mod update [import-path...]\n  忽略当前锁，按清单约束重新选择本地最高满足版本。"
+    }
+    if sub == "tidy"
+    {
+        r> "用法: nsoar mod tidy\n  依据导入关系补齐缺失的外部依赖、移除未使用依赖，并重写 nsoar.lock。"
+    }
+    if sub == "verify"
+    {
+        r> "用法: nsoar mod verify\n  校验 nsoar.mod、版本约束、锁文件、校验和、包名一致性、循环依赖与过滤规则。"
+    }
+    if sub == "list"
+    {
+        r> "用法: nsoar mod list\n  列出依赖、约束、锁定版本、来源与锁状态。"
+    }
+    r> "未知子命令: " + sub
+}

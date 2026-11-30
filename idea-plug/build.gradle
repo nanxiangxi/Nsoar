@@ -1,0 +1,75 @@
+plugins {
+    id 'java'
+    id 'org.jetbrains.intellij.platform' version '2.7.2'
+}
+
+group = 'com.nsoar'
+version = '0.2.0'
+
+repositories {
+    mavenCentral()
+    intellijPlatform {
+        defaultRepositories()
+    }
+}
+
+dependencies {
+    intellijPlatform {
+        // 使用本机已安装的 IntelliJ IDEA，避免下载完整 IDE 发行包。
+        // 换机器时只需改这一行；也可以改用 create('IC', '2024.3.2')。
+        // 路径可用 -PidePath=... 覆盖。
+        local(findProperty('idePath') ?: 'D:/IntelliJ IDEA 2024.3.2.2')
+    }
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+intellijPlatform {
+    // 插件没有可搜索的设置项；同时本机 IDE 的 vmoptions 会注入
+    // CoreBootstrapSecurityManager，在没有完整平台类路径的子进程里会导致
+    // JVM 初始化失败，因此跳过该任务。
+    buildSearchableOptions = false
+
+    pluginConfiguration {
+        name = 'Nsoar'
+        ideaVersion {
+            sinceBuild = '243'
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('compileJava') {
+    options.compilerArgs += ['-Xlint:deprecation', '-Xlint:unchecked']
+}
+
+// 本插件的测试全部是纯 JVM 单元测试（词法器 / 高亮映射 / 真实源码语料），
+// 不启动 IDE 运行时。平台 Gradle 插件默认会向 test 注入 IDE 的 vmoptions
+// （-Djava.security.manager=CoreBootstrapSecurityManager 等）与 IDEA 的系统属性，
+// 这里清空这些注入，改用平台编译 classpath，避免测试 JVM 初始化失败。
+tasks.named('test') {
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath + configurations.intellijPlatformClasspath
+    useJUnitPlatform()
+    doFirst {
+        jvmArgumentProviders.clear()
+        systemProperties.clear()
+    }
+    testLogging {
+        events 'passed', 'failed', 'skipped'
+        exceptionFormat = 'full'
+    }
+}
+
+tasks.named('check') {
+    dependsOn 'test'
+}

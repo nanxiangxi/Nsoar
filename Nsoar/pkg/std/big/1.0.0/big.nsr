@@ -1,0 +1,538 @@
+// Package big —— 任意精度有符号整数
+//
+// 对应 Go 标准库 math/big 的 Int（仅实现编译器需要的子集）。
+//
+// ============================================================================
+// 表示方式：十进制字符串 + 符号
+// ============================================================================
+//
+//	struct Int {
+//	    digits string   // 十进制数字串（不含符号，无前导零；"0" 表示零）
+//	    neg    bool     // 是否为负数（"0" 时恒 false）
+//	}
+//
+// **为什么用 string 而不是数位数组**：
+//
+//	Nsoar 的移动类型规则：
+//	  - `[]T`（动态数组）：赋值/传参/返回**转移所有权**
+//	  - `[N]T`（定长数组）：值语义，但放进 struct 后 struct 本身仍是移动类型
+//	  - `string`：**ARC 引用计数**，传参不转移，调用方可以继续用原变量
+//
+//	大整数是「值」（数学上的数）——调用 `Add(a, b)` 之后还要继续用 `a`，
+//	所以必须是「传参不转移」的类型。只有 `string` 满足。
+//
+//	代价：字符串做算术要逐位处理，比数位数组慢。但编译器里的大整数只
+//	用于 i128/u128 常量（最多 39 位十进制），规模极小；而且 `math/big`
+//	本来也不是性能关键路径——真正的热循环用的是定宽整数。
+//
+// **为什么不用 []u8 存数位**：`[]u8` 也是移动类型（同 []i64）。
+package big
+
+import "strlib"
+
+// Base 数位的进制（十进制）。
+val Base i64 = 10
+
+// Int 任意精度有符号整数（传参不转移）。
+struct Int
+{
+    // digits 十进制数字串（不含符号、无前导零；"0" 表示零）
+    digits string
+    // neg 是否为负数。"0" 时恒 false（规范化保证）
+    neg bool
+}
+
+// Zero 零值。
+fn Zero() : Int {
+    r> Int { digits: "0", neg: false }
+}
+
+// byteOf 取字符串第 i 个字节的码值（越界返回 0）。
+fn byteOf(s string, i i64) : i64 {
+    if i < 0 || i >= s.len()
+    {
+        r> 0
+    }
+    r> strlib.ByteAt(s, i)
+}
+
+// isAllDigits 是否全为十进制数字（且非空）。
+fn isAllDigits(s string) : bool {
+    if s == ""
+    {
+        r> false
+    }
+    val mut i := i64(0)
+    for i < s.len()
+    {
+        val c := byteOf(s, i)
+        if c < 48 || c > 57
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// stripLeadingZeros 去掉前导零（全零返回 "0"）。
+fn stripLeadingZeros(s string) : string {
+    val mut i := i64(0)
+    for i < s.len()
+    {
+        if byteOf(s, i) != 48
+        {
+            r> strlib.SubStr(s, i, s.len() - i)
+        }
+        i = i + 1
+    }
+    r> "0"
+}
+
+// SetString 解析十进制字符串为 Int。
+//
+// 返回 (值, 是否成功)。失败表示串里含非数字字符或为空。
+fn SetString(s string) : (Int, bool) {
+    if s == ""
+    {
+        r> Zero(), false
+    }
+    val mut i := i64(0)
+    val mut neg := false
+    if byteOf(s, 0) == 45
+    {
+        neg = true
+        i = 1
+    }
+    else if byteOf(s, 0) == 43
+    {
+        i = 1
+    }
+    if i >= s.len()
+    {
+        r> Zero(), false
+    }
+    val body := strlib.SubStr(s, i, s.len() - i)
+    if !isAllDigits(body)
+    {
+        r> Zero(), false
+    }
+    val d := stripLeadingZeros(body)
+    val nv := neg && d != "0"
+    // 注意：`neg && d != "0"` 直接内联进结构体字面量时，生成的代码会
+    // 丢掉 neg 字段（实测：-123 解析后负号消失）。抽成中间变量规避。
+    // 这类「字面量里的复合布尔表达式」问题应报编译器缺陷，此处先绕开。
+    r> Int { digits: d, neg: nv }, true
+}
+
+// IsZero 是否为 0。
+fn IsZero(a Int) : bool {
+    r> a.digits == "0"
+}
+
+// Sign 符号：-1 / 0 / +1。
+fn Sign(a Int) : i64 {
+    if a.digits == "0"
+    {
+        r> 0
+    }
+    if a.neg
+    {
+        r> 0 - 1
+    }
+    r> 1
+}
+
+// Neg 取负。
+fn Neg(a Int) : Int {
+    r> Int { digits: a.digits, neg: !a.neg && a.digits != "0" }
+}
+
+// Clone 复制（Int 只含 string + bool，本身是移动类型，但这个函数
+// 让调用点的意图明确，与 Go 的同名 API 对齐）。
+fn Clone(a Int) : Int {
+    r> Int { digits: a.digits, neg: a.neg }
+}
+
+// cmpAbsStr 比较两个无符号十进制串：a<b -1，相等 0，a>b 1。
+fn cmpAbsStr(a string, b string) : i64 {
+    if a.len() != b.len()
+    {
+        if a.len() < b.len()
+        {
+            r> 0 - 1
+        }
+        r> 1
+    }
+    val mut i := i64(0)
+    for i < a.len()
+    {
+        val ca := byteOf(a, i)
+        val cb := byteOf(b, i)
+        if ca != cb
+        {
+            if ca < cb
+            {
+                r> 0 - 1
+            }
+            r> 1
+        }
+        i = i + 1
+    }
+    r> 0
+}
+
+// Cmp 比较：a<b 返回 -1，相等 0，a>b 返回 1。
+fn Cmp(a Int, b Int) : i64 {
+    val sa := Sign(a)
+    val sb := Sign(b)
+    if sa != sb
+    {
+        if sa < sb
+        {
+            r> 0 - 1
+        }
+        r> 1
+    }
+    if sa == 0
+    {
+        r> 0
+    }
+    val c := cmpAbsStr(a.digits, b.digits)
+    if sa < 0
+    {
+        r> 0 - c
+    }
+    r> c
+}
+
+// addAbsStr 无符号十进制加法。
+fn addAbsStr(a string, b string) : string {
+    val mut out := ""
+    val mut ia := a.len() - 1
+    val mut ib := b.len() - 1
+    val mut carry := i64(0)
+    for ia >= 0 || ib >= 0 || carry > 0
+    {
+        val mut da := i64(0)
+        if ia >= 0
+        {
+            da = byteOf(a, ia) - 48
+        }
+        val mut db := i64(0)
+        if ib >= 0
+        {
+            db = byteOf(b, ib) - 48
+        }
+        val sum := da + db + carry
+        out = digitChar(sum % 10) + out
+        carry = sum / 10
+        ia = ia - 1
+        ib = ib - 1
+    }
+    r> stripLeadingZeros(out)
+}
+
+// subAbsStr 无符号十进制减法（要求 a >= b）。
+fn subAbsStr(a string, b string) : string {
+    val mut out := ""
+    val mut ia := a.len() - 1
+    val mut ib := b.len() - 1
+    val mut borrow := i64(0)
+    for ia >= 0
+    {
+        val mut da := byteOf(a, ia) - 48
+        val mut db := i64(0)
+        if ib >= 0
+        {
+            db = byteOf(b, ib) - 48
+        }
+        if da < db + borrow
+        {
+            da = da + 10 - db - borrow
+            borrow = 1
+        }
+        else
+        {
+            da = da - db - borrow
+            borrow = 0
+        }
+        out = digitChar(da) + out
+        ia = ia - 1
+        ib = ib - 1
+    }
+    r> stripLeadingZeros(out)
+}
+
+// Add 加法。
+fn Add(a Int, b Int) : Int {
+    if a.neg == b.neg
+    {
+        val s := addAbsStr(a.digits, b.digits)
+        r> Int { digits: s, neg: a.neg && s != "0" }
+    }
+    val c := cmpAbsStr(a.digits, b.digits)
+    if c == 0
+    {
+        r> Zero()
+    }
+    if c > 0
+    {
+        val s := subAbsStr(a.digits, b.digits)
+        r> Int { digits: s, neg: a.neg && s != "0" }
+    }
+    val s2 := subAbsStr(b.digits, a.digits)
+    r> Int { digits: s2, neg: b.neg && s2 != "0" }
+}
+
+// Sub 减法（a - b）。
+fn Sub(a Int, b Int) : Int {
+    val mut nb := Neg(b)
+    r> Add(a, nb.clone())
+}
+
+// mulAbsStr 无符号十进制乘法。
+fn mulAbsStr(a string, b string) : string {
+    if a == "0" || b == "0"
+    {
+        r> "0"
+    }
+    // out[i+j] 累加 a[i]*b[j]，最后统一进位
+    val na := a.len()
+    val nb := b.len()
+    val mut acc := emptyAcc()
+    val mut ai := i64(0)
+    for ai < na
+    {
+        val da := byteOf(a, na - 1 - ai) - 48
+        val mut bi := i64(0)
+        for bi < nb
+        {
+            val db := byteOf(b, nb - 1 - bi) - 48
+            acc[ai + bi] = acc[ai + bi] + da * db
+            bi = bi + 1
+        }
+        ai = ai + 1
+    }
+    // 统一进位
+    val mut carry := i64(0)
+    val mut k := i64(0)
+    for k < na + nb
+    {
+        val cur := acc[k] + carry
+        acc[k] = cur % 10
+        carry = cur / 10
+        k = k + 1
+    }
+    // 转字符串（高位在前）
+    val mut out := ""
+    val mut started := false
+    val mut j := na + nb - 1
+    for j >= 0
+    {
+        if acc[j] != 0
+        {
+            started = true
+        }
+        if started
+        {
+            out = out + digitChar(acc[j])
+        }
+        j = j - 1
+    }
+    if out == ""
+    {
+        r> "0"
+    }
+    r> out
+}
+
+// Mul 乘法。
+fn Mul(a Int, b Int) : Int {
+    if a.digits == "0" || b.digits == "0"
+    {
+        r> Zero()
+    }
+    val p := mulAbsStr(a.digits, b.digits)
+    r> Int { digits: p, neg: a.neg != b.neg && p != "0" }
+}
+
+// divModSmallStr 无符号十进制串除以小的正整数（< 10^9），返回 (商串, 余数)。
+fn divModSmallStr(a string, m i64) : (string, i64) {
+    val mut q := ""
+    val mut rem := i64(0)
+    val mut i := i64(0)
+    for i < a.len()
+    {
+        val cur := rem * 10 + (byteOf(a, i) - 48)
+        q = q + digitChar(cur / m)
+        rem = cur % m
+        i = i + 1
+    }
+    r> stripLeadingZeros(q), rem
+}
+
+// DivMod 长除法，返回 (商, 余数)。
+//
+// 算法：逐位试商（对每一位求 [0,9] 的最大商）。被除数是十进制串，
+// 规模很小（最多几十位），不需要更复杂的算法。
+fn DivMod(a Int, b Int) : (Int, Int) {
+    if b.digits == "0"
+    {
+        // 除零：调用方应先判（constexpr 会报「除以零」）。
+        r> Zero(), Zero()
+    }
+    if cmpAbsStr(a.digits, b.digits) < 0
+    {
+        r> Zero(), Int { digits: a.digits, neg: a.neg }
+    }
+    val mut q := ""
+    val mut rem := "0"
+    val mut i := i64(0)
+    for i < a.digits.len()
+    {
+        // rem = rem*10 + digit
+        val d := digitChar(byteOf(a.digits, i) - 48)
+        if rem == "0"
+        {
+            rem = d
+        }
+        else
+        {
+            rem = rem + d
+        }
+        rem = stripLeadingZeros(rem)
+        // 试商：反复减 |b|，减的次数就是商位（0..9）。
+        // 被除数只有几十位十进制，最多 9 次减法，不用二分。
+        val mut qd := i64(0)
+        val mut rest := rem
+        val mut going := true
+        for going
+        {
+            if cmpAbsStr(rest, b.digits) < 0
+            {
+                going = false
+            }
+            else
+            {
+                rest = subAbsStr(rest, b.digits)
+                qd = qd + 1
+            }
+        }
+        q = q + digitChar(qd)
+        rem = rest
+        i = i + 1
+    }
+    val qs := stripLeadingZeros(q)
+    val qneg := a.neg != b.neg && qs != "0"
+    val rneg := a.neg && rem != "0"
+    r> Int { digits: qs, neg: qneg }, Int { digits: rem, neg: rneg }
+}
+
+// Quo 整除（向零截断）。
+fn Quo(a Int, b Int) : Int {
+    val q, r := DivMod(a, b)
+    r> q
+}
+
+// Rem 取余（符号跟随被除数）。
+fn Rem(a Int, b Int) : Int {
+    val q, r := DivMod(a, b)
+    r> r
+}
+
+// IsInt64 是否能装进 i64。
+fn IsInt64(a Int) : bool {
+    // i64 范围：-9223372036854775808 .. 9223372036854775807
+    if a.digits.len() > 19
+    {
+        r> false
+    }
+    val mut v := i64(0)
+    val mut i := i64(0)
+    for i < a.digits.len()
+    {
+        v = v * 10 + (byteOf(a.digits, i) - 48)
+        i = i + 1
+    }
+    if a.neg
+    {
+        v = 0 - v
+    }
+    // 回代验证（处理边界）
+    val mut back := NewInt(v)
+    r> Cmp(back.clone(), a) == 0
+}
+
+// Int64 转 i64（超出范围时按截断处理，调用方应先用 IsInt64 判断）。
+fn Int64(a Int) : i64 {
+    val mut v := i64(0)
+    val mut i := i64(0)
+    for i < a.digits.len()
+    {
+        v = v * 10 + (byteOf(a.digits, i) - 48)
+        i = i + 1
+    }
+    if a.neg
+    {
+        r> 0 - v
+    }
+    r> v
+}
+
+// NewInt 从 i64 构造。
+fn NewInt(v i64) : Int {
+    if v == 0
+    {
+        r> Zero()
+    }
+    val mut neg := false
+    val mut abs := v
+    if v < 0
+    {
+        neg = true
+        abs = 0 - v
+    }
+    val mut out := ""
+    val mut x := abs
+    for x > 0
+    {
+        out = digitChar(x % 10) + out
+        x = x / 10
+    }
+    r> Int { digits: out, neg: neg }
+}
+
+// String 十进制字符串。
+fn String(a Int) : string {
+    if a.neg && a.digits != "0"
+    {
+        r> "-" + a.digits
+    }
+    r> a.digits
+}
+
+// Abs 取绝对值。
+fn Abs(a Int) : Int {
+    r> Int { digits: a.digits, neg: false }
+}
+
+// digitChar 数位（0..9）转字符。
+fn digitChar(d i64) : string {
+    val digits := "0123456789"
+    r> strlib.SubStr(digits, d, 1)
+}
+
+// AccSize 乘法累加数组的容量（64 个数位）。
+//
+// 32 位十进制 × 32 位 = 64 位十进制，够 i128（39 位）与常见中间结果。
+val AccSize i64 = 64
+
+// emptyAcc 全零的累加数组。
+//
+// 用循环置零而不是写 64 个字面量：字面量元素个数必须精确匹配，
+// 手写容易数错（实测写过 227 个 / 应为 256 个）。
+fn emptyAcc() : [64]i64 {
+    val mut a [64]i64 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    r> a
+}

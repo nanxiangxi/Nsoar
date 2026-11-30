@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §10.8（三层自举）
+// 设计要求: 运行时算法用 Nsoar 写、通过 linkname 挂到编译器 ABI 符号上，
+//           用户程序无需 import 标准库即可使用（本用例不 import runtime）。
+// 判定点: nsoar_bool_to_string 已由 pkg/std/runtime 的 Nsoar 实现提供
+//         （C 侧实现已删除），fmt.ToString(bool) 结果正确。
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(true))
+    fmt.Println(fmt.ToString(false))
+    // 比较结果
+    val a := 5 > 3
+    val b := 5 < 3
+    fmt.Println(fmt.ToString(a) + " " + fmt.ToString(b))
+    // 非零整数按 bool 语义（ABI 是 i64）
+    fmt.Println(fmt.ToString(1 == 1) + " " + fmt.ToString(1 == 2))
+}

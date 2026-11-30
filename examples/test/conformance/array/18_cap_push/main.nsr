@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5
+// 设计要求: 容量不足时 push 扩容（约为原容量两倍）
+// 判定点: 字面量 [1,2] 的 cap 为 2，push 后 cap 为 4
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a := [1, 2]
+    fmt.Println(fmt.ToString(a.cap()))
+    a.push(3)
+    fmt.Println(fmt.ToString(a.cap()))
+    fmt.Println(fmt.ToString(a.len()))
+}

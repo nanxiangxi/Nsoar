@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5（D303）
+// 设计要求: Option.None 的元素类型必须由上下文提供；纯推断位置是编译错误
+// 判定点: 编译报错「无法推断 Option.None 的元素类型」
+
+package main
+
+fn main()
+{
+    val x := Option.None
+}

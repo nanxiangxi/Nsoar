@@ -1,0 +1,1185 @@
+// Package semantic —— 声明检查（**arena 版**）
+//
+// 与 check_decl.nsr 逐条对应，只换数据访问层。
+// 覆盖 val 声明（单名/多值解包）、零值校验、函数体检查入口。
+//
+// 注意：`checkZeroValue` / `registerEmptyNames` / `checkMultiUnpack` 的
+// 类型判定部分只依赖 core.DataType 与字符串，直接复用 enum 版；
+// 只有需要读 AST 结构的部分才写 arena 版。
+package semantic
+
+import (
+    "nsoar/core"
+    "nsoar/parser"
+    "strlib"
+    "os"
+)
+
+
+// ============================================================================
+// 合并自 check_decl_arena.nsr
+// ============================================================================
+
+impl Checker {
+    // checkValArena val 声明检查（arena 版）。
+    fn self mut checkValArena(mut nodes []parser.AstNode, stmt i64) {
+        if stmt < 0
+        {
+            r>
+        }
+        val mut names := parser.NamesAt(nodes, stmt)
+        val mut types := parser.Names2At(nodes, stmt)
+        val mut values := parser.KidsAt(nodes, stmt)
+        val isMut := parser.IsMutAt(nodes, stmt)
+
+        // embed("glob") 编译期文件嵌入（21_embed.md）。
+        // 模式串存在 sval 槽；非空表示这是 embed 声明，需要读文件并替换
+        // 初始化器。**必须在其它检查之前**处理：后面的类型检查依赖
+        // 「初始化器已是编译期常量」这个事实。
+        val embedPat := parser.SvalAt(nodes, stmt)
+        if embedPat != ""
+        {
+            self.checkEmbedDeclArena(nodes, stmt, embedPat, names, types, isMut)
+            r>
+        }
+
+        // 初始值是闭包：按闭包自己的返回类型检查闭包体（multi_return 45/46）。
+        // **放在 checkArenaExpr 之前**：后者负责闭包捕获标记
+        // （markClosureCapturesArena），先做标记才能让后续「捕获后不能移出」
+        // 的判定生效。
+        val mut cvi := 0
+        for cvi < values.len()
+        {
+            // 初始值是函数/方法引用：检查「错误型函数不能作值」等限制。
+            val mut fv := values[cvi]
+            self.checkFnValueUseArena(nodes, fv)
+            // 可能挂起的函数不能赋给函数值（函数值不承载挂起效果）。
+            val mut sfv := values[cvi]
+            self.checkSuspendFnValueArena(nodes, sfv)
+            // `Option.None` / `Option.Some` 的使用限制。
+            // 写了声明类型标注（`val o Option<T> = Option.None`）时元素类型有来源。
+            val mut optv := values[cvi]
+            val mut hasCtx := cvi < types.len() && types[cvi] != ""
+            self.checkOptionCtorArena(nodes, optv, hasCtx)
+            cvi = cvi + 1
+        }
+
+        // 多值声明（val a, b := f()）：右侧必须是「返回恰好 N 个值的调用」。
+        if names.len() > 1
+        {
+            self.checkMultiUnpackArena(nodes, names, types, values, isMut)
+            r>
+        }
+        // 单名 + 右侧多返回值调用 → 必须解包。
+        if names.len() == 1 && values.len() == 1
+        {
+            val mut c0 := values[0]
+            if isCallNodeArena(nodes, c0)
+            {
+                val mut mr0 := values[0]
+                if self.multiReturnArityArena(nodes, mr0) > 1
+                {
+                    self.addDiag(self.here(), "多返回值函数必须解包：val a, b := swap(...)")
+                    // Go 版同时报「表达式没有返回值」——多返回值落在单值位置
+                    // 等价于无值。这里直接补第二条（推断结果为空数组，
+                    // 走不到下面基于 Void 的通用检查）。
+                    self.addDiag(self.posOf(names[0]), "表达式没有返回值，不能用于 val 初始化")
+                    r>
+                }
+            }
+        }
+        val mut i := 0
+        for i < names.len()
+        {
+            val mut declared []core.DataType = []
+            if i < types.len() && types[i] != ""
+            {
+                val mut ts := types[i]
+                // 泛型类型实参个数（12）、接口作值类型（10/17）、
+                // Map 键合法（09_map §1）、128 位元素（Chan/Shared/Option）、
+                // 跨包类型必须限定名（05_naming §4）。
+                self.checkGenericTypeArity(ts)
+                self.checkInterfaceTypeUse(ts)
+                self.checkMapKeyTypeUse(ts)
+                self.check128ElemType(ts)
+                self.checkUnqualifiedPkgType(ts)
+                val mut ts2 := types[i]
+                self.checkPkgTypeUseArena(ts2)
+                declared = self.inf.resolveTypeName(self.st, ts)
+            }
+            // 零值声明：句柄类型 / 含句柄字段的结构体不能零值化。
+            if i >= values.len() && declared.len() > 0
+            {
+                val mut dt := declared[0].clone()
+                self.checkZeroValue(dt, names[i])
+            }
+            // 空数组字面量 `[]` 无元素类型来源 → 必须显式标注。
+            if i < values.len() && declared.len() == 0 && (i >= types.len() || types[i] == "")
+            {
+                val mut vi := values[i]
+                if parser.KindAt(nodes, vi) == parser.Kind.ArrayLit
+                {
+                    val mut es := parser.KidsAt(nodes, vi)
+                    val mut hint3 := parser.NameAt(nodes, vi)
+                    if es.len() == 0 && hint3 == ""
+                    {
+                        self.addDiag(self.here(), "空数组字面量必须提供元素类型（如 []int{} 或显式类型标注）")
+                    }
+                }
+            }
+            // 定长数组元素个数由 `checkContainerLitAgainstArena` 负责报
+            // （它在按声明容器类型逐元素校验时已覆盖），这里不再重复。
+            // 先记下初始值里被读取/转移的变量名（inferExpr 会消费节点）。
+            val mut initVar := ""
+            if i < values.len()
+            {
+                val mut iv := values[i]
+                initVar = expNameOfA(nodes, iv)
+            }
+            val mut actual []core.DataType = []
+            if i < values.len()
+            {
+                // **读**检查放在最前：初始值里被读到的变量此刻必须仍然可用
+                // （已转移/已释放 → 报错）。必须早于任何转移标记——下面的
+                // checkArenaExpr 会走并发检查，可能把 `t.wait()` 的接收者
+                // 标成已转移；先读后标才是正确顺序。
+                val mut vRead := values[i]
+                self.checkUseExprArena(nodes, vRead)
+                // 值位置的 if/switch 必须各分支恰好一个 y>。
+                val mut vCopy := values[i]
+                self.checkValuePositionBranchArena(nodes, vCopy)
+                // 初始值里的 mem.*/ptr.* 也要做 unsafe 块检查。
+                val mut vUnsafe := values[i]
+                self.checkArenaExpr(nodes, vUnsafe)
+                // 闭包体检查放在捕获标记之后（markClosureCapturesArena 由
+                // checkArenaExpr 的 ClosureExpr 分支完成）。
+                if parser.KindAt(nodes, values[i]) == parser.Kind.ClosureExpr
+                {
+                    val mut cc := values[i]
+                    self.checkClosureBodyArena(nodes, cc)
+                }
+                // 二元运算的操作数类型检查。
+                val beforeBin := self.diags.len()
+                val mut binCopy := values[i]
+                self.checkBinaryTypesArena(nodes, binCopy)
+                val binErrored := self.diags.len() > beforeBin
+                val mut vInf := values[i]
+                actual = self.inf.inferExprArena(self.st, nodes, vInf)
+                if binErrored
+                {
+                    // 运算符类型已报错，初始值类型是错误下游，不再叠报。
+                    val mut finType0 []core.DataType = []
+                    if declared.len() > 0
+                    {
+                        finType0 = declared
+                    }
+                    else
+                    {
+                        finType0 = actual
+                    }
+                    if self.st.level() > 0
+                    {
+                        self.defineLocalAt(names[i], finType0, isMut, stmt)
+                    }
+                    i = i + 1
+                    continue
+                }
+            }
+            if declared.len() > 0 && actual.len() > 0
+            {
+                val toKind := kindCode(declared[0].kind)
+                val fromKind := kindCode(actual[0].kind)
+                val mut ok := assignableByKind(toKind, fromKind)
+                // 容器字面量按声明的容器类型逐元素校验。**先做**：它同时
+                // 覆盖「定长 ↔ 动态」这类 ok 已被判 false 的情形——字面量
+                // 里逐个元素按目标类型检查过，就不该再报整体类型不匹配。
+                val mut consumed := false
+                if toKind == kindCode(core.Kind.Array) || toKind == kindCode(core.Kind.Map)
+                {
+                    val mut lv := values[i]
+                    val mut w := declared[0].clone()
+                    consumed = self.checkContainerLitAgainstArena(nodes, lv, w)
+                    if consumed
+                    {
+                        ok = true
+                    }
+                }
+                // 枚举：同 kind 但不同枚举类型 → 不兼容。
+                if ok && toKind == 20 && fromKind == 20 && declared[0].name != actual[0].name
+                {
+                    ok = false
+                }
+                // 定长数组 `[3]T` 与动态切片 `[]T` 是**不同**类型：
+                // 前者是值语义定长，后者是移动语义可变长，不能互相初始化
+                // （11_数组 / 13_fixed_array）。
+                if ok && declared[0].kind == core.Kind.Array && actual[0].kind == core.Kind.Array
+                {
+                    val wantFixed := declared[0].fixedLen > 0
+                    val gotFixed := actual[0].fixedLen > 0
+                    if wantFixed != gotFixed
+                    {
+                        ok = false
+                    }
+                }
+                // 容器字面量已按元素处理过就不再重复报整体类型不匹配。
+                if !ok && !consumed
+                {
+                    val mut lc := values[i]
+                    if isConstLiteralA(nodes, lc)
+                    {
+                        val mut lc2 := values[i]
+                        ok = literalFitsKindA(nodes, lc2, toKind)
+                    }
+                }
+                if !ok && !consumed
+                {
+                    val msg := "变量 '" + names[i] + "' 的类型不匹配: 声明为 '" + declared[0].toString() + "', 初始值是 '" + actual[0].toString() + "'"
+                    self.addDiag(self.posOf(names[i]), msg)
+                }
+            }
+            // 无返回值表达式不能作为值初始化（泛型调用跳过——推断失败）。
+            if i < values.len() && declared.len() == 0 && actual.len() > 0 &&
+               actual[0].kind == core.Kind.Void
+            {
+                val mut gc := values[i]
+                // `mem.call` 缺返回类型的情形由 checkMemCallArena 给出更精确的
+                // 诊断（「需要 1 个显式类型实参」+「没有返回值」），这里跳过，
+                // 否则同一件事报两次。
+                if !self.isGenericCallNodeArena(nodes, gc) && !self.isMemCallNodeArena(nodes, gc)
+                {
+                    self.addDiag(self.posOf(names[i]), "表达式没有返回值，不能用于 val 初始化")
+                }
+            }
+            val mut finalType []core.DataType = []
+            if declared.len() > 0
+            {
+                finalType = declared
+            }
+            else if actual.len() > 0
+            {
+                finalType = actual
+            }
+            // 全局作用域（level 0）的 val 已由 collectGlobals 登记，不重复定义。
+            if self.st.level() > 0
+            {
+                self.defineLocalAt(names[i], finalType, isMut, stmt)
+            }
+            // 无 `Chan<T>` 注解的 `val ch := chan.new(cap)`：元素类型待定。
+            if i < values.len() && (i >= types.len() || types[i] == "")
+            {
+                val mut vc := values[i]
+                if isChanNewCallArena(nodes, vc)
+                {
+                    self.registerPendingChan(names[i])
+                }
+            }
+            // 编译期零成本 SPSC：`val ch: Chan<T> = chan.new(cap)` 若能证明
+            // 单发送者 + 单接收者，翻译器直接发射 nsoar_chan_new_spsc。
+            // 判定从严（见 spsc_detect.nsr），不满足则保持通用 MPMC。
+            // 对应 Go 的 analyzer_stmt.go:246-250。
+            if i < values.len() && i < types.len() && types[i] != ""
+            {
+                val mut vc2 := values[i]
+                if isChanNewCallArena(nodes, vc2) && self.CanAutoSpscArena(nodes, names[i], self.curFnBody)
+                {
+                    self.markers.MarkAutoSpsc(names[i], self.currentFn)
+                }
+            }
+            // 初始值是移动类型变量 → 该变量此后不可再用。
+            if initVar != ""
+            {
+                self.revokeMovedName(initVar)
+            }
+            i = i + 1
+        }
+    }
+
+    // checkMultiUnpackArena 多值声明解包校验（arena 版）。
+    fn self mut checkMultiUnpackArena(mut nodes []parser.AstNode, names []string, types []string, values []i64, isMut bool) {
+        val n := names.len()
+        // 逗号分隔的多个值（val a,b := 1,2）不是合法多值声明
+        if values.len() != 1
+        {
+            self.addDiag(self.here(), "多值声明需要右侧是返回 " + intToString(n) + " 个值的函数调用")
+            self.registerEmptyNames(names, isMut)
+            r>
+        }
+        val mut v0 := values[0]
+        if !isCallNodeArena(nodes, v0)
+        {
+            self.addDiag(self.here(), "多值声明需要右侧是返回 " + intToString(n) + " 个值的函数调用")
+            self.registerEmptyNames(names, isMut)
+            r>
+        }
+        val mut v1 := values[0]
+        val mret := self.multiReturnTypesArena(nodes, v1)
+        if mret.len() == 0
+        {
+            // 是调用但推断不出多返回（错误处理/闭包/泛型）：静默登记，避免误报。
+            self.registerEmptyNames(names, isMut)
+            r>
+        }
+        if mret.len() != n
+        {
+            self.addDiag(self.here(), "多值声明需要右侧是返回 " + intToString(n) + " 个值的函数调用")
+            r>
+        }
+        // 逐个登记：声明类型标注优先，其次用返回类型；类型不符报错。
+        val mut i := 0
+        for i < n
+        {
+            val mut dt []core.DataType = []
+            val mut tstr := ""
+            if i < types.len()
+            {
+                tstr = types[i]
+            }
+            else if types.len() == 1
+            {
+                tstr = types[0]
+            }
+            if tstr != ""
+            {
+                val mut ts := tstr
+                dt = self.inf.resolveTypeName(self.st, ts)
+            }
+            if dt.len() > 0 && i < mret.len()
+            {
+                // 解析不出的类型（泛型形参 T）是 Never 占位 → 跳过比对。
+                if dt[0].kind != core.Kind.Never && mret[i].kind != core.Kind.Never &&
+                   kindCode(dt[0].kind) != kindCode(mret[i].kind)
+                {
+                    self.addDiag(self.here(), "声明类型不兼容: 不能将 '" + mret[i].toString() + "' 初始化为 '" + dt[0].toString() + "'")
+                }
+            }
+            val mut fin []core.DataType = []
+            if dt.len() > 0
+            {
+                fin = dt
+            }
+            else if i < mret.len()
+            {
+                val mut one []core.DataType = []
+                val mut mt := mret[i].clone()
+                one.push(mt)
+                fin = one
+            }
+            if self.st.level() > 0
+            {
+                self.defineLocalAt(names[i], fin, isMut, v0)
+            }
+            i = i + 1
+        }
+    }
+}
+
+// isCallNodeArena 节点是否为函数调用（含错误处理后缀包裹）。
+fn isCallNodeArena(mut nodes []parser.AstNode, e i64) : bool {
+    if e < 0
+    {
+        r> false
+    }
+    val k := parser.KindAt(nodes, e)
+    if k == parser.Kind.CallExpr
+    {
+        r> true
+    }
+    if k == parser.Kind.ErrorHandlerExpr
+    {
+        val mut inner := parser.SlotAt(nodes, e, 0)
+        r> isCallNodeArena(nodes, inner)
+    }
+    r> false
+}
+
+// isChanNewCallArena 节点是否为 `chan.new(cap)` / `new_spsc` / `new_unbounded`。
+fn isChanNewCallArena(mut nodes []parser.AstNode, e i64) : bool {
+    if e < 0 || parser.KindAt(nodes, e) != parser.Kind.CallExpr
+    {
+        r> false
+    }
+    val mut callee := parser.SlotAt(nodes, e, 0)
+    if parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+    {
+        r> false
+    }
+    val mut cop := parser.OpAt(nodes, callee)
+    if cop != "."
+    {
+        r> false
+    }
+    val mut recv := parser.SlotAt(nodes, callee, 0)
+    if expNameOfA(nodes, recv) != "chan"
+    {
+        r> false
+    }
+    val mut mn := parser.SlotAt(nodes, callee, 1)
+    val mut method := ""
+    if parser.KindAt(nodes, mn) == parser.Kind.Identifier
+    {
+        method = parser.NameAt(nodes, mn)
+    }
+    r> method == "new" || method == "new_spsc" || method == "new_unbounded"
+}
+
+impl Checker {
+    // multiReturnArityArena 表达式（函数/方法调用）的返回值个数；非多返回为 -1。
+    fn self mut multiReturnArityArena(mut nodes []parser.AstNode, e i64) : i64 {
+        val mut en := e
+        val rt := self.multiReturnTypesArena(nodes, en)
+        if rt.len() > 1
+        {
+            r> rt.len()
+        }
+        r> -1
+    }
+
+    // isGenericCallNodeArena 节点是否为泛型函数/方法调用（arena 版）。
+    //
+    // 判据（任一）：写了显式类型实参；被调方名字含 `<`；符号表里
+    // genericParams 非空。泛型调用的返回类型静态推不出（需要单态化），
+    // 回落成 void 占位——那是推断失败，不是「真的没返回值」。
+    fn self isGenericCallNodeArena(mut nodes []parser.AstNode, e i64) : bool {
+        if e < 0
+        {
+            r> false
+        }
+        val k := parser.KindAt(nodes, e)
+        // `f(x) !> { ... }` 是 ErrorHandler：真正的调用在它的 expr 里。
+        if k == parser.Kind.ErrorHandlerExpr
+        {
+            val mut inner := parser.SlotAt(nodes, e, 0)
+            r> self.isGenericCallNodeArena(nodes, inner)
+        }
+        if k != parser.Kind.CallExpr
+        {
+            r> false
+        }
+        val mut tas := parser.NamesAt(nodes, e)
+        if tas.len() > 0
+        {
+            r> true
+        }
+        val mut callee := parser.SlotAt(nodes, e, 0)
+        val mut nm := expNameOfA(nodes, callee)
+        if strlib.Contains(nm, "<")
+        {
+            r> true
+        }
+        // 裸名或限定名：按符号表里的 genericParams 判定。
+        val mut key := nm
+        if key == ""
+        {
+            val mut cn := callee
+            key = dotChainNameArena(nodes, cn)
+        }
+        if key != ""
+        {
+            val s := self.st.lookup(key)
+            if s.len() > 0 && s[0].genericParams.len() > 0
+            {
+                r> true
+            }
+        }
+        r> false
+    }
+    // registerEmptyNames 多值解包失败时仍登记名字（空类型），避免连锁「未定义」误报。
+    fn self mut registerEmptyNames(names []string, isMut bool) {
+        if self.st.level() <= 0
+        {
+            r>
+        }
+        val mut ri := 0
+        for ri < names.len()
+        {
+            val mut empty []core.DataType = []
+            self.defineLocal(names[ri], empty, isMut)
+            ri = ri + 1
+        }
+    }
+
+    // checkZeroValue 零值声明校验：句柄（Chan/Task/Shared）或含句柄字段的结构体
+    // 没有零值，必须初始化（对齐 type_system/26,27 与 val/49-52,56,58）。
+    fn self mut checkZeroValue(t core.DataType, name string) {
+        if t.kind == core.Kind.Chan || t.kind == core.Kind.Task || t.kind == core.Kind.Shared
+        {
+            val mut label := "句柄"
+            if t.kind == core.Kind.Chan
+            {
+                label = "Chan<i64>"
+            }
+            else if t.kind == core.Kind.Task
+            {
+                label = "Task<i64>"
+            }
+            else
+            {
+                label = "Shared<i64>"
+            }
+            self.addDiag(self.here(), label + " 句柄没有零值，必须初始化（通道用 chan.new，任务用 spawn，共享值用 .share()）")
+            r>
+        }
+        if t.kind == core.Kind.Struct
+        {
+            if structHasHandleField(t, 0)
+            {
+                self.addDiag(self.here(), "struct " + t.name + " 含句柄字段，不能用零值声明（请用结构体字面量初始化句柄字段）")
+            }
+        }
+    }
+
+    // lookupIfaceSym 查找接口符号：先本文件符号表，再已加载包的符号表
+    // （`fmt.Display` 这类包限定接口）。
+    fn self lookupIfaceSym(iface string) : []Symbol {
+        val local := self.st.lookup(iface)
+        if local.len() > 0
+        {
+            r> local
+        }
+        val dot := lastDotIndex(iface)
+        if dot >= 0
+        {
+            val pkgName := strlib.SubStr(iface, 0, dot)
+            val short := strlib.SubStr(iface, dot + 1, iface.len() - dot - 1)
+            val localShort := self.st.lookup(short)
+            if localShort.len() > 0
+            {
+                r> localShort
+            }
+            if self.pkgEnv.has(pkgName)
+            {
+                val pst := self.pkgEnv[pkgName]
+                r> pst.lookup(short)
+            }
+        }
+        // 短名引用已加载包的接口（`impl Tag : Display`，Display 来自 fmt）：
+        // Go 版把包内接口同时以短名登记，这里等价地在各已加载包里找一次。
+        val mut k := ""
+        for k in self.pkgEnv
+        {
+            val pst := self.pkgEnv[k]
+            val hit := pst.lookup(iface)
+            if hit.len() > 0 && hit[0].kind == SymKind.Interface
+            {
+                r> hit
+            }
+        }
+        r> local
+    }
+
+    // checkIfaceSignature 比对单个实现方法与接口方法的签名。
+    // want 是接口侧的函数类型（params + ret）；两侧解析不出的类型
+    // （Never 占位）跳过，避免泛型形参/跨包类型造成误报。
+    fn self mut checkIfaceSignature(
+        typeName string
+        iface string
+        mname string
+        params []parser.Param
+        retTypes []string
+        want core.DataType
+    ) {
+        if params.len() != want.params.len()
+        {
+            self.addDiag(self.posOf(mname), "类型 '" + typeName + "' 的方法 '" + mname + "' 参数数量与接口 '" + iface + "' 不一致: 期望 " + intToString(want.params.len()) + " 个，得到 " + intToString(params.len()) + " 个")
+            r>
+        }
+        val mut i := 0
+        for i < params.len()
+        {
+            val g := self.resolveIfaceTypeName(params[i].typ)
+            if g.kind != core.Kind.Never && want.params[i].kind != core.Kind.Never && !g.equals(want.params[i])
+            {
+                self.addDiag(self.posOf(mname), "类型 '" + typeName + "' 的方法 '" + mname + "' 第 " + intToString(i + 1) + " 个参数类型与接口 '" + iface + "' 不一致: 期望 '" + want.params[i].toString() + "'，得到 '" + g.toString() + "'")
+            }
+            i = i + 1
+        }
+        // 返回类型：接口侧 ret 为空数组表示无返回值。
+        val wantVoid := want.ret.len() == 0 || (want.ret.len() > 0 && want.ret[0].kind == core.Kind.Void)
+        if retTypes.len() > 1
+        {
+            self.addDiag(self.posOf(mname), "类型 '" + typeName + "' 的方法 '" + mname + "' 返回类型与接口 '" + iface + "' 不一致: 接口只允许一个返回值")
+            r>
+        }
+        if wantVoid && retTypes.len() > 0
+        {
+            self.addDiag(self.posOf(mname), "类型 '" + typeName + "' 的方法 '" + mname + "' 返回类型与接口 '" + iface + "' 不一致: 接口无返回值，实现却返回 '" + retTypes[0] + "'")
+            r>
+        }
+        if !wantVoid
+        {
+            if retTypes.len() == 0
+            {
+                self.addDiag(self.posOf(mname), "类型 '" + typeName + "' 的方法 '" + mname + "' 返回类型与接口 '" + iface + "' 不一致: 期望 '" + want.ret[0].toString() + "'，实现无返回值")
+                r>
+            }
+            val g := self.resolveIfaceTypeName(retTypes[0])
+            if g.kind != core.Kind.Never && want.ret[0].kind != core.Kind.Never && !g.equals(want.ret[0])
+            {
+                self.addDiag(self.posOf(mname), "类型 '" + typeName + "' 的方法 '" + mname + "' 返回类型与接口 '" + iface + "' 不一致: 期望 '" + want.ret[0].toString() + "'，得到 '" + g.toString() + "'")
+            }
+        }
+    }
+
+    // resolveIfaceTypeName 解析类型文本；解析不出时返回 Never 占位
+    // （比对阶段见 Never 即跳过该位置）。
+    fn self mut resolveIfaceTypeName(name string) : core.DataType {
+        val r := self.inf.resolveTypeName(self.st, name)
+        if r.len() > 0
+        {
+            r> r[0]
+        }
+        r> core.Prim(core.Kind.Never)
+    }
+
+    // checkUnqualifiedPkgType 类型位置的跨包可见性（05_naming.md §4）：
+    //   ① 写了包内短名（无 `pkg.` 前缀）→ 必须用包限定名；
+    //   ② 写了 `pkg.Name` 但 Name 不是 PascalCase → 非导出类型。
+    // 递归进 `[]T` / `map[K]V` / `[N]T`：复合类型里的成员同样受限（29/30）。
+    fn self mut checkUnqualifiedPkgType(typeStr string) {
+        if typeStr == ""
+        {
+            r>
+        }
+        if strlib.StartsWith(typeStr, "[]")
+        {
+            self.checkUnqualifiedPkgType(strlib.SubStr(typeStr, 2, typeStr.len() - 2))
+            r>
+        }
+        val mk, mv, isMap := core.ParseMapType(typeStr)
+        if isMap
+        {
+            self.checkUnqualifiedPkgType(mk)
+            self.checkUnqualifiedPkgType(mv)
+            r>
+        }
+        val n, elemName, isFixed := core.ParseFixedArrayType(typeStr)
+        if isFixed
+        {
+            self.checkUnqualifiedPkgType(elemName)
+            r>
+        }
+        self.checkUnqualifiedPkgTypeName(typeStr)
+    }
+
+
+
+    // checkExternSigConflictsArena 扫描 extern 声明签名表的冲突。
+    //
+    // 表里每条是 `符号名|签名`。同名不同签名 → 报错（C 链接符号全局唯一，
+    // ABI 取决于哪个声明先被看到，属未定义行为）。Go 的 externFuncs 表在
+    // Analyzer 级逐声明比对，这里在整表上做一次等价扫描——因为声明可能全
+    // 在依赖包里，而依赖包收集期不跑 Checker。
+    fn self mut checkExternSigConflictsArena() {
+        val mut i := 0
+        for i < self.externSigs.len()
+        {
+            val mut ent := self.externSigs[i]
+            val mut bar := strlib.Index(ent, "|")
+            if bar > 0
+            {
+                val mut nm := strlib.SubStr(ent, 0, bar)
+                val mut sg := strlib.SubStr(ent, bar + 1, ent.len() - bar - 1)
+                val mut j := i + 1
+                for j < self.externSigs.len()
+                {
+                    val mut ent2 := self.externSigs[j]
+                    val mut bar2 := strlib.Index(ent2, "|")
+                    if bar2 > 0
+                    {
+                        val mut nm2 := strlib.SubStr(ent2, 0, bar2)
+                        val mut sg2 := strlib.SubStr(ent2, bar2 + 1, ent2.len() - bar2 - 1)
+                        if nm == nm2 && sg != sg2
+                        {
+                            self.addDiagOnce(self.here(), "extern 函数 '" + nm + "' 的声明与首次声明签名不一致（首次为 '" + sg + "'，此处为 '" + sg2 + "'）", 900000 + j)
+                        }
+                    }
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // checkUnqualifiedPkgTypeName 单个类型名的跨包可见性检查。
+    fn self mut checkUnqualifiedPkgTypeName(typeStr string) {
+        val nm := typeBaseNameInferStr(typeStr)
+        if nm == ""
+        {
+            r>
+        }
+        // ① 包限定形式：检查成员名的可见性
+        val dot := lastDotIndex(nm)
+        if dot >= 0
+        {
+            val pkgName := strlib.SubStr(nm, 0, dot)
+            val member := strlib.SubStr(nm, dot + 1, nm.len() - dot - 1)
+            if member == "" || exportLevelOfStr(member) == 2
+            {
+                r>
+            }
+            if self.pkgEnv.has(pkgName)
+            {
+                self.addDiag(self.here(), "不能访问包 '" + pkgName + "' 的非导出类型 '" + nm + "'（只允许 PascalCase 全局导出）")
+            }
+            r>
+        }
+        // 本地已声明（本文件/本包自己的类型）→ 正常
+        if self.st.lookup(nm).len() > 0
+        {
+            r>
+        }
+        // 在内置类型里 → 正常
+        if core.ResolveTypeName(nm).len() > 0
+        {
+            r>
+        }
+        // ② 无包前缀但某个已加载包里有同名的（非导出）类型 → 必须写限定名
+        val mut k := ""
+        for k in self.pkgEnv
+        {
+            val stt := self.pkgEnv[k]
+            if stt.lookup(nm).len() > 0
+            {
+                self.addDiag(self.here(), "类型 '" + nm + "' 属于包 '" + k + "'，必须使用包限定名 '" + k + "." + nm + "'")
+                r>
+            }
+        }
+    }
+
+}
+
+// ============================================================================
+// 合并自 check_util.nsr
+// ============================================================================
+
+
+// checkAssignable 判断 from 能否赋给 to。
+//
+// 规则（02_类型系统 §3）：
+//   - 完全相同 → 可以；
+//   - 整数 → 浮点 → 可以（拓宽）；
+//   - 窄整数 → 宽整数（同符号）→ 可以；
+//   - f32 → f64 → 可以；
+//   - 其余不行（结构体/枚举必须同名同包）。
+
+// elementTypeOf 取容器的元素类型（数组/Map/Chan/Task/Shared）。
+
+// isSwitchableKind switch 允许的 subject 类型（06_switch.md §1）。
+
+// caseVariantName 取 match 分支模式里的变体名。
+//
+// 两种形态：
+//   - `Color.Red`       → Infix(Ident("Color"), ".", Ident("Red"))，取右名
+//   - `Shape.Circle(r)` → Call(Infix(...), [r], [])，递归取被调方
+
+// expNameOf 取表达式里的标识符名（不是标识符时返回空）。
+
+// structHasHandleField 结构体是否（递归地）含 Chan/Task/Shared 句柄字段。
+
+// isAddressableNode 判断表达式是否是可取地址的左值（变量/字段/数组元素）。
+
+// ── kind 判定（按 core.Kind 编码）──────────────────────────────────────
+// isIntLitNode 节点是否为整数字面量（跨符号检查的字面量豁免）。
+
+// bothNumericKT 两者都是数值（整数/浮点）——元素类型一致性比较的数值豁免。
+
+// isMapKeyKind Map 键允许的类型：标量、string、枚举、裸指针。
+// externTypeViolation 判断类型名能否跨 extern 边界（20_extern.md §2.1）。
+// 返回空串表示合法；否则返回不合法的原因（拼进诊断）。
+//
+// 白名单：标量（整数/浮点/ptr<T>）与 void。其余一律不行——编译器管理的
+// 布局（string 的 ARC 头、数组长度头、Map 桶、结构体析构描述串）跨语言
+// 边界会立刻失效。
+
+// isOwnerType 类型是否「带所有者」——线程局部声明不允许（19_unsafe.md §5.5）。
+//
+// 带所有者 = 需要析构/释放：string（引用计数头）、动态数组、Map、
+// 带载荷枚举、Task/Chan/Shared 句柄。标量、定长数组（纯值）、裸指针允许。
+
+// isMemCallFlatType 类型名是否为 mem.call 允许的返回类型（标量/裸指针/void）。
+
+// isMemCallFlatKind kind 是否为 mem.call 允许的标量/指针。
+
+// blockStmtsOf 取 Block 节点的语句列表（非 Block 返回空）。
+
+// exportLevelOfStr 名字的可见性级别（05_naming.md §3）：
+// 2 = 全局导出（PascalCase）、1 = 本包共享（首字母小写含大写）、0 = 文件私有。
+
+
+// isMapKeyTypeOK 类型层判定：i128/u128 也不能作 Map 键。
+// 键统一按一个机器字（8 字节）哈希/存储，16 字节装不下会生成非法 IR。
+
+// isConstLiteralNode2 是否无类型字面量常量（数字/bool/字符串）。
+
+// intToString 十进制整数转字符串（诊断消息用）。
+
+// digitChar 个位数字转字符。
+
+// kindCode 把类型种类映射成整数编码（用于值语义比较）。
+//
+// 为什么不用 `i64(kind)`：Kind 是枚举，枚举不能直接转 i64；
+// 也不把 DataType 本身传来传去——`DataType` 是移动类型，跨函数传递
+// 会牵出借用视图悬垂。整数编码只携带「种类」这一维，够判定兼容性。
+//
+// 编码顺序与 core.Kind 声明顺序一致，因此「序号更大 = 更宽」的规则
+// 在整数编码上同样成立。
+
+// literalFitsKind 判断无类型字面量能否作为目标 kind 的常量（含范围检查）。
+// 整数字面量→整数目标需在范围内；整数字面量→浮点目标总是可以；
+// 浮点字面量→浮点总可以、→整数不行；bool/string 仅同类目标。
+
+// intLitInRange 判断整数值 v 是否落在目标整数 kind 的表示范围内。
+
+// isArrayLiteralNode 判断节点是否为数组字面量 `[a, b, c]`。
+
+// isMapLiteralNode 判断节点是否为 Map 字面量 `{k: v}`。
+
+// isFloatLitNode 节点是否为浮点字面量。
+
+// isSignedLitNode 节点是否为带一元正负号的数字字面量（`-100` / `+3`）。
+
+// intLitValueOf 取字面量的编译期整数值（诊断文案用；非整数一律 0）。
+
+// isArrayOrFixedKind 判断 kind 是否数组/定长数组（同为 Kind.Array=17）。
+
+// isConstLiteral 判断表达式是否为无类型字面量常量（数字/bool/字符串）。
+// 常量可隐式转换到目标类型，用于放宽声明式的严格 kind 比较。
+
+// isIntKind 整数种类（I8..U128，即编码 0..9）。
+
+// isSignedKind 有符号整数种类（I8..I128，即编码 0..4）。
+
+// isFloatKind 浮点种类（F32/F64）。
+
+// assignableByKind 按种类编码判定 from 能否赋给 to。
+//
+// 规则（02_类型系统 §3）：
+//   - 同一种类 → 可以；
+//   - 整数 → 浮点 → 可以（拓宽）；
+//   - 同符号整数、序号更大（更宽）→ 可以；
+//   - f32 → f64 → 可以；
+//   - 其余不行。
+//
+// 用编码而不是 DataType：`DataType` 是移动类型，比较时把它交出去会
+// 牵出宿主数组的移动，进而让调用方后续读到失效数组（本轮踩过两次）。
+
+// argAssignable 与 checkAssign 的兼容口径一致（含字面量常量由调用方另行放宽）。
+
+// ── 控制流返回完整性（对齐 Go blockAlwaysReturns/stmtAlwaysReturns）──────
+
+// ── 导出包装（供测试与 arena 对照使用）───────────────────────────────
+//
+// 本文件里的判断函数是非导出的；跨包（测试）需要入口，这里提供薄包装。
+
+// IsIntLitNode 节点是否整数字面量。
+
+// IsFloatLitNode 节点是否浮点字面量。
+
+// IsConstLiteralNode2 节点是否无类型字面量。
+
+// IsConstLiteral 节点是否无类型字面量常量（含一元负号）。
+
+// IsSignedLitNode 节点是否带符号数字字面量。
+
+// IsAddressableNode 节点是否可取地址左值。
+
+// IsArrayLiteralNode 节点是否数组字面量。
+
+// IsMapLiteralNode 节点是否 Map 字面量。
+
+// ExpNameOf 取表达式里的标识符名。
+
+// IntLitValueOf 取字面量的整数值。
+
+// LiteralFitsKind 字面量是否可表示在目标 kind 里。
+
+// CaseVariantName 取 match 模式里的变体名。
+
+// ════════════════════════════════════════════════════════════════════════
+// 编译期文件嵌入 embed（21_embed.md）
+// ════════════════════════════════════════════════════════════════════════
+
+// EmbedFile 一个被嵌入的文件（名 + 内容）。
+struct EmbedFile
+{
+    // name 文件名（不含目录）
+    name string
+    // source 文件全文
+    source string
+}
+
+// embedGlobMatch 判断文件名是否匹配简单的 glob 模式。
+//
+// 支持的语法（刻意保持最小）：
+//   - `*`  匹配任意个字符（不含 '/'）
+//   - `?`  匹配单个字符
+//   - 其余字符按字面比较
+//
+// 不支持 `**` / `[a-z]` / `{a,b}`：它们让「匹配确定性」变得难以说明，
+// 而 embed 的场景（内嵌一个目录的源文件）用 `dir/*.nsr` 就够了。
+fn embedGlobMatch(pat string, name string) : bool {
+    val mut pi := 0
+    val mut ni := 0
+    val mut starPi := i64(0) - 1
+    val mut starNi := i64(0)
+    for ni < name.len()
+    {
+        if pi < pat.len()
+        {
+            val pc := strlib.ByteAt(pat, pi)
+            if pc == 42
+            {
+                // '*'：记住回退点
+                starPi = pi
+                starNi = ni
+                pi = pi + 1
+                // 跳过连续的 '*'
+                for pi < pat.len() && strlib.ByteAt(pat, pi) == 42
+                {
+                    pi = pi + 1
+                }
+                continue
+            }
+            if pc == 63 || pc == strlib.ByteAt(name, ni)
+            {
+                pi = pi + 1
+                ni = ni + 1
+                continue
+            }
+        }
+        // 不匹配：回退到上一个 '*'
+        if starPi >= 0
+        {
+            pi = starPi + 1
+            starNi = starNi + 1
+            ni = starNi
+            continue
+        }
+        r> false
+    }
+    // 模式剩余部分必须全是 '*'
+    for pi < pat.len()
+    {
+        if strlib.ByteAt(pat, pi) != 42
+        {
+            r> false
+        }
+        pi = pi + 1
+    }
+    r> true
+}
+
+// embedSplitDir 把 "dir/pat" 拆成 (dir, pat)。无 '/' 时 dir = ""。
+fn embedSplitDir(pattern string) : (string, string) {
+    val mut i := pattern.len() - 1
+    for i >= 0
+    {
+        if strlib.ByteAt(pattern, i) == 47
+        {
+            r> strlib.SubStr(pattern, 0, i), strlib.SubStr(pattern, i + 1, pattern.len() - i - 1)
+        }
+        i = i - 1
+    }
+    r> "", pattern
+}
+
+// embedJoinPath 拼接路径（用 '/'）。
+fn embedJoinPath(a string, b string) : string {
+    if a == ""
+    {
+        r> b
+    }
+    r> a + "/" + b
+}
+
+// embedDirOf 源码路径的目录部分（无 '/' 时返回 "."）。
+fn embedDirOf(p string) : string {
+    val mut i := p.len() - 1
+    for i >= 0
+    {
+        if strlib.ByteAt(p, i) == 47 || strlib.ByteAt(p, i) == 92
+        {
+            if i == 0
+            {
+                r> strlib.SubStr(p, 0, 1)
+            }
+            r> strlib.SubStr(p, 0, i)
+        }
+        i = i - 1
+    }
+    r> "."
+}
+
+// embedSortBy 按名字升序排序（插入排序，文件数很少）。
+fn embedSortBy(files []EmbedFile) : []EmbedFile {
+    val mut out []EmbedFile = []
+    val mut i := 0
+    for i < files.len()
+    {
+        val mut f := files[i]
+        out.push(f)
+        i = i + 1
+    }
+    val mut a := 1
+    for a < out.len()
+    {
+        val mut cur := out[a].clone()
+        val mut b := a - 1
+        val mut going := true
+        for b >= 0 && going
+        {
+            if out[b].name > cur.name
+            {
+                out[b + 1] = out[b]
+                b = b - 1
+            }
+            else
+            {
+                going = false
+            }
+        }
+        out[b + 1] = cur
+        a = a + 1
+    }
+    r> out
+}
+
+impl Checker {
+    // checkEmbedDeclArena 处理 `embed("pat") val X := T` 声明。
+    //
+    // 流程：解析模式 → 展开匹配文件 → 按目标类型决定结果形态 → 校验。
+    //
+    // 注意：自举的 NIR 层从**常量表**取全局常量（evalAllTopConsts），
+    // 所以这里只需校验形态正确并登记「文件名 + 内容」；实际的常量值由
+    // globals.nsr 的常量求值阶段读取 embed 声明后填充。
+    fn self mut checkEmbedDeclArena(
+        mut nodes []parser.AstNode
+        stmt i64
+        pat string
+        names []string
+        types []string
+        isMut bool
+    ) {
+        // ① 只能包级、只能 val（不能 mut）、只能单名
+        if self.fnDepth > 0
+        {
+            self.addDiag(self.here(), "embed 只能用于包级 val 声明")
+        }
+        if isMut
+        {
+            self.addDiag(self.here(), "embed 声明的变量不能是 mut（内容在编译期固定）")
+        }
+        if names.len() != 1
+        {
+            self.addDiag(self.here(), "embed 声明只能有一个变量名")
+        }
+        // ② 必须有类型标注（初始化器是空的，类型决定结果形态）
+        if types.len() != 1 || types[0] == ""
+        {
+            self.addDiag(self.here(), "embed 声明必须写类型标注（string / []u8 / []T）")
+            r>
+        }
+        val tname := types[0]
+        // ③ 展开模式
+        val files := self.expandEmbedPattern(pat)
+        if files.len() == 0
+        {
+            self.addDiag(self.here(), "embed 模式未匹配到任何文件: " + pat)
+            r>
+        }
+        // ④ 按目标类型校验
+        if tname == "string"
+        {
+            if files.len() != 1
+            {
+                self.addDiag(self.here(), "embed 匹配到 " + intToString(files.len()) + " 个文件，不能赋给 string（请用结构体数组）")
+            }
+            r>
+        }
+        if tname == "[]u8"
+        {
+            if files.len() != 1
+            {
+                self.addDiag(self.here(), "embed 匹配到 " + intToString(files.len()) + " 个文件，不能赋给 []u8")
+            }
+            r>
+        }
+        // []T：T 必须是含 name + source 两个 string 字段的结构体
+        if !strlib.StartsWith(tname, "[]")
+        {
+            self.addDiag(self.here(), "embed 的目标类型必须是 string、[]u8 或含 name/source 字段的结构体数组")
+            r>
+        }
+        val elemName := strlib.SubStr(tname, 2, tname.len() - 2)
+        val tdefs := self.inf.resolveTypeName(self.st, elemName)
+        if tdefs.len() == 0 || tdefs[0].kind != core.Kind.Struct
+        {
+            self.addDiag(self.here(), "embed 的目标元素类型必须是结构体: " + elemName)
+            r>
+        }
+        val st := tdefs[0]
+        if !embedStructOk(st)
+        {
+            self.addDiag(self.here(), "embed 的目标结构体必须恰好包含 name 与 source 两个 string 字段")
+        }
+    }
+
+    // expandEmbedPattern 展开 embed 模式为文件列表（按文件名升序）。
+    //
+    // 模式相对**当前源文件目录**解析（与 import 相对路径规则一致）。
+    fn self expandEmbedPattern(pat string) : []EmbedFile {
+        val dir, fpat := embedSplitDir(pat)
+        val mut fullDir := embedDirOf(self.file)
+        if dir != ""
+        {
+            fullDir = embedJoinPath(fullDir, dir)
+        }
+        val entries := os.ListDir(fullDir)
+        val mut out []EmbedFile = []
+        val mut i := 0
+        for i < entries.len()
+        {
+            val name := entries[i]
+            if name != "." && name != ".." && embedGlobMatch(fpat, name)
+            {
+                val full := embedJoinPath(fullDir, name)
+                if !os.IsDir(full)
+                {
+                    val src := os.ReadFile(full)
+                    out.push(EmbedFile { name: name, source: src })
+                }
+            }
+            i = i + 1
+        }
+        r> embedSortBy(out)
+    }
+}
+
+// embedStructOk 结构体是否恰好有 name + source 两个 string 字段。
+fn embedStructOk(st core.DataType) : bool {
+    if st.fields.len() != 2
+    {
+        r> false
+    }
+    val mut hasName := false
+    val mut hasSource := false
+    val mut i := 0
+    for i < st.fields.len()
+    {
+        val f := st.fields[i]
+        if f.typ.kind == core.Kind.Void || f.typ.kind != core.Kind.String
+        {
+            r> false
+        }
+        if f.name == "name"
+        {
+            hasName = true
+        }
+        if f.name == "source"
+        {
+            hasSource = true
+        }
+        i = i + 1
+    }
+    r> hasName && hasSource
+}

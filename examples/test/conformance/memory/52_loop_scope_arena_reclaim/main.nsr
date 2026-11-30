@@ -1,0 +1,29 @@
+package main
+
+import "fmt"
+
+// D264：循环体作用域内的数组分配必须每轮回收。
+//
+// 若 arena push/pop 位置错（例如 push 被插到循环出口块、而不是体入口块），
+// 分配会落在 push 之前，pop 回滚不到 → 每轮泄漏，峰值随迭代数线性增长。
+// 本用例只验证正确性（分配/扩容/读取都正常）；内存是否平坦由
+// tools/peakmem.py 单独测量。
+
+fn main() {
+    val mut acc := 0
+    val mut i := 0
+    for i < 200 {
+        // 每轮重新分配，并靠 push 扩容（触发 arena 原地增长路径）
+        val mut a := []i64{}
+        val mut j := 0
+        for j < 128 {
+            a.push(j)
+            j = j + 1
+        }
+        assume(a.len() > 0)
+        assume(a.len() > 127)
+        acc = acc + a[0] + a[127]
+        i = i + 1
+    }
+    fmt.Println(fmt.Sprintf("acc={}", acc))
+}

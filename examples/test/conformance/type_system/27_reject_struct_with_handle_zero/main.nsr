@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §7
+// 设计要求: 含句柄字段的结构体不能用零值声明，必须用结构体字面量初始化句柄字段
+// 判定点: struct Holder 含 Chan 字段时 val h Holder 应被拒绝
+package main
+
+struct Holder {
+    ch Chan<i64>
+}
+
+fn main()
+{
+    val h Holder
+}

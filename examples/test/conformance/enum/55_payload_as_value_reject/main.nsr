@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1（D331）
+// 设计要求: 带载荷变体不能当纯标签值用——载荷无处安放，必须写成构造调用
+// 判定点: `Shape.Circle`（不带实参）作为值时拒绝
+
+package main
+
+enum Shape
+{
+    Circle(radius i64)
+}
+
+fn main()
+{
+    val a := Shape.Circle
+}

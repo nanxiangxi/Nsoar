@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9（D304）
+// 设计要求: 泛型函数的显式类型实参也可以是泛型实例
+// 判定点: identity<Box<i64>>(x) 编译并输出 1
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+fn identity<T>(x T) : T
+{
+    r> x
+}
+
+fn main()
+{
+    val b Box<i64> = Box<i64> { value: 1 }
+    val c := identity<Box<i64>>(b)
+    fmt.Println(fmt.ToString(c.value))
+}

@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/18_defer.md §4
+// 设计要求: defer 实参在语句处求值（早求值），之后修改不影响
+// 判定点: body/1
+package main
+import "fmt"
+
+fn main()
+{
+    val mut x := 1
+    defer fmt.Println(fmt.ToString(x))
+    x = 2
+    fmt.Println("body")
+}

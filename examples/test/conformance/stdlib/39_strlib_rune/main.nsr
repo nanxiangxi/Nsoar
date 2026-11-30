@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §strlib
+// 判定点: 码点切分/计数/查找/反转与左右空白裁剪（UTF-8 多字节）。
+package main
+
+import (
+    "fmt"
+    "strlib"
+)
+
+fn main()
+{
+    val s := "aé中"
+    val parts := strlib.SplitRunes(s)
+    assume(parts.len() >= 3)
+    fmt.Println("split=" + fmt.ToString(parts.len()) + "," + strlib.Join(parts, "|"))
+    fmt.Println("count=" + fmt.ToString(strlib.CountRune("aéa", 233)))
+    fmt.Println("index=" + fmt.ToString(strlib.IndexRune("héllo", 233)))
+    fmt.Println("contains=" + fmt.ToString(strlib.ContainsRune(s, 20013)))
+    fmt.Println("reverse=" + strlib.ReverseRunes(s))
+    fmt.Println("lt=[" + strlib.TrimLeftSpace("  a  ") + "]")
+    fmt.Println("rt=[" + strlib.TrimRightSpace("  a  ") + "]")
+}

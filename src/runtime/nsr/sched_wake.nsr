@@ -1,0 +1,647 @@
+package runtime
+
+// ============================================================================
+// 通道切片 S14：环形核心 + 等待链 + send/recv（D247）
+//
+// 本文件职责：通道环形核心、等待链唤醒、SPSC 身份认领。
+// 覆盖切片：S13、S14
+//
+// 调度器/通道/任务代码原在单个 sched.nsr（9000+ 行）里，现按 D239–D257 的
+// 切片边界拆分。同一 package runtime，跨文件符号直接可见。
+//
+// 这是通道的**整个算法体**，一次搬完而不是拆开：send/recv/扫描/唤醒互相
+// 递归调用，且共享 4 个等待计数（recv_waiting / send_waiting / cv_waiters /
+// / select_waiters）。半迁移是危险的：一侧用 4 字节原子、另一侧用 8 字节
+// CAS 改同一计数，两边会各改一半字节而互相覆盖。所以这一刀的边界是
+// 「这些计数的全部读写都在 Nsoar」。
+//
+// C 侧只剩通道/select 的**结构体布局**与偏移表；诊断串也在这里自己拼。
+//
+// --- 序号域加倍（Vyukov 环）---
+//   槽 pos 可写 ⇔ seq == 2*pos；已写入可读 ⇔ seq == 2*pos+1；
+//   消费者取走后再置 2*(pos+cap)，让该位置对新一轮 pos 重新可写。
+//   位置推进：MPMC 用 CAS；SPSC（唯一写者）用纯 store。
+//
+// --- 注册-检查协议（不丢唤醒）---
+//   生产者：发布 → 屏障 → 检查等待者计数 → 有则唤醒；
+//   等待者：登记计数 → 屏障 → 复查数据 → 有则撤销登记。
+//   任一侧漏掉屏障都会让双方同时挂起（实测 300k 消息、容量 1/2/4 必挂）。
+// ============================================================================
+
+intrinsic fn __chan_off_select_waiters() : i64
+intrinsic fn __chan_off_prod_task() : i64
+intrinsic fn __chan_off_cons_task() : i64
+intrinsic fn __chan_off_recv_waiters() : i64
+intrinsic fn __chan_off_recv_waiters_tail() : i64
+intrinsic fn __chan_off_send_waiters() : i64
+intrinsic fn __chan_off_send_waiters_tail() : i64
+intrinsic fn __chan_off_cv_waiters() : i64
+intrinsic fn __selreg_off_next() : i64
+intrinsic fn __selreg_off_sel() : i64
+intrinsic fn __selreg_sizeof() : i64
+
+
+extern fn nsoar_worker_block_begin()
+extern fn nsoar_worker_block_end()
+extern fn nsoar_rt_fiber_switch_out()
+extern fn nsoar_rt_fiber_switch_in()
+extern fn nsoar_chan_wake_selects_c(c ptr, hasSels i64)
+
+// ---- 通道字段的窄宽度访问 ----
+fn chanPanic(s string)
+{
+    nsoar_panic(mem.dataOf(s))
+}
+
+fn chanI32(c ptr, off i64) : i64
+{
+    r> i64(c.offset(off).cast<i32>().load())
+}
+
+fn setChanI32F(c ptr, off i64, v i64)
+{
+    c.offset(off).cast<i32>().store(i32(v))
+}
+
+fn chanI64(c ptr, off i64) : i64
+{
+    r> i64(c.offset(off).cast<i64>().load())
+}
+
+fn setChanI64(c ptr, off i64, v i64)
+{
+    c.offset(off).cast<i64>().store(i64(v))
+}
+
+fn chanPtr(c ptr, off i64) : ptr
+{
+    r> mem.loadPtr(c.offset(off))
+}
+
+fn setChanPtr(c ptr, off i64, v ptr)
+{
+    mem.storePtr(c.offset(off), v)
+}
+
+// 等待计数现在是 8 字节（rt_chan.inc 的 recv_waiting / send_waiting 已改
+// long long），因此直接用 mem.atomicAdd / atomicSub / atomicLoad——它们由
+// codegen 直接发射 lock xadd / xchg，不经任何 C 层。
+
+fn recvWaitPtr(c ptr) : ptr
+{
+    r> c.offset(__chan_off_recv_waiting())
+}
+
+fn sendWaitPtr(c ptr) : ptr
+{
+    r> c.offset(__chan_off_send_waiting())
+}
+
+// ---- 环形核心 ----
+
+linkname("nsoar_chan_publish")
+fn chanPublish(c ptr, value i64, single i64) : i64
+{
+    val cap := chanField(c, __chan_off_cap())
+    val cells := chanPtr(c, __chan_off_cells())
+    val cellSz := __chan_cell_sizeof()
+    val seqOff := __chan_cell_seq_off()
+    val valOff := __chan_cell_value_off()
+    val enqPtr := c.offset(__chan_off_enq_pos())
+    // ---- SPSC 专用环（D263）----
+    //
+    // Vyukov 环每个槽都带 seq，**生产者和消费者都会写同一个 seq 字**——
+    // 每次交接都要把那行抢到本核。SPSC（唯一写者 + 唯一读者）不需要
+    // 这个：只用两个位置指针（各自独占一条缓存行，见 NsoarChan 布局）
+    // 就能判断满/空，槽位里的 seq 永远不写。
+    //
+    // 实测（1M 消息、容量 1024）：Vyukov 17ms → 纯位置指针 11ms，
+    // 与 Rust `sync_channel` 的 10ms 持平。
+    if single != 0
+    {
+        val enq := enqPtr.cast<i64>().load()
+        val deq := c.offset(__chan_off_deq_pos()).cast<i64>().load()
+        if i64(enq) - i64(deq) >= cap
+        {
+            r> 0 - 1 // 满
+        }
+        val cell := cells.offset((i64(enq) & (cap - 1)) * cellSz)
+        cell.offset(valOff).cast<i64>().store(i64(value))
+        // 位置推进必须在值写入之后（x86 的 store 不会重排到前一条 store 之前；
+        // 读者侧同样靠位置读取得的顺序性）
+        enqPtr.cast<i64>().store(enq + 1)
+        r> 0
+    }
+    val mut pos := enqPtr.cast<i64>().load()
+    for true
+    {
+        val cell := cells.offset((i64(pos) & (cap - 1)) * cellSz)
+        val seq := cell.offset(seqOff).cast<i64>().load()
+        val dif := seq - 2 * pos
+        if dif == 0
+        {
+            if single != 0
+            {
+                // SPSC：唯一写者，位置行是生产者私有行，无需原子 RMW
+                enqPtr.cast<i64>().store(pos + 1)
+                cell.offset(valOff).cast<i64>().store(i64(value))
+                cell.offset(seqOff).cast<i64>().store(2 * pos + 1)
+                r> 0
+            }
+            if mem.atomicCas(enqPtr, i64(pos), i64(pos + 1)) == i64(pos)
+            {
+                cell.offset(valOff).cast<i64>().store(i64(value))
+                cell.offset(seqOff).cast<i64>().store(2 * pos + 1)
+                r> 0
+            }
+            pos = enqPtr.cast<i64>().load()
+        }
+        else if dif < 0
+        {
+            r> 0 - 1 // 满
+        }
+        else
+        {
+            pos = enqPtr.cast<i64>().load()
+        }
+    }
+    r> 0 - 1
+}
+
+linkname("nsoar_chan_consume")
+fn chanConsume(c ptr, out ptr, single i64) : i64
+{
+    val cap := chanField(c, __chan_off_cap())
+    val cells := chanPtr(c, __chan_off_cells())
+    val cellSz := __chan_cell_sizeof()
+    val seqOff := __chan_cell_seq_off()
+    val valOff := __chan_cell_value_off()
+    val deqPtr := c.offset(__chan_off_deq_pos())
+    // SPSC 专用环（D263，与 chanPublish 配对）：只读自己的位置与对方
+    // 的位置，槽里的 seq 不再写——两核不再争同一行。
+    if single != 0
+    {
+        val deq := deqPtr.cast<i64>().load()
+        val enq := c.offset(__chan_off_enq_pos()).cast<i64>().load()
+        if enq == deq
+        {
+            r> 0 - 1 // 空
+        }
+        val cell := cells.offset((i64(deq) & (cap - 1)) * cellSz)
+        out.cast<i64>().store(cell.offset(valOff).cast<i64>().load())
+        deqPtr.cast<i64>().store(deq + 1)
+        r> 0
+    }
+    val mut pos := deqPtr.cast<i64>().load()
+    for true
+    {
+        val cell := cells.offset((i64(pos) & (cap - 1)) * cellSz)
+        val seq := cell.offset(seqOff).cast<i64>().load()
+        val dif := seq - (2 * pos + 1)
+        if dif == 0
+        {
+            if single != 0
+            {
+                deqPtr.cast<i64>().store(pos + 1)
+                out.cast<i64>().store(cell.offset(valOff).cast<i64>().load())
+                cell.offset(seqOff).cast<i64>().store(2 * (pos + i64(cap)))
+                r> 0
+            }
+            if mem.atomicCas(deqPtr, i64(pos), i64(pos + 1)) == i64(pos)
+            {
+                out.cast<i64>().store(cell.offset(valOff).cast<i64>().load())
+                cell.offset(seqOff).cast<i64>().store(2 * (pos + i64(cap)))
+                r> 0
+            }
+            pos = deqPtr.cast<i64>().load()
+        }
+        else if dif < 0
+        {
+            r> 0 - 1 // 空
+        }
+        else
+        {
+            pos = deqPtr.cast<i64>().load()
+        }
+    }
+    r> 0 - 1
+}
+
+linkname("nsoar_chan_grow")
+fn chanGrow(c ptr)
+{
+    val oldCap := chanField(c, __chan_off_cap())
+    val oldCells := chanPtr(c, __chan_off_cells())
+    val deq := chanI64(c, __chan_off_deq_pos())
+    val enq := chanI64(c, __chan_off_enq_pos())
+    val count := enq - deq
+    val newCap := oldCap * 2
+    val cellSz := __chan_cell_sizeof()
+    val seqOff := __chan_cell_seq_off()
+    val valOff := __chan_cell_value_off()
+    val nc := mem.zeroed(newCap * cellSz)
+    if nc.isNull()
+    {
+        chanPanic("无界通道扩容失败")
+    }
+    val mut i := 0
+    for i < count
+    {
+        val dst := nc.offset(i * cellSz)
+        val src := oldCells.offset(((deq + i) % oldCap) * cellSz)
+        dst.offset(valOff).cast<i64>().store(src.offset(valOff).cast<i64>().load())
+        dst.offset(seqOff).cast<i64>().store(i64(2 * i + 1))
+        i = i + 1
+    }
+    for i < newCap
+    {
+        val dst := nc.offset(i * cellSz)
+        dst.offset(seqOff).cast<i64>().store(i64(2 * i))
+        dst.offset(valOff).cast<i64>().store(i64(0))
+        i = i + 1
+    }
+    mem.free(oldCells)
+    setChanPtr(c, __chan_off_cells(), nc)
+    setChanField(c, __chan_off_cap(), newCap)
+    setChanI64(c, __chan_off_deq_pos(), 0)
+    setChanI64(c, __chan_off_enq_pos(), count)
+}
+
+linkname("nsoar_chan_send_ready")
+fn chanSendReady(c ptr) : i64
+{
+    if c.isNull() || chanI32(c, __chan_off_closed()) != 0
+    {
+        r> 0
+    }
+    if chanI32(c, __chan_off_unbounded()) != 0
+    {
+        r> 1 // 无界：永不因满而阻塞，恒可发送
+    }
+    val enq := chanI64(c, __chan_off_enq_pos())
+    val deq := chanI64(c, __chan_off_deq_pos())
+    if enq - deq < i64(chanField(c, __chan_off_cap()))
+    {
+        r> 1
+    }
+    r> 0
+}
+
+fn chanOption(ok i64, value i64) : ptr
+{
+    val opt := optionAlloc()
+    opt.cast<i64>().store(i64(ok))
+    opt.offset(8).cast<i64>().store(i64(value))
+    r> opt
+}
+
+// ---- 等待链唤醒 ----
+
+// chanWakeList 唤醒一条等待链（收「链头地址」，内部就地摘下）。
+// C 侧的 chan_close 仍按这个签名调用。
+linkname("nsoar_chan_wake_list")
+fn chanWakeList(headPtr ptr, counterKind i64, c ptr)
+{
+    val head := mem.loadPtr(headPtr)
+    mem.storePtr(headPtr, nilPtrValue())
+    chanWakeChain(head, counterKind, c)
+}
+
+// chanWakeChain 唤醒一条已经**摘下**的等待链（传入链头值）。
+// 摘链必须在通道锁内完成，本函数只负责锁外唤醒。
+fn chanWakeChain(head ptr, counterKind i64, c ptr)
+{
+    val mut w := head
+    for !w.isNull()
+    {
+        val next := mem.loadPtr(w.offset(__task_off_wait_next()))
+        mem.storePtr(w.offset(__task_off_wait_next()), nilPtrValue())
+        if loadI32(w, __task_off_stateless()) != 0 && counterKind >= 0
+        {
+            val blk := mem.loadPtr(w.offset(__task_off_block_obj()))
+            if !blk.isNull()
+            {
+                if counterKind == 0
+                {
+                    mem.atomicSub(recvWaitPtr(blk), 1)
+                }
+                else
+                {
+                    mem.atomicSub(sendWaitPtr(blk), 1)
+                }
+            }
+        }
+        taskWakeTo(w, 1, c)
+        if gChanStats != 0
+        {
+            gCntWakeTasks = gCntWakeTasks + 1
+        }
+        w = next
+    }
+}
+
+linkname("nsoar_chan_wake_selects")
+fn chanWakeSelects(c ptr, hasSels i64)
+{
+    if hasSels == 0
+    {
+        r> // 无 select 等待者：免一次加锁（热路径常见）
+    }
+    val tasks := mem.alloc(64 * 8)
+    val mut ns := 0
+    __lock_lock(c.offset(__chan_off_lock()))
+    val mut reg := chanPtr(c, __chan_off_select_waiters())
+    for !reg.isNull() && ns < 64
+    {
+        val sel := mem.loadPtr(reg.offset(__selreg_off_sel()))
+        if !sel.isNull()
+        {
+            val t := mem.loadPtr(sel.offset(__sel_off_task()))
+            if !t.isNull()
+            {
+                // 持通道锁 pin：解锁后 select 可能从另一通道醒来并结束。
+                taskPin(t)
+                mem.storePtr(tasks.offset(ns * 8), t)
+                ns = ns + 1
+            }
+        }
+        reg = mem.loadPtr(reg.offset(__selreg_off_next()))
+    }
+    __lock_unlock(c.offset(__chan_off_lock()))
+    val mut i := 0
+    for i < ns
+    {
+        val t := mem.loadPtr(tasks.offset(i * 8))
+        taskWakeTo(t, 1, c)
+        taskUnpin(t)
+        i = i + 1
+    }
+    mem.free(tasks)
+}
+
+// chanWakeReaders 唤醒接收者/select。
+//
+// maxTasks > 0：最多从任务等待链上唤醒这么多接收者（一次 send 对应一个值，
+//   或延迟批量检查对应最多一个 batch 的值）；其余等待者留在链上等后续值。
+// maxTasks <= 0：摘下并唤醒整条链（close 等广播场景；当前 send 路径不用）。
+//
+// 旧实现每次都摘下**整条**接收链并全部唤醒：idle 基准里 10 万任务几乎同时
+// 阻塞在 recv 上，主线程每发一个值都会唤醒全部剩余等待者（雷群），它们抢
+// 不到值又全部重新 park——实测 recv_park≈3×K、taskruns≈5×K，是与 Go 的
+// 主要差距。按「一个值唤醒一个接收者」后，等待者数量线性下降。
+linkname("nsoar_chan_wake_readers")
+fn chanWakeReaders(c ptr, hasAny i64, hasSels i64, maxTasks i64)
+{
+    if hasAny == 0
+    {
+        r>
+    }
+    val sels := wakeBuf()
+    val mut ns := 0
+    __lock_lock(c.offset(__chan_off_lock()))
+    // **持锁摘下等待链**：解锁后再读会被别的线程改动。
+    val mut recvs := chanPtr(c, __chan_off_recv_waiters())
+    if maxTasks > 0 && !recvs.isNull()
+    {
+        // 只摘前 maxTasks 个节点（保持链序），其余留在通道上。
+        val mut n := 0
+        val mut cur := recvs
+        val mut last := recvs
+        for !cur.isNull() && n < maxTasks
+        {
+            last = cur
+            cur = mem.loadPtr(cur.offset(__task_off_wait_next()))
+            n = n + 1
+        }
+        mem.storePtr(last.offset(__task_off_wait_next()), nilPtrValue())
+        setChanPtr(c, __chan_off_recv_waiters(), cur)
+        if cur.isNull()
+        {
+            setChanPtr(c, __chan_off_recv_waiters_tail(), nilPtrValue())
+        }
+    }
+    else
+    {
+        setChanPtr(c, __chan_off_recv_waiters(), nilPtrValue())
+        setChanPtr(c, __chan_off_recv_waiters_tail(), nilPtrValue())
+    }
+    if chanI32(c, __chan_off_cv_waiters()) > 0
+    {
+        // 非任务上下文（main 协调线程）阻塞在通道 cv 上——它们不在
+        // recv_waiters 链上，只能靠广播唤醒。快路径曾漏掉这一步：
+        // 登记后一直睡，无人再唤醒（实测单 worker 下 main 永挂）。
+        nsoar_cond_broadcast(c.offset(__chan_off_cv()))
+    }
+    if hasSels != 0
+    {
+        val mut reg := chanPtr(c, __chan_off_select_waiters())
+        for !reg.isNull() && ns < 64
+        {
+            val sel := mem.loadPtr(reg.offset(__selreg_off_sel()))
+            if !sel.isNull()
+            {
+                val t := mem.loadPtr(sel.offset(__sel_off_task()))
+                if !t.isNull()
+                {
+                    taskPin(t)
+                    mem.storePtr(sels.offset(ns * 8), t)
+                    ns = ns + 1
+                }
+            }
+            reg = mem.loadPtr(reg.offset(__selreg_off_next()))
+        }
+    }
+    __lock_unlock(c.offset(__chan_off_lock()))
+    chanWakeChain(recvs, 0, c)
+    val mut i := 0
+    for i < ns
+    {
+        val t := mem.loadPtr(sels.offset(i * 8))
+        taskWakeTo(t, 1, c)
+        taskUnpin(t)
+        i = i + 1
+    }
+}
+
+linkname("nsoar_chan_wake_writers")
+fn chanWakeWriters(c ptr, hasAny i64, hasSels i64)
+{
+    if hasAny == 0
+    {
+        r>
+    }
+    val mut sendSeg := nilPtrValue()
+    __lock_lock(c.offset(__chan_off_lock()))
+    val enq := chanI64(c, __chan_off_enq_pos())
+    val deq := chanI64(c, __chan_off_deq_pos())
+    val freeSlots := i64(chanField(c, __chan_off_cap())) - (enq - deq)
+    if freeSlots > 0
+    {
+        val mut cnt := i64(0)
+        val mut last := nilPtrValue()
+        val mut cur := chanPtr(c, __chan_off_send_waiters())
+        for !cur.isNull() && cnt < freeSlots
+        {
+            last = cur
+            cur = mem.loadPtr(cur.offset(__task_off_wait_next()))
+            cnt = cnt + 1
+        }
+        if !last.isNull()
+        {
+            // 摘下的这一段（head..last）就是要唤醒的，交给锁外处理；
+            // 剩下的 cur 留在链表上等下一轮（按空闲槽位限量唤醒，
+            // 避免惊群把交接成本放大数十倍）。
+            sendSeg = chanPtr(c, __chan_off_send_waiters())
+            setChanPtr(c, __chan_off_send_waiters(), cur)
+            mem.storePtr(last.offset(__task_off_wait_next()), nilPtrValue())
+            if cur.isNull()
+            {
+                setChanPtr(c, __chan_off_send_waiters_tail(), nilPtrValue())
+            }
+        }
+        if chanI32(c, __chan_off_cv_waiters()) > 0
+        {
+            nsoar_cond_broadcast(c.offset(__chan_off_cv()))
+        }
+    }
+    __lock_unlock(c.offset(__chan_off_lock()))
+    chanWakeChain(sendSeg, 1, c)
+    // 取走一个值后缓冲可能仍有数据：其他 select 也应重扫
+    if hasSels != 0
+    {
+        chanWakeSelects(c, 1)
+    }
+}
+
+// ---- SPSC 身份认领 ----
+// SPSC 契约（单发送者/单接收者）由运行时**强制**：首个发送者/接收者用 CAS
+// 认领身份（任务指针；非任务上下文用线程 id），出现第二个不同身份直接 panic。
+// 有了这个保证，「两个写者同时推进位置」永不发生，位置推进才能降级为纯 store
+// ——省掉每消息一次 locked RMW（实测跨核快 33%）。
+
+extern fn nsoar_plat_tid() : i64
+
+// SPSC 身份缓存（D263）：认领一次后每消息只比缓存，不再每消息取线程 id。
+thread_local mut tSpscProdChan ptr
+thread_local mut tSpscProdId i64
+thread_local mut tSpscConsChan ptr
+thread_local mut tSpscConsId i64
+// 缓存认领时的执行上下文（任务 unique_id，0 = 非任务线程）。命中判定必须
+// 连它一起比：worker 线程上会先后跑很多任务，只比「通道 + 通道上记的身份」
+// 会把**另一个任务**误判成当初认领的那个，SPSC 的多发送者/多接收者违约
+// 就静默漏检（实测两个发送者都 send 成功、程序正常结束）。
+thread_local mut tSpscProdCtx i64
+thread_local mut tSpscConsCtx i64
+
+// spscCtxId 当前执行上下文的身份：任务用 unique_id（对象来自池，地址会复用，
+// 不能拿指针当身份），非任务线程用线程 id。
+fn spscCtxId() : i64
+{
+    if !gCurTask.isNull()
+    {
+        r> i64(gCurTask.offset(__task_off_unique_id()).cast<i64>().load())
+    }
+    r> nsoar_plat_tid()
+}
+
+fn spscOwnerId() : i64
+{
+    if !gCurTask.isNull()
+    {
+        // 用任务身份号而非对象地址（D273）：任务对象来自池，地址复用会
+        // 让「前一个任务」和「拿到同一块内存的新任务」被认成同一个，
+        // SPSC 的多发送者/多接收者违约就检测不到了（且时序偶发）。
+        // unique_id 从 1 起，不会与下面的线程 id 混淆——非任务上下文
+        // 走 tid 分支，两者不同域，但同一通道只会在一种上下文里收发。
+        r> i64(gCurTask.offset(__task_off_unique_id()).cast<i64>().load())
+    }
+    r> nsoar_plat_tid()
+}
+
+fn spscPanic(msg string)
+{
+    nsoar_panic(mem.dataOf(msg))
+}
+
+linkname("nsoar_chan_spsc_prod")
+fn chanSpscProd(c ptr) : i64
+{
+    val off := __chan_off_prod_task()
+    // 快路径（D263）：认领之后每消息只做一次普通读 + 比较。
+    // 原先每次都调 spscOwnerId()——它在非任务上下文要走
+    // nsoar_plat_tid()（系统调用），是每消息的固定大开销。
+    // 认领成功后把 owner id 缓存进线程局部，后续直接比缓存。
+    if tSpscProdChan == c && tSpscProdCtx == spscCtxId() &&
+        i64(c.offset(off).cast<i64>().load()) == tSpscProdId
+    {
+        r> 1
+    }
+    val me := spscOwnerId()
+    val cur := i64(c.offset(off).cast<i64>().load())
+    if cur == me
+    {
+        tSpscProdChan = c
+        tSpscProdId = me
+        tSpscProdCtx = spscCtxId()
+        r> 1
+    }
+    if cur != 0
+    {
+        spscPanic("SPSC 通道（chan.new_spsc）只能有一个发送者；多发送者请改用 chan.new")
+    }
+    if mem.atomicCas(c.offset(off), 0, me) != 0
+    {
+        if i64(c.offset(off).cast<i64>().load()) == me
+        {
+            tSpscProdChan = c
+            tSpscProdId = me
+            tSpscProdCtx = spscCtxId()
+            r> 1
+        }
+        spscPanic("SPSC 通道（chan.new_spsc）只能有一个发送者；多发送者请改用 chan.new")
+    }
+    tSpscProdChan = c
+    tSpscProdId = me
+    tSpscProdCtx = spscCtxId()
+    r> 1
+}
+
+linkname("nsoar_chan_spsc_cons")
+fn chanSpscCons(c ptr) : i64
+{
+    val off := __chan_off_cons_task()
+    if tSpscConsChan == c && tSpscConsCtx == spscCtxId() &&
+        i64(c.offset(off).cast<i64>().load()) == tSpscConsId
+    {
+        r> 1
+    }
+    val me := spscOwnerId()
+    val cur := i64(c.offset(off).cast<i64>().load())
+    if cur == me
+    {
+        tSpscConsChan = c
+        tSpscConsId = me
+        tSpscConsCtx = spscCtxId()
+        r> 1
+    }
+    if cur != 0
+    {
+        spscPanic("SPSC 通道（chan.new_spsc）只能有一个接收者；多接收者请改用 chan.new")
+    }
+    if mem.atomicCas(c.offset(off), 0, me) != 0
+    {
+        if i64(c.offset(off).cast<i64>().load()) == me
+        {
+            tSpscConsChan = c
+            tSpscConsId = me
+            tSpscConsCtx = spscCtxId()
+            r> 1
+        }
+        spscPanic("SPSC 通道（chan.new_spsc）只能有一个接收者；多接收者请改用 chan.new")
+    }
+    tSpscConsChan = c
+    tSpscConsId = me
+    tSpscConsCtx = spscCtxId()
+    r> 1
+}
+

@@ -1,0 +1,24 @@
+package lib
+
+struct Box {
+    n i64
+}
+
+// New 返回结构体字面量 → 区域继承函数（分配在调用方 arena 帧）。
+fn New(n i64) : Box {
+    r> Box { n: n }
+}
+
+// Build 在循环里调用继承函数并把结果 push 进数组。
+// 若翻译器没把 arena 值深拷贝到堆，数组元素会全部指向 arena 复用的同一块内存。
+fn Build() : []Box {
+    val mut out []Box = []
+    val mut i := 0
+    for i < 3
+    {
+        val b := New(i)
+        out.push(b.clone())
+        i = i + 1
+    }
+    r> out
+}

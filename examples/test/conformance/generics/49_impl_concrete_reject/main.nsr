@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: V1 禁止对具体实例声明 impl（不写类型参数的泛型 impl）
+// 判定点: impl Pair<i64, string> 编译报错（具体化泛型 impl）
+
+package main
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+impl Pair<i64, string>
+{
+    fn self tag() : string
+    {
+        r> "x"
+    }
+}
+
+fn main()
+{
+}

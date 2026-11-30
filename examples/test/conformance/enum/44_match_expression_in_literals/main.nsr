@@ -1,0 +1,50 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5.5
+// 设计要求: match 表达式可用于数组元素、Map 值与结构体字段
+// 判定点: 字面量各位置均取到所选分支的值
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+}
+
+struct Tag
+{
+    text string
+}
+
+fn pick(c Color) : string
+{
+    r> match c
+    {
+        Color.Red => { y> "red" }
+        Color.Green => { y> "green" }
+    }
+}
+
+fn main()
+{
+    val c := Color.Green
+    val arr := [
+        match c
+        {
+            Color.Red => { y> "r" }
+            Color.Green => { y> "g" }
+        }
+        "z"
+    ]
+    val m := {
+        "k": match c
+        {
+            Color.Red => { y> "R" }
+            Color.Green => { y> "G" }
+        }
+    }
+    val t := Tag{text: pick(c)}
+    fmt.Println(arr[0])
+    fmt.Println(m.get("k"))
+    fmt.Println(t.text)
+}

@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §5
+// 设计要求: keys() 独立快照可在 Map 离开作用域后使用
+// 判定点: 返回 keys 后调用方读到全部键
+
+package main
+import "fmt"
+
+fn keys_of() : []string
+{
+    val m := {"a": 1, "b": 2}
+    r> m.keys()
+}
+
+fn main()
+{
+    val ks := keys_of()
+    fmt.Println(fmt.ToString(ks.len()))
+    val mut n := 0
+    for k in ks
+    {
+        n = n + k.len()
+    }
+    fmt.Println(fmt.ToString(n))
+}

@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: strlib Split / Join
+// 判定点: 保留空片段；空分隔符按字节分割；Join 还原
+
+package main
+import "fmt"
+import "strlib"
+
+fn main()
+{
+    val parts := strlib.Split("a,b,,c", ",")
+    fmt.Println(fmt.ToString(parts.len()))
+    for p in parts
+    {
+        fmt.Println("[" + p + "]")
+    }
+    fmt.Println(fmt.ToString(strlib.Split("abc", "").len()))
+    fmt.Println(strlib.Join(parts, "|"))
+}

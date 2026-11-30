@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §6
+// 设计要求: 显式转换只针对数值类型；结构体类型名不是函数，不能用调用语法构造值
+// 判定点: Point(1) 应报类型不能作为函数调用
+package main
+
+struct Point {
+    x i64
+    y i64
+}
+
+fn main()
+{
+    val p := Point(1)
+}

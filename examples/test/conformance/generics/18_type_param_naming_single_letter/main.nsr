@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §11
+// 设计要求: 类型参数使用单个大写字母（T/A/B/K/V）时豁免标识符 ≥3 字符规则
+// 判定点: 单字母类型参数 T/A/B 的泛型函数与结构体可正常声明与使用
+
+package main
+import "fmt"
+
+struct Pair<A, B>
+{
+    first  A
+    second B
+}
+
+fn get<T>(x T) : T
+{
+    r> x
+}
+
+fn main()
+{
+    val p := Pair<i64, i64> { first: 1, second: 2 }
+    fmt.Println(fmt.ToString(get(p.first)))
+    fmt.Println(fmt.ToString(get(p.second)))
+}

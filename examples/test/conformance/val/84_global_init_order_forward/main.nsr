@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局变量初始化按直接引用依赖排序
+// 判定点: A 依赖后声明的 B，B 先初始化
+
+package main
+import "fmt"
+
+val mut A := B + 1
+val mut B := 2
+
+fn main()
+{
+    fmt.Println(fmt.ToString(A))
+}

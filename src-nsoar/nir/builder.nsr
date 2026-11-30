@@ -1,0 +1,27 @@
+// Package nir —— 指令构建器
+//
+// 对应 src/nir/builder.go：单调递增的虚拟寄存器 ID 分配器。
+package nir
+
+// Builder NIR 指令构建器（Go: type Builder）。
+struct Builder
+{
+    VrCounter i64
+}
+
+// NewBuilder 创建新的构建器（Go: NewBuilder）。
+fn NewBuilder() : Builder
+{
+    r> Builder { VrCounter: 0 }
+}
+
+impl Builder
+{
+    // NewVR 创建新的虚拟寄存器 ID（Go: Builder.NewVR）。
+    fn self mut NewVR() : i64
+    {
+        val id := self.VrCounter
+        self.VrCounter = self.VrCounter + 1
+        r> id
+    }
+}

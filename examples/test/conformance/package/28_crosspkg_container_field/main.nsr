@@ -1,0 +1,43 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §7 / 07_包与模块（D338）
+// 设计要求: 结构体字段是「导入包类型」的容器时，字段类型必须保留容器前缀
+// 判定点: `p.items.len()` 正常（此前 `[]lib.Item` 被限定成裸 `Item`，
+//         `.len()` 被误当成结构体方法 → 引用未定义符号 `Item_len`）
+
+package main
+
+import "fmt"
+import "pkgcont/lib"
+
+struct Holder
+{
+    items []lib.Item
+    tags []string
+}
+
+impl Holder
+{
+    fn self count() : i64
+    {
+        r> self.items.len() + self.tags.len()
+    }
+}
+
+fn main()
+{
+    val empty []lib.Item = []
+    val tags := ["a", "b"]
+    val h := Holder {
+        items: empty
+        tags: tags
+    }
+    fmt.Println(fmt.ToString(h.count()))
+
+    val mut h2 := Holder {
+        items: []
+        tags: []
+    }
+    h2.items.push(lib.Make(7).clone())
+    fmt.Println(fmt.ToString(h2.count()))
+    assume(h2.items.len() > 0)
+    fmt.Println(fmt.ToString(h2.items[0].n))
+}

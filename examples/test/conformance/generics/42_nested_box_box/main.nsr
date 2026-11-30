@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9（D304）
+// 设计要求: `>>` 词法合并不影响嵌套泛型实参——内层只关闭自己那一层
+// 判定点: Box<Box<i64>> 编译，链式字段访问得到 1
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+fn main()
+{
+    val b Box<Box<i64>> = Box<Box<i64>> { value: Box<i64> { value: 1 } }
+    fmt.Println(fmt.ToString(b.value.value))
+}

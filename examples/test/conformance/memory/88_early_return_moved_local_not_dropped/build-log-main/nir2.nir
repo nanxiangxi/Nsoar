@@ -1,0 +1,67 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 7
+
+define []i64 @pick(i64 %n) {
+  bb0: [entry]
+    %__nsoar_rmark_205 = val_decl i64
+    scope_begin %fn region=1
+    %v1561 = arr.new i64
+    %none = val_decl mut []i64, %v1561
+    %v1562 = val_ref %n
+    %v1563 = icmp eq %v1562, 5
+    br %v1563, label %bb1, label %bb2
+  bb1: [if.then]
+    %v1564 = val_ref %none
+    %v1565 = val_ref %__nsoar_rmark_205
+    <nil> = call void @nsoar_region_transfer(%v1565)
+    ret %v1564
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v1566 = val_ref %n
+    %v1567 = icmp eq %v1566, 0
+    br %v1567, label %bb4, label %bb5
+  bb4: [if.then]
+    %ei = val_decl mut i64, 0
+    %v1568 = val_ref %ei
+    %v1569 = add %v1568, 1
+    write %ei, %v1569
+    br label %bb6
+  bb5: [if.else]
+    br label %bb6
+  bb6: [if.merge]
+    %v1570 = arr.new i64
+    %one = val_decl mut []i64, %v1570
+    %v1571 = val_ref %one
+    %v1572 = arr.push %v1571, 7
+    write %one, %v1572
+    %v1573 = val_ref %one
+    %v1574 = val_ref %__nsoar_rmark_205
+    <nil> = call void @nsoar_region_transfer(%v1574)
+    ret %v1573
+}
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_208 = val_decl i64
+    scope_begin %fn region=1
+    %v1581 = call []i64 @pick(5)
+    %v1582 = arr.len %v1581
+    %v1583 = call string @fmt.ToString_i64(%v1582)
+    %v1584 = call void @fmt.Println_string(%v1583)
+    <nil> = call void @nsoar_string_release(%v1583)
+    %v1585 = call []i64 @pick(1)
+    %v1586 = arr.len %v1585
+    %v1587 = call string @fmt.ToString_i64(%v1586)
+    %v1588 = call void @fmt.Println_string(%v1587)
+    <nil> = call void @nsoar_string_release(%v1587)
+    %v1589 = call []i64 @pick(5)
+    %v1590 = arr.len %v1589
+    %v1591 = call string @fmt.ToString_i64(%v1590)
+    %v1592 = call void @fmt.Println_string(%v1591)
+    <nil> = call void @nsoar_string_release(%v1591)
+    %v1593 = val_ref %__nsoar_rmark_208
+    <nil> = call void @nsoar_region_release(%v1593)
+    ret void
+}
+

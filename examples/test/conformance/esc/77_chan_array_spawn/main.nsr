@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/04_并发/README.md §2、§5.1
+// 设计要求: 数组消息通道可跨 spawn 传递（句柄 clone 共享）
+// 判定点: 生产者发送动态数组，主任务 recv 读到并等待任务结束
+
+package main
+import "fmt"
+
+fn produce(ch Chan<[]string>)
+{
+    val a []string = ["x", "y"]
+    ch.send(a.move())!
+    ch.close()
+}
+
+fn main()
+{
+    val ch Chan<[]string> = chan.new(1)
+    scope {
+        val t := spawn produce(ch.clone())
+        val m := ch.recv()!
+        if m.ok
+        {
+            assume(m.value.len() > 0)
+            fmt.Println(m.value[0])
+            assume(m.value.len() > 1)
+            fmt.Println(m.value[1])
+        }
+        t.wait()!
+    }
+}

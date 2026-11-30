@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4.1（显式类型实参）
+// 设计要求: 泛型多返回值调用可使用显式类型实参
+// 判定点: pair<i64>(...) 与 pair<string>(...) 均正确解包
+package main
+import "fmt"
+
+fn pair<T>(a T, b T) : (T, T) { r> b, a }
+
+fn main()
+{
+    val x, y := pair<i64>(1, 2)
+    fmt.Println(fmt.ToString(x) + " " + fmt.ToString(y))
+    val s, t := pair<string>("a", "b")
+    fmt.Println(s + t)
+}

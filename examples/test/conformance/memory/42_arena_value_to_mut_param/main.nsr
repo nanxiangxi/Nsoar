@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4 / §6
+// 设计要求: 继承函数的 arena 返回值作为可变实参时，所有权转入被调方，
+//           编译器将其晋升为独立堆副本，被调方收尾不得释放调用方的 arena 本体
+// 判定点: 被调函数 push 后看到 3 个元素并正常返回；程序正常结束（无堆损坏）
+package main
+import "fmt"
+
+fn buildArr() : []i64
+{
+    r> []i64{1, 2}
+}
+
+fn addOne(xs []i64) : i64
+{
+    xs.push(3)
+    r> xs.len()
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(addOne(buildArr())))
+    fmt.Println("end")
+}

@@ -1,0 +1,17 @@
+// 浮点格式化缓冲区：fixedFormat/sciFormat 用 memAlloc 的 buf/ds/es 必须
+// 在 stringNew 之后 memFree，否则每格式化一个 f64 泄漏 ~72B
+// （100 万轮 Stringify 循环实测 +64MB）。
+package main
+import "fmt"
+
+fn main()
+{
+    val mut i i64 = 0
+    val mut t i64 = 0
+    for i < 300000
+    {
+        t = t + fmt.ToString(1.5).len()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(t))
+}

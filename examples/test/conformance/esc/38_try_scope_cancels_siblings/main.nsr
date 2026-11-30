@@ -1,0 +1,42 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.6
+// 设计要求: try_scope 内任一子任务失败 → 取消其余兄弟任务
+// 判定点: boom 失败后 slow 被取消（不输出 sibling-done），仅 caught/end
+// 说明: slow 的 30 亿次循环远超测试超时；未被取消时会输出 sibling-done
+
+package main
+import "fmt"
+
+fn boom() : i64 !AppError
+{
+    r> AppError::Failed
+}
+
+fn slow() : i64
+{
+    val mut i := 0
+    for i < 3000000000 {
+        i = i + 1
+    }
+    fmt.Println("sibling-done")
+    r> 0
+}
+
+fn run() : i64 !AppError
+{
+    val r := try_scope {
+        val a := spawn boom()
+        val b := spawn slow()
+        val v := a.wait()!
+        y> v
+    }
+    r> r
+}
+
+fn main()
+{
+    val v := run()! !> {
+        fmt.Println("caught")
+        r> 0
+    }
+    fmt.Println("end")
+}

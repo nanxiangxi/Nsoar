@@ -1,0 +1,82 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 7
+
+define fn_1_i64__pi64 @makeAdder(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1568 = call i8* @nsoar_closure_new(2, 0, 8)
+    %v1569 = ptrtoint @closure_1561 to i64
+    arr.set %v1568, 0, %v1569
+    %v1570 = val_ref %n
+    arr.set %v1568, 1, %v1570
+    ret %v1568
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1571 = call fn_1_i64__pi64 @makeAdder(10)
+    %a = val_decl fn_1_i64__pi64, %v1571
+    %v1572 = val_ref %a
+    <nil> = call void @nsoar_closure_retain(%v1572)
+    %b = val_decl fn_1_i64__pi64, %v1572
+    %v1579 = val_ref %a
+    %v1580 = arr.get %v1579, 0
+    %v1581 = inttoptr %v1580 to ptr
+    %v1582 = call i64 %v1581(%v1579, 5)
+    %v1583 = call string @fmt.ToString_i64(%v1582)
+    %v1584 = call void @fmt.Println_string(%v1583)
+    <nil> = call void @nsoar_string_release(%v1583)
+    %v1585 = val_ref %b
+    %v1586 = arr.get %v1585, 0
+    %v1587 = inttoptr %v1586 to ptr
+    %v1588 = call i64 %v1587(%v1585, 7)
+    %v1589 = call string @fmt.ToString_i64(%v1588)
+    %v1590 = call void @fmt.Println_string(%v1589)
+    <nil> = call void @nsoar_string_release(%v1589)
+    %sum = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v1591 = val_ref %i
+    %v1592 = icmp slt %v1591, 500
+    br %v1592, label %bb2, label %bb4
+  bb2: [for.body]
+    %v1593 = val_ref %i
+    %v1594 = call fn_1_i64__pi64 @makeAdder(%v1593)
+    %f = val_decl fn_1_i64__pi64, %v1594
+    %v1595 = val_ref %sum
+    %v1596 = val_ref %f
+    %v1597 = arr.get %v1596, 0
+    %v1598 = inttoptr %v1597 to ptr
+    %v1599 = call i64 %v1598(%v1596, 0)
+    %v1600 = add %v1595, %v1599
+    write %sum, %v1600
+    %v1601 = val_ref %i
+    %v1602 = add %v1601, 1
+    write %i, %v1602
+    drop %f : fn
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v1603 = val_ref %sum
+    %v1604 = call string @fmt.ToString_i64(%v1603)
+    %v1605 = call void @fmt.Println_string(%v1604)
+    <nil> = call void @nsoar_string_release(%v1604)
+    drop %b : fn
+    drop %a : fn
+    ret void
+}
+
+define i64 @closure_1561(i8* %__closure, i64 %x) {
+  bb0: [entry]
+    %v1562 = val_ref %__closure
+    %v1563 = arr.get %v1562, 1
+    %__cap_n_1564 = val_decl i64, %v1563
+    %v1565 = val_ref %x
+    %v1566 = val_ref %__cap_n_1564
+    %v1567 = add %v1565, %v1566
+    ret %v1567
+}
+

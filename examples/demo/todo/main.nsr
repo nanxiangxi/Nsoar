@@ -1,0 +1,27 @@
+package main
+
+import "fmt"
+import "os"
+import "todo/core"
+
+// ============================================================================
+// todo — 命令行待办工具（Nsoar 演示项目）
+//
+// 用法：
+//   todo add <条目>     添加待办（重复添加自动跳过）
+//   todo list           列出全部待办
+//   todo done <编号>    标记第 N 项完成（幂等）
+// 数据文件：当前目录 todo.txt，每行 "- [ ] 未完成" / "- [x] 已完成"
+// ============================================================================
+
+fn main() {
+    if os.ArgCount() < 2 {
+        fmt.Println("usage: todo <add|list|done> [item/number]")
+        fmt.Println("  add <item>     add a todo item (duplicates ignored)")
+        fmt.Println("  list           list all items")
+        fmt.Println("  done <number>  mark item N as done (idempotent)")
+        fmt.Println("data file: ./todo.txt")
+    } else {
+        core.Run("todo.txt", os.Arg(1), os.Arg(2))
+    }
+}

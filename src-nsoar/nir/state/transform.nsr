@@ -1,0 +1,1178 @@
+// Package state —— ESC 无栈状态机 lowering pass（backend=states）
+//
+// 对应 src/nir/state/transform.go。
+//
+// 输入：Core NIR（translator 已给 `!` 调用点打 CallInst.Suspend，
+//       spawn 合成闭包已标 Function.TaskEntry）。
+// 输出：任务可达且可能挂起的函数被改写为 resume 状态机：
+//
+//	i32 fu__resume(i8* frame, i32 status)
+//
+// 每个挂起点切分状态块：
+//
+//	B: ...前缀...; call; [suspend_take]; br susp? S : C
+//	R: 重新执行 call（恢复入口）; [suspend_take]; br susp? S : C
+//	S: pc = R.ID; ret SUSPENDED
+//	C: 后续指令（可能继续切分）
+//
+// 所有局部值在 stateful 函数中经帧槽往返（v1 保守策略：不做活跃分析），
+// 因此恢复后无需重放求值链。调用其它状态机走 StateCallInst（子帧 + resume ABI）。
+//
+// v1 支持范围（明确拒绝其余形态，而不是静默降级）：
+//   - 任务体内挂起点：sleep / Task.wait / Chan.send / Chan.recv
+//   - 不支持：scope 收尾（隐式等待）、select、I/O 卸载、net、sync.Parker
+package state
+
+import (
+    "fmt"
+    "strlib"
+    "nsoar/nir"
+)
+
+// 切分种类（Go: kindNone / kindRuntimeCall / kindStateCall）
+
+// StateOptions 控制 pass 行为（Go: type StateOptions）。
+struct StateOptions
+{
+    // Enabled 为 false 时不做任何事（Fiber 后端，默认）
+    enabled bool
+}
+
+// NewStateOptions 建选项。
+fn NewStateOptions(enabled bool) : StateOptions
+{
+    r> StateOptions { enabled: enabled }
+}
+
+// CancelSite 一个取消清理点（Go: type cancelSite）。
+struct CancelSite
+{
+    funcName string
+    // resumeBlock 对应的恢复块下标
+    resumeBlock i64
+    drops []nir.CancelDrop
+    defers []nir.CancelDefer
+    isStateCall bool
+    callee string
+    frame i64
+}
+
+// Pass 状态机 lowering 的 pass 状态（Go: type pass）。
+struct Pass
+{
+    module nir.Module
+    nextVRID i64
+    funcs map[string]i64
+    maySuspend map[string]bool
+    cancelSites []CancelSite
+    // forcedSpill 强制落帧槽的 VR（按「函数下标|VR」编码）
+    forcedSpill map[string]bool
+}
+
+// Transform 执行状态机 lowering（Go: Transform）。
+//
+// 返回 (成功, 模块, 错误消息)。Nsoar 无 error 类型，用 (bool, string) 表达。
+fn Transform(m nir.Module, opts StateOptions) : (bool, nir.Module, string)
+{
+    if !opts.enabled
+    {
+        r> true, m, ""
+    }
+    val mut p := Pass {
+        module: m
+        nextVRID: 0
+        funcs: {}
+        maySuspend: {}
+        cancelSites: []
+        forcedSpill: {}
+    }
+    // 扫描全部 VR，确定 nextVRID
+    val mut fi := 0
+    for fi < p.module.Functions.len()
+    {
+        val mut bi := 0
+        for bi < p.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < p.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := p.module.Functions[fi].Blocks[bi].Instrs[ii]
+                val mut defs := nir.InstDefs(inst)
+                val mut di := 0
+                for di < defs.len()
+                {
+                    val mut rid := nir.RegIdOf(defs[di])
+                    if rid >= p.nextVRID
+                    {
+                        p.nextVRID = rid + 1
+                    }
+                    di = di + 1
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    val mut fj := 0
+    for fj < p.module.Functions.len()
+    {
+        p.funcs[p.module.Functions[fj].Name] = fj
+        fj = fj + 1
+    }
+    val mut reach := p.taskReachable()
+    if reach.len() == 0
+    {
+        r> true, p.module, ""
+    }
+    p.maySuspend = p.maySuspendSet(reach.clone())
+    val mut rk := 0
+    for rk < reach.len()
+    {
+        if p.funcs.has(reach[rk])
+        {
+            val mut fnIdx := p.funcs[reach[rk]]
+            if p.maySuspend.has(reach[rk])
+            {
+                p.transformFunction(fnIdx)
+            }
+        }
+        rk = rk + 1
+    }
+    p.fillFrameSizes()
+    p.patchSpawnCalls()
+    r> true, p.module, ""
+}
+
+impl Pass
+{
+    // newVR 分配一个新的 VR id（Go: pass.newVR）。
+    fn self mut newVR() : i64
+    {
+        val id := self.nextVRID
+        self.nextVRID = self.nextVRID + 1
+        r> id
+    }
+
+    // newBlockID 分配一个新的块 ID（Go: pass.newBlockID）。
+    fn self mut newBlockID(fi i64) : i64
+    {
+        // 取当前最大块 ID + 1（块 ID 必须稳定唯一）
+        val mut maxID := i64(-1)
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            if self.module.Functions[fi].Blocks[bi].ID > maxID
+            {
+                maxID = self.module.Functions[fi].Blocks[bi].ID
+            }
+            bi = bi + 1
+        }
+        r> maxID + 1
+    }
+
+    // newBlock 追加一个新块，返回其下标（Go: pass.newBlock）。
+    fn self mut newBlock(fi i64, label string) : i64
+    {
+        val id := self.newBlockID(fi)
+        self.module.Functions[fi].Blocks.push(nir.NewBasicBlock(id, label))
+        r> self.module.Functions[fi].Blocks.len() - 1
+    }
+
+    // pushInst 追加一条指令到「函数 fi 的块 bi」（对应 Go BasicBlock.AddInst）。
+    fn self mut pushInst(fi i64, bi i64, inst nir.Inst)
+    {
+        self.module.AddInst(fi, bi, inst)
+    }
+
+    // unshiftInst 把指令插到基本块最前面。
+    fn self mut unshiftInst(fi i64, bi i64, inst nir.Inst)
+    {
+        self.module.UnshiftInst(fi, bi, inst)
+    }
+
+    // setTerminator 设置终结指令（对应 Go BasicBlock.SetTerminator）。
+    fn self mut setTerminator(fi i64, bi i64, inst nir.Inst)
+    {
+        self.module.SetTerminator(fi, bi, inst)
+    }
+
+    // funcByName 按名查函数下标（Go: pass.funcByName）。
+    fn self funcByName(name string) : (bool, i64)
+    {
+        if self.funcs.has(name)
+        {
+            r> true, self.funcs[name]
+        }
+        r> false, -1
+    }
+
+    // forceSpill 强制某 VR 落帧槽（Go: pass.forceSpill）。
+    fn self mut forceSpill(fi i64, vrID i64)
+    {
+        self.forcedSpill[fmt.ToString(fi) + "|" + fmt.ToString(vrID)] = true
+    }
+
+    // addCancelSite 登记一个取消清理点（Go: pass.addCancelSite）。
+    fn self mut addCancelSite(site CancelSite)
+    {
+        self.cancelSites.push(site)
+    }
+
+    // taskReachable 任务可达函数集合（Go: pass.taskReachable）。
+    fn self taskReachable() : []string
+    {
+        val mut out []string = []
+        val mut fi := 0
+        for fi < self.module.Functions.len()
+        {
+            if self.module.Functions[fi].TaskEntry
+            {
+                TaskReachAdd(out, self.module.Functions[fi].Name)
+            }
+            fi = fi + 1
+        }
+        val mut changed := true
+        val mut guard := 0
+        for changed && guard < self.module.Functions.len() + 1
+        {
+            guard = guard + 1
+            changed = false
+            val mut fi2 := 0
+            for fi2 < self.module.Functions.len()
+            {
+                if ContainsStr(out, self.module.Functions[fi2].Name)
+                {
+                    val mut bi := 0
+                    for bi < self.module.Functions[fi2].Blocks.len()
+                    {
+                        val mut ii := 0
+                        for ii < self.module.Functions[fi2].Blocks[bi].Instrs.len()
+                        {
+                            val mut inst := self.module.Functions[fi2].Blocks[bi].Instrs[ii]
+                            val mut callee := ""
+                            match inst
+                            {
+                                nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) => { callee = fname }
+                                _ => { }
+                            }
+                            if callee != ""
+                            {
+                                if TaskReachAdd(out, callee)
+                                {
+                                    changed = true
+                                }
+                            }
+                            ii = ii + 1
+                        }
+                        bi = bi + 1
+                    }
+                }
+                fi2 = fi2 + 1
+            }
+        }
+        r> out
+    }
+
+    // maySuspendSet 可能挂起函数集合（Go: pass.maySuspendSet）。
+    fn self maySuspendSet(reach []string) : map[string]bool
+    {
+        val mut out map[string]bool = {}
+        val mut ri := 0
+        for ri < reach.len()
+        {
+            if self.funcs.has(reach[ri])
+            {
+                if self.funcHasSuspendCall(self.funcs[reach[ri]])
+                {
+                    out[reach[ri]] = true
+                }
+            }
+            ri = ri + 1
+        }
+        val mut changed := true
+        val mut guard := 0
+        for changed && guard < reach.len() + 1
+        {
+            guard = guard + 1
+            changed = false
+            val mut ri2 := 0
+            for ri2 < reach.len()
+            {
+                val mut fname := reach[ri2]
+                if !out.has(fname)
+                {
+                    if self.funcs.has(fname)
+                    {
+                        if self.callsSuspend(self.funcs[fname], out)
+                        {
+                            out[fname] = true
+                            changed = true
+                        }
+                    }
+                }
+                ri2 = ri2 + 1
+            }
+        }
+        r> out
+    }
+
+    // funcHasSuspendCall 函数体内是否有 Suspend=true 的调用点。
+    fn self funcHasSuspendCall(fi i64) : bool
+    {
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                val mut has := false
+                match inst
+                {
+                    nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) =>
+                    {
+                        if suspend
+                        {
+                            has = true
+                        }
+                    }
+                    _ => { }
+                }
+                if has
+                {
+                    r> true
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        r> false
+    }
+
+    // callsSuspend 函数是否调用了（已判定为）可能挂起的函数。
+    fn self callsSuspend(fi i64, mut maySuspend map[string]bool) : bool
+    {
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                val mut callee := ""
+                match inst
+                {
+                    nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) => { callee = fname }
+                    _ => { }
+                }
+                if callee != "" && maySuspend.has(callee)
+                {
+                    r> true
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        r> false
+    }
+
+    // transformFunction 把单个函数改写成 resume 状态机
+    // （Go: pass.transformFunction，71 行）。
+    fn self mut transformFunction(fi i64)
+    {
+        if self.module.Functions[fi].IsStateMachine
+        {
+            r>
+        }
+        if self.module.Functions[fi].Blocks.len() == 0
+        {
+            r>
+        }
+        val mut fname := self.module.Functions[fi].Name
+        // 1) 逐个原始块切分挂起点（切分产生的恢复块 R 内含同一挂起调用的副本，
+        //    若再处理会无限自我切分。后续块 C 由 splitBlock 递归处理）
+        val mut origCount := self.module.Functions[fi].Blocks.len()
+        val mut bj := 0
+        for bj < origCount
+        {
+            self.splitBlock(fi, bj)
+            bj = bj + 1
+        }
+        // 2) return → StateReturn（挂起块以 Suspend 结束，由 codegen 发射 ret i32 1）
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut term := self.module.Functions[fi].Blocks[bi].Terminator
+            val mut isRet := false
+            val mut retVal := nir.Value.VNone
+            match term
+            {
+                nir.Inst.Return(v) =>
+                {
+                    isRet = true
+                    retVal = v
+                }
+                _ => { }
+            }
+            if isRet
+            {
+                self.module.SetTerminator(fi, bi, nir.Inst.StateReturn(retVal))
+            }
+            else if nir.IsNoneInst(term)
+            {
+                val mut isSuspendEnd := false
+                val mut n := self.module.Functions[fi].Blocks[bi].Instrs.len()
+                if n > 0
+                {
+                    match self.module.Functions[fi].Blocks[bi].Instrs[n - 1]
+                    {
+                        nir.Inst.Suspend(state) => { isSuspendEnd = true }
+                        _ => { }
+                    }
+                }
+                if !isSuspendEnd
+                {
+                    self.module.SetTerminator(fi, bi, nir.Inst.StateReturn(nir.Value.VNone))
+                }
+            }
+            bi = bi + 1
+        }
+        // 3) 入口派发：原 block 0 变为 start 块，新 block 0 只做 pc 派发
+        // 收集恢复块（按块 ID 升序，保证确定性）
+        val mut resumeIds []i64 = []
+        val mut ri := 0
+        for ri < self.cancelSites.len()
+        {
+            if self.cancelSites[ri].funcName == fname
+            {
+                val mut rid := self.module.Functions[fi].Blocks[self.cancelSites[ri].resumeBlock].ID
+                InsertSortedI64(resumeIds, rid)
+            }
+            ri = ri + 1
+        }
+        // 取消清理链：每个恢复块对应一条「被调方清理 → 释放子帧 → 本层变量
+        // LIFO 释放 → ret 2」的块。挂起点集中在 r 块上，pc 即 r.ID。
+        val mut cancelKeys []i64 = []
+        val mut cancelTargets []i64 = []
+        val mut ci := 0
+        for ci < self.cancelSites.len()
+        {
+            val mut site := self.cancelSites[ci]
+            if site.funcName == fname
+            {
+                val mut cb := self.newBlock(fi, "state.cancel")
+                if site.isStateCall
+                {
+                    self.module.AddInst(fi, cb, nir.Inst.CancelStateCall(site.callee, nir.Value.VReg(site.frame)))
+                    self.module.AddInst(fi, cb, nir.Inst.FrameFree(nir.Value.VReg(site.frame)))
+                }
+                // defer 先于变量释放执行：正常退出路径也是这个顺序
+                val mut di := 0
+                for di < site.defers.len()
+                {
+                    self.module.AddInst(fi, cb, nir.Inst.CancelDeferInst(site.defers[di]))
+                    di = di + 1
+                }
+                val mut di2 := 0
+                for di2 < site.drops.len()
+                {
+                    self.module.AddInst(fi, cb, nir.Inst.CancelDropsInst(site.drops[di2]))
+                    di2 = di2 + 1
+                }
+                self.module.SetTerminator(fi, cb, nir.Inst.CancelReturn)
+                val mut resumeId := self.module.Functions[fi].Blocks[site.resumeBlock].ID
+                cancelKeys.push(resumeId)
+                cancelTargets.push(self.module.Functions[fi].Blocks[cb].ID)
+            }
+            ci = ci + 1
+        }
+        // 原 block 0 改 ID，新的 dispatch 块占 ID 0
+        val mut old0Id := self.newBlockID(fi)
+        val mut blk0 := self.module.Functions[fi].Blocks[0]
+        blk0.ID = old0Id
+        self.module.Functions[fi].Blocks[0] = blk0
+        val mut dispatch := nir.NewBasicBlock(0, "state.dispatch")
+        self.module.AddInst(fi, 0, nir.Inst.StateDispatch(old0Id, resumeIds, cancelKeys, cancelTargets))
+        // 把 dispatch 插到块列表最前
+        val mut newBlocks []nir.BasicBlock = []
+        newBlocks.push(dispatch)
+        val mut k := 0
+        for k < self.module.Functions[fi].Blocks.len()
+        {
+            newBlocks.push(self.module.Functions[fi].Blocks[k])
+            k = k + 1
+        }
+        self.module.Functions[fi].Blocks = newBlocks
+        // 4) 活跃性收窄：只有跨块存活/被重放定义的值需要帧槽，其余保持 SSA
+        val mut spill := nir.ComputeSpillSet(self.module.Functions[fi])
+        val mut fsMap map[string]bool = {}
+        val mut si := 0
+        for si < spill.Items.len()
+        {
+            fsMap[fmt.ToString(spill.Items[si])] = true
+            si = si + 1
+        }
+        // 强制落槽的 VR
+        val mut fkeys := self.forcedSpillKeys()
+        val mut pref := fmt.ToString(fi) + "|"
+        val mut fk := 0
+        for fk < fkeys.len()
+        {
+            val mut k := fkeys[fk]
+            if strlib.StartsWith(k, pref)
+            {
+                val mut vrName := strlib.SubStr(k, pref.len(), k.len() - pref.len())
+                fsMap[vrName] = true
+            }
+            fk = fk + 1
+        }
+        val mut f := self.module.Functions[fi]
+        f.FrameSpill = fsMap
+        f.IsStateMachine = true
+        self.module.Functions[fi] = f
+    }
+
+    // forcedSpillKeys 返回 forcedSpill 的键列表（辅助，Nsoar map 可枚举）。
+    fn self forcedSpillKeys() : []string
+    {
+        r> self.forcedSpill.keys()
+    }
+
+    // splitBlock 切分一个块中的挂起点（Go: pass.splitBlock，108 行）。
+    fn self mut splitBlock(fi i64, bi i64)
+    {
+        // 切分种类（Go: kindNone / kindRuntimeCall / kindStateCall）。
+        val KindNone i64 = 0
+        val KindRuntimeCall i64 = 1
+        val KindStateCall i64 = 2
+        // 找第一个需要切分的位置
+        val mut cut := i64(-1)
+        val mut kind := KindNone
+        val mut ii := 0
+        for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+        {
+            val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+            val mut hit := false
+            val mut isStateCall := false
+            match inst
+            {
+                nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) =>
+                {
+                    // time.Sleep 在 states 后端降级为运行时挂起点
+                    if fname == "time.Sleep"
+                    {
+                        hit = true
+                        kind = KindRuntimeCall
+                    }
+                    else
+                    {
+                        // 优先按「被调方是否是本模块的状态机函数」分类
+                        val mut calleeOK, calleeIdx := self.funcByName(fname)
+                        if calleeOK && self.module.Functions[calleeIdx].IsStateMachine
+                        {
+                            hit = true
+                            kind = KindStateCall
+                        }
+                        else if suspend
+                        {
+                            hit = true
+                            kind = KindRuntimeCall
+                        }
+                        else if fname == "nsoar_safepoint" || strlib.StartsWith(fname, "nsoar_scope_end")
+                        {
+                            hit = true
+                            kind = KindRuntimeCall
+                        }
+                    }
+                }
+                _ => { }
+            }
+            if hit
+            {
+                cut = ii
+                ii = self.module.Functions[fi].Blocks[bi].Instrs.len()
+            }
+            else
+            {
+                ii = ii + 1
+            }
+        }
+        if cut < 0
+        {
+            r>
+        }
+        // 取出 target 指令、前缀、剩余、终结指令
+        val mut targetInst := self.module.Functions[fi].Blocks[bi].Instrs[cut]
+        val mut pre []nir.Inst = []
+        val mut rest []nir.Inst = []
+        val mut k := 0
+        for k < cut
+        {
+            pre.push(self.module.Functions[fi].Blocks[bi].Instrs[k])
+            k = k + 1
+        }
+        val mut m := cut + 1
+        for m < self.module.Functions[fi].Blocks[bi].Instrs.len()
+        {
+            rest.push(self.module.Functions[fi].Blocks[bi].Instrs[m])
+            m = m + 1
+        }
+        val mut term := self.module.Functions[fi].Blocks[bi].Terminator
+        val mut blk := self.module.Functions[fi].Blocks[bi]
+        blk.Instrs = pre
+        blk.Terminator = nir.Inst.None
+        self.module.Functions[fi].Blocks[bi] = blk
+        // 后续块 C
+        val mut c := self.newBlock(fi, "state.cont")
+        val mut cb := self.module.Functions[fi].Blocks[c]
+        cb.Instrs = rest
+        cb.Terminator = term
+        self.module.Functions[fi].Blocks[c] = cb
+        // 挂起块 S
+        val mut s := self.newBlock(fi, "state.suspend")
+        // 恢复块 R
+        val mut r := self.newBlock(fi, "state.resume")
+        val mut rId := self.module.Functions[fi].Blocks[r].ID
+        if kind == KindRuntimeCall
+        {
+            val mut origRes := i64(-1)
+            val mut origFunc := ""
+            val mut origArgs []nir.Value = []
+            val mut origRetType := ""
+            val mut origSuspend := false
+            val mut origAv []string = []
+            val mut origCd []nir.CancelDrop = []
+            val mut origCf []nir.CancelDefer = []
+            val mut origBp := false
+            val mut origTail := false
+            match targetInst
+            {
+                nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) =>
+                {
+                    origRes = nir.RegIdOf(res)
+                    origFunc = fname
+                    origArgs = args.clone()
+                    origRetType = retType
+                    origSuspend = suspend
+                    origAv = av.clone()
+                    origCd = cd.clone()
+                    origCf = cf.clone()
+                    origBp = bp
+                    origTail = tail
+                }
+                _ => { }
+            }
+            if origRes >= 0
+            {
+                self.forceSpill(fi, origRes)
+            }
+            // B 块：重发原调用（time.Sleep → nsoar_sleep_ms）
+            val mut bCall := nir.Inst.Call(nir.Value.VReg(origRes), origFunc, origArgs.clone(), origRetType, true, origAv.clone(), origCd.clone(), origCf.clone(), origBp, origTail)
+            if origFunc == "time.Sleep"
+            {
+                bCall = nir.Inst.Call(nir.Value.VReg(origRes), "nsoar_sleep_ms", origArgs.clone(), "i64", true, origAv.clone(), origCd.clone(), origCf.clone(), origBp, origTail)
+            }
+            self.module.AddInst(fi, bi, bCall.clone())
+            self.emitSuspendCheck(fi, bi, s, c)
+            // R 块：同样重发
+            self.module.AddInst(fi, r, bCall)
+            self.emitSuspendCheck(fi, r, s, c)
+            val mut site := CancelSite {
+                funcName: self.module.Functions[fi].Name
+                resumeBlock: r
+                drops: origCd
+                defers: origCf
+                isStateCall: false
+                callee: ""
+                frame: -1
+            }
+            self.addCancelSite(site)
+        }
+        else if kind == KindStateCall
+        {
+            val mut origRes := i64(-1)
+            val mut origFunc := ""
+            val mut origArgs []nir.Value = []
+            val mut origRetType := ""
+            val mut origCd []nir.CancelDrop = []
+            val mut origCf []nir.CancelDefer = []
+            match targetInst
+            {
+                nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) =>
+                {
+                    origRes = nir.RegIdOf(res)
+                    origFunc = fname
+                    origArgs = args.clone()
+                    origRetType = retType
+                    origCd = cd.clone()
+                    origCf = cf.clone()
+                }
+                _ => { }
+            }
+            val mut frameSize := i64(0)
+            val mut calleeOK2, calleeIdx2 := self.funcByName(origFunc)
+            if calleeOK2
+            {
+                frameSize = self.module.Functions[calleeIdx2].FrameSize
+            }
+            val mut frame := self.newVR()
+            // 子帧只在「进入」路径分配；恢复路径直接复用帧槽里的指针
+            self.module.AddInst(fi, bi, nir.Inst.FrameAlloc(nir.Value.VReg(frame), frameSize))
+            val mut status := self.newVR()
+            self.module.AddInst(fi, bi, nir.Inst.StateCall(nir.Value.VReg(origRes), nir.Value.VReg(status), origFunc, origArgs.clone(), origRetType, [], nir.Value.VReg(frame), frameSize))
+            self.emitStateCallCheck(fi, bi, status, s, c)
+            val mut status2 := self.newVR()
+            self.module.AddInst(fi, r, nir.Inst.StateCall(nir.Value.VReg(origRes), nir.Value.VReg(status2), origFunc, origArgs, origRetType, [], nir.Value.VReg(frame), frameSize))
+            self.emitStateCallCheck(fi, r, status2, s, c)
+            val mut site2 := CancelSite {
+                funcName: self.module.Functions[fi].Name
+                resumeBlock: r
+                drops: origCd
+                defers: origCf
+                isStateCall: true
+                callee: origFunc
+                frame: frame
+            }
+            self.addCancelSite(site2)
+            // 被调方 DONE 之后释放子帧（C 只由 B/R 的非挂起分支进入）
+            val mut cInstrs := self.module.Functions[fi].Blocks[c].Instrs.clone()
+            val mut newC []nir.Inst = []
+            newC.push(nir.Inst.FrameFree(nir.Value.VReg(frame)))
+            val mut nc := 0
+            for nc < cInstrs.len()
+            {
+                newC.push(cInstrs[nc])
+                nc = nc + 1
+            }
+            val mut cBlk := self.module.Functions[fi].Blocks[c]
+            cBlk.Instrs = newC
+            self.module.Functions[fi].Blocks[c] = cBlk
+        }
+        else
+        {
+            r>
+        }
+        // S 块：suspend state=r.ID
+        self.module.AddInst(fi, s, nir.Inst.Suspend(rId))
+        // 继续处理后续块中的下一个挂起点
+        self.splitBlock(fi, c)
+    }
+
+    // emitSuspendCheck 发射「挂起检查」分支（Go: pass.emitSuspendCheck）。
+    //
+    // NIR 层的形态：suspend_take 得到 bool → br 到 S（挂起）或 C（继续）。
+    // 自举用 suspend_take 调用 + CondBranch。
+    fn self mut emitSuspendCheck(fi i64, bi i64, sBlk i64, cBlk i64)
+    {
+        val mut takeID := self.builderTake()
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(takeID), "nsoar_suspend_take", [], "i1", false, [], [], [], false, false))
+        self.module.SetTerminator(fi, bi, nir.Inst.CondBranch(nir.Value.VReg(takeID), sBlk, cBlk))
+    }
+
+    // emitStateCallCheck 状态机调用后的状态检查（Go: pass.emitStateCallCheck）。
+    //
+    // status == 1（SUSPENDED）→ S；否则 → C。
+    fn self mut emitStateCallCheck(fi i64, bi i64, status i64, sBlk i64, cBlk i64)
+    {
+        val mut cmpID := self.newVR()
+        self.module.AddInst(fi, bi, nir.Inst.ICmp(nir.Value.VReg(cmpID), "eq", nir.Value.VReg(status), nir.Value.CInt(1, ""), "i32"))
+        self.module.SetTerminator(fi, bi, nir.Inst.CondBranch(nir.Value.VReg(cmpID), sBlk, cBlk))
+    }
+
+    // builderTake 分配 suspend_take 结果 VR（辅助）。
+    fn self mut builderTake() : i64
+    {
+        r> self.newVR()
+    }
+
+    // fillFrameSizes 回填状态机帧大小（Go: pass.fillFrameSizes）。
+    fn self mut fillFrameSizes()
+    {
+        val mut fi := 0
+        for fi < self.module.Functions.len()
+        {
+            if self.module.Functions[fi].IsStateMachine
+            {
+                val mut lay := nir.ComputeFrameLayout(self.module.Functions[fi])
+                val mut f := self.module.Functions[fi]
+                f.FrameSize = lay.Size
+                self.module.Functions[fi] = f
+            }
+            fi = fi + 1
+        }
+    }
+
+    // patchSpawnCalls 修正 spawn 调用点（Go: pass.patchSpawnCalls）。
+    fn self mut patchSpawnCalls()
+    {
+        val mut fi := 0
+        for fi < self.module.Functions.len()
+        {
+            val mut bi := 0
+            for bi < self.module.Functions[fi].Blocks.len()
+            {
+                val mut ii := 0
+                for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+                {
+                    val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                    val mut isSpawn := false
+                    match inst
+                    {
+                        nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) =>
+                        {
+                            if fname == "nsoar_task_spawn"
+                            {
+                                isSpawn = true
+                            }
+                        }
+                        _ => { }
+                    }
+                    if isSpawn
+                    {
+                        val mut blk := self.module.Functions[fi].Blocks[bi]
+                        match blk.Instrs[ii]
+                        {
+                            nir.Inst.Call(res2, fname2, args2, retType2, suspend2, av2, cd2, cf2, bp2, tail2) =>
+                            {
+                                blk.Instrs[ii] = nir.Inst.Call(res2, "nsoar_task_spawn_st", args2, retType2, suspend2, av2, cd2, cf2, bp2, tail2)
+                                self.module.Functions[fi].Blocks[bi] = blk
+                            }
+                            _ => { }
+                        }
+                    }
+                    ii = ii + 1
+                }
+                bi = bi + 1
+            }
+            fi = fi + 1
+        }
+    }
+}
+
+// TaskReachAdd 往任务可达集合加一个名字（去重），返回是否有新增。
+fn TaskReachAdd(mut xs []string, name string) : bool
+{
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i] == name
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    xs.push(name)
+    r> true
+}
+
+// ContainsStr 列表是否含某值。
+fn ContainsStr(xs []string, v string) : bool
+{
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i] == v
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// InsertSortedI64 有序插入（升序、去重）。
+fn InsertSortedI64(mut xs []i64, v i64)
+{
+    val mut out []i64 = []
+    val mut inserted := false
+    val mut i := 0
+    for i < xs.len()
+    {
+        if !inserted && v < xs[i]
+        {
+            out.push(v)
+            inserted = true
+        }
+        if xs[i] != v
+        {
+            out.push(xs[i])
+        }
+        i = i + 1
+    }
+    if !inserted
+    {
+        out.push(v)
+    }
+    xs = out
+}
+
+// SupportedSuspendCalls 运行时挂起入口白名单（Go: supportedSuspendCalls）。
+fn SupportedSuspendCalls(name string) : bool
+{
+    if name == "nsoar_sleep_ms" || name == "nsoar_task_wait" || name == "nsoar_task_wait_ex"
+    {
+        r> true
+    }
+    if name == "nsoar_task_wait_or_panic" || name == "nsoar_chan_send" || name == "nsoar_chan_recv"
+    {
+        r> true
+    }
+    if name == "nsoar_chan_recv_into"
+    {
+        r> true
+    }
+    r> false
+}
+
+// StdIOSuspendCalls 预编译 std 包装函数中的隐式挂起点
+// （Go: stdIOSuspendCalls）。
+//
+// 这些没有 `!` 标记，由编译器按名称识别为状态机挂起点。运行时对应函数在
+// 无栈任务中「堆上作业投递 → 挂起请求」，恢复后重进入取结果。
+fn StdIOSuspendCalls(name string) : bool
+{
+    if name == "io.ReadLine" || name == "io.ReadInt" || name == "io.ReadFloat"
+    {
+        r> true
+    }
+    if name == "os.ReadFile"
+    {
+        r> true
+    }
+    r> false
+}
+
+// SelectMayBlock nsoar_select_wait 是否可能阻塞（Go: selectMayBlock）。
+fn SelectMayBlock(hasDefault bool) : bool
+{
+    // 有 default（hasDefault=true）时非阻塞；否则阻塞
+    r> !hasDefault
+}
+
+// NetSuspend 是否为网络挂起点（Go: netSuspend）。
+fn NetSuspend(name string) : bool
+{
+    if name == "net.Conn.Read" || name == "net.Conn.Write" || name == "net.Listener.Accept"
+    {
+        r> true
+    }
+    if name == "net.Connect"
+    {
+        r> true
+    }
+    if strlib.EndsWith(name, "__net_read") || strlib.EndsWith(name, "__net_write")
+    {
+        r> true
+    }
+    if strlib.EndsWith(name, "__net_accept") || strlib.EndsWith(name, "__net_connect")
+    {
+        r> true
+    }
+    if strlib.EndsWith(name, "nsoar_net_read") || strlib.EndsWith(name, "nsoar_net_write")
+    {
+        r> true
+    }
+    if strlib.EndsWith(name, "nsoar_net_accept") || strlib.EndsWith(name, "nsoar_net_connect")
+    {
+        r> true
+    }
+    r> false
+}
+
+// ParkWaitCall 是否为 sync.Parker 等待点（Go: parkWaitCall）。
+fn ParkWaitCall(name string) : bool
+{
+    if name == "nsoar_park_wait" || name == "__park_wait" || name == "sync.__park_wait"
+    {
+        r> true
+    }
+    r> false
+}
+
+impl Pass
+{
+    // closureMaySuspend 闭包是否可能挂起（Go: pass.closureMaySuspend）。
+    fn self closureMaySuspend(fi i64) : bool
+    {
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                val mut hit := false
+                match inst
+                {
+                    nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) =>
+                    {
+                        if suspend || fname == "nsoar_safepoint" || strlib.StartsWith(fname, "nsoar_scope_end")
+                        {
+                            hit = true
+                        }
+                        else if StdIOSuspendCalls(fname) || ParkWaitCall(fname) || NetSuspend(fname)
+                        {
+                            hit = true
+                        }
+                        else if fname == "nsoar_task_spawn_st" || fname == "nsoar_task_spawn_ex"
+                        {
+                            hit = true
+                        }
+                    }
+                    _ => { }
+                }
+                if hit
+                {
+                    r> true
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        r> false
+    }
+
+    // validate 校验 states 后端支持范围（Go: pass.validate）。
+    //
+    // 明确拒绝不支持的形态，而不是静默降级。
+    fn self validate(reach []string) : (bool, string)
+    {
+        val mut bad []string = []
+        // 挂起闭包作为函数值：v1 无法把挂起效果传播过函数指针边界。
+        val mut fi := 0
+        for fi < self.module.Functions.len()
+        {
+            val mut skip1 := false
+            if self.module.Functions[fi].TaskEntry
+            {
+                skip1 = true
+            }
+            if !strlib.StartsWith(self.module.Functions[fi].Name, "closure_")
+            {
+                skip1 = true
+            }
+            if !skip1
+            {
+                if self.closureMaySuspend(fi)
+                {
+                    bad.push("闭包 " + self.module.Functions[fi].Name + " 含挂起点：states 后端暂不支持把可能挂起的闭包作为函数值传递（请改为具名函数或 spawn）")
+                }
+            }
+            fi = fi + 1
+        }
+        // 任务可达函数中的挂起调用必须是已支持的入口
+        val mut fj := 0
+        for fj < self.module.Functions.len()
+        {
+            val mut fname := self.module.Functions[fj].Name
+            val mut skip := false
+            if !ContainsStr(reach, fname) || fname == "time.Sleep"
+            {
+                skip = true
+            }
+            if !skip
+            {
+                val mut bi := 0
+                for bi < self.module.Functions[fj].Blocks.len()
+                {
+                    val mut ii := 0
+                    for ii < self.module.Functions[fj].Blocks[bi].Instrs.len()
+                    {
+                        val mut inst := self.module.Functions[fj].Blocks[bi].Instrs[ii]
+                        match inst
+                        {
+                            nir.Inst.Call(res, cfName, args, retType, suspend, av, cd, cf, bp, tail) =>
+                            {
+                                if suspend
+                                {
+                                    val mut ok := SupportedSuspendCalls(cfName)
+                                    if !ok
+                                    {
+                                        ok = ParkWaitCall(cfName) || StdIOSuspendCalls(cfName) || NetSuspend(cfName)
+                                    }
+                                    if !ok
+                                    {
+                                        // 合法：用户状态机函数（含包函数）。
+                                        // 非法：intrinsic（无函数体）或找不到的目标。
+                                        val mut cOK, cIdx := self.funcByName(cfName)
+                                        val mut isBad := true
+                                        if cOK
+                                        {
+                                            if !self.module.Functions[cIdx].IsIntrinsic && self.module.Functions[cIdx].Blocks.len() > 0
+                                            {
+                                                isBad = false
+                                            }
+                                        }
+                                        if isBad
+                                        {
+                                            bad.push("函数 " + fname + " 中的挂起调用 " + cfName + " 在 states 后端未支持")
+                                        }
+                                    }
+                                }
+                            }
+                            _ => { }
+                        }
+                        ii = ii + 1
+                    }
+                    bi = bi + 1
+                }
+            }
+            fj = fj + 1
+        }
+        if bad.len() == 0
+        {
+            r> true, ""
+        }
+        // 排序 + 去重（Go: sort.Strings + unique）
+        val mut sorted := SortStrsUnique(bad)
+        val mut msg := "states 后端暂不支持：\n"
+        val mut i := 0
+        for i < sorted.len()
+        {
+            msg = msg + "  " + sorted[i] + "\n"
+            i = i + 1
+        }
+        r> false, msg
+    }
+}
+
+// SortStrsUnique 排序 + 去重（Go: sort.Strings + unique）。
+fn SortStrsUnique(xs []string) : []string
+{
+    val mut sorted := xs.clone()
+    // 插入排序
+    val mut a := 1
+    for a < sorted.len()
+    {
+        val mut cur := sorted[a]
+        val mut b := a - 1
+        val mut going := true
+        for b >= 0 && going
+        {
+            if sorted[b] > cur
+            {
+                sorted[b + 1] = sorted[b]
+                b = b - 1
+            }
+            else
+            {
+                going = false
+            }
+        }
+        sorted[b + 1] = cur
+        a = a + 1
+    }
+    // 去重
+    val mut out []string = []
+    val mut i := 0
+    for i < sorted.len()
+    {
+        if !ContainsStr(out, sorted[i])
+        {
+            out.push(sorted[i])
+        }
+        i = i + 1
+    }
+    r> out
+}

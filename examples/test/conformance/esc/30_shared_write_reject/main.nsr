@@ -1,0 +1,25 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §三.4
+// 设计要求: Shared<T> 只读，不能写入
+// 判定点: 编译报错「共享只读值不能被修改」
+
+package main
+import "fmt"
+
+struct Config
+{
+    name string
+}
+
+fn worker(c Shared<Config>)
+{
+    c.name = "x"
+    fmt.Println(c.name)
+}
+
+fn main()
+{
+    val cfg := Config{ name: "srv" }
+    scope {
+        spawn worker(cfg.share())
+    }
+}

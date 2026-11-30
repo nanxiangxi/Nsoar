@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: 循环体局部变量在每轮迭代结束时释放
+// 判定点: 三轮循环输出三次 drop a，再输出 end
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn main()
+{
+    val mut i := 0
+    for i < 3
+    {
+        val a := Res{ name: "a" }
+        i = i + 1
+    }
+    fmt.Println("end")
+}

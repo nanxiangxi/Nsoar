@@ -1,0 +1,48 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §11 + 05_内存管理 §6.1
+// 设计要求: 定长数组的元素是值结构体时按本体内联；数组赋值/参数/返回
+//           都是值复制，元素内字符串 ARC 正确。
+// 判定点: 副本与原件互不影响，字段内定长数组同理。
+
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+    tag string
+}
+
+struct Holder
+{
+    items [2]P
+}
+
+fn firstTag(a [2]P) : string
+{
+    r> a[0].tag
+}
+
+fn main()
+{
+    val mut a [2]P = [P { x: 1, tag: "a" }, P { x: 2, tag: "b" }]
+    val mut b [2]P = a
+    a[0].tag = "A"
+    fmt.Println(b[0].tag)
+    fmt.Println(a[0].tag)
+
+    val mut c [2]P = [P { x: 9, tag: "z" }, P { x: 8, tag: "y" }]
+    c = b
+    b[1].tag = "B"
+    fmt.Println(c[1].tag)
+
+    // 参数按值复制
+    a[0].tag = "P"
+    fmt.Println(firstTag(a))
+    a[0].tag = "Q"
+    fmt.Println(firstTag(a))
+
+    // 结构体字段中的定长数组
+    val h := Holder { items: b }
+    b[0].tag = "H"
+    fmt.Println(h.items[0].tag)
+}

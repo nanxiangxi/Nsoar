@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §2（f64 字面量）
+// 设计要求: 浮点字面量支持科学计数法（e/E，可带正负号）
+// 判定点: 1e6 / 2.5E-2 / 3e+2 都能正确解析；字段访问 p.e 不被误判为指数
+package main
+import "fmt"
+
+struct P
+{
+    e i64
+    x i64
+}
+
+fn main()
+{
+    val p := P { e: 7, x: 3 }
+    fmt.Println(fmt.ToString(p.e))
+    fmt.Println(fmt.ToString(p.x))
+
+    val a f64 = 1e6
+    val b f64 = 2.5E-2
+    val c f64 = 3e+2
+    fmt.Println(fmt.ToString(a))
+    fmt.Println(fmt.ToString(b))
+    fmt.Println(fmt.ToString(c))
+}

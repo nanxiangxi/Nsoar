@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §2（2026-10-27 用户决定支持方法）
+// 设计要求: impl 方法可以声明并返回多个值，调用处用 val 解包
+// 判定点: fn self pair() : (i64, i64) 可编译并返回正确结果
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+impl P
+{
+    fn self pair() : (i64, i64) { r> self.x, self.x + 1 }
+}
+
+fn main()
+{
+    val p := P { x: 3 }
+    val a, b := p.pair()
+    fmt.Println(fmt.ToString(a + b))
+}

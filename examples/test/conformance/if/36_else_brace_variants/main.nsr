@@ -1,0 +1,44 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §4
+// 设计要求: 多行块只约束 '{' 右侧与 '}' 左侧；else 的换行/空格不限
+// 判定点: 四种 else/括号写法都正常编译并执行正确分支
+
+package main
+import "fmt"
+
+fn main()
+{
+    val t := 1
+    val f := -1
+
+    if t > 0
+    {
+        fmt.Println("a")
+    }
+    else
+    {
+        fmt.Println("b")
+    }
+
+    if f > 0
+    {
+        fmt.Println("c")
+    }else
+    {
+        fmt.Println("d")
+    }
+
+    if f > 0
+    {
+        fmt.Println("e")
+    }else{
+        fmt.Println("f")
+    }
+
+    if f > 0
+    {
+        fmt.Println("g")
+    }
+else{
+        fmt.Println("h")
+    }
+}

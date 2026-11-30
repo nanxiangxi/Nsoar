@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §1、§6.2
+// 设计要求: 多行写法以换行分隔元素；空行与注释不改变块布局
+// 判定点: 多行数组/结构体字面量中夹空行与注释仍可正常读取
+package main
+import "fmt"
+
+fn main()
+{
+    val a := [
+        1
+
+        // 两项之间允许空行与注释
+        2
+    ]
+    val p := Pair
+    {
+        x: 1
+        // 注释
+        y: 2
+    }
+    fmt.Println(fmt.ToString(a[1] + p.x + p.y))
+}
+
+struct Pair
+{
+    x i64
+    y i64
+}

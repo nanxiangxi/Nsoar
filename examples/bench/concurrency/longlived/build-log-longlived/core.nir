@@ -1,0 +1,368 @@
+; NIR 模块: main
+; 用户函数: 12, 全局变量: 0, 字符串: 17
+
+define void @exit(i32 %code) {
+}
+
+define void @worker(chan_i64 %res, i64 %id, i64 %iters, i64 %L) {
+  bb0: [entry]
+    %__nsoar_rmark_283 = val_decl i64
+    scope_begin %fn region=1
+    %acc = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    <nil> = call void @nsoar_safepoint()
+    %v2042 = val_ref %i
+    %v2043 = val_ref %iters
+    %v2044 = icmp slt %v2042, %v2043
+    br %v2044, label %bb2, label %bb4
+  bb2: [for.body]
+    %__nsoar_rmark_284 = val_decl i64
+    scope_begin %loop region=2
+    %v2045 = call i64 @nsoar_array_arena_h(8, 0)
+    %a = val_decl mut []i64, %v2045
+    %j = val_decl mut i64, 0
+    br label %bb5
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v2071 = val_ref %res
+    %v2072 = val_ref %acc
+    <nil> = call void @nsoar_chan_send(%v2071, %v2072)
+    %v2073 = val_ref %__nsoar_rmark_283
+    <nil> = call void @nsoar_region_release(%v2073)
+    ret void
+  bb5: [for.cond]
+    <nil> = call void @nsoar_safepoint()
+    %v2046 = val_ref %j
+    %v2047 = val_ref %L
+    %v2048 = icmp slt %v2046, %v2047
+    br %v2048, label %bb6, label %bb8
+  bb6: [for.body]
+    %v2049 = val_ref %a
+    %v2050 = val_ref %j
+    %v2051 = val_ref %id
+    %v2052 = add %v2050, %v2051
+    %v2053 = arr.push %v2049, %v2052
+    %v2055 = add %v2050, 1
+    write %j, %v2055
+    br label %bb7
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %s = val_decl mut i64, 0
+    %k = val_decl mut i64, 0
+    %v2176 = val_ref %a
+    %v2177 = call i8* @nsoar_array_data_h(%v2176)
+    br label %bb9
+  bb9: [for.cond]
+    <nil> = call void @nsoar_safepoint()
+    %v2056 = val_ref %k
+    %v2057 = val_ref %L
+    %v2058 = icmp slt %v2056, %v2057
+    br %v2058, label %bb10, label %bb12
+  bb10: [for.body]
+    %v2059 = val_ref %s
+    %v2061 = val_ref %k
+    %v2236 = call i8* @nsoar_array_get(%v2177, %v2061, 8)
+    %v2062 = load i64, %v2236
+    %v2063 = add %v2059, %v2062
+    write %s, %v2063
+    %v2065 = add %v2061, 1
+    write %k, %v2065
+    br label %bb11
+  bb11: [for.update]
+    br label %bb9
+  bb12: [for.exit]
+    %v2066 = val_ref %acc
+    %v2067 = val_ref %s
+    %v2068 = add %v2066, %v2067
+    write %acc, %v2068
+    %v2069 = val_ref %i
+    %v2070 = add %v2069, 1
+    write %i, %v2070
+    %v2237 = val_ref %a
+    <nil> = call void @arrdrop_43d545bf(%v2237)
+    %v2074 = val_ref %__nsoar_rmark_284
+    <nil> = call void @nsoar_region_release(%v2074)
+    br label %bb3
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v2073 = call i64 @nsoar_scope_begin()
+    %__fn_scope_2074 = val_decl i64, %v2073
+    %v2075 = call string @os.Arg(1)
+    %v2076 = call i64 @strlib.ToInt(%v2075)
+    <nil> = call void @nsoar_string_release(%v2075)
+    %K = val_decl i64, %v2076
+    %v2077 = call string @os.Arg(2)
+    %v2078 = call i64 @strlib.ToInt(%v2077)
+    <nil> = call void @nsoar_string_release(%v2077)
+    %M = val_decl i64, %v2078
+    %v2079 = call string @os.Arg(3)
+    %v2080 = call i64 @strlib.ToInt(%v2079)
+    <nil> = call void @nsoar_string_release(%v2079)
+    %L = val_decl i64, %v2080
+    %v2081 = call i64 @nsoar_chan_new(1024, 0)
+    %res = val_decl chan_i64, %v2081
+    %v2082 = call i64 @time.NowUs()
+    %begin = val_decl i64, %v2082
+    %total = val_decl mut i64, 0
+    %v2083 = call i64 @nsoar_scope_begin()
+    %t = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    <nil> = call void @nsoar_safepoint()
+    %v2084 = val_ref %t
+    %v2085 = val_ref %K
+    %v2086 = icmp slt %v2084, %v2085
+    br %v2086, label %bb2, label %bb4
+  bb2: [for.body]
+    %v2087 = val_ref %res
+    %v2088 = call i64 @nsoar_chan_clone(%v2087)
+    %__spawn_arg_2089 = val_decl chan_i64, %v2088
+    %v2090 = val_ref %t
+    %__spawn_arg_2091 = val_decl i64, %v2090
+    %v2092 = val_ref %M
+    %__spawn_arg_2093 = val_decl i64, %v2092
+    %v2094 = val_ref %L
+    %__spawn_arg_2095 = val_decl i64, %v2094
+    %v2111 = call i8* @nsoar_closure_new(5, 0, 8)
+    %v2112 = ptrtoint @closure_2096 to i64
+    %v2238 = alloca i64
+    store %v2112, %v2238
+    <nil> = call void @nsoar_array_set(%v2111, 0, %v2238, 8)
+    %v2113 = val_ref %__spawn_arg_2089
+    %v2239 = alloca i64
+    store %v2113, %v2239
+    <nil> = call void @nsoar_array_set(%v2111, 1, %v2239, 8)
+    %v2114 = val_ref %__spawn_arg_2091
+    %v2240 = alloca i64
+    store %v2114, %v2240
+    <nil> = call void @nsoar_array_set(%v2111, 2, %v2240, 8)
+    %v2115 = val_ref %__spawn_arg_2093
+    %v2241 = alloca i64
+    store %v2115, %v2241
+    <nil> = call void @nsoar_array_set(%v2111, 3, %v2241, 8)
+    %v2116 = val_ref %__spawn_arg_2095
+    %v2242 = alloca i64
+    store %v2116, %v2242
+    <nil> = call void @nsoar_array_set(%v2111, 4, %v2242, 8)
+    %v2120 = ptrtoint @spawn_drop_2117 to i64
+    %v2122 = ptrtoint @closure_2096 to i64
+    %v2121 = call i64 @nsoar_task_spawn_st(%v2111, %v2120, 0, 0, 0, %v2122, 0, 0, 1, 1)
+    %v2124 = add %v2090, 1
+    write %t, %v2124
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %r = val_decl mut i64, 0
+    %v2125 = val_ref %res
+    <nil> = call void @nsoar_chan_release_sender(%v2125)
+    br label %bb5
+  bb5: [for.cond]
+    %v2126 = val_ref %r
+    %v2127 = val_ref %K
+    %v2128 = icmp slt %v2126, %v2127
+    br %v2128, label %bb6, label %bb8
+  bb6: [for.body]
+    %v2129 = val_ref %res
+    %v2130 = stackalloc 16
+    %v2131 = call i8* @nsoar_chan_recv_into(%v2129, %v2130)
+    %msg = val_decl Option_i64, %v2131
+    %v2132 = val_ref %msg
+    %v2134 = struct.get %v2132, ok
+    br %v2134, label %bb9, label %bb10
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %v2142 = call i16 @nsoar_scope_end_err(%v2083)
+    %v2143 = sext i64
+    <nil> = call void @nsoar_scope_panic_if_err(%v2143)
+    br label %bb12
+  bb9: [if.then]
+    %v2135 = val_ref %total
+    %v2136 = val_ref %msg
+    %v2138 = struct.get %v2136, value
+    %v2139 = add %v2135, %v2138
+    write %total, %v2139
+    br label %bb11
+  bb10: [if.else]
+    br label %bb11
+  bb11: [if.merge]
+    %v2140 = val_ref %r
+    %v2141 = add %v2140, 1
+    write %r, %v2141
+    br label %bb7
+  bb12: [scope_cont]
+    %v2158 = val_ref %K
+    %v2159 = val_ref %M
+    %v2160 = val_ref %L
+    %v2161 = call string @fmt.Sprintf3_i64_i64_i64(@.str.14, %v2158, %v2159, %v2160)
+    %v2162 = call void @fmt.Println_string(%v2161)
+    <nil> = call void @nsoar_string_release(%v2161)
+    %v2167 = call i64 @time.NowUs()
+    %v2168 = val_ref %begin
+    %v2169 = sub %v2167, %v2168
+    %v2170 = call string @fmt.Sprintf_i64(@.str.15, %v2169)
+    %v2171 = call void @fmt.Println_string(%v2170)
+    <nil> = call void @nsoar_string_release(%v2170)
+    %v2172 = val_ref %total
+    %v2173 = call string @fmt.Sprintf_i64(@.str.16, %v2172)
+    %v2174 = call void @fmt.Println_string(%v2173)
+    <nil> = call void @nsoar_string_release(%v2173)
+    %v2175 = val_ref %__fn_scope_2074
+    <nil> = call void @nsoar_scope_end_to(%v2175)
+    ret void
+}
+
+define i64 @closure_2096(i8* %__closure) {
+  bb0: [entry]
+    %v2097 = val_ref %__closure
+    %v2244 = call i8* @nsoar_array_get(%v2097, 1, 8)
+    %v2098 = load chan_i64, %v2244
+    %__cap___spawn_arg_2089_2099 = val_decl chan_i64, %v2098
+    %v2245 = call i8* @nsoar_array_get(%v2097, 2, 8)
+    %v2100 = load i64, %v2245
+    %__cap___spawn_arg_2091_2101 = val_decl i64, %v2100
+    %v2246 = call i8* @nsoar_array_get(%v2097, 3, 8)
+    %v2102 = load i64, %v2246
+    %__cap___spawn_arg_2093_2103 = val_decl i64, %v2102
+    %v2247 = call i8* @nsoar_array_get(%v2097, 4, 8)
+    %v2104 = load i64, %v2247
+    %__cap___spawn_arg_2095_2105 = val_decl i64, %v2104
+    %v2106 = val_ref %__cap___spawn_arg_2089_2099
+    %v2107 = val_ref %__cap___spawn_arg_2091_2101
+    %v2108 = val_ref %__cap___spawn_arg_2093_2103
+    %v2109 = val_ref %__cap___spawn_arg_2095_2105
+    %v2110 = call void @worker(%v2106, %v2107, %v2108, %v2109)
+    ret 0
+}
+
+define void @spawn_drop_2117(i8* %__obj) {
+  bb0: [entry]
+    %v2118 = val_ref %__obj
+    %v2248 = call i8* @nsoar_array_get(%v2118, 1, 8)
+    %v2119 = load chan_i64, %v2248
+    <nil> = call void @nsoar_chan_drop(%v2119)
+    <nil> = call void @nsoar_closure_release(%v2118)
+    ret void
+}
+
+define void @arrdrop_5e25208d(i64 %h) {
+  bb0: [entry]
+    %v2178 = val_ref %h
+    %v2179 = call i8* @nsoar_array_data_h(%v2178)
+    %v2180 = call i64 @nsoar_array_len(%v2179)
+    %v2181 = alloca i64
+    store 0, %v2181
+    br label %bb1
+  bb1: [cond]
+    %v2182 = load i64, %v2181
+    %v2183 = icmp slt %v2182, %v2180
+    br %v2183, label %bb2, label %bb4
+  bb2: [body]
+    %v2184 = call i8* @nsoar_array_get(%v2179, %v2182, 8)
+    %v2185 = load i8*, %v2184
+    <nil> = call void @nsoar_string_release(%v2185)
+    br label %bb3
+  bb3: [next]
+    %v2186 = add %v2182, 1
+    store %v2186, %v2181
+    br label %bb1
+  bb4: [exit]
+    <nil> = call void @nsoar_array_free_storage(%v2178, 8)
+    ret void
+}
+
+define void @arrdrop_43d545bf(i64 %h) {
+  bb0: [entry]
+    %v2187 = val_ref %h
+    %v2188 = call i8* @nsoar_array_data_h(%v2187)
+    %v2189 = call i64 @nsoar_array_len(%v2188)
+    %v2190 = alloca i64
+    store 0, %v2190
+    br label %bb1
+  bb1: [cond]
+    %v2191 = load i64, %v2190
+    %v2192 = icmp slt %v2191, %v2189
+    br %v2192, label %bb2, label %bb4
+  bb2: [body]
+    %v2193 = call i8* @nsoar_array_get(%v2188, %v2191, 8)
+    br label %bb3
+  bb3: [next]
+    %v2194 = add %v2191, 1
+    store %v2194, %v2190
+    br label %bb1
+  bb4: [exit]
+    <nil> = call void @nsoar_array_free_storage(%v2187, 8)
+    ret void
+}
+
+define void @slotdrop_f60c4582(i8* %p) {
+  bb0: [entry]
+    %v2195 = val_ref %p
+    %v2196 = icmp ne %v2195, 0
+    br %v2196, label %bb1, label %bb2
+  bb1: [body]
+    %v2197 = elem_addr %v2195+0
+    %v2198 = load i8*, %v2197
+    <nil> = call void @nsoar_string_release(%v2198)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @valdroph_392ec623(i64 %v) {
+  bb0: [entry]
+    %v2199 = val_ref %v
+    %v2200 = icmp ne %v2199, 0
+    br %v2200, label %bb1, label %bb2
+  bb1: [body]
+    %v2201 = alloca i8*
+    store %v2199, %v2201
+    %v2202 = elem_addr %v2201+0
+    %v2203 = load i64, %v2202
+    <nil> = call void @arrdrop_5e25208d(%v2203)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @slotdrop_5e25208d(i8* %p) {
+  bb0: [entry]
+    %v2204 = val_ref %p
+    %v2205 = icmp ne %v2204, 0
+    br %v2205, label %bb1, label %bb2
+  bb1: [body]
+    %v2206 = elem_addr %v2204+0
+    %v2207 = load i64, %v2206
+    <nil> = call void @arrdrop_5e25208d(%v2207)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @slotdrop_43d545bf(i8* %p) {
+  bb0: [entry]
+    %v2208 = val_ref %p
+    %v2209 = icmp ne %v2208, 0
+    br %v2209, label %bb1, label %bb2
+  bb1: [body]
+    %v2210 = elem_addr %v2208+0
+    %v2211 = load i64, %v2210
+    <nil> = call void @arrdrop_43d545bf(%v2211)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @slotdrop_noop(i8* %p) {
+  bb0: [entry]
+    ret void
+}
+

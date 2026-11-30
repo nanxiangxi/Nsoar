@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.1
+// 设计要求: 处理块内的 `r>` 是 `!>` 表达式的值，支持条件分支选择回退值
+// 判定点: 处理块中 if 分支的 `r>` 不会提前结束外层函数，且返回所选回退值
+package main
+import "fmt"
+
+fn f(ok bool) : i64 !E
+{
+    if !ok
+    {
+        r> E::X
+    }
+    r> 1
+}
+
+fn main()
+{
+    val x := f(false) !> {
+        if error == "E.X"
+        {
+            r> 3
+        }
+        r> 4
+    }
+    fmt.Println(fmt.ToString(x))
+    fmt.Println("after")
+}

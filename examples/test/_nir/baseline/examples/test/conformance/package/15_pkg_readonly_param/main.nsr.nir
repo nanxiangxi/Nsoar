@@ -1,0 +1,38 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    %items = val_decl mut []lib.Item, %v40
+    %v41 = val_ref %items
+    %v42 = call void @lib.NewItem(1, @.str.0)
+    %v43 = arr.push %v41, <nil>
+    %v44 = val_ref %items
+    %v45 = call void @lib.NewItem(2, @.str.1)
+    %v46 = arr.push %v44, <nil>
+    %v47 = val_ref %items
+    %v48 = call void @lib.Describe(%v47)
+    %v49 = call string @fmt.ToString_i64(<nil>)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    %v51 = arr.new i64
+    arr.set %v51, 0, 1
+    arr.set %v51, 1, 2
+    arr.set %v51, 2, 3
+    %xs = val_decl []i64, %v51
+    %v52 = val_ref %xs
+    %v53 = call void @lib.SumAfterDouble(%v52)
+    %v54 = call string @fmt.ToString_i64(<nil>)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = val_ref %xs
+    %v57 = arr.len %v56
+    %v58 = call string @fmt.ToString_i64(%v57)
+    %v59 = call void @fmt.Println_string(%v58)
+    <nil> = call void @nsoar_string_release(%v58)
+    scope_end %fn_exit pops=1 vars=[items xs]
+    ret void
+}
+

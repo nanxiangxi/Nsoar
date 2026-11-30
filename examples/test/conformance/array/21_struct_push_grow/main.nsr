@@ -1,0 +1,36 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5 + §7（结构体元素数组）
+// 设计要求: 结构体元素在数组槽里存的是**指针值**（8 字节槽），
+//           push 扩容时快路径与运行时慢路径必须写入同一份字节。
+// 判定点: 只有超过初始容量（4）才会走扩容慢路径。
+//          历史缺陷: 慢路径把「结构体本体地址」当成槽内容 memcpy，
+//          扩容那一次写进槽里的是结构体第一个字段的值（此处 pop=4），
+//          后续读字段时把 4 当指针解引用 → 访问违例 / ASan read at 0x4。
+//          修好后 6 个元素（含一次扩容）全部读出正确字段。
+
+package main
+import "fmt"
+
+struct Item
+{
+    seq i64
+    tag i64
+}
+
+fn main()
+{
+    val mut xs []Item = []
+    val mut i := i64(0)
+    for i < 6
+    {
+        xs.push(Item { seq: i * 10, tag: i })
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(xs.len()))
+    fmt.Println(fmt.ToString(xs.cap()))
+    val mut j := i64(0)
+    for j < xs.len()
+    {
+        fmt.Println(fmt.ToString(xs[j].seq) + "/" + fmt.ToString(xs[j].tag))
+        j = j + 1
+    }
+}

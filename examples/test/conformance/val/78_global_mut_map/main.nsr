@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局 Map 支持下标/set/del，读取深拷贝
+// 判定点: 修改作用于全局本体
+
+package main
+import "fmt"
+
+val mut M map[string]i64 = {"a": 1}
+
+fn main()
+{
+    M["a"] = 5
+    M.set("b", 7)
+    fmt.Println(fmt.ToString(M["a"]))
+    fmt.Println(fmt.ToString(M.len()))
+}

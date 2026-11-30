@@ -1,0 +1,8 @@
+// 判定点: 跨包具体化泛型 impl 被拒绝
+package main
+
+import "gpartdemo/lib"
+
+fn main() {
+    val b lib.Box<i64> = lib.Box<i64> { value: 1 }
+}

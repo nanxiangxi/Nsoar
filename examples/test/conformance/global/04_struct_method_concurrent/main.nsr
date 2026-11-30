@@ -1,0 +1,41 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §2
+// 设计要求: `G.method()` 作用于全局本体，且并发调用的 self 修改被隐藏锁保护
+// 判定点: 两个任务各调用 G.inc() 10000 次，最终 20000
+
+package main
+import "fmt"
+
+struct Counter
+{
+    n i64
+}
+
+val mut G Counter = Counter { n: 0 }
+
+impl Counter
+{
+    fn self mut inc()
+    {
+        self.n = self.n + 1
+    }
+}
+
+fn bump(n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        G.inc()
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    scope
+    {
+        spawn bump(10000)
+        spawn bump(10000)
+    }
+    fmt.Println(fmt.ToString(G.n))
+}

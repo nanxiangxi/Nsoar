@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §4
+// 设计要求: 结构体的枚举字段零值为该枚举第一个选项
+// 判定点: 未初始化结构体的 c 字段等于 Color.Red
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+}
+
+struct S
+{
+    c Color
+}
+
+fn main()
+{
+    val s S
+    if s.c == Color.Red { fmt.Println("red") }
+    else { fmt.Println("other") }
+}

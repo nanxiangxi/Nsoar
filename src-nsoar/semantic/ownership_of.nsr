@@ -1,0 +1,80 @@
+// Package semantic —— 值的归属判定
+//
+// 对应 Go 版 src/semantic/ownership_of.go（08_并发生命周期模型 §4.1）。
+//
+// 背景：一个值「由谁负责释放」此前由 NodeMarker 上的**四个互相独立的
+// 布尔/枚举字段**表达：LocalAlloc（分配点在本文件）、AllocRef（来自 arena
+// 帧）、AllocKind（栈/堆/区域）、NeedDrop（是否释放）。它们的组合没有约束：
+//
+//	AllocRef=true + NeedDrop=true      → 按堆释放 arena 内存（ASan bad-free）
+//	LocalAlloc=true + AllocKind=Heap   → 本可入 arena 却上了堆（只是慢）
+//	AllocRef=true + DropDesc=""        → 无法克隆，转移时静默降级（bad-free）
+//
+// 本文件把归属收敛为**一个枚举 + 一个判定函数**：
+//
+//	OwnershipOf(expr) → Ownership
+//
+// 其余所有字段都由它派生，不再各自判断。
+package semantic
+
+// Ownership 值的归属（谁负责释放）。
+//
+// 零值必须是 OwnNoResource（enum/13_zero_value_first_variant 要求第一个
+// 变体是零值，且 Go 的 OwnNoResource = iota 的第 0 项）。
+enum Ownership
+{
+    // OwnNoResource 不持有堆资源（标量、句柄、借用视图）
+    OwnNoResource
+    // OwnOnStack 栈帧内，函数返回时随帧回收
+    OwnOnStack
+    // OwnInRegion 作用域 arena，随作用域回滚整体回收
+    OwnInRegion
+    // OwnOnHeap 独立堆所有权，持有者离开作用域时释放
+    OwnOnHeap
+    // OwnRefCounted 引用计数共享（Shared<T>），最后一个引用释放
+    OwnRefCounted
+    // OwnAsBorrow 借用视图（容器元素 / 字段 / 切片），不持有
+    OwnAsBorrow
+}
+
+impl Ownership {
+    // String 可读名（对应 Go 的 Ownership.String）。
+    fn self String() : string {
+        if self == Ownership.OwnNoResource { r> "none" }
+        if self == Ownership.OwnOnStack { r> "stack" }
+        if self == Ownership.OwnInRegion { r> "region" }
+        if self == Ownership.OwnOnHeap { r> "heap" }
+        if self == Ownership.OwnRefCounted { r> "shared" }
+        if self == Ownership.OwnAsBorrow { r> "borrowed" }
+        r> ""
+    }
+
+    // OwnsHeapResource 该归属是否由持有者负责释放堆内容。
+    fn self OwnsHeapResource() : bool {
+        r> self == Ownership.OwnOnHeap ||
+            self == Ownership.OwnInRegion ||
+            self == Ownership.OwnOnStack
+    }
+
+    // RequiresPromotion 跨越并发边界前必须显式提升为堆/共享。
+    //
+    // Region 的值本体在作用域帧里，跨任务/通道后帧已回收；
+    // Borrowed 的值根本不属于本变量，转移会 double-free。
+    fn self RequiresPromotion() : bool {
+        r> self == Ownership.OwnInRegion || self == Ownership.OwnAsBorrow
+    }
+}
+
+// OwnershipToCode 归属 → NodeMarker.Ownership 的整数值。
+//
+// 自举的 NodeMarker.Ownership 是 i64（Go 是强类型 Ownership）。枚举与整数
+// 之间需要一个显式转换点，放在这里统一，避免各调用点各写一套数字。
+fn OwnershipToCode(o Ownership) : i64 {
+    if o == Ownership.OwnNoResource { r> 0 }
+    if o == Ownership.OwnOnStack { r> 1 }
+    if o == Ownership.OwnInRegion { r> 2 }
+    if o == Ownership.OwnOnHeap { r> 3 }
+    if o == Ownership.OwnRefCounted { r> 4 }
+    if o == Ownership.OwnAsBorrow { r> 5 }
+    r> 0
+}

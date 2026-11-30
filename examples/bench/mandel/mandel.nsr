@@ -1,0 +1,50 @@
+package main
+
+import "fmt"
+import "time"
+
+// Mandelbrot 基准（Nsoar 版）
+// 与 bench/mandel.go / mandel.rs 逐运算对齐
+
+fn mandel(width i64, height i64, maxIter i64) : i64 {
+    val mut total := 0
+    val mut escaped := 0
+    val xScale := 3.0 / f64(width)
+    val yScale := 2.4 / f64(height)
+    val mut py := 0
+    for py < height {
+        val ci := -1.2 + f64(py) * yScale
+        val mut px := 0
+        for px < width {
+            val cr := -2.0 + f64(px) * xScale
+            val mut zr := 0.0
+            val mut zi := 0.0
+            val mut k := 0
+            for k < maxIter {
+                if zr * zr + zi * zi > 4.0 {
+                    break
+                }
+                val newZr := zr * zr - zi * zi + cr
+                val newZi := 2.0 * zr * zi + ci
+                zr = newZr
+                zi = newZi
+                k = k + 1
+            }
+            total = total + k
+            if k < maxIter {
+                escaped = escaped + 1
+            }
+            px = px + 1
+        }
+        py = py + 1
+    }
+    r> total + escaped * 1000000
+}
+
+fn main() {
+    val t0 := time.NowMs()
+    val r := mandel(3200, 2400, 500)
+    val t1 := time.NowMs()
+    fmt.Println("result=" + fmt.ToString(r))
+    fmt.Println("time_ms=" + fmt.ToString(t1 - t0))
+}

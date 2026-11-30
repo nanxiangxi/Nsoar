@@ -1,0 +1,42 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define void @bump(i8* %s, i64 %k) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %s
+    %v41 = struct.get %v40, n
+    %v42 = val_ref %k
+    %v43 = add %v41, %v42
+    %v44 = val_ref %s
+    struct.set %v44, n, %v43
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v50 = struct.new Wrap
+    %v51 = struct.new Inner
+    struct.set %v51, n, 0
+    %v52 = arr.new i64
+    struct.set %v51, xs, %v52
+    struct.set %v50, inner, %v51
+    %w = val_decl mut i8*, %v50
+    %v53 = val_ref %w
+    %v54 = call void @Wrap.add(%v53, 3)
+    %v55 = val_ref %w
+    %v56 = call void @Wrap.add(%v55, 4)
+    %v57 = val_ref %w
+    %v58 = call i64 @Wrap.read(%v57)
+    %v59 = call string @fmt.ToString_i64(%v58)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    %v61 = call string @fmt.ToString_i64(0)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    scope_end %fn_exit pops=1 vars=[w]
+    ret void
+}
+

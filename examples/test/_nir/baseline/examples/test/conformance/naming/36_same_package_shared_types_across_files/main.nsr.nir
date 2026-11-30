@@ -1,0 +1,26 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call void @samepkgtypes.GetMode()
+    %v41 = call void @samepkgtypes.Toggle(<nil>)
+    %m = val_decl samepkgtypes.Mode
+    %v42 = val_ref %m
+    %v43 = icmp eq %v42, 0
+    %isOff = val_decl bool, %v43
+    %v44 = val_ref %isOff
+    %v45 = call void @fmt.Println_string(%v44)
+    <nil> = call void @nsoar_string_release(%v44)
+    %v46 = call void @samepkgtypes.GetSharedID()
+    %v47 = call void @samepkgtypes.NextSharedID(<nil>)
+    %id = val_decl samepkgtypes.SharedID
+    %v48 = val_ref %id
+    %v50 = call string @fmt.ToString_i64(%v48)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    scope_end %fn_exit pops=0 vars=[m isOff id]
+    ret void
+}
+

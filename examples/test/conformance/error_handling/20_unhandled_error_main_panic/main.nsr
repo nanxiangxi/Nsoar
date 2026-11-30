@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.2、§7.1
+// 设计要求: main 允许传播形态（错误边界）；错误离开程序时打印标签并以退出码 1 结束
+// 判定点: stderr 输出 'unhandled error: E.Bad' 且退出码非 0
+package main
+import "fmt"
+
+fn f(ok bool) : i64 !E
+{
+    if !ok
+    {
+        r> E::Bad
+    }
+    r> 1
+}
+
+fn main()
+{
+    fmt.Println("before")
+    val x := f(false) !>
+    fmt.Println(fmt.ToString(x))
+}

@@ -1,0 +1,46 @@
+// 自举编译器端到端：源码 → IR 文本，检查关键结构。
+package main
+import "fmt"
+import "strlib"
+import "nsoar/driver"
+
+fn has(hay string, needle string) : bool
+{
+    r> strlib.Index(hay, needle) >= 0
+}
+fn ok(name string, cond bool) : i64
+{
+    if cond
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name)
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+    val src := "package main\n\nimport \"fmt\"\n\nfn compute(n i64) : i64\n{\n    val mut s := 0\n    val mut i := 0\n    for i < n\n    {\n        s = s + i * i\n        i = i + 1\n    }\n    r> s\n}\n\nfn main()\n{\n    val x := compute(5)\n    fmt.Println(fmt.ToString(x))\n}\n"
+    val r := driver.Compile(src, "t.nsr", false)
+    fails = fails + ok("ok", r.ok)
+    fails = fails + ok("compute", has(r.ir, "define i64 @compute(i64 %n)"))
+    fails = fails + ok("main_sig", has(r.ir, "define i32 @main(i32 %argc, i8** %argv)"))
+    fails = fails + ok("console", has(r.ir, "call void @nsoar_init_console()"))
+    fails = fails + ok("call_compute", has(r.ir, "call i64 @compute(i64 5)"))
+    fails = fails + ok("to_string", has(r.ir, "call i8* @nsoar_int_to_string(i64"))
+    fails = fails + ok("print", has(r.ir, "call void @nsoar_print(i8*"))
+    fails = fails + ok("decl_i2s", has(r.ir, "declare i8* @nsoar_int_to_string(i64)"))
+    fails = fails + ok("decl_print", has(r.ir, "declare void @nsoar_print(i8*)"))
+    fails = fails + ok("ret_i32", has(r.ir, "ret i32 0"))
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

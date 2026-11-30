@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §7
+// 设计要求: 从 Map 取堆值得到借用视图
+// 判定点: 视图可读，且不因退出作用域双释放
+
+package main
+import "fmt"
+
+fn main()
+{
+    val m := {"nums": [1, 2, 3]}
+    val ns := m["nums"]
+    fmt.Println(fmt.ToString(ns.len()))
+    assume(ns.len() > 1)
+    fmt.Println(fmt.ToString(ns[1]))
+}

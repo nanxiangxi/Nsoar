@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §1
+// 设计要求: 条件可以是逻辑/比较组合表达式
+// 判定点: a && !b || c 正确求值
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := true
+    val b := false
+    val c := false
+    if a && !b || c
+    {
+        fmt.Println("yes")
+    }
+    else
+    {
+        fmt.Println("no")
+    }
+}

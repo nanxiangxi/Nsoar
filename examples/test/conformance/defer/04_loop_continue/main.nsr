@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/18_defer.md §3
+// 设计要求: continue 离开循环体前执行已注册的 defer；未经过 defer 语句的轮次不执行
+// 判定点: b1/d1/b3/d3/b4/d4
+package main
+import "fmt"
+
+fn main()
+{
+    val mut i := 0
+    for i < 4
+    {
+        i = i + 1
+        if i == 2
+        {
+            continue
+        }
+        defer fmt.Println("d" + fmt.ToString(i))
+        fmt.Println("b" + fmt.ToString(i))
+    }
+}

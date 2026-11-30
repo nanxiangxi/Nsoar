@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §5
+// 设计要求: 返回局部数组把所有权交给调用方，函数返回后仍有效
+// 判定点: 调用方读到长度 3、元素 4
+package main
+import "fmt"
+
+fn build(n i64) : []i64
+{
+    val mut arr := []i64{}
+    val mut i := 0
+    for i < n
+    {
+        arr.push(i * 2)
+        i = i + 1
+    }
+    r> arr
+}
+
+fn main()
+{
+    val a := build(3)
+    fmt.Println(fmt.ToString(a.len()))
+    assume(a.len() > 2)
+    fmt.Println(fmt.ToString(a[2]))
+}

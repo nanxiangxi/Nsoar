@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §5
+// 设计要求: values() 返回值的独立快照（数组值深拷贝）
+// 判定点: 修改 Map 后快照内容不变
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m := {"a": [1, 2], "b": [3, 4]}
+    val vs := m.values()
+    m.set("a", [9, 9])
+    val mut total := 0
+    for v in vs
+    {
+        total = total + v.len()
+    }
+    fmt.Println(fmt.ToString(total))
+}

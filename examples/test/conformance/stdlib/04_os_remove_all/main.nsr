@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §os
+// 设计要求: os.RemoveAll 递归删除文件或目录，路径已不存在也视为成功
+// 判定点: 多层目录 + 文件一次删净；重复调用仍返回 true
+
+package main
+
+import "fmt"
+import "os"
+
+fn main() {
+    val root := "__nsoar_rmall_case"
+    os.RemoveAll(root)
+
+    fmt.Println(os.MkdirAll(os.PathJoin(os.PathJoin(root, "a"), "b")))
+    fmt.Println(os.WriteFile(os.PathJoin(os.PathJoin(os.PathJoin(root, "a"), "b"), "deep.txt"), "x"))
+    fmt.Println(os.WriteFile(os.PathJoin(root, "top.txt"), "y"))
+    fmt.Println(fmt.ToString(os.ListDir(root).len()))
+    fmt.Println(os.IsDir(os.PathJoin(root, "a")))
+
+    fmt.Println(os.RemoveAll(root))
+    fmt.Println(os.IsDir(root))
+    fmt.Println(os.FileExists(os.PathJoin(root, "top.txt")))
+    fmt.Println(os.RemoveAll(root))
+}

@@ -1,0 +1,107 @@
+<idea-plugin>
+    <id>com.nsoar.ide</id>
+    <name>Nsoar</name>
+    <version>0.2.0</version>
+    <vendor>Nsoar</vendor>
+
+    <description><![CDATA[
+        <p>Nsoar 语言（<code>.nsr</code>）支持。</p>
+        <ul>
+            <li>语法高亮：关键字、内置类型、字面量、注释、操作符、括号</li>
+            <li>颜色设置页：设置 → 编辑器 → 颜色方案 → Nsoar</li>
+            <li>行注释 <code>//</code> 与块注释 <code>/* */</code></li>
+            <li>括号 <code>()[]&#123;&#125;</code> 与双引号自动配对</li>
+            <li>代码折叠：跨行代码块、跨行块注释</li>
+            <li>结构视图：package、import、fn、struct、enum、interface、type、impl（含方法）、val、thread_local</li>
+            <li>语法提示：非法字符、未闭合字符串 / 块注释、括号不配对、分号、冒号类型标注、误用 <code>return</code> / <code>var</code> / <code>let</code>、非法 <code>//build:</code> 条件</li>
+            <li><code>nsoar.mod</code> 与 <code>nsoar.lock</code>：文件类型、语法高亮、结构视图、格式校验</li>
+            <li>NIR 中间表示（<code>.nir</code>）：指令、类型、虚拟寄存器、基本块标签高亮</li>
+        </ul>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <!-- 语言与文件类型 -->
+        <fileType name="Nsoar"
+                  language="Nsoar"
+                  extensions="nsr"
+                  implementationClass="com.nsoar.ide.lang.NsoarFileType"
+                  fieldName="INSTANCE"/>
+
+        <fileType.fileViewProviderFactory filetype="Nsoar"
+                                          implementationClass="com.nsoar.ide.psi.NsoarFileViewProviderFactory"/>
+
+        <!-- 词法 / 语法 -->
+        <lang.parserDefinition language="Nsoar"
+                               implementationClass="com.nsoar.ide.parser.NsoarParserDefinition"/>
+
+        <!-- 语法高亮 -->
+        <lang.syntaxHighlighter language="Nsoar"
+                                implementationClass="com.nsoar.ide.highlight.NsoarSyntaxHighlighter"/>
+        <colorSettingsPage implementation="com.nsoar.ide.highlight.NsoarColorSettingsPage"/>
+
+        <!-- 编辑器辅助 -->
+        <lang.commenter language="Nsoar"
+                        implementationClass="com.nsoar.ide.NsoarCommenter"/>
+        <lang.braceMatcher language="Nsoar"
+                           implementationClass="com.nsoar.ide.NsoarBraceMatcher"/>
+        <lang.quoteHandler language="Nsoar"
+                           implementationClass="com.nsoar.ide.NsoarQuoteHandler"/>
+        <lang.foldingBuilder language="Nsoar"
+                             implementationClass="com.nsoar.ide.NsoarFoldingBuilder"/>
+
+        <!-- 结构视图 -->
+        <lang.psiStructureViewFactory language="Nsoar"
+                                      implementationClass="com.nsoar.ide.structure.NsoarStructureViewFactory"/>
+
+        <!-- 轻量语法检查 -->
+        <annotator language="Nsoar"
+                   implementationClass="com.nsoar.ide.annotator.NsoarAnnotator"/>
+
+        <!-- ============================================================ -->
+        <!-- nsoar.mod / nsoar.lock 模块清单与锁文件                       -->
+        <!-- ============================================================ -->
+        <fileType name="Nsoar Manifest"
+                  language="Nsoar Manifest"
+                  fileNames="nsoar.mod;nsoar.lock"
+                  implementationClass="com.nsoar.ide.module.NsoarManifestFileType"
+                  fieldName="INSTANCE"/>
+
+        <fileType.fileViewProviderFactory filetype="Nsoar Manifest"
+                                          implementationClass="com.nsoar.ide.module.NsoarManifestFileViewProviderFactory"/>
+
+        <lang.parserDefinition language="Nsoar Manifest"
+                               implementationClass="com.nsoar.ide.module.NsoarManifestParserDefinition"/>
+        <lang.syntaxHighlighter language="Nsoar Manifest"
+                                implementationClass="com.nsoar.ide.module.NsoarManifestSyntaxHighlighter"/>
+        <colorSettingsPage implementation="com.nsoar.ide.module.NsoarManifestColorSettingsPage"/>
+        <lang.commenter language="Nsoar Manifest"
+                        implementationClass="com.nsoar.ide.module.NsoarManifestCommenter"/>
+        <lang.psiStructureViewFactory language="Nsoar Manifest"
+                                      implementationClass="com.nsoar.ide.module.NsoarManifestStructureViewFactory"/>
+        <annotator language="Nsoar Manifest"
+                   implementationClass="com.nsoar.ide.module.NsoarManifestAnnotator"/>
+
+        <!-- ============================================================ -->
+        <!-- NIR 中间表示（nsoar build 的 log nir 产物：nir1/nir2/nir3/core） -->
+        <!-- 注意：LLVM IR（.ll）由 LLVM 工具链负责，本插件不接管。         -->
+        <!-- ============================================================ -->
+        <fileType name="Nsoar NIR"
+                  language="Nsoar NIR"
+                  extensions="nir"
+                  implementationClass="com.nsoar.ide.nir.NsoarNirFileType"
+                  fieldName="INSTANCE"/>
+
+        <fileType.fileViewProviderFactory filetype="Nsoar NIR"
+                                          implementationClass="com.nsoar.ide.nir.NsoarNirFileViewProviderFactory"/>
+
+        <lang.parserDefinition language="Nsoar NIR"
+                               implementationClass="com.nsoar.ide.nir.NsoarNirParserDefinition"/>
+        <lang.syntaxHighlighter language="Nsoar NIR"
+                                implementationClass="com.nsoar.ide.nir.NsoarNirSyntaxHighlighter"/>
+        <colorSettingsPage implementation="com.nsoar.ide.nir.NsoarNirColorSettingsPage"/>
+        <lang.commenter language="Nsoar NIR"
+                        implementationClass="com.nsoar.ide.nir.NsoarNirCommenter"/>
+    </extensions>
+</idea-plugin>

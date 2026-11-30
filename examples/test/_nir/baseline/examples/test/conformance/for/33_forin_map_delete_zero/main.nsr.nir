@@ -1,0 +1,70 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = map.new string, i8*
+    %v41 = alloca i64
+    store 5, %v41
+    %v42 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v40, @.str.0, %v42, c"i", 8)
+    %v43 = alloca i64
+    store 5, %v43
+    %v44 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v40, @.str.1, %v44, c"i", 8)
+    %m = val_decl mut map[string]i64, %v40
+    %total = val_decl mut i64, 0
+    %count = val_decl mut i64, 0
+    %__idx_45 = val_decl mut i64, 0
+    %v46 = val_ref %m
+    %v48 = map.keys %v46
+    %v47 = arr.len %v48
+    br label %bb1
+  bb1: [for.cond]
+    %v49 = val_ref %__idx_45
+    %v50 = icmp slt %v49, %v47
+    br %v50, label %bb2, label %bb4
+  bb2: [for.body]
+    %v51 = arr.get %v48, %v49
+    %__k_52 = val_decl string, %v51
+    %v53 = map.get %v46, %v51
+    %__v_54 = val_decl i64, %v53
+    %v55 = val_ref %total
+    %v56 = val_ref %__v_54
+    %v57 = add %v55, %v56
+    write %total, %v57
+    %v59 = val_ref %count
+    %v60 = add %v59, 1
+    write %count, %v60
+    %v62 = val_ref %count
+    %v63 = icmp eq %v62, 1
+    br %v63, label %bb5, label %bb6
+  bb3: [for.inc]
+    %v66 = val_ref %__idx_45
+    %v67 = add %v66, 1
+    write %__idx_45, %v67
+    br label %bb1
+  bb4: [for.exit]
+    %v68 = val_ref %total
+    %v69 = call string @fmt.ToString_i64(%v68)
+    %v70 = call void @fmt.Println_string(%v69)
+    <nil> = call void @nsoar_string_release(%v69)
+    %v71 = val_ref %count
+    %v72 = call string @fmt.ToString_i64(%v71)
+    %v73 = call void @fmt.Println_string(%v72)
+    <nil> = call void @nsoar_string_release(%v72)
+    scope_end %fn_exit pops=0 vars=[m total count]
+    ret void
+  bb5: [if.then]
+    %v64 = val_ref %m
+    map.del %v64, @.str.0
+    %v65 = val_ref %m
+    map.del %v65, @.str.1
+    br label %bb7
+  bb6: [if.else]
+    br label %bb7
+  bb7: [if.merge]
+    br label %bb3
+}
+

@@ -1,0 +1,383 @@
+// 语句检查单元测试：声明/赋值/返回/控制流/所有权转移。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+fn check(name string, got bool, want bool) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " want " + fmt.ToString(want))
+    r> 1
+}
+
+// checkCount 断言诊断条数。
+fn checkCount(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " diags, want " + fmt.ToString(want))
+    r> 1
+}
+
+// runCheck 解析 + 收集 + 检查，返回诊断条数。
+
+// runCheck 解析 + 收集 + 检查，返回诊断条数（arena 轨）。
+fn runCheck(src string) : i64
+{
+    val toks := lexer.Tokenize(src, "t.nsr")
+    val mut ast, pdiags, decls := parser.ParseArena(toks, "t.nsr")
+    if pdiags.len() > 0
+    {
+        fmt.Println("  解析诊断 " + fmt.ToString(pdiags.len()) + " 条")
+        r> 0 - pdiags.len()
+    }
+    // 先收集声明（check 依赖符号表里的类型信息），再检查函数体。
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    semantic.CollectImportsArenaInto(c, ast)
+    semantic.CollectProjectArenaInto(c, ast)
+    if c.diags.len() > 0
+    {
+        fmt.Println("  收集诊断 " + fmt.ToString(c.diags.len()) + " 条")
+        r> 0 - c.diags.len()
+    }
+    val mut cst := c.st
+    val mut ck := semantic.NewChecker(cst, "t.nsr", "main")
+    ck.setDeclPositions(decls)
+    ck.checkProgramArena(ast.nodes, ast.roots)
+    r> ck.diags.len()
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // ── 正确程序：应 0 诊断 ──────────────────────────────────────────
+    val ok1 := "package main
+fn f(x i64) : i64
+{
+    val y := x + 1
+    r> y
+}
+"
+    fails = fails + checkCount("ok: simple fn", runCheck(ok1), 0)
+
+    val ok2 := "package main
+fn f(n i64) : i64
+{
+    val mut acc := 0
+    val mut i := 0
+    for i < n
+    {
+        acc = acc + i
+        i = i + 1
+    }
+    r> acc
+}
+"
+    fails = fails + checkCount("ok: for loop", runCheck(ok2), 0)
+
+    val ok3 := "package main
+fn f(n i64) : i64
+{
+    if n > 0
+    {
+        r> 1
+    }
+    r> 0
+}
+"
+    fails = fails + checkCount("ok: if", runCheck(ok3), 0)
+
+    // ── 返回类型不匹配 ──────────────────────────────────────────────
+    val bad1 := "package main
+fn f() : i64
+{
+    r> \"abc\"
+}
+"
+    fails = fails + checkCount("bad: return type", runCheck(bad1), 1)
+
+    // ── 返回值数量不符 ──────────────────────────────────────────────
+    val bad2 := "package main
+fn f() : i64
+{
+    r> 1, 2
+}
+"
+    fails = fails + checkCount("bad: return count", runCheck(bad2), 1)
+
+    val bad3 := "package main
+fn f()
+{
+    r> 1
+}
+"
+    fails = fails + checkCount("bad: void returns value", runCheck(bad3), 1)
+
+    // ── 不可变绑定赋值 ──────────────────────────────────────────────
+    val bad4 := "package main
+fn f()
+{
+    val x := 1
+    x = 2
+}
+"
+    fails = fails + checkCount("bad: assign to val", runCheck(bad4), 1)
+
+    // ── 赋值类型不匹配 ──────────────────────────────────────────────
+    val bad5 := "package main
+fn f()
+{
+    val mut x i64 = 1
+    x = \"s\"
+}
+"
+    fails = fails + checkCount("bad: assign type", runCheck(bad5), 1)
+
+    // ── 声明类型与初始值不匹配 ──────────────────────────────────────
+    val bad6 := "package main
+fn f()
+{
+    val x i64 = \"s\"
+}
+"
+    fails = fails + checkCount("bad: init type", runCheck(bad6), 1)
+
+    // ── if 条件不是 bool ────────────────────────────────────────────
+    val bad7 := "package main
+fn f()
+{
+    if 1
+    {
+    }
+}
+"
+    fails = fails + checkCount("bad: if cond", runCheck(bad7), 1)
+
+    // ── break 在循环外 ──────────────────────────────────────────────
+    val bad8 := "package main
+fn f()
+{
+    break
+}
+"
+    fails = fails + checkCount("bad: break outside", runCheck(bad8), 1)
+
+    // ── 同作用域重复声明 ────────────────────────────────────────────
+    val bad9 := "package main
+fn f()
+{
+    val x := 1
+    val x := 2
+}
+"
+    fails = fails + checkCount("bad: dup local", runCheck(bad9), 1)
+
+    // ── 字段赋值：根必须可变 ────────────────────────────────────────
+    val bad10 := "package main
+struct S
+{
+    n i64
+}
+fn f()
+{
+    val s := S { n: 1 }
+    s.n = 2
+}
+"
+    fails = fails + checkCount("bad: immut field assign", runCheck(bad10), 1)
+
+    // ── switch 只接受简单类型 ───────────────────────────────────────
+    val bad11 := "package main
+enum E
+{
+    A
+    B
+}
+fn f(e E)
+{
+    switch e
+    {
+        case E.A:
+        {
+        }
+        default:
+        {
+        }
+    }
+}
+"
+    fails = fails + checkCount("bad: switch on enum", runCheck(bad11), 1)
+
+    // ── match 只能匹配枚举 ──────────────────────────────────────────
+    val bad12 := "package main
+fn f(n i64)
+{
+    match n
+    {
+        _ =>
+        {
+        }
+    }
+}
+"
+    fails = fails + checkCount("bad: match on i64", runCheck(bad12), 1)
+
+    // ── match 穷尽性 ────────────────────────────────────────────────
+    val bad13 := "package main
+enum E
+{
+    A
+    B
+}
+fn f(e E)
+{
+    match e
+    {
+        E.A =>
+        {
+        }
+    }
+}
+"
+    fails = fails + checkCount("bad: match not exhaustive", runCheck(bad13), 1)
+
+    val ok5 := "package main
+enum E
+{
+    A
+    B
+}
+fn f(e E)
+{
+    match e
+    {
+        E.A =>
+        {
+        }
+        E.B =>
+        {
+        }
+    }
+}
+"
+    fails = fails + checkCount("ok: match exhaustive", runCheck(ok5), 0)
+
+    val ok6 := "package main
+enum E
+{
+    A
+    B
+}
+fn f(e E)
+{
+    match e
+    {
+        E.A =>
+        {
+        }
+        _ =>
+        {
+        }
+    }
+}
+"
+    fails = fails + checkCount("ok: match wildcard", runCheck(ok6), 0)
+
+    // ── for-in 遍历变量只读 ─────────────────────────────────────────
+    val ok7 := "package main
+fn f(xs []i64) : i64
+{
+    val mut s := 0
+    for i, v in xs
+    {
+        s = s + i + v
+    }
+    r> s
+}
+"
+    fails = fails + checkCount("ok: for-in", runCheck(ok7), 0)
+
+
+    // ── 所有权：移动后使用必须报错 ──────────────────────────────────
+    val move1 := "package main
+struct S
+{
+    xs []i64
+}
+fn f()
+{
+    val a := S { xs: [] }
+    val b := a
+    fmt.Println(fmt.ToString(a.xs.len()))
+}
+"
+    fails = fails + checkCount("bad: use after move", runCheck(move1), 1)
+
+    // ── 所有权：重新赋值后恢复可用 ──────────────────────────────────
+    val move2 := "package main
+struct S
+{
+    xs []i64
+}
+fn f()
+{
+    val mut a := S { xs: [] }
+    val b := a
+    a = S { xs: [] }
+    val c := a
+}
+"
+    fails = fails + checkCount("ok: reassign restores", runCheck(move2), 0)
+
+
+    // ── 效果表：只读参数不转移，同一变量可传两次 ────────────────────
+    val eff1 := "package main
+fn peek(xs []i64) : i64
+{
+    r> xs.len()
+}
+fn f()
+{
+    val a := []i64{1, 2}
+    val x := peek(a)
+    val y := peek(a)
+}
+"
+    fails = fails + checkCount("ok: readonly param reused", runCheck(eff1), 0)
+
+    // ── 效果表：会改参数的函数，调用后源变量不可再用 ────────────────
+    val eff2 := "package main
+fn grow(xs []i64)
+{
+    xs.push(1)
+}
+fn f()
+{
+    val a := []i64{1, 2}
+    grow(a)
+    grow(a)
+}
+"
+    fails = fails + checkCount("bad: mutate param moves", runCheck(eff2), 1)
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

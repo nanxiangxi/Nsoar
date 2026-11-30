@@ -1,0 +1,56 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §4 + 16_enum.md §2（D381）
+// 设计要求: `.clone()` 深拷贝含「递归带载荷枚举数组」的结构体时，必须用带递归
+//           类型表的克隆描述完整复制每个递归子字段；若克隆描述把递归字段退化成
+//           惰性 'i'（漏拷），副本与原值共享递归子块 → 双重释放。
+//           此前 `self.clone()`（含 []Node 递归枚举）多轮会 ASan double-free。
+// 判定点: 多次 clone 并各自 drop，原值与副本都完整正确、无崩溃
+package main
+import "fmt"
+
+struct Param
+{
+    name string
+}
+
+enum Node
+{
+    Fn(params []Param, body Node)
+    Leaf(v i64)
+}
+
+struct Analyzer
+{
+    stmts []Node
+}
+
+impl Analyzer
+{
+    // dup 克隆自己并使用（用完即丢），多轮
+    fn self dup() : i64
+    {
+        val b Analyzer = self.clone()
+        r> b.stmts.len()
+    }
+}
+
+fn mkps() : []Param
+{
+    val mut ps []Param = []
+    ps.push(Param { name: "p" })
+    r> ps
+}
+
+fn main()
+{
+    val a Analyzer = Analyzer { stmts: [Node.Fn(mkps().clone(), Node.Leaf(5))] }
+    val mut total := 0
+    val mut i := 0
+    for i < 3
+    {
+        total = total + a.dup()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+    // 原值仍完好
+    fmt.Println(fmt.ToString(a.stmts.len()))
+}

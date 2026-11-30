@@ -1,0 +1,22 @@
+package main
+import "fmt"
+
+fn build(n i64) : []i64
+{
+    val inner := try_scope
+    {
+        y> [n, n + 1]
+    }
+    val mut out := inner.clone()
+    out.push(n + 2)
+    r> out
+}
+
+fn main()
+{
+    val xs := build(5)
+    assume(xs.len() > 2)
+    fmt.Println(fmt.ToString(xs.len()))
+    fmt.Println(fmt.ToString(xs[0]))
+    fmt.Println(fmt.ToString(xs[2]))
+}

@@ -1,0 +1,60 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §6.1（纯值类型内联）
+// 设计要求: 值结构体作为数组元素时按本体字节内联存储；push/get/set/pop/
+//           remove/slice/变量复制都必须保持值语义与 ARC 正确性。
+// 判定点: 切片深拷贝独立、pop 所有权转移、remove 后内容正确、元素赋值值语义。
+
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+    y i64
+    tag string
+}
+
+fn show(p P) : string
+{
+    r> p.tag + ":" + fmt.ToString(p.x) + "," + fmt.ToString(p.y)
+}
+
+fn main()
+{
+    val mut xs []P = []
+    xs.push(P { x: 1, y: 10, tag: "a" })
+    xs.push(P { x: 2, y: 20, tag: "b" })
+    xs.push(P { x: 3, y: 30, tag: "c" })
+    assume(xs.len() > 1)
+
+    // 切片是独立深拷贝：改源元素不影响快照
+    val ys := xs[1:3]
+    assume(ys.len() > 1)
+    assume(xs.len() > 1)
+    xs[1].tag = "B"
+    fmt.Println(show(ys[0]))
+    fmt.Println(show(ys[1]))
+
+    // pop：元素所有权转移出数组
+    val last := xs.pop()
+    fmt.Println(show(last))
+
+    // push + remove：被删除元素不再影响后续元素
+    xs.push(P { x: 4, y: 40, tag: "d" })
+    assume(xs.len() > 1)
+    xs.remove(0)
+    assume(xs.len() > 1)
+    fmt.Println(show(xs[0]))
+    fmt.Println(show(xs[1]))
+
+    // 变量绑定是值复制
+    assume(xs.len() > 0)
+    val q := xs[0]
+    xs[0].tag = "Q"
+    fmt.Println(show(q))
+    fmt.Println(show(xs[0]))
+
+    // 元素赋值值语义
+    assume(xs.len() > 1)
+    xs[1] = xs[0].clone()
+    fmt.Println(show(xs[1]))
+}

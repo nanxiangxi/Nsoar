@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §2
+// 设计要求: 单引号是**字符字面量**（u8），不是字符串；
+//           把字符当字符串用必须编译失败
+// 判定点: `val s string = 'x'` 编译失败（u8 不能赋给 string）
+
+package main
+
+fn main()
+{
+    val s string = 'x'
+}

@@ -1,0 +1,33 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4 / §3.3；03_错误处理 §4
+// 设计要求: 可变参数在提前（错误）返回路径上也由被调函数析构一次
+// 判定点: 先输出 drop z（错误返回前的释放），再输出 handler 回退值 7，最后 end
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn fail(r Res) : i64 !AppError
+{
+    r.name = "z"
+    r> AppError::Bad
+}
+
+fn main()
+{
+    val v := fail(Res{ name: "a" }) !> {
+        r> 7
+    }
+    fmt.Println(fmt.ToString(v))
+    fmt.Println("end")
+}

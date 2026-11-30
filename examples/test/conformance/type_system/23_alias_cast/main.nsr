@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §6/§8
+// 设计要求: 别名可像数值类型一样显式转换，转换按底层类型位宽截断
+// 判定点: Small(100) 得 i8 100；Small(i64 200) 截断为 -56；ID(7) 与链式别名 Tiny(100) 可用；u8/u8 别名同样可显式转换
+package main
+import "fmt"
+
+type Small i8
+type Tiny i8
+type ID u32
+
+fn main()
+{
+    val a := Small(100)
+    val b i64 = i64(a)
+    val x i64 = 200
+    val c := Small(x)
+    val d := ID(7)
+    val t := Tiny(100)
+    val e := u8(200)
+    val f := u8(65)
+    fmt.Println(fmt.ToString(b))
+    fmt.Println(fmt.ToString(i64(c)))
+    fmt.Println(fmt.ToString(i64(d)))
+    fmt.Println(fmt.ToString(i64(t)))
+    fmt.Println(fmt.ToString(i64(e)))
+    fmt.Println(fmt.ToString(i64(f)))
+}

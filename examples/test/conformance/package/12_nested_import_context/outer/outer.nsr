@@ -1,0 +1,7 @@
+package outer
+import "pkgdemo/inner"
+
+fn Value() : i64
+{
+    r> inner.Base() + 5
+}

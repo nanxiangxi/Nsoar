@@ -1,0 +1,42 @@
+// 设计来源: docs/语言文档/05_内存管理（mut 切片形参 by-reference）
+// 判定点: 循环条件里的 a.len() 不得被提升——被调方可能 push/pop。
+package main
+import "fmt"
+
+fn grow(mut xs []i64)
+{
+    if xs.len() < 3 { xs.push(1) }
+}
+
+fn shrink(mut xs []i64)
+{
+    xs.pop()
+}
+
+fn main()
+{
+    val mut a []i64 = []
+    a.push(0)
+    val mut i := i64(0)
+    for i < a.len()
+    {
+        grow(a)
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(a.len()))
+
+    val mut b []i64 = []
+    b.push(10)
+    b.push(20)
+    b.push(30)
+    val mut j := i64(0)
+    val mut sum := i64(0)
+    for j < b.len()
+    {
+        sum = sum + b[j]
+        shrink(b)
+        j = j + 1
+    }
+    fmt.Println(fmt.ToString(sum))
+    fmt.Println(fmt.ToString(b.len()))
+}

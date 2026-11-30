@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3.4/§4.1
+// 设计要求: 调用处可用 函数名<类型>(参数) 显式指定类型参数；显式指定优先于推断
+// 判定点: identity<i64>(42)、identity<string>("hi") 均按显式类型实参单态化
+
+package main
+import "fmt"
+
+fn identity<T>(x T) : T
+{
+    r> x
+}
+
+fn main()
+{
+    val a := identity<i64>(42)
+    val b := identity<string>("hi")
+    fmt.Println(fmt.ToString(a))
+    fmt.Println(b)
+}

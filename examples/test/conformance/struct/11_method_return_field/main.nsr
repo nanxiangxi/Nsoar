@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §3
+// 设计要求: 方法返回类型由签名决定；返回字段不是内置容器方法
+// 判定点: 名为 get 的用户方法返回 i64（不能按 Map.get 推断为 i8*）
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+}
+
+impl Point
+{
+    fn self get() : i64
+    {
+        r> self.x
+    }
+}
+
+fn main()
+{
+    val p := Point { x: 42 }
+    val n := p.get()
+    fmt.Println(fmt.ToString(n))
+}

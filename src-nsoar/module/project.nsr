@@ -1,0 +1,446 @@
+// Package module —— 项目模型与包加载器
+//
+// 对应 Go 版 src/module/project.go。
+package module
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+)
+
+// Project 一个 Nsoar 项目。
+struct Project
+{
+    rootDir string
+    modPath string
+    mod ModFile
+    hasMod bool
+    diags []ModDiagnostic
+}
+
+// FindProject 从 startDir（可为文件）向上查找项目根。
+fn FindProject(startDir string) : (Project, string) {
+    val mut dir := startDir
+    if os.FileExists(dir)
+    {
+        dir = os.PathDir(dir)
+    }
+    val modPath, err := FindModFile(dir)
+    if err != ""
+    {
+        r> Project { rootDir: "", modPath: "", mod: NewModFile(), hasMod: false, diags: [] }, err
+    }
+    val mod, diags, perr := ParseModFileDetailed(modPath)
+    if perr != ""
+    {
+        r> Project { rootDir: "", modPath: "", mod: NewModFile(), hasMod: false, diags: [] }, perr
+    }
+    r> Project { rootDir: os.PathDir(modPath), modPath: modPath, mod: mod, hasMod: true, diags: diags }, ""
+}
+
+// ProjectExcludes 项目排除模式。
+fn ProjectExcludes(p Project) : []string {
+    if !p.hasMod
+    {
+        r> []
+    }
+    r> p.mod.excludes
+}
+
+// UsedPackage 本次构建使用的包。
+struct UsedPackage
+{
+    importPath string
+    resolved ResolvedPackage
+    files []string
+}
+
+// Loader 包加载器。
+//
+// Go 版有 used/cache/fileMap 三个 map；自举侧用平行数组
+//（struct 的 map 字段保存→重置→恢复必崩）。
+struct Loader
+{
+    project Project
+    hasProject bool
+    rootDir string
+    sourceFile string
+
+    target Target
+
+    resolver Resolver
+    excludes []string
+
+    // used 平行数组
+    usedKeys []string
+    usedVals []UsedPackage
+    // cache 平行数组
+    cacheKeys []string
+    cacheVals []ResolvedPackage
+    // fileMap 平行数组
+    fileMapKeys []string
+    fileMapVals [][]string
+}
+
+// NewLoader 为项目创建加载器。
+fn NewLoader(startDir string, opts Target) : (Loader, string) {
+    val proj, err := FindProject(startDir)
+    if err != ""
+    {
+        r> Loader { project: Project { rootDir: "", modPath: "", mod: NewModFile(), hasMod: false, diags: [] }, hasProject: false, rootDir: "", sourceFile: "", target: DefaultTarget(), resolver: NewResolver(NewModFile(), false, ""), excludes: [], usedKeys: [], usedVals: [], cacheKeys: [], cacheVals: [], fileMapKeys: [], fileMapVals: [] }, err
+    }
+    val mut target := opts
+    if target.osName == "" && target.arch == ""
+    {
+        target = DefaultTarget()
+    }
+    val projRootDir := proj.rootDir
+    val projExcludes := proj.mod.excludes
+    val projMod := proj.mod
+    val mut l := Loader {
+        project: proj
+        hasProject: true
+        rootDir: projRootDir
+        sourceFile: ""
+        target: target
+        resolver: NewResolver(projMod, true, projRootDir)
+        excludes: projExcludes
+        usedKeys: []
+        usedVals: []
+        cacheKeys: []
+        cacheVals: []
+        fileMapKeys: []
+        fileMapVals: []
+    }
+    l.resolver.target = target
+    r> l, ""
+}
+
+// NewStandaloneLoader 为单文件编译创建加载器。
+fn NewStandaloneLoader(sourceFile string, opts Target) : Loader {
+    val mut target := opts
+    if target.osName == "" && target.arch == ""
+    {
+        target = DefaultTarget()
+    }
+    val mut l := Loader {
+        project: Project { rootDir: "", modPath: "", mod: NewModFile(), hasMod: false, diags: [] }
+        hasProject: false
+        rootDir: os.PathDir(sourceFile)
+        sourceFile: sourceFile
+        target: target
+        resolver: NewResolver(NewModFile(), false, "")
+        excludes: []
+        usedKeys: []
+        usedVals: []
+        cacheKeys: []
+        cacheVals: []
+        fileMapKeys: []
+        fileMapVals: []
+    }
+    val proj, perr := FindProject(sourceFile)
+    if perr == ""
+    {
+        val prd := proj.rootDir
+        val pex := proj.mod.excludes
+        val pm := proj.mod
+        l.project = proj
+        l.hasProject = true
+        l.rootDir = prd
+        l.excludes = pex
+        l.resolver = NewResolver(pm, true, prd)
+    }
+    l.resolver.target = target
+    r> l
+}
+
+// LoaderMod 项目清单。
+fn LoaderMod(l Loader) : (ModFile, bool) {
+    if !l.hasProject
+    {
+        r> NewModFile(), false
+    }
+    r> l.project.mod, true
+}
+
+// LoaderResolveImport 解析导入路径并记录使用情况。
+fn LoaderResolveImport(mut l Loader, importPath string, importerFile string) : (ResolvedPackage, string) {
+    val cp, inCache := cacheGet(l, importPath)
+    if inCache
+    {
+        if cp.typ != PackageType.PkgInternal
+        {
+            markUsed(l, cp)
+        }
+        r> cp, ""
+    }
+    val mut imp := importerFile
+    if imp == ""
+    {
+        imp = l.sourceFile
+    }
+    val rp, err := ResolveImport(l.resolver, importPath, imp)
+    if err != ""
+    {
+        r> rp, err
+    }
+    // cachePut 的 value 参数被效果分析判为 escape（存入 cacheVals 数组），
+    // 调用点因此 move rp。ResolvedPackage 是值类型（全 string + 纯标签 enum），
+    // 但跨文件时语义层的 move 判定偏保守。字段逐个复制一份副本传入，
+    // 原 rp 的所有权保持在本函数。
+    val rpCopy := CloneRP(rp)
+    cachePut(l, importPath, rpCopy)
+    if rp.typ != PackageType.PkgInternal
+    {
+        markUsed(l, rp)
+    }
+    r> rp, ""
+}
+
+// cloneRP 字段级复制 ResolvedPackage（规避值类型结构体跨文件 move 误判）。
+fn CloneRP(v ResolvedPackage) : ResolvedPackage {
+    r> ResolvedPackage {
+        typ: v.typ
+        dir: v.dir
+        name: v.name
+        version: v.version
+        source: v.source
+        baseDir: v.baseDir
+        importPath: v.importPath
+        canonical: v.canonical
+        moduleRoot: v.moduleRoot
+    }
+}
+
+fn markUsed(mut l Loader, rp ResolvedPackage) {
+    val mut i := 0
+    for i < l.usedKeys.len()
+    {
+        if l.usedKeys[i] == rp.importPath
+        {
+            r>
+        }
+        i = i + 1
+    }
+    l.usedKeys.push(rp.importPath)
+    l.usedVals.push(UsedPackage { importPath: rp.importPath, resolved: rp, files: [] })
+}
+
+fn cacheGet(l Loader, key string) : (ResolvedPackage, bool) {
+    val mut i := 0
+    for i < l.cacheKeys.len()
+    {
+        if l.cacheKeys[i] == key
+        {
+            r> l.cacheVals[i], true
+        }
+        i = i + 1
+    }
+    r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, false
+}
+
+fn cachePut(mut l Loader, key string, value ResolvedPackage) {
+    val mut i := 0
+    for i < l.cacheKeys.len()
+    {
+        if l.cacheKeys[i] == key
+        {
+            l.cacheVals[i] = value
+            r>
+        }
+        i = i + 1
+    }
+    l.cacheKeys.push(key)
+    l.cacheVals.push(value)
+}
+
+// LoaderSourceFiles 返回包内参与本次构建的 .nsr 文件。
+fn LoaderSourceFiles(mut l Loader, rp ResolvedPackage) : ([]string, string) {
+    val fm, ok := fileMapGet(l, rp.dir)
+    if ok
+    {
+        r> fm, ""
+    }
+    val filter := PackageFileFilter { excludes: l.excludes, target: l.target, rootDir: l.rootDir }
+    val files, err := CollectPackageFiles(rp.dir, filter)
+    if err != ""
+    {
+        r> [], err
+    }
+    // fileMapPut 会 move files；先复制一份存表，原 files 保留给回填与返回。
+    val mut filesCopy []string = []
+    val mut fi := 0
+    for fi < files.len()
+    {
+        filesCopy.push(files[fi])
+        fi = fi + 1
+    }
+    fileMapPut(l, rp.dir, filesCopy)
+    // 回填 used
+    val mut ui := 0
+    for ui < l.usedKeys.len()
+    {
+        if l.usedKeys[ui] == rp.importPath
+        {
+            // 循环内字段赋值会 move files；逐元素复制副本回填。
+            val mut fc []string = []
+            val mut fi2 := 0
+            for fi2 < files.len()
+            {
+                fc.push(files[fi2])
+                fi2 = fi2 + 1
+            }
+            l.usedVals[ui].files = fc
+        }
+        ui = ui + 1
+    }
+    r> files, ""
+}
+
+fn fileMapGet(l Loader, key string) : ([]string, bool) {
+    val mut i := 0
+    for i < l.fileMapKeys.len()
+    {
+        if l.fileMapKeys[i] == key
+        {
+            r> l.fileMapVals[i], true
+        }
+        i = i + 1
+    }
+    r> [], false
+}
+
+fn fileMapPut(mut l Loader, key string, value []string) {
+    l.fileMapKeys.push(key)
+    l.fileMapVals.push(value)
+}
+
+// LoaderUsedPackages 返回本次构建使用的外部/标准库包（内部包不进锁）。
+fn LoaderUsedPackages(mut l Loader) : ([]LockEntry, string) {
+    val mut keys []string = []
+    val mut i := 0
+    for i < l.usedKeys.len()
+    {
+        keys.push(l.usedKeys[i])
+        i = i + 1
+    }
+    keys = SortStrings(keys)
+    val mut entries []LockEntry = []
+    val mut ki := 0
+    for ki < keys.len()
+    {
+        val n := keys[ki]
+        val mut u := UsedPackage { importPath: "", resolved: ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, files: [] }
+        val mut ui := 0
+        for ui < l.usedKeys.len()
+        {
+            if l.usedKeys[ui] == n
+            {
+                u = l.usedVals[ui].clone()
+                break
+            }
+            ui = ui + 1
+        }
+        val files, err := LoaderSourceFiles(l, u.resolved)
+        if err != ""
+        {
+            r> [], err
+        }
+        val mut checksumFiles := files.clone()
+        val modFile := os.JoinPath(u.resolved.dir, "nsoar.mod")
+        if os.FileExists(modFile)
+        {
+            checksumFiles.push(modFile)
+        }
+        val sum, cerr := ComputeChecksum(u.resolved.dir, checksumFiles)
+        if cerr != ""
+        {
+            r> [], "计算包 '" + n + "' 的校验和失败: " + cerr
+        }
+        entries.push(LockEntry { name: n, version: u.resolved.version, source: u.resolved.source, checksum: sum })
+        ki = ki + 1
+    }
+    r> entries, ""
+}
+
+// LoaderLockPath 项目的锁文件路径。
+fn LoaderLockPath(l Loader) : string {
+    if l.rootDir == ""
+    {
+        r> ""
+    }
+    r> os.JoinPath(l.rootDir, "nsoar.lock")
+}
+
+// LoaderReadLock 读取锁文件；不存在时返回 (空, false)。
+fn LoaderReadLock(l Loader) : (LockFile, bool, string) {
+    val path := LoaderLockPath(l)
+    if path == ""
+    {
+        r> LockFile { lockVersion: 0, packages: [], path: "" }, false, ""
+    }
+    if !os.FileExists(path)
+    {
+        r> LockFile { lockVersion: 0, packages: [], path: "" }, false, ""
+    }
+    val lf, err := ParseLockFile(path)
+    if err != ""
+    {
+        r> lf, true, err
+    }
+    r> lf, true, ""
+}
+
+// LoaderVerifyLock 校验锁文件与本次解析结果是否一致。
+fn LoaderVerifyLock(mut l Loader) : (LockReport, string) {
+    if l.rootDir == ""
+    {
+        val mut rep := LockReport { issues: [] }
+        rep.issues.push(LockIssue { kind: "锁文件不存在", name: "", detail: "当前上下文没有项目根" })
+        r> rep, ""
+    }
+    val locked, hasLock, lerr := LoaderReadLock(l)
+    if lerr != ""
+    {
+        r> LockReport { issues: [] }, lerr
+    }
+    val actual, aerr := LoaderUsedPackages(l)
+    if aerr != ""
+    {
+        r> LockReport { issues: [] }, aerr
+    }
+    if !hasLock
+    {
+        val mut rep := LockReport { issues: [] }
+        rep.issues.push(LockIssue { kind: "锁文件不存在", name: "nsoar.lock", detail: "运行 nsoar build 生成，或使用 nsoar mod tidy" })
+        val mut i := 0
+        for i < actual.len()
+        {
+            rep.issues.push(LockIssue { kind: "未锁定", name: actual[i].name, detail: "锁文件不存在" })
+            i = i + 1
+        }
+        r> rep, ""
+    }
+    r> CompareLock(locked, actual), ""
+}
+
+// LoaderWriteLock 根据本次使用情况写入 nsoar.lock。
+fn LoaderWriteLock(mut l Loader) : string {
+    if l.rootDir == ""
+    {
+        r> "没有项目根，无法写入 nsoar.lock"
+    }
+    val entries, err := LoaderUsedPackages(l)
+    if err != ""
+    {
+        r> err
+    }
+    val mut lf := LockFile { lockVersion: LockVersion, packages: entries, path: "" }
+    r> WriteLockFile(lf, LoaderLockPath(l))
+}
+
+// ParentDirOf 返回文件所在目录。
+fn ParentDirOf(path string) : string {
+    r> os.PathDir(path)
+}

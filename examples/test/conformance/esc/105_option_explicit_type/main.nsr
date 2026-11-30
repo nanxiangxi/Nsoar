@@ -1,0 +1,48 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5（通道 recv 产出 Option<T>）
+// 设计要求: 内建 Option<T> 可以**显式书写**：变量类型标注、函数参数、返回值、
+//           零值声明都必须可用（此前只有 recv()! 的临时值能用；作参数会生成
+//           非法 IR `br i1 %ptr`，零值声明会报假的 Display 约束错误）
+// 判定点: 四种位置全部可用，校验和 5+9+3=17，零值 ok 为 false
+// 说明: 「把 Option 存进结构体字段 / 切片元素」仍会崩溃，属独立的内存安全
+//       缺陷（盘点报告 B5），不在本用例覆盖范围
+
+package main
+import "fmt"
+
+fn take(o Option<i64>) : i64
+{
+    if o.ok
+    {
+        r> o.value
+    }
+    r> 0
+}
+
+fn make(ch Chan<i64>) : Option<i64>
+{
+    r> ch.recv()!
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(4)
+    ch.send(5)!
+    ch.send(9)!
+    ch.send(3)!
+
+    // 1) 变量类型标注
+    val a Option<i64> = ch.recv()!
+    // 2) 函数参数
+    val b Option<i64> = ch.recv()!
+    // 3) 返回值
+    val c := make(ch)!
+
+    // 4) 零值声明
+    val z Option<i64>
+    val mut extra := 0
+    if z.ok
+    {
+        extra = 1000
+    }
+    fmt.Println(fmt.ToString(a.value + take(b) + c.value + extra))
+}

@@ -1,0 +1,127 @@
+// Package nirgen —— 错误字符串映射与包加载
+//
+// 对应 src/nir/gen/translator_package.go。
+//
+// **架构差异（已在 README 记录）**：Go 的 NIR 层自己加载/解析导入包的 AST
+// （loadPackage / parsePackageFile / registerPackageTypes / translatePackageFileBodies
+// 等 12 个函数），并把包内函数体一起翻译。自举的包加载完全在 semantic 层完成
+// （semantic/collect_pkg_arena.nsr），NIR 只翻译主编译单元的 AST。
+//
+// 本文件实现**自举侧真正需要的两个函数**：
+//   - generateErrorToString：错误索引 → 可读字符串（`!>` 处理块依赖它）
+//   - packageNameFromPath：导入路径 → 可见包名（resolveQualifiedFunc 用）
+package gen
+
+import (
+    "fmt"
+    "strlib"
+    "nsoar/nir"
+)
+
+
+
+// ErrEntry 一个错误标签条目（Go: generateErrorToString 里的 errEntry）。
+struct ErrEntry
+{
+    idx i64
+    name string
+}
+
+impl Gen
+{
+    // generateErrorToString 生成 `error_to_string(idx i16) : string`
+    // （Go: generateErrorToString，translator_package.go:16）。
+    //
+    // 形态：入口块 → 逐个 `icmp eq idx, N` 比较链 → 匹配块返回标签名 →
+    // 全不匹配落 default 返回 "UnknownError"。
+    //
+    // 触发条件（Go Translate 末尾）：`len(t.errorTagIndex) > 0 || t.usesErrorString`。
+    fn self mut generateErrorToString()
+    {
+        val mut fnIdx := self.module.GetFunction("error_to_string")
+        if fnIdx >= 0
+        {
+            r> // 已生成
+        }
+        val mut fnF := nir.NewFunction("error_to_string", "string")
+        fnF.Params.push(nir.ParamDecl { Name: "idx", Type: "i16", IsMut: false })
+        self.module.AddFunction(fnF)
+        val mut fi := self.module.GetFunction("error_to_string")
+        // 入口块
+        val mut entry := self.newBlockInFn(fi, "entry")
+        // 默认返回（未知错误）
+        val mut defaultBlock := self.newBlockInFn(fi, "default")
+        val mut defaultStrID := self.builder.NewVR()
+        self.module.AddInst(fi, defaultBlock, nir.Inst.StrNew(nir.Value.VReg(defaultStrID), "UnknownError"))
+        self.module.SetTerminator(fi, defaultBlock, nir.Inst.Return(nir.Value.VReg(defaultStrID)))
+        // 收集错误标签并按索引排序
+        val mut entries []ErrEntry = []
+        val mut keys := self.errorTagKeys()
+        val mut ki := 0
+        for ki < keys.len()
+        {
+            entries.push(ErrEntry { idx: self.errorTagIndex[keys[ki]], name: keys[ki] })
+            ki = ki + 1
+        }
+        // 简单插入排序（按索引）
+        val mut a := 1
+        for a < entries.len()
+        {
+            val mut cur := entries[a]
+            val mut b := a - 1
+            val mut going := true
+            for b >= 0 && going
+            {
+                if entries[b].idx > cur.idx
+                {
+                    entries[b + 1] = entries[b]
+                    b = b - 1
+                }
+                else
+                {
+                    going = false
+                }
+            }
+            entries[b + 1] = cur
+            a = a + 1
+        }
+        // 生成比较链
+        val mut currentBlock := entry
+        val mut ei := 0
+        for ei < entries.len()
+        {
+            val mut ed := entries[ei]
+            val mut nextBlock := self.newBlockInFn(fi, "check_" + fmt.ToString(ed.idx))
+            // 引用参数 idx
+            val mut idxRefID := self.builder.NewVR()
+            self.module.AddInst(fi, currentBlock, nir.Inst.ValRef(nir.Value.VReg(idxRefID), "idx", "i16"))
+            // 比较 idx == e.idx
+            val mut cmpID := self.builder.NewVR()
+            self.module.AddInst(fi, currentBlock, nir.Inst.ICmp(nir.Value.VReg(cmpID), "eq", nir.Value.VReg(idxRefID), nir.Value.CInt(ed.idx, ""), "i16"))
+            // 匹配块
+            val mut matchBlock := self.newBlockInFn(fi, "match_" + fmt.ToString(ed.idx))
+            val mut strID := self.builder.NewVR()
+            self.module.AddInst(fi, matchBlock, nir.Inst.StrNew(nir.Value.VReg(strID), ed.name))
+            self.module.SetTerminator(fi, matchBlock, nir.Inst.Return(nir.Value.VReg(strID)))
+            // 条件分支
+            self.module.SetTerminator(fi, currentBlock, nir.Inst.CondBranch(nir.Value.VReg(cmpID), matchBlock, nextBlock))
+            currentBlock = nextBlock
+            ei = ei + 1
+        }
+        // 最后一个块跳转到默认
+        self.module.SetTerminator(fi, currentBlock, nir.Inst.Branch(defaultBlock))
+    }
+
+    // errorTagKeys errorTagIndex 的键顺序表（Nsoar map 不能枚举键）。
+    fn self mut errorTagKeys() : []string
+    {
+        val mut out []string = []
+        val mut i := 0
+        for i < self.errorTagOrder.len()
+        {
+            out.push(self.errorTagOrder[i])
+            i = i + 1
+        }
+        r> out
+    }
+}

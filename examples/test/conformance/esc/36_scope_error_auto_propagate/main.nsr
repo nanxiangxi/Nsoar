@@ -1,0 +1,29 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.6
+// 设计要求: 普通 scope 中未被 wait()! 消费的子任务错误，在错误型函数中
+//           自动向上传播（不 panic、不静默丢弃）
+// 判定点: caller 的 !AppError 接住 scope 错误，main 的 !> 输出 handled/7
+
+package main
+import "fmt"
+
+fn boom() : i64 !AppError
+{
+    r> AppError::Failed
+}
+
+fn caller() : i64 !AppError
+{
+    scope {
+        spawn boom()
+    }
+    r> 0
+}
+
+fn main()
+{
+    val v := caller() !> {
+        fmt.Println("handled")
+        r> 7
+    }
+    fmt.Println(fmt.ToString(v))
+}

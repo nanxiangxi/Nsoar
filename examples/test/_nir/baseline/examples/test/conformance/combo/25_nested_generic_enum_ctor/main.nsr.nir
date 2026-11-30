@@ -1,0 +1,59 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = struct.new Box
+    struct.set %v40, tag, 1
+    %v41 = struct.new Box
+    struct.set %v41, tag, 1
+    struct.set %v41, v1f0, 42
+    struct.set %v40, v1f0, %v41
+    %b = val_decl Box<Box<i64>>, %v40
+    %__match_result_42 = val_decl mut i64, 0
+    %v43 = val_ref %b
+    %v44 = struct.get %v43, tag
+    %v45 = icmp eq %v44, 1
+    br %v45, label %bb2, label %bb4
+  bb1: [match.merge]
+    %v56 = val_ref %__match_result_42
+    %n = val_decl i64, %v56
+    %v57 = val_ref %n
+    %v58 = call string @fmt.ToString_i64(%v57)
+    %v59 = call void @fmt.Println_string(%v58)
+    <nil> = call void @nsoar_string_release(%v58)
+    scope_end %fn_exit pops=0 vars=[b n]
+    ret void
+  bb2: [match.case.0]
+    %v47 = struct.get %v43, v
+    %__pat_1 = val_decl i64, %v47
+    %__match_result_48 = val_decl mut i64, 0
+    %v49 = val_ref %__pat_1
+    %v50 = icmp eq %v49, 1
+    write %__match_result_42, %v54
+    br %v50, label %bb6, label %bb8
+  bb3: [match.case.1]
+    scope_end %fn_exit pops=0 vars=[b n]
+    ret void
+  bb4: [match.cmp.1]
+    %v46 = icmp eq %v44, 0
+    br %v46, label %bb3, label %bb1
+  bb5: [match.merge]
+    %v54 = val_ref %__match_result_48
+    %v55 = sub 0, 2
+    write %__match_result_42, %v55
+    br label %bb1
+  bb6: [match.case.0]
+    %v52 = val_ref %x
+    write %__match_result_48, %v52
+    br label %bb5
+  bb7: [match.case.1]
+    %v53 = sub 0, 1
+    write %__match_result_48, %v53
+    br label %bb5
+  bb8: [match.cmp.1]
+    %v51 = icmp eq %v49, 0
+    br %v51, label %bb7, label %bb5
+}
+

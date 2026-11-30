@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §1
+// 设计要求: if 可以嵌套
+// 判定点: 内层条件只在外层成立时求值
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := true
+    val b := false
+    if a
+    {
+        if b
+        {
+            fmt.Println("ab")
+        }
+        else
+        {
+            fmt.Println("a")
+        }
+    }
+}

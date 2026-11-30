@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §7
+// 设计要求: Replace 的 old 为空时返回原串副本
+// 判定点: Replace("abc", "", "x") == "abc"
+
+package main
+import "fmt"
+import "strlib"
+
+fn main()
+{
+    fmt.Println(strlib.Replace("abc", "", "x"))
+    fmt.Println(strlib.ReplaceFirst("abc", "", "x"))
+}

@@ -1,0 +1,258 @@
+; Token 列表: 254 个
+
+  0: Type=package         Literal="package"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 6:1
+  1: Type=IDENT           Literal="main"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 6:9
+  2: Type=import          Literal="import"             Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 8:1
+  3: Type=STRING_LIT      Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 8:8
+  4: Type=import          Literal="import"             Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 9:1
+  5: Type=STRING_LIT      Literal="io"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 9:8
+  6: Type=import          Literal="import"             Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 10:1
+  7: Type=STRING_LIT      Literal="os"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 10:8
+  8: Type=fn              Literal="fn"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 12:1
+  9: Type=IDENT           Literal="main"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 12:4
+ 10: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 12:8
+ 11: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 12:9
+ 12: Type={               Literal="{"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 13:1
+ 13: Type=val             Literal="val"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 14:5
+ 14: Type=IDENT           Literal="path"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 14:9
+ 15: Type=:=              Literal=":="                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 14:14
+ 16: Type=STRING_LIT      Literal="__nsoar_io_file_case.txt" Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 14:17
+ 17: Type=IDENT           Literal="os"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 15:5
+ 18: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 15:7
+ 19: Type=IDENT           Literal="RemoveFile"         Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 15:8
+ 20: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 15:18
+ 21: Type=IDENT           Literal="path"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 15:19
+ 22: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 15:23
+ 23: Type=val             Literal="val"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:5
+ 24: Type=mut             Literal="mut"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:9
+ 25: Type=IDENT           Literal="w"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:13
+ 26: Type=:=              Literal=":="                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:15
+ 27: Type=IDENT           Literal="io"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:18
+ 28: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:20
+ 29: Type=IDENT           Literal="File"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:21
+ 30: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:25
+ 31: Type=IDENT           Literal="Create"             Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:26
+ 32: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:32
+ 33: Type=IDENT           Literal="path"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:33
+ 34: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 17:37
+ 35: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 18:5
+ 36: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 18:8
+ 37: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 18:9
+ 38: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 18:16
+ 39: Type=IDENT           Literal="w"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 18:17
+ 40: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 18:18
+ 41: Type=IDENT           Literal="Valid"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 18:19
+ 42: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 18:24
+ 43: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 18:25
+ 44: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 18:26
+ 45: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:5
+ 46: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:8
+ 47: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:9
+ 48: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:16
+ 49: Type=IDENT           Literal="w"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:17
+ 50: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:18
+ 51: Type=IDENT           Literal="Write"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:19
+ 52: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:24
+ 53: Type=STRING_LIT      Literal="hello
+world
+"       Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:25
+ 54: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:41
+ 55: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 19:42
+ 56: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 20:5
+ 57: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 20:8
+ 58: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 20:9
+ 59: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 20:16
+ 60: Type=IDENT           Literal="w"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 20:17
+ 61: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 20:18
+ 62: Type=IDENT           Literal="Flush"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 20:19
+ 63: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 20:24
+ 64: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 20:25
+ 65: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 20:26
+ 66: Type=IDENT           Literal="w"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 21:5
+ 67: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 21:6
+ 68: Type=IDENT           Literal="Close"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 21:7
+ 69: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 21:12
+ 70: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 21:13
+ 71: Type=IDENT           Literal="w"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 22:5
+ 72: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 22:6
+ 73: Type=IDENT           Literal="Close"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 22:7
+ 74: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 22:12
+ 75: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 22:13
+ 76: Type=val             Literal="val"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:5
+ 77: Type=mut             Literal="mut"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:9
+ 78: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:13
+ 79: Type=:=              Literal=":="                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:15
+ 80: Type=IDENT           Literal="io"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:18
+ 81: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:20
+ 82: Type=IDENT           Literal="File"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:21
+ 83: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:25
+ 84: Type=IDENT           Literal="Open"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:26
+ 85: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:30
+ 86: Type=IDENT           Literal="path"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:31
+ 87: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 24:35
+ 88: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 25:5
+ 89: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 25:8
+ 90: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 25:9
+ 91: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 25:16
+ 92: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 25:17
+ 93: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 25:18
+ 94: Type=IDENT           Literal="Valid"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 25:19
+ 95: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 25:24
+ 96: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 25:25
+ 97: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 25:26
+ 98: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 26:5
+ 99: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 26:8
+100: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 26:9
+101: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 26:16
+102: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 26:17
+103: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 26:18
+104: Type=IDENT           Literal="ReadLine"           Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 26:19
+105: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 26:27
+106: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 26:28
+107: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 26:29
+108: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 27:5
+109: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 27:8
+110: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 27:9
+111: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 27:16
+112: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 27:17
+113: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 27:18
+114: Type=IDENT           Literal="ReadLine"           Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 27:19
+115: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 27:27
+116: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 27:28
+117: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 27:29
+118: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:5
+119: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:8
+120: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:9
+121: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:16
+122: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:17
+123: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:18
+124: Type=IDENT           Literal="ReadLine"           Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:19
+125: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:27
+126: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:28
+127: Type===              Literal="=="                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:30
+128: Type=STRING_LIT      Literal=""                   Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:33
+129: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 28:35
+130: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:5
+131: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:8
+132: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:9
+133: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:16
+134: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:17
+135: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:18
+136: Type=IDENT           Literal="Seek"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:19
+137: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:23
+138: Type=INT_LIT         Literal="0"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:24
+139: Type=,               Literal=","                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:25
+140: Type=INT_LIT         Literal="0"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:27
+141: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:28
+142: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 29:29
+143: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 30:5
+144: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 30:8
+145: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 30:9
+146: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 30:16
+147: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 30:17
+148: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 30:18
+149: Type=IDENT           Literal="Tell"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 30:19
+150: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 30:23
+151: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 30:24
+152: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 30:25
+153: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:5
+154: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:8
+155: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:9
+156: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:16
+157: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:17
+158: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:18
+159: Type=IDENT           Literal="Read"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:19
+160: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:23
+161: Type=INT_LIT         Literal="5"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:24
+162: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:25
+163: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 31:26
+164: Type=IDENT           Literal="r"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 32:5
+165: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 32:6
+166: Type=IDENT           Literal="Close"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 32:7
+167: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 32:12
+168: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 32:13
+169: Type=val             Literal="val"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:5
+170: Type=mut             Literal="mut"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:9
+171: Type=IDENT           Literal="a"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:13
+172: Type=:=              Literal=":="                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:15
+173: Type=IDENT           Literal="io"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:18
+174: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:20
+175: Type=IDENT           Literal="File"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:21
+176: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:25
+177: Type=IDENT           Literal="Append"             Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:26
+178: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:32
+179: Type=IDENT           Literal="path"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:33
+180: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 34:37
+181: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:5
+182: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:8
+183: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:9
+184: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:16
+185: Type=IDENT           Literal="a"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:17
+186: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:18
+187: Type=IDENT           Literal="Write"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:19
+188: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:24
+189: Type=STRING_LIT      Literal="tail"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:25
+190: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:31
+191: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 35:32
+192: Type=IDENT           Literal="a"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 36:5
+193: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 36:6
+194: Type=IDENT           Literal="Close"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 36:7
+195: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 36:12
+196: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 36:13
+197: Type=val             Literal="val"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:5
+198: Type=mut             Literal="mut"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:9
+199: Type=IDENT           Literal="r2"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:13
+200: Type=:=              Literal=":="                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:16
+201: Type=IDENT           Literal="io"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:19
+202: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:21
+203: Type=IDENT           Literal="File"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:22
+204: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:26
+205: Type=IDENT           Literal="Open"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:27
+206: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:31
+207: Type=IDENT           Literal="path"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:32
+208: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 38:36
+209: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:5
+210: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:8
+211: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:9
+212: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:16
+213: Type=IDENT           Literal="r2"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:17
+214: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:19
+215: Type=IDENT           Literal="Read"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:20
+216: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:24
+217: Type=INT_LIT         Literal="100"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:25
+218: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:28
+219: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 39:29
+220: Type=IDENT           Literal="r2"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 40:5
+221: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 40:7
+222: Type=IDENT           Literal="Close"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 40:8
+223: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 40:13
+224: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 40:14
+225: Type=val             Literal="val"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:5
+226: Type=IDENT           Literal="missing"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:9
+227: Type=:=              Literal=":="                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:17
+228: Type=IDENT           Literal="io"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:20
+229: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:22
+230: Type=IDENT           Literal="File"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:23
+231: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:27
+232: Type=IDENT           Literal="Open"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:28
+233: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:32
+234: Type=STRING_LIT      Literal="__nsoar_no_such_file__.txt" Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:33
+235: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 42:61
+236: Type=IDENT           Literal="fmt"                Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 43:5
+237: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 43:8
+238: Type=IDENT           Literal="Println"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 43:9
+239: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 43:16
+240: Type=IDENT           Literal="missing"            Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 43:17
+241: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 43:24
+242: Type=IDENT           Literal="Valid"              Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 43:25
+243: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 43:30
+244: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 43:31
+245: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 43:32
+246: Type=IDENT           Literal="os"                 Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 45:5
+247: Type=.               Literal="."                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 45:7
+248: Type=IDENT           Literal="RemoveFile"         Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 45:8
+249: Type=(               Literal="("                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 45:18
+250: Type=IDENT           Literal="path"               Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 45:19
+251: Type=)               Literal=")"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 45:23
+252: Type=}               Literal="}"                  Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 46:1
+253: Type=EOF             Literal=""                   Pos=examples/test/conformance/stdlib/29_io_file_stream/main.nsr 46:2

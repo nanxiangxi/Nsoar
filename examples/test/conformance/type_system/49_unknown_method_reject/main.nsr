@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md / 10_string.md（内建方法）
+// 设计要求: 内建类型上写错的方法名必须是**编译错误**，不能一路走到链接期
+// 判定点: 编译报错「类型 'string' 没有方法 'length'（可用：len）」
+// 说明: D311 之前 `s.length()` 能通过语义分析，codegen 生成 `alloca void`，
+//       链接期报「void type only allowed for function results」——用户完全
+//       看不出是方法名拼错了。
+
+package main
+
+fn main()
+{
+    val s := "hello"
+    val n := s.length()
+}

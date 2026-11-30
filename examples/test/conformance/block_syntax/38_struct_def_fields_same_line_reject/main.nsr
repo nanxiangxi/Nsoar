@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §5、§7
+// 设计要求: struct 定义的每个字段必须独占一行，字段之间不能用逗号
+// 判定点: 多行定义里把 `x i64, y i64` 写在同一行必须被拒绝
+package main
+
+struct P
+{
+    x i64, y i64
+}
+
+fn main()
+{
+}

@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: Map 双变量遍历绑定 (key, value)，键值类型可为 string；
+//          遍历顺序未指定（测试不依赖顺序）
+// 判定点: 每个键值对恰好访问一次，字符串值可正常读取
+package main
+import "fmt"
+
+fn main() {
+    val labels := {"a": "alpha", "b": "beta"}
+    val mut count := 0
+    val mut key_chars := 0
+    val mut value_chars := 0
+    for key, value in labels
+    {
+        count = count + 1
+        key_chars = key_chars + key.len()
+        value_chars = value_chars + value.len()
+    }
+    fmt.Println(fmt.ToString(count))
+    fmt.Println(fmt.ToString(key_chars))
+    fmt.Println(fmt.ToString(value_chars))
+    fmt.Println(fmt.ToString(labels.len()))
+}

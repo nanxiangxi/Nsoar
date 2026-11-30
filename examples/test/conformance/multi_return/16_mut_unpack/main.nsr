@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §3（val 解包）
+// 设计要求: 解包出的变量遵循普通 val 规则；val mut 可重新赋值
+// 判定点: val mut a, b := f() 的两个变量都能修改且互不影响
+package main
+import "fmt"
+
+fn pair() : (i64, i64) { r> 1, 2 }
+
+fn main()
+{
+    val mut a, b := pair()
+    a = a + 10
+    b = b + 20
+    fmt.Println(fmt.ToString(a + b))
+}

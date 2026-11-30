@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局变量支持容器类型，并可在函数中修改
+// 判定点: 全局数组可读、全局可变变量可赋值
+
+package main
+import "fmt"
+
+val Items []string = ["a", "b"]
+val mut Count := 0
+
+fn main()
+{
+    Count = 2
+    fmt.Println(fmt.ToString(Items.len()))
+    fmt.Println(fmt.ToString(Count))
+}

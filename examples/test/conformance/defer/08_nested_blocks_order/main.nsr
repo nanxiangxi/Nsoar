@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/18_defer.md §2
+// 设计要求: 内层块 defer 先于外层块执行
+// 判定点: body/inner/after/outer
+package main
+import "fmt"
+
+fn main()
+{
+    defer fmt.Println("outer")
+    if true
+    {
+        defer fmt.Println("inner")
+        fmt.Println("body")
+    }
+    fmt.Println("after")
+}

@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §5
+// 设计要求: 循环中反复构建并返回局部数组，所有权交接稳定
+// 判定点: 2000 轮 x 64 元素，总和 128000
+package main
+import "fmt"
+
+fn build(n i64) : []i64
+{
+    val mut arr := []i64{}
+    val mut i := 0
+    for i < n
+    {
+        arr.push(i)
+        i = i + 1
+    }
+    r> arr
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut k := 0
+    for k < 2000
+    {
+        val arr := build(64)
+        total = total + arr.len()
+        k = k + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

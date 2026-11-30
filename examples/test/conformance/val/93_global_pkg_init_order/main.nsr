@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 被导入包的全局初始化先于导入者执行
+// 判定点: 先输出 order，再输出 main 与 Value=5
+
+package main
+import "fmt"
+import "nsoartest/test/fixtures/globals/order"
+
+fn main()
+{
+    fmt.Println("main")
+    fmt.Println(fmt.ToString(order.Value))
+}

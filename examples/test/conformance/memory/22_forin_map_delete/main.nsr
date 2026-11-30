@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §4
+// 设计要求: for-in 迭代 Map 的键快照，循环中删除安全
+// 判定点: 三条都遍历到，和 6，删除后长度为 0
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[string]i64 = {"a": 1, "b": 2, "c": 3}
+    val mut n := 0
+    for k in m
+    {
+        n = n + m.get(k)
+        m.del(k)
+    }
+    fmt.Println(fmt.ToString(n))
+    fmt.Println(fmt.ToString(m.len()))
+}

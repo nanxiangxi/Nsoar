@@ -1,0 +1,17 @@
+// 设计来源: Nsoar/pkg/std/collections/1.0.0/collections.nsr
+// 设计要求: 空数组上的高阶函数必须有定义良好的结果——
+//           Map/Filter 长度 0、Reduce 返回初值、Some 为 false、Every 为 true（空真）
+// 判定点: 依次输出 0 / 0 / 7 / false / true
+
+package main
+import "fmt"
+import "collections"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(collections.MapInt([], fn(v i64) : i64 { r> v * 2 }).len()))
+    fmt.Println(fmt.ToString(collections.FilterInt([], fn(v i64) : bool { r> true }).len()))
+    fmt.Println(fmt.ToString(collections.ReduceInt([], fn(a i64, b i64) : i64 { r> a + b }, 7)))
+    fmt.Println(fmt.ToString(collections.SomeInt([], fn(v i64) : bool { r> true })))
+    fmt.Println(fmt.ToString(collections.EveryInt([], fn(v i64) : bool { r> false })))
+}

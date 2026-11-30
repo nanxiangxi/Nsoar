@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §6（函数值调用）
+// 设计要求: 函数值/闭包的调用是**普通调用**，结果未被使用时也必须执行
+// 判定点: void 闭包 `g()` 与有返回值但结果丢弃的 `h(21)` 都会真正运行
+package main
+import "fmt"
+
+fn main()
+{
+    val mut log := ""
+    val g := fn () { fmt.Println("g ran") }
+    g()
+    g()
+
+    val h := fn (n i64) : i64 {
+        fmt.Println("h ran " + fmt.ToString(n))
+        r> n * 2
+    }
+    h(21)
+
+    fmt.Println(log + "done")
+}

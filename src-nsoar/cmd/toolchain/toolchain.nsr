@@ -1,0 +1,200 @@
+// Package toolchain —— 显示/校验/打包 LLVM 工具链
+//
+// 对应 Go 版 src/cmd/toolchain/toolchain.go。
+//
+// info/verify/path 完整迁移；bundle 子命令因 zip 打包/解压未迁
+//（自举侧缺 archive/zip），参数解析完整、Bundle/ExtractZip 占位报错。
+package toolchain
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+    "nsoar/cli"
+    "nsoar/toolchain"
+)
+
+// RunToolchain 命令入口。返回错误消息（空串 = 成功）。
+fn RunToolchain(args []string) : string {
+    val mut sub := "info"
+    if args.len() > 0
+    {
+        sub = args[0]
+    }
+    val toolch := toolchain.Resolve()
+
+    if sub == "info"
+    {
+        cli.PrintInfo("LLVM 工具链")
+        cli.PrintInfo("  来源:    " + toolchain.SourceNameOf(toolch.source))
+        cli.PrintInfo("  clang:   " + toolch.clang)
+        cli.PrintInfo("  llvm-ar: " + toolch.ar)
+        if toolch.root != ""
+        {
+            cli.PrintInfo("  根目录:  " + toolch.root)
+        }
+        val mut ver := toolch.version
+        if ver == ""
+        {
+            ver = "(未知)"
+        }
+        cli.PrintInfo("  版本:    " + ver)
+        if toolch.manifestVersion != ""
+        {
+            cli.PrintInfo("  清单版本: " + toolch.manifestVersion)
+        }
+        if !toolch.found
+        {
+            cli.PrintError("警告: 未定位到 clang；构建将回退到 PATH 中的 'clang'（可能缺失或版本不一致）")
+        }
+        r> ""
+    }
+
+    if sub == "verify"
+    {
+        val msg, err := toolchain.Verify(toolch)
+        if err != ""
+        {
+            r> msg
+        }
+        cli.PrintInfo(msg)
+        r> ""
+    }
+
+    if sub == "path"
+    {
+        cli.PrintInfo(toolch.clang)
+        r> ""
+    }
+
+    if sub == "bundle"
+    {
+        r> runBundle(tailFrom2(args, 1))
+    }
+
+    r> "未知子命令 '" + sub + "'；用法: nsoar toolchain <info|verify|path|bundle> [options]"
+}
+
+// runBundle 把源 LLVM 工具链复制为随附目录布局。
+fn runBundle(args []string) : string {
+    val mut from := ""
+    val mut to := ""
+    val mut archive := ""
+    val mut force := false
+    val mut i := 0
+    for i < args.len()
+    {
+        if args[i] == "--from" && i + 1 < args.len()
+        {
+            i = i + 1
+            from = args[i]
+        }
+        else if args[i] == "--to" && i + 1 < args.len()
+        {
+            i = i + 1
+            to = args[i]
+        }
+        else if args[i] == "--archive" && i + 1 < args.len()
+        {
+            i = i + 1
+            archive = args[i]
+        }
+        else if args[i] == "--force"
+        {
+            force = true
+        }
+        else
+        {
+            r> "bundle 未知参数 '" + args[i] + "'；用法: nsoar toolchain bundle --from <根目录> [--to <目录>] [--archive <zip>] [--force]"
+        }
+        i = i + 1
+    }
+    if from == ""
+    {
+        r> "bundle 需要 --from <LLVM 根目录|压缩包.zip>"
+    }
+    // --from 支持直接给发行压缩包：解压到临时目录并自动定位工具链根。
+    val mut src := from
+    val mut tmpDir := ""
+    if toolchain.IsArchive(from)
+    {
+        tmpDir = os.CreateTemp("nsoar-tc-")
+        cli.PrintInfo("解压 " + from + " …")
+        val xerr := toolchain.ExtractZip(from, tmpDir)
+        if xerr != ""
+        {
+            r> "解压失败: " + xerr
+        }
+        val root := toolchain.FindToolchainRoot(tmpDir)
+        if root == ""
+        {
+            r> "压缩包内未找到工具链根（应含 bin/clang）"
+        }
+        src = root
+    }
+    // --to 缺省：安装布局 <根>/bin → <根>/llvm；否则 exe 同目录的 llvm/。
+    val mut toDir := to
+    if toDir == ""
+    {
+        val exe := os.Executable()
+        if exe == ""
+        {
+            r> "无法确定编译器路径"
+        }
+        val exeDir := os.PathDir(exe)
+        if strlib.ToLower(os.PathBase(exeDir)) == "bin"
+        {
+            toDir = os.JoinPath(exeDir, "../llvm")
+        }
+        else
+        {
+            toDir = os.JoinPath(exeDir, "llvm")
+        }
+    }
+
+    val mut opts := toolchain.BundleOptions { from: src, to: toDir, force: force, archive: archive }
+    val res, berr := toolchain.Bundle(opts)
+    // 临时目录清理（解压产物已复制到 toDir）
+    if tmpDir != ""
+    {
+        os.RemoveAll(tmpDir)
+    }
+    if berr != ""
+    {
+        r> "打包工具链失败: " + berr
+    }
+    cli.PrintSuccess("已打包 LLVM 工具链（clang " + res.version + "）→ " + toDir)
+    val mut fi := 0
+    for fi < res.files.len()
+    {
+        cli.PrintInfo("  " + res.files[fi])
+        fi = fi + 1
+    }
+    if archive != ""
+    {
+        cli.PrintSuccess("归档: " + archive)
+    }
+    r> ""
+}
+
+// tailFrom2 取 args[from:]。
+fn tailFrom2(args []string, from i64) : []string {
+    val mut out []string = []
+    val mut i := from
+    for i < args.len()
+    {
+        out.push(args[i])
+        i = i + 1
+    }
+    r> out
+}
+
+// Usage 命令用法行。
+fn Usage() : string {
+    r> "nsoar toolchain <info|verify|path|bundle> [options]"
+}
+
+// Description 命令说明。
+fn Description() : string {
+    r> "显示/校验/打包 LLVM 工具链（随附/NSOAR_TOOLCHAIN/系统 PATH）"
+}

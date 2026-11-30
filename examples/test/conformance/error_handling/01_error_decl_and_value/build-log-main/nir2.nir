@@ -1,0 +1,94 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 8
+
+define __tuple_i64_i16 @riskyOp(i64 %x) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = val_ref %x
+    %v1562 = icmp slt %v1561, 0
+    br %v1562, label %bb1, label %bb2
+  bb1: [if.then]
+    %v1563 = struct.new __tuple_i64_i16
+    struct.set %v1563, value : i64, 0
+    struct.set %v1563, error : i16, 1
+    ret %v1563
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v1564 = val_ref %x
+    %v1565 = mul %v1564, 2
+    %v1566 = struct.new __tuple_i64_i16
+    struct.set %v1566, value : i64, %v1565
+    struct.set %v1566, error : i16, 0
+    ret %v1566
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1567 = call __tuple_i64_i16 @riskyOp(21)
+    %v1568 = struct.get %v1567, error
+    %v1569 = icmp sgt %v1568, 0
+    %v1570 = struct.get %v1567, value
+    %__err_result_1571 = val_decl mut i64
+    br %v1569, label %bb2, label %bb1
+  bb1: [error.continue]
+    write %__err_result_1571, %v1570
+    br label %bb3
+  bb2: [error.handle]
+    %v1572 = call string @error_to_string(%v1568)
+    %__error_1573 = val_decl string, %v1572
+    %v1574 = sub 0, 1
+    write %__err_result_1571, %v1574
+    br label %bb3
+  bb3: [error.join]
+    %v1575 = val_ref %__err_result_1571
+    %ok = val_decl i64, %v1575
+    %v1576 = sub 0, 1
+    %v1577 = call __tuple_i64_i16 @riskyOp(%v1576)
+    %v1578 = struct.get %v1577, error
+    %v1579 = icmp sgt %v1578, 0
+    %v1580 = struct.get %v1577, value
+    %__err_result_1581 = val_decl mut i64
+    br %v1579, label %bb5, label %bb4
+  bb4: [error.continue]
+    write %__err_result_1581, %v1580
+    br label %bb6
+  bb5: [error.handle]
+    %v1582 = call string @error_to_string(%v1578)
+    %__error_1583 = val_decl string, %v1582
+    %v1584 = sub 0, 1
+    write %__err_result_1581, %v1584
+    br label %bb6
+  bb6: [error.join]
+    %v1585 = val_ref %__err_result_1581
+    %bad = val_decl i64, %v1585
+    %v1592 = val_ref %ok
+    %v1593 = call string @fmt.ToString_i64(%v1592)
+    %v1594 = str.concat %v1593, @.str.7
+    <nil> = call void @nsoar_string_release(%v1593)
+    %v1595 = val_ref %bad
+    %v1596 = call string @fmt.ToString_i64(%v1595)
+    %v1597 = str.concat %v1594, %v1596
+    <nil> = call void @nsoar_string_release(%v1594)
+    <nil> = call void @nsoar_string_release(%v1596)
+    %v1598 = call void @fmt.Println_string(%v1597)
+    <nil> = call void @nsoar_string_release(%v1597)
+    ret void
+}
+
+define string @error_to_string(i16 %idx) {
+  bb0: [entry]
+    %v1600 = val_ref %idx
+    %v1601 = icmp eq %v1600, 1
+    br %v1601, label %bb3, label %bb2
+  bb1: [default]
+    %v1599 = str.new "UnknownError"
+    ret %v1599
+  bb2: [check_1]
+    br label %bb1
+  bb3: [match_1]
+    %v1602 = str.new "AppError.InvalidInput"
+    ret %v1602
+}
+

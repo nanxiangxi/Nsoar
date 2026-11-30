@@ -1,0 +1,15 @@
+package main
+
+import "fmt"
+import "pkgreadonly/lib"
+
+fn main() {
+    val mut items []lib.Item = []
+    items.push(lib.NewItem(1, "alpha").clone())
+    items.push(lib.NewItem(2, "beta").clone())
+    fmt.Println(lib.Describe(items))
+
+    val xs := []i64{1, 2, 3}
+    fmt.Println(fmt.ToString(lib.SumAfterDouble(xs)))
+    fmt.Println(fmt.ToString(xs.len()))
+}

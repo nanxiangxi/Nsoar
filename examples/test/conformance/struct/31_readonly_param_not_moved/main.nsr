@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5
+// 设计要求: 只读参数不转移所有权（与数组/Map 一致）
+// 判定点: 调用只读函数后原变量仍然可用
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+fn read(p P) : i64
+{
+    r> p.x
+}
+
+fn main()
+{
+    val p := P { x: 1 }
+    val n := read(p)
+    fmt.Println(fmt.ToString(p.x))
+    fmt.Println(fmt.ToString(n))
+}

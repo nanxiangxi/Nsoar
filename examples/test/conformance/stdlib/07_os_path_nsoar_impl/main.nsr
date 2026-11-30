@@ -1,0 +1,47 @@
+package main
+
+import "fmt"
+import "os"
+
+// os 路径函数已改为 Nsoar 实现（运行时自举 D211）：这里逐项锁定与
+// 原 C 实现完全一致的行为，包括空串、根路径、混合分隔符与无扩展名边界。
+
+fn main()
+{
+    // PathJoin：空串、需要补分隔符、已带分隔符、混合分隔符
+    fmt.Println(os.PathJoin("a", "b"))
+    fmt.Println(os.PathJoin("a/", "b"))
+    fmt.Println(os.PathJoin("a", "/b"))
+    fmt.Println(os.PathJoin("", "b"))
+    fmt.Println(os.PathJoin("a", ""))
+    fmt.Println(os.PathJoin("", ""))
+    fmt.Println(os.PathJoin("a\\", "b"))
+    fmt.Println(os.PathJoin("a", "\b"))
+    fmt.Println(os.PathJoin("dir/sub", "file.txt"))
+
+    // PathBase
+    fmt.Println(os.PathBase("a/b/c.txt"))
+    fmt.Println(os.PathBase("a/b/"))
+    fmt.Println(os.PathBase("abc"))
+    fmt.Println(os.PathBase("/"))
+    fmt.Println(os.PathBase(""))
+    fmt.Println(os.PathBase("a\b\c.txt"))
+
+    // PathDir
+    fmt.Println(os.PathDir("a/b/c.txt"))
+    fmt.Println(os.PathDir("abc"))
+    fmt.Println(os.PathDir("/abc"))
+    fmt.Println(os.PathDir("a/b/"))
+    fmt.Println(os.PathDir(""))
+    fmt.Println(os.PathDir("a\b\c.txt"))
+
+    // PathExt
+    fmt.Println(os.PathExt("a/b/c.txt"))
+    fmt.Println(os.PathExt("a/b/archive.tar.gz"))
+    fmt.Println(os.PathExt("abc"))
+    fmt.Println(os.PathExt("a/b.c/d"))
+    fmt.Println(os.PathExt(".bashrc"))
+    fmt.Println(os.PathExt("a.b/c.d"))
+    fmt.Println(os.PathExt(""))
+    fmt.Println(os.PathExt("a\b\c.txt"))
+}

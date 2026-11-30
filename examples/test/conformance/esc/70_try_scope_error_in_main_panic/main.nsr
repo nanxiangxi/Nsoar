@@ -1,0 +1,21 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.6
+// 设计要求: try_scope 错误经当前函数 !E 传播；main 无法声明错误类型，
+//           未处理的任务错误在运行时明确 panic（不允许静默丢弃）
+// 判定点: main 中 try_scope 内未 wait 的失败任务，panic「未处理的任务错误」
+
+package main
+import "fmt"
+
+fn boom() : i64 !AppError
+{
+    r> AppError::Failed
+}
+
+fn main()
+{
+    val r := try_scope {
+        spawn boom()
+        y> 0
+    }
+    fmt.Println(fmt.ToString(r))
+}

@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/05_内存管理 / 07_包与模块（D338）
+// 设计要求: 主程序与导入包各自的结构体在同一进程内共存时，
+//           释放描述表（@N 类型片段）必须按类型正确索引
+// 判定点: 两个结构体的字符串字段都正确释放，无 bad-free（ASan）
+
+package main
+
+import "fmt"
+import "samecase/lib"
+
+struct Case
+{
+    name string
+    src string
+}
+
+fn main()
+{
+    val mine := Case { name: "a", src: "hello" }
+    val theirs := lib.Make("world")
+    fmt.Println(mine.src)
+    fmt.Println(theirs.a)
+    fmt.Println(theirs.b)
+    fmt.Println(mine.name)
+}

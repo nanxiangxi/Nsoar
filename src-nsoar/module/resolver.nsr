@@ -1,0 +1,452 @@
+// Package module —— Import 路径解析器
+//
+// 对应 Go 版 src/module/resolver.go。
+//
+// 路径规则（禁止相对路径，docs/语言设计/package/README.md §3）：
+//   无斜杠        → 标准库    "fmt"                → pkg/std/fmt/<version>/
+//   模块名/子路径  → 项目内部  "myproject/utils"    → 项目根/utils/
+//   其他带斜杠     → 外部库    "github.com/user/pkg" → pkg/deps/...（需在清单声明）
+//
+// 外部依赖目录优先级：项目根 pkg/deps → 编译器安装目录 pkg/deps → NSOAR_PATH。
+package module
+
+import (
+    "os"
+    "strlib"
+)
+
+// PackageType 包类型。
+enum PackageType
+{
+    PkgStdlib
+    PkgInternal
+    PkgExternal
+}
+
+// PackageTypeString 可读名。
+fn PackageTypeString(t PackageType) : string {
+    r> match t
+    {
+        PackageType.PkgStdlib => "stdlib"
+        PackageType.PkgInternal => "internal"
+        PackageType.PkgExternal => "external"
+    }
+}
+
+// ResolvedPackage 解析结果。
+struct ResolvedPackage
+{
+    typ PackageType
+    dir string
+    name string
+    version string
+    source string
+    baseDir string
+    importPath string
+    canonical string
+    moduleRoot string
+}
+
+// Resolver 带项目上下文的解析器。
+struct Resolver
+{
+    mod ModFile
+    hasMod bool
+    modDir string
+    stdlibDir string
+    projectDeps string
+    globalDeps []string
+    target Target
+}
+
+// NewResolver 创建解析器；mod 可为 nil（单文件模式）。
+fn NewResolver(mod ModFile, hasMod bool, modDir string) : Resolver {
+    val mut r := Resolver {
+        mod: mod
+        hasMod: hasMod
+        modDir: modDir
+        stdlibDir: ""
+        projectDeps: ""
+        globalDeps: []
+        target: DefaultTarget()
+    }
+    if modDir != ""
+    {
+        r.projectDeps = os.JoinPath(modDir, "pkg/deps")
+    }
+    r.stdlibDir = findStdlibDirIn(modDir)
+    r.globalDeps = globalDepsDirs()
+    r> r
+}
+
+// ResolveImport 解析 import 路径。
+fn ResolveImport(mut r Resolver, importPath string, importerFile string) : (ResolvedPackage, string) {
+    val vErr := ValidateImportPath(importPath)
+    if vErr != ""
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "非法导入路径 '" + importPath + "': " + vErr
+    }
+    if importPath == "main"
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "不能导入 'main' 包"
+    }
+
+    val mut canonical := importPath
+    val mut forceVersion := ""
+    if r.hasMod
+    {
+        val target, ok := RepGet(r.mod, importPath)
+        if ok
+        {
+            val path, ver, prErr := ParseReplacementTarget(target)
+            if prErr != ""
+            {
+                r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "替换 '" + importPath + "' 非法: " + prErr
+            }
+            canonical = path
+            forceVersion = ver
+            val cvErr := ValidateImportPath(canonical)
+            if cvErr != ""
+            {
+                r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "替换 '" + importPath + "' 的目标 '" + canonical + "' 非法: " + cvErr
+            }
+        }
+    }
+
+    if !strlib.Contains(canonical, "/")
+    {
+        val pkg, err := resolveStdlib(r, canonical, forceVersion)
+        if err != ""
+        {
+            r> pkg, err
+        }
+        val mut p := pkg
+        p.importPath = importPath
+        p.canonical = canonical
+        r> p, ""
+    }
+
+    val slash := strlib.Index(canonical, "/")
+    val firstSegment := strlib.SubStr(canonical, 0, slash)
+
+    if r.hasMod && r.mod.name != "" && firstSegment == r.mod.name
+    {
+        if forceVersion != ""
+        {
+            r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "内部包 '" + canonical + "' 不能指定版本 '" + forceVersion + "'"
+        }
+        val pkg, err := resolveInternal(r, canonical, importerFile)
+        if err != ""
+        {
+            r> pkg, err
+        }
+        val mut p := pkg
+        p.importPath = importPath
+        p.canonical = canonical
+        r> p, ""
+    }
+
+    val pkg, err := resolveExternal(r, canonical, forceVersion, canonical != importPath)
+    if err != ""
+    {
+        r> pkg, err
+    }
+    val mut p := pkg
+    p.importPath = importPath
+    p.canonical = canonical
+    r> p, ""
+}
+
+// resolveStdlib 解析标准库路径。
+fn resolveStdlib(r Resolver, name string, forceVersion string) : (ResolvedPackage, string) {
+    if r.stdlibDir == ""
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "未找到标准库目录（期望 pkg/std）"
+    }
+    val pkgBaseDir := os.JoinPath(r.stdlibDir, name)
+    if !os.IsDir(pkgBaseDir)
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "标准库包 '" + name + "' 不存在（查找路径: " + pkgBaseDir + "）"
+    }
+    val mut constraint := Constraint { kind: ConstraintKind.ConstraintLatest, ver: Version { major: 0, minor: 0, patch: 0, pre: "" }, parts: 0, raw: "latest" }
+    if forceVersion != ""
+    {
+        val c, pcErr := ParseConstraint(forceVersion)
+        if pcErr != ""
+        {
+            r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "标准库包 '" + name + "': " + pcErr
+        }
+        constraint = c
+    }
+    else if r.hasMod
+    {
+        val c, ok := DepGet(r.mod, name)
+        if ok
+        {
+            val parsed, pcErr2 := ParseConstraint(c)
+            if pcErr2 != ""
+            {
+                r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "标准库包 '" + name + "' 的版本约束非法: " + pcErr2
+            }
+            constraint = parsed
+        }
+    }
+    val ver, dir, found, err := SelectVersionDir(pkgBaseDir, constraint)
+    if err != ""
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "标准库包 '" + name + "': " + err
+    }
+    if !found
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: pkgBaseDir, name: name, version: "", source: LockSourceStdlib, baseDir: pkgBaseDir, importPath: "", canonical: "", moduleRoot: "" }, ""
+    }
+    r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: dir, name: name, version: VersionString(ver), source: LockSourceStdlib, baseDir: pkgBaseDir, importPath: "", canonical: "", moduleRoot: "" }, ""
+}
+
+// resolveInternal 解析项目内部包路径。
+fn resolveInternal(mut r Resolver, importPath string, importerFile string) : (ResolvedPackage, string) {
+    if r.modDir == ""
+    {
+        val modFile, err := FindModFileFromSource(importerFile)
+        if err != ""
+        {
+            r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "未找到项目根（nsoar.mod）: " + err
+        }
+        r.modDir = os.PathDir(modFile)
+    }
+    val mut subPath := importPath
+    if r.hasMod && r.mod.name != ""
+    {
+        subPath = strlib.ReplaceFirst(subPath, r.mod.name, "")
+    }
+    if strlib.StartsWith(subPath, "/")
+    {
+        subPath = strlib.SubStr(subPath, 1, subPath.len() - 1)
+    }
+    if subPath == ""
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "导入 '" + importPath + "' 指向模块根，缺少包路径"
+    }
+    val pkgDir := os.JoinPath(r.modDir, subPath)
+    if !os.IsDir(pkgDir)
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "项目内部包 '" + importPath + "' 不存在（查找路径: " + pkgDir + "）"
+    }
+    val pkgName := PathBase(subPath)
+    val mut version := ""
+    if r.hasMod
+    {
+        version = r.mod.version
+    }
+    r> ResolvedPackage { typ: PackageType.PkgInternal, dir: pkgDir, name: pkgName, version: version, source: "internal", baseDir: pkgDir, importPath: "", canonical: "", moduleRoot: r.modDir }, ""
+}
+
+// resolveExternal 解析外部库路径。
+fn resolveExternal(r Resolver, importPath string, forceVersion string, allowUndeclared bool) : (ResolvedPackage, string) {
+    if !r.hasMod
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "外部包 '" + importPath + "' 需要 nsoar.mod 才能解析"
+    }
+    val mut constraint := Constraint { kind: ConstraintKind.ConstraintLatest, ver: Version { major: 0, minor: 0, patch: 0, pre: "" }, parts: 0, raw: "latest" }
+    val constraintText, declared := DepGet(r.mod, importPath)
+    if declared
+    {
+        val c, pcErr := ParseConstraint(constraintText)
+        if pcErr != ""
+        {
+            r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "外部包 '" + importPath + "' 的版本约束非法: " + pcErr
+        }
+        constraint = c
+    }
+    else if !allowUndeclared
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "外部包 '" + importPath + "' 未在 nsoar.mod 的 [dependencies] 中声明（运行 nsoar mod add " + importPath + "）"
+    }
+    if forceVersion != ""
+    {
+        val c2, pcErr2 := ParseConstraint(forceVersion)
+        if pcErr2 != ""
+        {
+            r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "外部包 '" + importPath + "': " + pcErr2
+        }
+        constraint = c2
+    }
+
+    val bases := depsBases(r)
+    val mut searched []string = []
+    val mut lastErr := ""
+    val mut bi := 0
+    for bi < bases.len()
+    {
+        val base := bases[bi]
+        val pkgBaseDir := os.JoinPath(base, importPath)
+        if !os.IsDir(pkgBaseDir)
+        {
+            searched.push(pkgBaseDir)
+            bi = bi + 1
+            continue
+        }
+        val ver, dir, found, err := SelectVersionDir(pkgBaseDir, constraint)
+        if err != ""
+        {
+            lastErr = err
+            searched.push(pkgBaseDir)
+            bi = bi + 1
+            continue
+        }
+        if !found
+        {
+            r> ResolvedPackage { typ: PackageType.PkgExternal, dir: pkgBaseDir, name: PathBase(importPath), version: "", source: LockSourceLocal, baseDir: pkgBaseDir, importPath: "", canonical: "", moduleRoot: base }, ""
+        }
+        r> ResolvedPackage { typ: PackageType.PkgExternal, dir: dir, name: PathBase(importPath), version: VersionString(ver), source: LockSourceLocal, baseDir: pkgBaseDir, importPath: "", canonical: "", moduleRoot: base }, ""
+    }
+    if lastErr != ""
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "外部包 '" + importPath + "': " + lastErr
+    }
+    if searched.len() == 0
+    {
+        r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "外部包 '" + importPath + "' 不存在（未找到任何 pkg/deps 目录：项目根、编译器安装目录与 NSOAR_PATH 均无）"
+    }
+    r> ResolvedPackage { typ: PackageType.PkgStdlib, dir: "", name: "", version: "", source: "", baseDir: "", importPath: "", canonical: "", moduleRoot: "" }, "外部包 '" + importPath + "' 不存在（已查找: " + strlib.Join(searched, ", ") + "）"
+}
+
+// depsBases 返回依赖候选目录。
+fn depsBases(r Resolver) : []string {
+    val mut bases []string = []
+    if r.projectDeps != "" && os.IsDir(r.projectDeps)
+    {
+        bases.push(r.projectDeps)
+    }
+    val mut i := 0
+    for i < r.globalDeps.len()
+    {
+        bases.push(r.globalDeps[i])
+        i = i + 1
+    }
+    r> bases
+}
+
+// findStdlibDirIn 查找标准库目录。
+fn findStdlibDirIn(projectRoot string) : string {
+    val mut candidates []string = []
+    if projectRoot != ""
+    {
+        candidates.push(os.JoinPath(projectRoot, "pkg/std"))
+        candidates.push(os.JoinPath(projectRoot, "pkg/stdlib"))
+    }
+    val exePath := os.Executable()
+    if exePath != ""
+    {
+        val exeDir := os.PathDir(exePath)
+        candidates.push(os.JoinPath(exeDir, "../pkg/std"))
+        candidates.push(os.JoinPath(exeDir, "../pkg/stdlib"))
+        candidates.push(os.JoinPath(exeDir, "pkg/std"))
+        candidates.push(os.JoinPath(exeDir, "pkg/stdlib"))
+        candidates.push(os.JoinPath(exeDir, "Nsoar/pkg/std"))
+        candidates.push(os.JoinPath(exeDir, "Nsoar/pkg/stdlib"))
+    }
+    val env := os.Getenv("NSOAR_PATH")
+    if env != ""
+    {
+        candidates.push(os.JoinPath(env, "pkg/std"))
+        candidates.push(os.JoinPath(env, "pkg/stdlib"))
+    }
+    val cwd := os.CurrentDir()
+    if cwd != ""
+    {
+        val mut dir := cwd
+        val mut i := 0
+        for i < 8
+        {
+            candidates.push(os.JoinPath(dir, "pkg/std"))
+            candidates.push(os.JoinPath(dir, "pkg/stdlib"))
+            candidates.push(os.JoinPath(dir, "Nsoar/pkg/std"))
+            candidates.push(os.JoinPath(dir, "Nsoar/pkg/stdlib"))
+            val parent := os.PathDir(dir)
+            if parent == dir || parent == ""
+            {
+                break
+            }
+            dir = parent
+            i = i + 1
+        }
+    }
+    // 去重 + 命中第一个
+    val mut seen []string = []
+    val mut ci := 0
+    for ci < candidates.len()
+    {
+        val c := candidates[ci]
+        if !StrListHas(seen, c)
+        {
+            seen.push(c)
+            if os.IsDir(c)
+            {
+                r> c
+            }
+        }
+        ci = ci + 1
+    }
+    r> ""
+}
+
+// globalDepsDirs 编译器全局外部库目录候选。
+fn globalDepsDirs() : []string {
+    val mut dirs []string = []
+    val exePath := os.Executable()
+    if exePath != ""
+    {
+        val exeDir := os.PathDir(exePath)
+        dirs.push(os.JoinPath(exeDir, "pkg/deps"))
+        dirs.push(os.JoinPath(exeDir, "Nsoar/pkg/deps"))
+    }
+    val env := os.Getenv("NSOAR_PATH")
+    if env != ""
+    {
+        dirs.push(os.JoinPath(env, "pkg/deps"))
+    }
+    val mut out []string = []
+    val mut seen []string = []
+    val mut i := 0
+    for i < dirs.len()
+    {
+        val d := dirs[i]
+        if !StrListHas(seen, d) && os.IsDir(d)
+        {
+            seen.push(d)
+            out.push(d)
+        }
+        i = i + 1
+    }
+    r> out
+}
+
+// PathBase 路径末段。
+fn PathBase(p string) : string {
+    val mut s := p
+    if strlib.EndsWith(s, "/")
+    {
+        s = strlib.SubStr(s, 0, s.len() - 1)
+    }
+    val idx := LastSlash(s)
+    if idx >= 0
+    {
+        r> strlib.SubStr(s, idx + 1, s.len() - idx - 1)
+    }
+    r> s
+}
+
+fn LastSlash(s string) : i64 {
+    val mut i := s.len() - 1
+    for i >= 0
+    {
+        val c := strlib.ByteAt(s, i)
+        if c == 47 || c == 92
+        {
+            r> i
+        }
+        i = i - 1
+    }
+    r> -1
+}

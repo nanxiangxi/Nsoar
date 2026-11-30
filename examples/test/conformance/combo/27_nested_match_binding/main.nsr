@@ -1,0 +1,35 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §4（match 载荷绑定 + 嵌套 match D381）
+// 设计要求: 同一函数体里嵌套 match 模式绑定变量作下一层 subject 时，绑定变量的
+//           泛型枚举实例（如 Box<i64>）即使构造点尚未翻译也要能识别（时序补登）
+// 判定点: 递归下降两层嵌套 match 正确解出最内层载荷
+package main
+import "fmt"
+
+enum Box<T>
+{
+    Empty
+    Wrap(v T)
+}
+
+fn deep(b Box<Box<Box<i64>>>) : i64
+{
+    r> match b
+    {
+        Box.Wrap(l1) => match l1
+        {
+            Box.Wrap(l2) => match l2
+            {
+                Box.Wrap(x) => x
+                Box.Empty => -10
+            }
+            Box.Empty => -11
+        }
+        Box.Empty => -12
+    }
+}
+
+fn main()
+{
+    val v := deep(Box.Wrap(Box.Wrap(Box.Wrap(99))))
+    fmt.Println(fmt.ToString(v))
+}

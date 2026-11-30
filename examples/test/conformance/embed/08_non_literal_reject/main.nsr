@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/21_embed.md §9
+// 设计要求: embed 的路径必须是字符串字面量。
+// 判定点: 编译失败
+package main
+
+val Pattern := "*.txt"
+
+embed(Pattern)
+val Files []Item = []
+
+struct Item
+{
+    name string
+    source string
+}
+
+fn main()
+{
+}

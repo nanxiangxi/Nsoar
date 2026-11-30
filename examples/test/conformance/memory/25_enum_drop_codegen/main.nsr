@@ -1,0 +1,49 @@
+// 设计来源: docs/开发流程/内存管理/设计-析构段.md（S2-D 带载荷枚举）
+// 设计要求: 带载荷枚举的析构按 tag 分派释放当前变体字段；枚举作为
+//           结构体字段/数组元素时递归调用；不得进 desc 解释器
+// 判定点: 20 轮 Text/Pair/None 的 match 取值、Wrap 字段、[]Msg 元素，
+//         长度累加 = 140 + 20 + 20
+
+package main
+import "fmt"
+
+enum Msg
+{
+    Text(s string)
+    Pair(a string, b string)
+    None
+}
+
+struct Wrap
+{
+    m Msg
+}
+
+fn show(m Msg) : string
+{
+    r> match m
+    {
+        Msg.Text(s) => s
+        Msg.Pair(a, b) => a + b
+        Msg.None => "-"
+    }
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut r := 0
+    for r < 20
+    {
+        total = total + show(Msg.Text("a" + fmt.ToString(r))).len()
+        total = total + show(Msg.Pair("b", "c" + fmt.ToString(r))).len()
+        total = total + show(Msg.None).len()
+        val w := Wrap{ m: Msg.Pair("p", "q" + fmt.ToString(r)) }
+        total = total + 1
+        val mut arr := []Msg{}
+        arr.push(Msg.Text("z" + fmt.ToString(r)))
+        total = total + arr.len()
+        r = r + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §4/§5
+// 设计要求: 整数字面量推断为 i64，可直接初始化浮点变量；整数除法按整数类型求值，混合浮点表达式为 f64
+// 判定点: 负整数字面量、2000000000、5/2 与 1+2.5 均按规范推断
+package main
+import "fmt"
+
+fn main()
+{
+    val f f64 = 42
+    val g f64 = -1
+    val big := 2000000000
+    val h := 5 / 2
+    val mixed := 1 + 2.5
+    val nf := -1.5
+    fmt.Println(fmt.ToString(i64(f)))
+    fmt.Println(fmt.ToString(i64(g)))
+    fmt.Println(fmt.ToString(big))
+    fmt.Println(fmt.ToString(h))
+    fmt.Println(fmt.ToString(i64(mixed * 2.0)))
+    fmt.Println(fmt.ToString(i64(nf * 2.0)))
+}

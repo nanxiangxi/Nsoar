@@ -1,0 +1,13 @@
+package main
+import "fmt"
+import "big"
+
+fn main()
+{
+    val a, _ := big.SetString("170141183460469231731687303715884105727")
+    val b := big.NewInt(1)
+    fmt.Println("a=" + big.String(a))
+    fmt.Println("b=" + big.String(b))
+    val s := big.Add(a, b)
+    fmt.Println("sum=" + big.String(s))
+}

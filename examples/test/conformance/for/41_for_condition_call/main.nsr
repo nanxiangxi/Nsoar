@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §2
+// 设计要求: 条件可以是返回 bool 的调用
+// 判定点: 条件每轮重新求值
+
+package main
+import "fmt"
+
+val mut n := 0
+
+fn more() : bool
+{
+    n = n + 1
+    r> n < 3
+}
+
+fn main()
+{
+    for more()
+    {
+    }
+    fmt.Println(fmt.ToString(n))
+}

@@ -1,0 +1,16 @@
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+fn main()
+{
+    val a := Point { x: 1, y: 2 }
+    val b := a
+    fmt.Println(fmt.ToString(b.x))
+    fmt.Println(fmt.ToString(a.x))
+}

@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §3.1（编译期契约 assume）
+// 设计要求: assume(cond) 只用于静态证明、不生成运行期检查；
+//           形参上的契约（稳定变量）与循环体内的契约（写回前）都成立
+// 判定点: pick(a,2)=30；sumN(a,3)=60
+package main
+import "fmt"
+
+fn pick(xs []i64, k i64) : i64
+{
+    assume(k >= 0)
+    assume(k < xs.len())
+    r> xs[k]
+}
+
+fn sumN(xs []i64, n i64) : i64
+{
+    val mut s := 0
+    val mut i := 0
+    for i < n
+    {
+        assume(i >= 0)
+        assume(i < xs.len())
+        s = s + xs[i]
+        i = i + 1
+    }
+    r> s
+}
+
+fn main()
+{
+    val a := [10, 20, 30]
+    fmt.Println(fmt.ToString(pick(a, 2)))
+    fmt.Println(fmt.ToString(sumN(a, 3)))
+}

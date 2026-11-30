@@ -1,0 +1,143 @@
+// 参数效果分析 arena 版 vs enum 版对照测试。
+//
+// 每个用例的每个形参都用两版遍历器判定，断言效果完全相同。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+fn effectName(e semantic.ParamEffect) : string
+{
+    r> match e
+    {
+        semantic.ParamEffect.ReadOnly => "ro"
+        semantic.ParamEffect.Escape => "esc"
+    }
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // 只读：仅读取
+    fails = fails + cmp("readonly", "package main\nfn peek(xs []i64) : i64\n{\n    r> xs.len()\n}\n", "xs")
+    // 返回参数本身 → 逃逸
+    fails = fails + cmp("return", "package main\nfn give(xs []i64) : []i64\n{\n    r> xs\n}\n", "xs")
+    // 存进数组 → 逃逸
+    fails = fails + cmp("store_arr", "package main\nfn stash(xs []i64) : []i64\n{\n    val out := [xs]\n    r> out\n}\n", "xs")
+    // 存进 Map → 逃逸
+    fails = fails + cmp("store_map", "package main\nfn stash(xs []i64) : []i64\n{\n    val m := {\"k\": xs}\n    r> xs\n}\n", "xs")
+    // 写操作触及参数 → 变更
+    fails = fails + cmp("write_elem", "package main\nfn setf(xs []i64)\n{\n    xs[0] = 1\n}\n", "xs")
+    // 传给未知函数 → 逃逸
+    fails = fails + cmp("unknown_callee", "package main\nfn pass(xs []i64)\n{\n    unknown(xs)\n}\n", "xs")
+    // 通道方法不转移句柄
+    fails = fails + cmp("chan_recv", "package main\nfn drain(ch Chan<i64>)\n{\n    val v := ch.recv()\n}\n", "ch")
+    // if 分支里的返回 → 逃逸
+    fails = fails + cmp("cond_return", "package main\nfn maybe(n i64, xs []i64) : []i64\n{\n    if n > 0\n    {\n        r> xs\n    }\n    r> xs\n}\n", "xs")
+    // 只读方法（len）不转移
+    fails = fails + cmp("len_method", "package main\nfn size(xs []i64) : i64\n{\n    r> xs.len()\n}\n", "xs")
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAILURES: " + fmt.ToString(fails))
+    }
+}
+
+// cmp 解析 src，找到唯一函数 fn name 的形参 param，用两版遍历器判定效果。
+fn cmp(name string, src string, param string) : i64
+{
+    // ① enum 版
+    val mut srcA := src.clone()
+    val toksA := lexer.Tokenize(srcA, "t.nsr")
+    val prog, pdA, dA := parser.ParseWithDecls(toksA, "t.nsr")
+    val mut stmtsA := semantic.StmtsOf(prog)
+    if pdA.count > 0
+    {
+        fmt.Println("SKIP " + name + ": 语法错误")
+        r> 0
+    }
+    val mut ea1 := semantic.NewEffectAnalyzer()
+    val mut ea1c := ea1.clone()
+    val mut oldE := "?"
+    val mut foundE := false
+    val mut i := 0
+    for i < stmtsA.len()
+    {
+        val mut one := stmtsA[i].clone()
+        val mut has := false
+        val mut params []parser.Param = []
+        val mut body := parser.Node.Empty
+        match one
+        {
+            parser.Node.Fn(nm, rt, rm, tp, ps, rets, et, bd, isI, isE, ln) =>
+            {
+                has = true
+                params = ps
+                val mut bb := bd.clone()
+                body = bb
+            }
+            _ =>
+            {
+            }
+        }
+        if has && !foundE
+        {
+            val mut pn := param
+            val mut ps := params.clone()
+            val mut ba := body.clone()
+            val mut e1 := semantic.NewEffectAnalyzer()
+            oldE = effectName(e1.effectOfParam(pn, ps, ba))
+            foundE = true
+        }
+        i = i + 1
+    }
+    if !foundE
+    {
+        fmt.Println("SKIP " + name + ": 没找到函数")
+        r> 0
+    }
+
+    // ② arena 版
+    val mut srcB := src.clone()
+    val toksB := lexer.Tokenize(srcB, "t.nsr")
+    val mut ast, pdB, dB := parser.ParseArena(toksB, "t.nsr")
+    val mut newE := "?"
+    val mut foundB := false
+    val mut ri := 0
+    for ri < ast.roots.len()
+    {
+        val mut rnode := ast.roots[ri]
+        if parser.KindAt(ast.nodes, rnode) == parser.Kind.FnStmt && !foundB
+        {
+            val mut ps := parser.ParamsAt(ast.nodes, rnode)
+            val mut bd := parser.SlotAt(ast.nodes, rnode, 1)
+            val mut pn := param
+            val mut ns := ast.nodes
+            val mut ea2 := semantic.NewEffectAnalyzer()
+            newE = effectName(ea2.effectOfParamArena(pn, ps, ns, bd))
+            foundB = true
+        }
+        ri = ri + 1
+    }
+    if !foundB
+    {
+        fmt.Println("SKIP " + name + ": arena 没找到函数")
+        r> 0
+    }
+
+    fmt.Println("  " + name + ": enum=[" + oldE + "] arena=[" + newE + "]")
+    if oldE != newE
+    {
+        fmt.Println("FAIL " + name)
+        r> 1
+    }
+    fmt.Println("PASS " + name)
+    r> 0
+}

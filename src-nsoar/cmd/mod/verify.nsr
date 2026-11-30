@@ -1,0 +1,347 @@
+// Package mod —— 模块校验（清单/约束/锁/包名）
+//
+// 对应 Go 版 src/cmd/mod/verify.go。
+//
+// 清单/约束/锁校验完整迁移；循环依赖检测（findImportCycles 的 DFS + map）
+// 因平行数组复杂度，暂未迁移——TODO(import-cycles)。
+package mod
+
+import (
+    "fmt"
+    "sort"
+    "strlib"
+    "nsoar/cli"
+    "nsoar/module"
+)
+
+// RunVerify 全面校验项目。
+fn RunVerify(args []string) : string {
+    if args.len() > 0
+    {
+        r> "用法: nsoar mod verify"
+    }
+    val mut loader, proj, oerr := openProject()
+    if oerr != ""
+    {
+        r> oerr
+    }
+    val mut problems []string = []
+
+    // 1. 清单字段与排除模式
+    val mod := proj.mod
+    if mod.version != ""
+    {
+        val _, pvErr := module.ParseVersion(mod.version)
+        if pvErr != ""
+        {
+            problems.push("清单 version 非法: " + pvErr)
+        }
+    }
+    val mut ei := 0
+    for ei < mod.excludes.len()
+    {
+        val vErr := module.ValidateExcludePattern(mod.excludes[ei])
+        if vErr != ""
+        {
+            problems.push("排除模式非法: " + vErr)
+        }
+        ei = ei + 1
+    }
+    val rkeys := module.RepKeysSorted(mod)
+    val mut ri := 0
+    for ri < rkeys.len()
+    {
+        val path := rkeys[ri]
+        val target, ver, prErr := module.ParseReplacementTarget(module.RepGetVal(mod, path))
+        if prErr != ""
+        {
+            problems.push("替换 '" + path + "' 非法: " + prErr)
+            ri = ri + 1
+            continue
+        }
+        if ver != ""
+        {
+            val _, rvErr := module.ParseVersion(ver)
+            if rvErr != ""
+            {
+                problems.push("替换 '" + path + "' 的版本非法: " + rvErr)
+            }
+        }
+        val mut resolver := module.NewResolver(copyMod(mod), true, proj.rootDir)
+        val rpProbe2, rsErr := module.ResolveImport(resolver, path, "")
+        val _rpProbe2 := rpProbe2
+        if rsErr != ""
+        {
+            problems.push("替换 '" + path + "' 的目标无法解析: " + rsErr)
+        }
+        ri = ri + 1
+    }
+
+    // 1.1 声明的依赖是否真的可解析
+    val dkeys := module.DepKeysSorted(mod)
+    val mut di := 0
+    for di < dkeys.len()
+    {
+        val path := dkeys[di]
+        val constraint, _ := module.DepGet(mod, path)
+        val mut resolver := module.NewResolver(copyMod(mod), true, proj.rootDir)
+        val rp, rerr := module.ResolveImport(resolver, path, "")
+        if rerr != ""
+        {
+            problems.push("依赖 '" + path + "' 无法解析: " + rerr)
+            di = di + 1
+            continue
+        }
+        if rp.typ != module.PackageType.PkgInternal && rp.version != ""
+        {
+            val c, pcErr := module.ParseConstraint(constraint)
+            if pcErr == ""
+            {
+                val v, pvErr := module.ParseVersion(rp.version)
+                if pvErr == ""
+                {
+                    if !module.ConstraintSatisfies(c, v)
+                    {
+                        problems.push("依赖 '" + path + "' 选中版本 " + rp.version + " 不满足约束 " + constraint)
+                    }
+                }
+            }
+        }
+        di = di + 1
+    }
+
+    // 2. 导入图（宽松扫描，收集所有无法解析的导入）
+    val graph, gerr := module.ScanImportsLenient(loader)
+    if gerr != ""
+    {
+        problems.push("扫描导入失败: " + gerr)
+    }
+    else
+    {
+        val mut ui := 0
+        for ui < graph.unresolved.len()
+        {
+            problems.push("无法解析导入 '" + graph.unresolved[ui] + "'")
+            ui = ui + 1
+        }
+        // 3. 包名一致性
+        val mut ig := module.ImportGraph { refs: graph.refs, files: graph.files, decls: graph.decls, pkgKeys: graph.intKeys, pkgVals: graph.intVals }
+        val pkgs := module.CheckPackageDecls(loader, ig)
+        val mut pi := 0
+        for pi < pkgs.len()
+        {
+            problems.push(pkgs[pi])
+            pi = pi + 1
+        }
+    }
+
+    // 4. 循环依赖（按目录 DFS，平行数组代替 map）
+    if gerr == ""
+    {
+        val cycles := findImportCycles(loader, graph)
+        val mut cyi := 0
+        for cyi < cycles.len()
+        {
+            problems.push("包循环依赖: " + cycles[cyi])
+            cyi = cyi + 1
+        }
+    }
+    // 5. 锁文件与校验和
+    val rep, lerr := module.LoaderVerifyLock(loader)
+    if lerr != ""
+    {
+        problems.push("锁文件校验失败: " + lerr)
+    }
+    else if !module.LockReportOK(rep)
+    {
+        val mut ii := 0
+        for ii < rep.issues.len()
+        {
+            problems.push("锁: " + module.LockIssueString(rep.issues[ii]))
+            ii = ii + 1
+        }
+    }
+
+    r> verifyResult(problems)
+}
+
+fn verifyResult(problems []string) : string {
+    if problems.len() == 0
+    {
+        cli.PrintSuccess("校验通过")
+        r> ""
+    }
+    val sorted := sort.Strings(problems)
+    val mut b := "发现 " + fmt.ToString(sorted.len()) + " 个问题:\n"
+    val mut i := 0
+    for i < sorted.len()
+    {
+        b = b + "  - " + sorted[i] + "\n"
+        i = i + 1
+    }
+    r> b
+}
+
+// findImportCycles 在内部包导入图中查找环（按目录 DFS）。
+//
+// Go 用 map[dir]map[dir]bool + color map；自举侧用平行数组：
+//   nodeDirs  节点目录
+//   nodeEdges 每节点 -> 导入目录列表（平行数组的平行数组）
+//   color     0=白 1=灰 2=黑
+fn findImportCycles(loader module.Loader, graph module.LenientImports) : []string {
+    val mut nodeDirs []string = []
+    val mut nodeEdges [][]string = []
+    val mut color []i64 = []
+
+    // 添加节点（已存在则返回下标）
+    // （lambda 不可用，内联循环处理）
+    val mut di := 0
+    for di < graph.decls.len()
+    {
+        val declDir := module.ParentDirOf(graph.decls[di].path)
+        val fromIdx := ensureNode(nodeDirs, nodeEdges, color, declDir)
+        val mut ri := 0
+        for ri < graph.decls[di].imports.len()
+        {
+            val ref := graph.decls[di].imports[ri]
+            val rp, rerr := module.LoaderResolveImport(loader, ref.path, graph.decls[di].path)
+            if rerr == "" && rp.typ == module.PackageType.PkgInternal
+            {
+                val toIdx := ensureNode(nodeDirs, nodeEdges, color, rp.dir)
+                pushEdge(nodeEdges, fromIdx, rp.dir)
+                val _toIdx := toIdx
+            }
+            ri = ri + 1
+        }
+        di = di + 1
+    }
+
+    val mut cycles []string = []
+    val mut stack []string = []
+    val mut si := 0
+    for si < nodeDirs.len()
+    {
+        if color[si] == 0
+        {
+            dfsCycles(loader, nodeDirs, nodeEdges, color, si, stack, cycles)
+        }
+        si = si + 1
+    }
+    // 去重
+    val mut out []string = []
+    val mut ci := 0
+    for ci < cycles.len()
+    {
+        if !module.StrListHas(out, cycles[ci])
+        {
+            out.push(cycles[ci])
+        }
+        ci = ci + 1
+    }
+    r> out
+}
+
+// ensureNode 节点不存在时追加，返回下标。
+fn ensureNode(mut dirs []string, mut edges [][]string, mut color []i64, dir string) : i64 {
+    val mut i := 0
+    for i < dirs.len()
+    {
+        if dirs[i] == dir
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    dirs.push(dir)
+    edges.push([])
+    color.push(0)
+    r> dirs.len() - 1
+}
+
+// pushEdge 追加一条边（去重）。
+fn pushEdge(mut edges [][]string, from i64, to string) {
+    val mut i := 0
+    for i < edges[from].len()
+    {
+        if edges[from][i] == to
+        {
+            r>
+        }
+        i = i + 1
+    }
+    edges[from].push(to)
+}
+
+// dfsCycles 递归 DFS（白→灰→黑），灰节点重现即发现环。
+fn dfsCycles(loader module.Loader, dirs []string, edges [][]string, mut color []i64, idx i64, mut stack []string, mut cycles []string) {
+    color[idx] = 1
+    stack.push(dirs[idx])
+    val mut ei := 0
+    for ei < edges[idx].len()
+    {
+        val next := edges[idx][ei]
+        val ni := indexOfDir(dirs, next)
+        if ni >= 0
+        {
+            if color[ni] == 0
+            {
+                dfsCycles(loader, dirs, edges, color, ni, stack, cycles)
+            }
+            else if color[ni] == 1
+            {
+                // 找到环：从栈中 next 的位置开始
+                val mut start := 0
+                val mut si2 := 0
+                for si2 < stack.len()
+                {
+                    if stack[si2] == next
+                    {
+                        start = si2
+                        break
+                    }
+                    si2 = si2 + 1
+                }
+                val mut names := ""
+                val mut ni2 := start
+                for ni2 < stack.len()
+                {
+                    if names != ""
+                    {
+                        names = names + " → "
+                    }
+                    names = names + displayDir(loader, stack[ni2])
+                    ni2 = ni2 + 1
+                }
+                names = names + " → " + displayDir(loader, next)
+                cycles.push(names)
+            }
+        }
+        ei = ei + 1
+    }
+    stack = stack[0:stack.len() - 1]
+    color[idx] = 2
+}
+
+// indexOfDir 目录下标。
+fn indexOfDir(dirs []string, dir string) : i64 {
+    val mut i := 0
+    for i < dirs.len()
+    {
+        if dirs[i] == dir
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> 0 - 1
+}
+
+// displayDir 相对项目根的显示路径。
+fn displayDir(loader module.Loader, dir string) : string {
+    val rel, err := module.RelPathSlash(loader.rootDir, dir)
+    if err != ""
+    {
+        r> dir
+    }
+    r> rel
+}

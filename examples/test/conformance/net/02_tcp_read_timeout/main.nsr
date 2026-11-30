@@ -1,0 +1,51 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §6（net 与 I/O）
+// 设计要求: 无栈任务里的 net 读支持超时；到点后 Read 返回空串且 TimedOut() 为真
+// 判定点: 对端 800ms 不发数据，任务内 Read(超时 50ms) 返回空串、TimedOut() 为真
+package main
+
+import (
+    "fmt"
+    "net"
+    "time"
+)
+
+fn serveQuiet(l net.Listener) {
+    val c := l.Accept()!
+    if !c.Valid() {
+        r>
+    }
+    time.Sleep(800)!
+    c.Close()
+}
+
+fn doRead(c net.Conn) {
+    val data := c.Read(1024)!
+    fmt.Println("len=" + fmt.ToString(data.len()))
+    if c.TimedOut() {
+        fmt.Println("timed-out")
+    } else {
+        fmt.Println("no-timeout")
+    }
+    c.Close()
+}
+
+fn main() {
+    val l := net.Listen(0)
+    val port := l.Port()
+    if port <= 0 {
+        fmt.Println("listen-failed")
+        r>
+    }
+    spawn serveQuiet(l.clone())
+
+    val c := net.Connect("127.0.0.1", port)!
+    if !c.Valid() {
+        fmt.Println("connect-failed")
+        r>
+    }
+    c.SetReadTimeout(50)
+    spawn doRead(c.clone())
+
+    time.Sleep(300)!
+    fmt.Println("done")
+}

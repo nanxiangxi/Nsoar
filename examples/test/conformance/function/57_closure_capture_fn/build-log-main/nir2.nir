@@ -1,0 +1,68 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 7
+
+define fn_1_i64__pi64 @makeAdder(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1568 = call i8* @nsoar_closure_new(2, 0, 8)
+    %v1569 = ptrtoint @closure_1561 to i64
+    arr.set %v1568, 0, %v1569
+    %v1570 = val_ref %n
+    arr.set %v1568, 1, %v1570
+    ret %v1568
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1571 = call fn_1_i64__pi64 @makeAdder(10)
+    %base = val_decl fn_1_i64__pi64, %v1571
+    %v1581 = call i8* @nsoar_closure_new(2, 0, 8)
+    %v1582 = ptrtoint @closure_1572 to i64
+    arr.set %v1581, 0, %v1582
+    %v1583 = val_ref %base
+    arr.set %v1581, 1, %v1583
+    %outer = val_decl fn_1_i64__pi64, %v1581
+    %v1590 = val_ref %outer
+    %v1591 = arr.get %v1590, 0
+    %v1592 = inttoptr %v1591 to ptr
+    %v1593 = call i64 %v1592(%v1590, 5)
+    %v1594 = call string @fmt.ToString_i64(%v1593)
+    %v1595 = call void @fmt.Println_string(%v1594)
+    <nil> = call void @nsoar_string_release(%v1594)
+    %v1596 = val_ref %base
+    %v1597 = arr.get %v1596, 0
+    %v1598 = inttoptr %v1597 to ptr
+    %v1599 = call i64 %v1598(%v1596, 1)
+    %v1600 = call string @fmt.ToString_i64(%v1599)
+    %v1601 = call void @fmt.Println_string(%v1600)
+    <nil> = call void @nsoar_string_release(%v1600)
+    drop %outer : fn
+    drop %base : fn
+    ret void
+}
+
+define i64 @closure_1561(i8* %__closure, i64 %x) {
+  bb0: [entry]
+    %v1562 = val_ref %__closure
+    %v1563 = arr.get %v1562, 1
+    %__cap_n_1564 = val_decl i64, %v1563
+    %v1565 = val_ref %x
+    %v1566 = val_ref %__cap_n_1564
+    %v1567 = add %v1565, %v1566
+    ret %v1567
+}
+
+define i64 @closure_1572(i8* %__closure, i64 %x) {
+  bb0: [entry]
+    %v1573 = val_ref %__closure
+    %v1574 = arr.get %v1573, 1
+    %__cap_base_1575 = val_decl fn_1_i64__pi64, %v1574
+    %v1576 = val_ref %__cap_base_1575
+    %v1577 = val_ref %x
+    %v1578 = arr.get %v1576, 0
+    %v1579 = inttoptr %v1578 to ptr
+    %v1580 = call i64 %v1579(%v1576, %v1577)
+    ret %v1580
+}
+

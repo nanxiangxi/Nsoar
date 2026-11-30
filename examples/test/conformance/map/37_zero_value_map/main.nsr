@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §1
+// 设计要求: 零值 Map 长度为 0，且可 set
+// 判定点: 零值 Map 可正常写入
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[string]i64
+    fmt.Println(fmt.ToString(m.len()))
+    m.set("a", 1)
+    fmt.Println(fmt.ToString(m["a"]))
+}

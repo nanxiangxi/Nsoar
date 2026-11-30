@@ -1,0 +1,305 @@
+// Command lsp — 最小语言服务器（stdio + LSP 3.17 子集）。
+//
+// 能力：initialize / shutdown / exit、textDocument/didOpen / didChange /
+// didSave / didClose。诊断分两层：didChange 只跑词法/语法（快）；
+// didOpen/didSave 额外跑项目语义分析（build.DiagnoseProject，不进入后端）。
+package lsp
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"Nsoar/cmd/build"
+	"Nsoar/core"
+	"Nsoar/lexer"
+	"Nsoar/parser"
+)
+
+// Command implements registry.Command.
+type Command struct{}
+
+func (c *Command) Name() string  { return "lsp" }
+func (c *Command) Usage() string { return "nsoar lsp" }
+func (c *Command) Description() string {
+	return "启动语言服务器（stdio；LSP 诊断）"
+}
+
+func (c *Command) Run(args []string) error {
+	s := newServer(os.Stdin, os.Stdout)
+	return s.serve()
+}
+
+type server struct {
+	in   *bufio.Reader
+	out  io.Writer
+	docs map[string]string
+}
+
+func newServer(in io.Reader, out io.Writer) *server {
+	return &server{in: bufio.NewReader(in), out: out, docs: map[string]string{}}
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+func (s *server) serve() error {
+	for {
+		msg, err := readMessage(s.in)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var req rpcRequest
+		if err := json.Unmarshal(msg, &req); err != nil {
+			continue
+		}
+		stop := s.handle(&req)
+		if stop {
+			return nil
+		}
+	}
+}
+
+// readMessage 读取 LSP 帧：Content-Length 头 + JSON 体。
+func readMessage(r *bufio.Reader) ([]byte, error) {
+	length := -1
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			break
+		}
+		if i := strings.IndexByte(line, ':'); i > 0 {
+			key := strings.TrimSpace(line[:i])
+			val := strings.TrimSpace(line[i+1:])
+			if strings.EqualFold(key, "Content-Length") {
+				n, err := strconv.Atoi(val)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("非法 Content-Length: %q", val)
+				}
+				length = n
+			}
+		}
+	}
+	if length < 0 {
+		return nil, fmt.Errorf("缺少 Content-Length")
+	}
+	body := make([]byte, length)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func (s *server) write(v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(s.out, "Content-Length: %d\r\n\r\n", len(body))
+	_, _ = s.out.Write(body)
+}
+
+func (s *server) reply(id json.RawMessage, result any) {
+	if len(id) == 0 {
+		return
+	}
+	s.write(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"result":  result,
+	})
+}
+
+func (s *server) notify(method string, params any) {
+	s.write(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+		"params":  params,
+	})
+}
+
+func (s *server) handle(req *rpcRequest) bool {
+	switch req.Method {
+	case "initialize":
+		s.reply(req.ID, map[string]any{
+			"capabilities": map[string]any{
+				"textDocumentSync": 1, // 1 = Full
+				"positionEncoding": "utf-16",
+			},
+			"serverInfo": map[string]any{"name": "nsoar-lsp", "version": "0.0.1"},
+		})
+	case "initialized":
+		// notification，无需响应
+	case "shutdown":
+		s.reply(req.ID, nil)
+	case "exit":
+		return true
+	case "textDocument/didOpen":
+		var p struct {
+			TextDocument struct {
+				URI  string `json:"uri"`
+				Text string `json:"text"`
+			} `json:"textDocument"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil {
+			s.docs[p.TextDocument.URI] = p.TextDocument.Text
+			s.publish(p.TextDocument.URI, p.TextDocument.Text, true)
+		}
+	case "textDocument/didChange":
+		var p struct {
+			TextDocument struct {
+				URI string `json:"uri"`
+			} `json:"textDocument"`
+			ContentChanges []struct {
+				Text string `json:"text"`
+			} `json:"contentChanges"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil {
+			if len(p.ContentChanges) > 0 {
+				text := p.ContentChanges[len(p.ContentChanges)-1].Text
+				s.docs[p.TextDocument.URI] = text
+				s.publish(p.TextDocument.URI, text, false)
+			}
+		}
+	case "textDocument/didSave":
+		var p struct {
+			TextDocument struct {
+				URI string `json:"uri"`
+			} `json:"textDocument"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil {
+			if text, ok := s.docs[p.TextDocument.URI]; ok {
+				s.publish(p.TextDocument.URI, text, true)
+			}
+		}
+	case "textDocument/didClose":
+		var p struct {
+			TextDocument struct {
+				URI string `json:"uri"`
+			} `json:"textDocument"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil {
+			delete(s.docs, p.TextDocument.URI)
+			s.notify("textDocument/publishDiagnostics", map[string]any{
+				"uri":         p.TextDocument.URI,
+				"diagnostics": []any{},
+			})
+		}
+	}
+	return false
+}
+
+func (s *server) publish(uri, text string, project bool) {
+	diags := diagnose(uri, text)
+	if project {
+		diags = append(diags, projectDiagnostics(uri)...)
+	}
+	s.notify("textDocument/publishDiagnostics", map[string]any{
+		"uri":         uri,
+		"diagnostics": diags,
+	})
+}
+
+// diagnose 只跑词法 + 语法层；位置转为 LSP 的 0-based line/character。
+func diagnose(uri, text string) []map[string]any {
+	var ds *core.Diagnostics
+	func() {
+		defer func() { _ = recover() }() // 语言服务器不能因单文件崩溃退出
+		tokens := lexer.Tokenize(text, uri)
+		_, ds = parser.Parse(tokens, uri)
+	}()
+	out := []map[string]any{}
+	if ds == nil {
+		return out
+	}
+	for _, d := range ds.All() {
+		out = append(out, lspDiagnostic(d))
+	}
+	return out
+}
+
+// projectDiagnostics 对 URI 所属项目跑语义分析，只保留该文件的诊断。
+// 失败（无项目/加载失败）时静默返回空——语法诊断已由 diagnose 给出。
+func projectDiagnostics(uri string) []map[string]any {
+	path := uriPath(uri)
+	if path == "" {
+		return nil
+	}
+	start := filepath.Dir(path)
+	var diags []core.Diagnostic
+	func() {
+		defer func() { _ = recover() }()
+		diags, _ = build.DiagnoseProject(start, build.Options{})
+	}()
+	out := []map[string]any{}
+	for _, d := range diags {
+		if d.Pos.File == "" || !samePath(d.Pos.File, path) {
+			continue
+		}
+		out = append(out, lspDiagnostic(d))
+	}
+	return out
+}
+
+func lspDiagnostic(d core.Diagnostic) map[string]any {
+	line := d.Pos.Line
+	col := d.Pos.Column
+	if line < 1 {
+		line = 1
+	}
+	if col < 1 {
+		col = 1
+	}
+	sev := 1
+	if d.Severity == core.SevWarning || d.Severity == core.SevInfo || d.Severity == core.SevHint {
+		sev = 2
+	}
+	return map[string]any{
+		"range": map[string]any{
+			"start": map[string]any{"line": line - 1, "character": col - 1},
+			"end":   map[string]any{"line": line - 1, "character": col},
+		},
+		"severity": sev,
+		"source":   "nsoar",
+		"message":  d.Message,
+	}
+}
+
+// uriPath 把 file:// URI 转成本地路径（Windows 去掉前导 /）。
+func uriPath(uri string) string {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "file" {
+		return ""
+	}
+	p := u.Path
+	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	return filepath.FromSlash(p)
+}
+
+func samePath(a, b string) bool {
+	aa, err1 := filepath.Abs(a)
+	bb, err2 := filepath.Abs(b)
+	if err1 != nil || err2 != nil {
+		return a == b
+	}
+	return strings.EqualFold(filepath.Clean(aa), filepath.Clean(bb))
+}

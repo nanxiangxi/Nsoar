@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/21_embed.md §3
+// 设计要求: 单文件 → []u8 得到原始字节序列（不转换换行）。
+// 判定点: 字节数正确
+package main
+import "fmt"
+
+embed("blob.bin")
+val Blob []u8 = []
+
+fn main()
+{
+    fmt.Println(fmt.ToString(Blob.len()))
+}

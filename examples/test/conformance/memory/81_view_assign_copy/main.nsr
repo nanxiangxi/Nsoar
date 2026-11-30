@@ -1,0 +1,21 @@
+// 设计来源: 05_内存管理 §9.1（借用视图作为整体值转移）
+// 判定点: `val y := x` / `y = x`（x 是视图）物化独立副本，y 的 push
+//         不影响宿主，两边各自释放。
+package main
+import "fmt"
+
+fn main()
+{
+    val mut outer := [[1, 2], [3, 4]]
+    val x := outer[0]
+    val mut y := x
+    y.push(9)
+    fmt.Println(fmt.ToString(outer[0].len()))
+    fmt.Println(fmt.ToString(y.len()))
+
+    val mut z := outer[1]
+    y = z
+    y.push(8)
+    fmt.Println(fmt.ToString(outer[1].len()))
+    fmt.Println(fmt.ToString(y.len()))
+}

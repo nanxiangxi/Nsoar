@@ -1,0 +1,143 @@
+// 所有权与借用检查单元测试。
+package main
+
+import "fmt"
+import "nsoar/semantic"
+
+fn check(name string, got bool, want bool) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " want " + fmt.ToString(want))
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // ── 基本：登记 + 使用 ────────────────────────────────────────────
+    val mut bc := semantic.NewBorrowChecker("t.nsr")
+    bc.register("a")
+    fails = fails + check("use valid", bc.useVar("a", 1, 1), true)
+
+    // ── 转移后不能再使用 ────────────────────────────────────────────
+    fails = fails + check("move ok", bc.moveVar("a", 2, 5), true)
+    fails = fails + check("state is moved", bc.stateOf("a") == semantic.OwnState.Moved, true)
+    fails = fails + check("use after move rejected", bc.useVar("a", 3, 1), false)
+    fails = fails + check("one diag", bc.diags.len() == 1, true)
+
+    // ── 重复转移 ────────────────────────────────────────────────────
+    fails = fails + check("second move rejected", bc.moveVar("a", 4, 1), false)
+
+    // ── 重新赋值恢复 ────────────────────────────────────────────────
+    bc.reset("a")
+    fails = fails + check("after reset valid", bc.stateOf("a") == semantic.OwnState.Valid, true)
+    fails = fails + check("use after reset ok", bc.useVar("a", 5, 1), true)
+
+    // ── 借用：只读可并存 ────────────────────────────────────────────
+    val mut bc2 := semantic.NewBorrowChecker("t.nsr")
+    bc2.register("b")
+    fails = fails + check("immut borrow 1", bc2.borrowVar("b", semantic.BorrowKind.Immutable, 1, 1, "f"), true)
+    fails = fails + check("immut borrow 2", bc2.borrowVar("b", semantic.BorrowKind.Immutable, 1, 5, "f"), true)
+
+    // ── 借用期间不能转移 ────────────────────────────────────────────
+    fails = fails + check("move while borrowed rejected", bc2.moveVar("b", 2, 1), false)
+
+    // ── 可变借用独占 ────────────────────────────────────────────────
+    val mut bc3 := semantic.NewBorrowChecker("t.nsr")
+    bc3.register("c")
+    fails = fails + check("mut borrow", bc3.borrowVar("c", semantic.BorrowKind.Mutable, 1, 1, "f"), true)
+    val twice := bc3.borrowVar("c", semantic.BorrowKind.Mutable, 1, 5, "f")
+    fails = fails + check("mut borrow twice rejected", twice, false)
+    val immutWhileMut := bc3.borrowVar("c", semantic.BorrowKind.Immutable, 1, 9, "f")
+    fails = fails + check("immut while mut rejected", immutWhileMut, false)
+
+    // ── 归还借用后可再借 ────────────────────────────────────────────
+    bc3.unborrow("c", semantic.BorrowKind.Mutable)
+    fails = fails + check("immut after unborrow", bc3.borrowVar("c", semantic.BorrowKind.Immutable, 2, 1, "f"), true)
+
+    // ── 闭包捕获：不能转移，且标记可查 ──────────────────────────────
+    val mut bc4 := semantic.NewBorrowChecker("t.nsr")
+    bc4.register("d")
+    bc4.borrowVar("d", semantic.BorrowKind.Capture, 1, 1, "closure")
+    fails = fails + check("capture blocks move", bc4.moveVar("d", 2, 1), false)
+    fails = fails + check("hasClosureBorrow", bc4.hasClosureBorrow("d"), true)
+
+    // ── 作用域退出：本层变量定型为 Dropped ──────────────────────────
+    val mut bc5 := semantic.NewBorrowChecker("t.nsr")
+    bc5.register("e")
+    bc5.enterScope()
+    bc5.register("inner")
+    bc5.exitScope(10, 1)
+    fails = fails + check("inner dropped", bc5.stateOf("inner") == semantic.OwnState.Dropped, true)
+    fails = fails + check("outer still valid", bc5.stateOf("e") == semantic.OwnState.Valid, true)
+    fails = fails + check("use dropped rejected", bc5.useVar("inner", 11, 1), false)
+
+    // ── 路径敏感：快照 → 分支转移 → 合并后视为已转移 ────────────────
+    val mut bc6 := semantic.NewBorrowChecker("t.nsr")
+    bc6.register("f")
+    val base := bc6.snapshot()
+    // 分支 A：转移 f
+    bc6.restore(base)
+    bc6.moveVar("f", 5, 3)
+    val thenSnap := bc6.snapshot()
+    // 分支 B：不动 f
+    bc6.restore(base)
+    val elseSnap := bc6.snapshot()
+    // 合流
+    bc6.restore(base)
+    val mut branches [][]semantic.VarState = []
+    branches.push(thenSnap)
+    branches.push(elseSnap)
+    bc6.merge(base, branches)
+    fails = fails + check("merged moved", bc6.stateOf("f") == semantic.OwnState.Moved, true)
+    fails = fails + check("use after merge rejected", bc6.useVar("f", 9, 1), false)
+
+    // ── 两个分支都没转移 → 合流后仍有效 ─────────────────────────────
+    val mut bc7 := semantic.NewBorrowChecker("t.nsr")
+    bc7.register("g")
+    val base7 := bc7.snapshot()
+    bc7.restore(base7)
+    val s1 := bc7.snapshot()
+    bc7.restore(base7)
+    val s2 := bc7.snapshot()
+    bc7.restore(base7)
+    val mut br7 [][]semantic.VarState = []
+    br7.push(s1)
+    br7.push(s2)
+    bc7.merge(base7, br7)
+    fails = fails + check("merge keeps valid", bc7.stateOf("g") == semantic.OwnState.Valid, true)
+
+    // ── 已退出分支的转移仍计入 EverMoved ────────────────────────────
+    val mut bc8 := semantic.NewBorrowChecker("t.nsr")
+    bc8.register("h")
+    val base8 := bc8.snapshot()
+    bc8.restore(base8)
+    bc8.moveVar("h", 3, 3)
+    val exitSnap := bc8.snapshot()
+    bc8.restore(base8)
+    val mut snaps8 [][]semantic.VarState = []
+    snaps8.push(exitSnap)
+    bc8.propagateEverMoved(snaps8)
+    fails = fails + check("everMoved propagated", bc8.isEverMoved("h"), true)
+    fails = fails + check("but still usable", bc8.useVar("h", 5, 1), true)
+
+    // ── 未知变量不报错（全局变量）────────────────────────────────────
+    val mut bc9 := semantic.NewBorrowChecker("t.nsr")
+    fails = fails + check("unknown use ok", bc9.useVar("globalX", 1, 1), true)
+    fails = fails + check("unknown move ok", bc9.moveVar("globalX", 2, 1), true)
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1 + 02_类型系统 §7
+// 设计要求: 不写初始值时必须写类型，取该类型的零值
+// 判定点: i64 为零 0、string 长度为 0；val mut 零值可重新赋值
+
+package main
+import "fmt"
+
+fn main() {
+    val alpha i64
+    val text string
+    val mut count i64
+    count = count + 2
+    fmt.Println(fmt.ToString(alpha))
+    fmt.Println(fmt.ToString(count))
+    fmt.Println(fmt.ToString(text.len()))
+}

@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §io
+// 判定点: BufWriter 缓冲写入/Flush，BufReader 的 ReadN/ReadLine/ReadAll 与 EOF。
+package main
+
+import (
+    "fmt"
+    "io"
+    "os"
+)
+
+fn main()
+{
+    val p := os.CreateTemp("nsoar_buf")
+    val mut f := io.File.Create(p)
+    val mut w := io.BufWriter.NewWriter(f.clone())
+    w.Write("alpha\nbeta\nrest")
+    w.Flush()
+    f.Close()
+
+    val mut rfile := io.File.Open(p)
+    val mut r := io.BufReader.NewReader(rfile.clone())
+    fmt.Println("r1=" + r.Read(3))
+    fmt.Println("line=" + r.ReadLine())
+    fmt.Println("line2=" + r.ReadLine())
+    fmt.Println("all=" + r.ReadAll())
+    fmt.Println("eof=" + r.Read(1))
+    rfile.Close()
+    os.RemoveFile(p)
+}

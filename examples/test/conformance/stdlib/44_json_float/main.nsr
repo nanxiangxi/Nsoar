@@ -1,0 +1,35 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §json
+// 判定点: 浮点数字按最短往返表示序列化（1 位到 17 位有效数字逐步尝试）。
+package main
+
+import (
+    "fmt"
+    "json"
+    "math"
+)
+
+fn show(text string)
+{
+    val v, ok := json.Parse(text)
+    if ok
+    {
+        fmt.Println(text + " => " + json.Stringify(v))
+    }
+    else
+    {
+        fmt.Println(text + " => BAD")
+    }
+}
+
+fn main()
+{
+    show("0.1")
+    show("0.3333333333333333")
+    show("1e-07")
+    show("1e20")
+    show("1e300")
+    show("1.2345678901234567")
+    show("-0.5")
+    fmt.Println("nan=" + json.Stringify(json.Value.Num(math.NaN())))
+    fmt.Println("inf=" + json.Stringify(json.Value.Num(math.Inf(1))))
+}

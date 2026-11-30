@@ -1,0 +1,75 @@
+package main
+import "fmt"
+
+enum Op
+{
+    Char
+    Any
+    Class
+    Split
+    Jmp
+    Match
+}
+
+struct Inst
+{
+    op Op
+    c i64
+    x i64
+    cls i64
+}
+
+struct CharClass
+{
+    lo []i64
+    hi []i64
+    negated bool
+}
+
+struct parser
+{
+    pat string
+    pos i64
+    prog []Inst
+    classes []CharClass
+    ncap i64
+    flags i64
+    atomStart i64
+    err string
+}
+
+fn insertInstAt(mut p parser, idx i64, inst Inst)
+{
+    p.prog.push(inst)
+    val mut i := p.prog.len() - 1
+    for i > idx
+    {
+        val mut tmp := p.prog[i]
+        p.prog[i] = p.prog[i - 1]
+        p.prog[i - 1] = tmp
+        i = i - 1
+    }
+}
+
+fn insertPlus(mut p parser, atomStart i64)
+{
+    val mut sp := Inst { op: Op.Split, c: 0, x: atomStart, cls: 0 }
+    insertInstAt(p, atomStart + 1, sp)
+    p.atomStart = atomStart
+}
+
+fn main()
+{
+    val mut p := parser { pat: "[0-9]+", pos: 0, prog: [], classes: [], ncap: 1, flags: 0, atomStart: 0, err: "" }
+    p.prog.push(Inst { op: Op.Class, c: 0, x: 0, cls: 0 })
+    insertPlus(p, 0)
+    p.prog.push(Inst { op: Op.Match, c: 0, x: 0, cls: 0 })
+    fmt.Println("len=" + fmt.ToString(p.prog.len()))
+    val mut j := i64(0)
+    for j < p.prog.len()
+    {
+        val e := p.prog[j]
+        fmt.Println(fmt.ToString(j) + ": op=" + fmt.ToString(e.op) + " c=" + fmt.ToString(e.c) + " x=" + fmt.ToString(e.x) + " cls=" + fmt.ToString(e.cls))
+        j = j + 1
+    }
+}

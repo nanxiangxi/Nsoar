@@ -1,0 +1,1202 @@
+// Package core —— 统一类型系统
+//
+// 整个编译器（semantic / NIR / codegen）共用同一套类型表示，避免层层转换。
+// Parser 只存**类型名字符串**，由 semantic 负责解释成这里的 Type。
+//
+// 设计要点（与 GC 语言的关键差异）：
+//   - Type 是**移动类型**：传递即转移所有权，不需要引用计数。
+//   - 递归类型（如 `[]T` 的元素、`Box<Box<i64>>` 的内层）用枚举的自引用承载，
+//     本体按最大变体分配（D337），不会无限膨胀。
+//   - 复合类型携带完整子类型，类型相等性可以结构化地逐层比较。
+package core
+
+import "strlib"
+
+
+// ============================================================================
+// 类型种类
+// ============================================================================
+
+// Kind 类型种类。
+//
+// 原始类型与复合类型共用一个枚举：原始类型的判据是「Kind <= Never」，
+// 这样 IsPrimitive 可以是一个数值比较而不是查表。
+enum Kind
+{
+    // ── 整数 ──
+    I8
+    I16
+    I32
+    I64
+    I128
+    U8
+    U16
+    U32
+    U64
+    U128
+
+    // ── 浮点 ──
+    F32
+    F64
+
+    // ── 其他原始类型 ──
+    Bool
+    String
+    Void
+    // Never 不可到达类型：`r>` 之后或无限循环，任何值都能被它接受。
+    Never
+    // Ptr 裸指针。elem 为 nil 表示裸 `ptr`（按字节指针处理，等价 ptr<u8>）。
+    Ptr
+
+    // ── 复合类型 ──
+    // Array 数组/切片：elem 有效；fixedLen > 0 表示定长数组（值类型），
+    // 0 表示动态切片（移动类型）。
+    Array
+    // Map 映射：key + value 有效。Nsoar 的 Map 键固定为 string（09_map.md §1），
+    // 但类型层仍保留 key 字段，便于诊断时说明。
+    Map
+    // Struct 结构体：name + fields 有效。
+    Struct
+    // Enum 枚举：name + variants 有效。
+    Enum
+    // Func 函数值：params + ret 有效。
+    Func
+    // Task 任务句柄 Task<T>：elem 有效。
+    Task
+    // Chan 通道句柄 Chan<T>：elem 有效。
+    Chan
+    // Shared 只读共享值 Shared<T>：elem 有效。
+    Shared
+}
+
+// ============================================================================
+// 类型结构
+// ============================================================================
+
+// StructField 结构体字段（也用于枚举变体的载荷字段）。
+struct StructField
+{
+    // name 字段名
+    name string
+    // typ 字段类型
+    typ DataType
+    // exported 是否对外可见（首字母大写）
+    exported bool
+    // index 字段序号，用于 NIR 的 GEP 偏移计算
+    index i64
+}
+
+// EnumVariant 枚举的一个变体。
+struct EnumVariant
+{
+    // name 变体名
+    name string
+    // index 变体序号（从 0 开始），用于运行时 tag 比较
+    index i64
+    // fields 载荷字段。空数组表示纯标签变体。
+    // 只要有一个变体带载荷，整个枚举就按「标签+载荷槽」的堆值表示。
+    fields []StructField
+}
+
+impl EnumVariant {
+    // HasPayload 该变体是否携带载荷
+    fn self hasPayload() : bool {
+        r> self.fields.len() > 0
+    }
+}
+
+// Type 统一类型表示。
+//
+// 一个 Type 值只描述**一个**类型：Kind 决定看哪个字段。
+// 未使用的字段保持零值（空数组/None），不额外占空间。
+//
+// 例：
+//   Type { kind: Kind.Int, ... }           → i64
+//   Type { kind: Kind.Array, elem: T }     → []T
+//   Type { kind: Kind.Struct, name: "P", fields: [...] } → struct P
+struct DataType
+{
+    // kind 类型种类，决定其余字段哪些有效
+    kind Kind
+
+    // name 结构体名 / 枚举名（复合类型时使用）。
+    // 原始类型为空。
+    name string
+
+    // pkg 声明该类型的包名。
+    // 跨包同名类型（如 `lib.Case` 与用户自己的 `Case`）必须能区分，
+    // 否则释放/克隆描述符表会串味（D338）。
+    pkg string
+
+    // elem 元素类型（0 或 1 个元素）。
+    // 用于 Array / Ptr / Task / Chan / Shared。
+    // 空数组表示没有元素类型（裸 `ptr` 不含元素类型）。
+    //
+    // 为什么用 []DataType 而不是 Option<DataType>：Type 是**递归**类型
+    // （`Box<Box<i64>>` 的内层、`[]T` 的元素），Option<DataType> 会把它
+    // 内联展开成无限大小。切片元素在堆上，本体大小固定。
+    elem []DataType
+
+    // fixedLen 定长数组长度。> 0 表示 `[N]T`（值类型），
+    // 0 表示动态切片 `[]T`（移动类型）。
+    fixedLen i64
+
+    // key Map 键类型（0 或 1 个元素）。Nsoar 固定为 string，保留用于诊断说明。
+    key []DataType
+
+    // value Map 值类型（0 或 1 个元素）
+    value []DataType
+
+    // fields 结构体字段（kind == Struct 时有效）
+    fields []StructField
+
+    // variants 枚举变体（kind == Enum 时有效）
+    variants []EnumVariant
+
+    // params 函数参数类型（kind == Func 时有效）
+    params []DataType
+
+    // ret 函数返回类型（0 或 1 个元素）。
+    // 多返回值时这里为空，改用 multiReturns。
+    ret []DataType
+
+    // multiReturns 多返回值类型列表（仅闭包/函数值使用）。
+    // 非空表示该函数值声明了多个返回值，调用走 sret ABI。
+    multiReturns []DataType
+
+    // heapBody 结构体本体恒为堆分配（内建 Option<T>）。
+    // 普通结构体按逃逸分析决定栈/堆；Option 由运行时池分配，必须特殊标记。
+    heapBody bool
+}
+
+// ============================================================================
+// 构造器
+// ============================================================================
+
+// T 原始类型（无子字段）。
+fn Prim(k Kind) : DataType {
+    r> DataType {
+        kind: k
+        name: ""
+        pkg: ""
+        elem: []
+        fixedLen: 0
+        key: []
+        value: []
+        fields: []
+        variants: []
+        params: []
+        ret: []
+        multiReturns: []
+        heapBody: false
+    }
+}
+
+// NewArray 构造动态切片 `[]T`（移动类型）。
+fn NewArray(elem DataType) : DataType {
+    val mut t := Prim(Kind.Array)
+    val mut one []DataType = []
+    one.push(elem)
+    t.elem = one
+    r> t
+}
+
+// NewFixedArray 构造定长数组 `[N]T`（值类型，N >= 0）。
+fn NewFixedArray(n i64, elem DataType) : DataType {
+    val mut t := Prim(Kind.Array)
+    val mut one []DataType = []
+    one.push(elem)
+    t.elem = one
+    t.fixedLen = n
+    r> t
+}
+
+// NewPtr 构造裸指针 `ptr<T>`。
+// elem 为 None 表示裸 `ptr`（等价 ptr<u8>，但保留「未指定元素类型」）。
+fn NewPtr(elem []DataType) : DataType {
+    val mut t := Prim(Kind.Ptr)
+    t.elem = elem
+    r> t
+}
+
+// ParseFixedArrayType 解析定长数组类型串前缀 `[N]`（N 为正整数）。
+//
+// 成功返回长度与剩余元素类型串；`[]T` 返回 ok=false。
+fn ParseFixedArrayType(name string) : (i64, string, bool) {
+    if name.len() < 4 || strlib.ByteAt(name, 0) != 91
+    {
+        r> 0, "", false
+    }
+    val closeIdx := indexByte(name, 93)
+    if closeIdx <= 1
+    {
+        r> 0, "", false
+    }
+    val inner := strlib.SubStr(name, 1, closeIdx - 1)
+    val v := strlib.ToInt(inner)
+    if v <= 0
+    {
+        r> 0, "", false
+    }
+    val rest := strlib.SubStr(name, closeIdx + 1, name.len() - closeIdx - 1)
+    if rest == ""
+    {
+        r> 0, "", false
+    }
+    r> v, rest, true
+}
+
+// indexByte 查找字符 c 在 s 中的下标（找不到返回 -1）。
+fn indexByte(s string, c i64) : i64 {
+    val mut i := 0
+    for i < s.len()
+    {
+        if strlib.ByteAt(s, i) == c
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// ParseMapType 解析 `map[K]V` 类型串。
+fn ParseMapType(name string) : (string, string, bool) {
+    if !strlib.StartsWith(name, "map[") || name.len() < 6
+    {
+        r> "", "", false
+    }
+    // 找键的闭合 ']'（从下标 4 起）
+    val mut depth := 1
+    val mut i := 4
+    val mut closeIdx := -1
+    for i < name.len()
+    {
+        val b := strlib.ByteAt(name, i)
+        if b == 91
+        {
+            depth = depth + 1
+        }
+        else if b == 93
+        {
+            depth = depth - 1
+            if depth == 0
+            {
+                closeIdx = i
+                i = name.len()
+            }
+        }
+        i = i + 1
+    }
+    if closeIdx <= 4
+    {
+        r> "", "", false
+    }
+    val keyStr := strlib.SubStr(name, 4, closeIdx - 4)
+    val valStr := strlib.SubStr(name, closeIdx + 1, name.len() - closeIdx - 1)
+    if valStr == ""
+    {
+        r> "", "", false
+    }
+    r> keyStr, valStr, true
+}
+
+// ParseGeneric1 解析单参泛型句柄 `Name<Inner>`（Chan<T>/Task<T>/Shared<T> 等）。
+//
+// 返回基名、内部类型串与 ok；非 `Name<...>` 形式返回 ok=false。
+fn ParseGeneric1(name string) : (string, string, bool) {
+    val lt := strlib.Index(name, "<")
+    if lt <= 0 || strlib.ByteAt(name, name.len() - 1) != 62
+    {
+        r> "", "", false
+    }
+    val base := strlib.SubStr(name, 0, lt)
+    val inner := strlib.SubStr(name, lt + 1, name.len() - lt - 2)
+    if inner == ""
+    {
+        r> "", "", false
+    }
+    r> base, inner, true
+}
+
+// ParseFuncSig 解析函数值类型串 `fn_<count>_<ret>[__p<ptype>_<ptype>...]`。
+//
+// 返回返回类型串、参数类型串数组与 ok；非 `fn_` 形式返回 ok=false。
+fn ParseFuncSig(name string) : (string, []string, bool) {
+    if !strlib.StartsWith(name, "fn_") || name.len() < 4
+    {
+        r> "", [], false
+    }
+    val rest := strlib.SubStr(name, 3, name.len() - 3)
+    val mut head := rest
+    val mut paramStr := ""
+    val bi := strlib.Index(rest, "__p")
+    if bi >= 0
+    {
+        head = strlib.SubStr(rest, 0, bi)
+        paramStr = strlib.SubStr(rest, bi + 3, rest.len() - bi - 3)
+    }
+    // head = "<count>_<ret>"
+    val us := strlib.Index(head, "_")
+    val mut retName := head
+    if us >= 0
+    {
+        retName = strlib.SubStr(head, us + 1, head.len() - us - 1)
+    }
+    val mut params []string = []
+    if paramStr != ""
+    {
+        val mut start := 0
+        val mut i := 0
+        for i <= paramStr.len()
+        {
+            if i == paramStr.len() || strlib.ByteAt(paramStr, i) == 95
+            {
+                val piece := strlib.SubStr(paramStr, start, i - start)
+                if piece != ""
+                {
+                    params.push(piece)
+                }
+                start = i + 1
+            }
+            i = i + 1
+        }
+    }
+    r> retName, params, true
+}
+
+// NewMap 构造 Map 类型。
+fn NewMap(key DataType, value DataType) : DataType {
+    val mut t := Prim(Kind.Map)
+    val mut ks []DataType = []
+    ks.push(key)
+    t.key = ks
+    val mut vs []DataType = []
+    vs.push(value)
+    t.value = vs
+    r> t
+}
+
+// NewStruct 构造结构体类型。
+fn NewStruct(name string, fields []StructField) : DataType {
+    val mut t := Prim(Kind.Struct)
+    t.name = name
+    t.fields = fields
+    r> t
+}
+
+// OptionTypeName 返回 Option<T> 的实例化结构体名（与 NIR 类型串一致）。
+//
+// 对应 Go 的 core.OptionTypeName。名字必须按元素类型区分，否则
+// `Option<i64>` 与 `Option<string>` 共用一个结构体名 → desc 表串味、
+// 释放按错描述走（堆损坏）。Go 的分支：
+//   整数（i8..u128）→ Option_i64    f32/f64 → Option_f64
+//   bool → Option_i1                string → Option_string
+//   struct/enum → Option_<Name>     never → Option_never（D303 占位）
+//   其余 → Option_i64
+fn OptionTypeName(elem DataType) : string {
+    r> match elem.kind
+    {
+        Kind.I8 => "Option_i64"
+        Kind.I16 => "Option_i64"
+        Kind.I32 => "Option_i64"
+        Kind.I64 => "Option_i64"
+        Kind.I128 => "Option_i64"
+        Kind.U8 => "Option_i64"
+        Kind.U16 => "Option_i64"
+        Kind.U32 => "Option_i64"
+        Kind.U64 => "Option_i64"
+        Kind.U128 => "Option_i64"
+        Kind.F32 => "Option_f64"
+        Kind.F64 => "Option_f64"
+        Kind.Bool => "Option_i1"
+        Kind.String => "Option_string"
+        Kind.Struct => "Option_" + elem.name
+        Kind.Enum => "Option_" + elem.name
+        Kind.Never => "Option_never"
+        _ => "Option_i64"
+    }
+}
+
+// NewOption 构造内建 Option<T>：字段 ok:bool + value:T（对齐 Go NewOptionType）。
+fn NewOption(elem DataType) : DataType {
+    val optName := OptionTypeName(elem)
+    val mut fs []StructField = []
+    fs.push(StructField { name: "ok", typ: Prim(Kind.Bool), exported: false, index: 0 })
+    fs.push(StructField { name: "value", typ: elem, exported: false, index: 1 })
+    val mut t := Prim(Kind.Struct)
+    t.name = optName
+    t.fields = fs
+    // 内建 Option 由运行时 calloc 返回（chan.recv），本体归接收方所有：
+    // 作用域结束必须整体释放，不能当栈本体处理（否则每次 recv 泄漏 16B）。
+    t.heapBody = true
+    r> t
+}
+
+// LegacyTypeAlias 返回该名字是否是 D358 之前的类型别名。
+//
+// 语义层用它给出「已移除，请改用 i64/u8/f64」的明确诊断——否则旧名会被
+// 当成用户自定义类型继续处理，报出「未实现约束接口 Display」这类指错方向
+// 的错误。第二个返回值表示是否为旧别名。
+fn LegacyTypeAlias(name string) : (string, bool) {
+    switch name
+    {
+        case "int", "int64": { r> "i64", true }
+        case "int8": { r> "i8", true }
+        case "int16": { r> "i16", true }
+        case "int32": { r> "i32", true }
+        case "int128": { r> "i128", true }
+        case "uint", "uint64": { r> "u64", true }
+        case "uint8", "byte", "char": { r> "u8", true }
+        case "uint16": { r> "u16", true }
+        case "uint32": { r> "u32", true }
+        case "uint128": { r> "u128", true }
+        case "float", "float64": { r> "f64", true }
+        case "float32": { r> "f32", true }
+        default: { r> "", false }
+    }
+}
+
+// NewEnum 构造枚举类型。
+fn NewEnum(name string, variants []EnumVariant) : DataType {
+    val mut t := Prim(Kind.Enum)
+    t.name = name
+    t.variants = variants
+    r> t
+}
+
+// NewFunc 构造函数值类型。
+fn NewFunc(params []DataType, ret DataType) : DataType {
+    val mut t := Prim(Kind.Func)
+    t.params = params
+    val mut rs []DataType = []
+    rs.push(ret)
+    t.ret = rs
+    r> t
+}
+
+// NewTask 构造 Task<T>。
+fn NewTask(elem DataType) : DataType {
+    val mut t := Prim(Kind.Task)
+    val mut one []DataType = []
+    one.push(elem)
+    t.elem = one
+    r> t
+}
+
+// NewChan 构造 Chan<T>。
+fn NewChan(elem DataType) : DataType {
+    val mut t := Prim(Kind.Chan)
+    val mut one []DataType = []
+    one.push(elem)
+    t.elem = one
+    r> t
+}
+
+// NewShared 构造 Shared<T>。
+fn NewShared(elem DataType) : DataType {
+    val mut t := Prim(Kind.Shared)
+    val mut one []DataType = []
+    one.push(elem)
+    t.elem = one
+    r> t
+}
+
+// ============================================================================
+// 类型判定
+// ============================================================================
+
+impl DataType {
+    // IsPrimitive 是否为原始类型（含 Never）。
+    // 判据是枚举序号范围：原始类型在复合类型之前连续排列。
+    fn self isPrimitive() : bool {
+        r> self.kind <= Kind.Never
+    }
+
+    // sane 类型描述是否自洽（内存损坏的早期探针）。
+    //
+    // 为什么需要：DataType 是按值内联的递归结构（fields → StructField.typ →
+    // DataType），arena 分配器不做越界检查，一旦某处写坏，症状会推迟到
+    // nClone 深拷贝时以「空指针/垃圾指针」崩溃出现，栈里完全看不出写入点。
+    // 这里只做**廉价的结构自洽判定**：kind 必须落在合法枚举范围内，
+    // 结构体名不能为空，字段序号必须连续。命中不了全部缺陷，但足以在
+    // 损坏发生后第一时间把「类型描述已损坏」报成编译期错误，而不是
+    // 让编译器带着垃圾继续跑。
+    fn self sane() : bool {
+        if self.kind < Kind.I8 || self.kind > Kind.Shared {
+            r> false
+        }
+        if self.kind == Kind.Struct {
+            if self.name == "" {
+                r> false
+            }
+            val mut i := 0
+            for i < self.fields.len() {
+                if self.fields[i].index != i {
+                    r> false
+                }
+                i = i + 1
+            }
+        }
+        if self.kind == Kind.Enum {
+            if self.name == "" {
+                r> false
+            }
+        }
+        r> true
+    }
+
+    // IsInteger 是否为整数类型（有符号或无符号）。
+    fn self isInteger() : bool {
+        r> self.kind >= Kind.I8 && self.kind <= Kind.U128
+    }
+
+    // IsSigned 是否为有符号整数。
+    fn self isSigned() : bool {
+        r> self.kind >= Kind.I8 && self.kind <= Kind.I128
+    }
+
+    // IsFloat 是否为浮点类型。
+    fn self isFloat() : bool {
+        r> self.kind == Kind.F32 || self.kind == Kind.F64
+    }
+
+    // IsNumeric 是否为数值类型（整数或浮点）。
+    fn self isNumeric() : bool {
+        r> self.isInteger() || self.isFloat()
+    }
+
+    // IsFixedArray 是否为定长数组 `[N]T`。
+    fn self isFixedArray() : bool {
+        r> self.kind == Kind.Array && self.fixedLen > 0
+    }
+
+    // SlotBytes 返回该类型在**容器槽 / 结构体字段 / 帧槽**中占用的字节数。
+    //
+    // 这是全编译器唯一的「槽宽」事实来源（D378）。历史上这些位置一律硬编码
+    // 8 字节（`elemSize=8`、`FieldIndex*8`、帧槽 `add(..., 8)`），导致 128 位
+    // 整数进入容器/结构体/帧槽后**静默截断成低 64 位**——不是报错，是算错。
+    //
+    // 值模型约定：一切值按「机器字槽」存放。
+    //   - 窄于等于机器字的类型（i8…i64 / u8…u64 / f32 / f64 / bool / 所有句柄）
+    //     一律占**一个** 8 字节字槽。窄整数在 NIR 里本就按 i64 存放。
+    //   - 宽于机器字的类型（i128 / u128）占**两个**字槽（16 字节）。
+    // 复合类型（结构体/枚举/定长数组）按「指针或不定长」返回 8，
+    // 其真实布局由调用方按字段递归。
+    fn self slotBytes() : i64 {
+        r> match self.kind
+        {
+            Kind.I128 => 16
+            Kind.U128 => 16
+            _ => 8
+        }
+    }
+
+    // IsWideSlot 是否为「跨字槽」类型（占用超过一个机器字）。
+    fn self isWideSlot() : bool {
+        r> self.slotBytes() > 8
+    }
+
+    // PtrElem 返回裸指针的元素类型（裸 `ptr` 视为按字节的 u8）。
+    // 返回 []DataType：空表示不是指针，1 个元素表示元素类型。
+    fn self ptrElem() : []DataType {
+        val mut out []DataType = []
+        if self.kind != Kind.Ptr
+        {
+            r> out
+        }
+        if self.elem.len() == 0
+        {
+            out.push(Prim(Kind.U8))
+            r> out
+        }
+        val mut e := self.elem[0]
+        out.push(e)
+        r> out
+    }
+
+    // IsMoveType 是否为**移动类型**（赋值/传参会转移所有权）。
+    //
+    // 移动类型：动态切片 `[]T`、Map、Task、Chan、Shared、带载荷枚举，
+    // 以及**含这些字段的结构体**（按字段递归判定）。
+    // 值类型：所有标量、定长数组 `[N]T`、裸指针、函数值（ARC）、
+    // 纯值结构体（字段全是值类型）。
+    //
+    // 规范 05_内存管理/README.md §2.1：移动类型是「持有堆资源的类型」。
+    // 结构体必须递归看字段——`struct Point { x i64  y i64 }` 不含堆资源，
+    // 赋值就是复制 16 字节，与 `i128` 同构，没有所有权可转移。
+    // 这样用户不需要思考内存：没堆资源就没有 move。
+    fn self isMoveType() : bool {
+        r> self.isMoveTypeRec([])
+    }
+
+    // isMoveTypeRec 递归判定（seen 按「包名+类型名」去重，防自引用结构死循环）。
+    fn self isMoveTypeRec(seen []string) : bool {
+        if self.isFixedArray()
+        {
+            r> false // 定长数组是值类型
+        }
+        if self.kind == Kind.Struct
+        {
+            val key := self.pkg + "\x00" + self.name
+            if seenContains(seen, key)
+            {
+                r> false
+            }
+            val mut seen2 := seen
+            seen2.push(key)
+            val mut fi := 0
+            for fi < self.fields.len()
+            {
+                val mut ft := self.fields[fi].typ
+                if ft.kind != Kind.Void && ft.isMoveTypeRec(seen2.clone())
+                {
+                    r> true
+                }
+                fi = fi + 1
+            }
+            r> false
+        }
+        // 对齐 Go isMoveType：Func 是 ARC 引用（非移动）；Enum 仅带载荷才移动。
+        r> match self.kind
+        {
+            Kind.Array => true   // 动态切片
+            Kind.Map => true
+            Kind.Task => true
+            Kind.Chan => true
+            Kind.Shared => true
+            Kind.Enum => self.enumHasPayload()
+            _ => false
+        }
+    }
+
+    // EnumHasPayload 该枚举是否有任一变体携带载荷。
+    fn self enumHasPayload() : bool {
+        if self.kind != Kind.Enum
+        {
+            r> false
+        }
+        val mut i := 0
+        for i < self.variants.len()
+        {
+            if self.variants[i].hasPayload()
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // EnumVariantByName 按名字查变体。
+    fn self enumVariant(name string) : []EnumVariant {
+        if self.kind != Kind.Enum
+        {
+            val none []EnumVariant = []
+            r> none
+        }
+        val mut i := 0
+        for i < self.variants.len()
+        {
+            if self.variants[i].name == name
+            {
+                val mut one []EnumVariant = []
+                one.push(self.variants[i])
+                r> one
+            }
+            i = i + 1
+        }
+        val none []EnumVariant = []
+        r> none
+    }
+
+    // elemOr 取元素类型；没有元素时返回兜底类型。
+    //
+    // 所有权约定：`DataType` 是移动类型，`r> fallback` 意味着**兜底值的
+    // 所有权转给返回值**。因此只在兜底值是临时值时使用本函数
+    // （`self.elemOr(Prim(Kind.Void))`）——传变量会让调用点把它判为已转移。
+    fn self elemOr(fallback DataType) : DataType {
+        if self.elem.len() > 0
+        {
+            val mut copy := self.elem[0]
+            r> copy
+        }
+        r> fallback
+    }
+
+    // sameElemKind 比较两个同族包装类型（Ptr/Task/Chan/Shared）的元素。
+    //
+    // 双方都没有元素类型时视为相等（等价于裸 `ptr`）；只有一方有元素时，
+    // 按 `ptr` ≡ `ptr<u8>` 的约定把缺省的一方当作 `u8` 再比（类型系统 §5）。
+    // 都有元素时递归比较。
+    fn self sameElemKind(other DataType) : bool {
+        if self.elem.len() == 0 && other.elem.len() == 0
+        {
+            r> true
+        }
+        val mut mine := Prim(Kind.U8)
+        if self.elem.len() > 0
+        {
+            mine = self.elem[0].clone()
+        }
+        val mut theirs := Prim(Kind.U8)
+        if other.elem.len() > 0
+        {
+            theirs = other.elem[0].clone()
+        }
+        r> mine.equals(theirs)
+    }
+
+    // ── 可读表示 ──────────────────────────────────────────────────────────
+    //
+    // 报错必须用**用户能对上的名字**：源码里写 `i64` 就报 `i64`，
+    // 不能报内部名 `i64`。用户看到「不能把 string 赋给 i64」会去找
+    // 自己哪里写了 i64，而源码里根本没有这个词。
+
+    // toString 类型源码写法（用于诊断消息）。
+    fn self toString() : string {
+        r> match self.kind
+        {
+            Kind.I8 => "i8"
+            Kind.I16 => "i16"
+            Kind.I32 => "i32"
+            Kind.I64 => "i64"
+            Kind.I128 => "i128"
+            Kind.U8 => "u8"
+            Kind.U16 => "u16"
+            Kind.U32 => "u32"
+            Kind.U64 => "u64"
+            Kind.U128 => "u128"
+            Kind.F32 => "f32"
+            Kind.F64 => "f64"
+            Kind.Bool => "bool"
+            Kind.String => "string"
+            Kind.Void => "void"
+            Kind.Never => "!"
+            Kind.Ptr => self.ptrString()
+            Kind.Array => self.arrayString()
+            Kind.Map => self.mapString()
+            Kind.Struct => "struct " + self.name
+            Kind.Enum => "enum " + self.name
+            Kind.Func => self.funcString()
+            Kind.Task => "Task<" + self.elemOr(Prim(Kind.Void)).toString() + ">"
+            Kind.Chan => "Chan<" + self.elemOr(Prim(Kind.Void)).toString() + ">"
+            Kind.Shared => "Shared<" + self.elemOr(Prim(Kind.Void)).toString() + ">"
+        }
+    }
+
+    // ptrString 指针类型的源码写法。
+    fn self ptrString() : string {
+        if self.elem.len() == 0
+        {
+            r> "ptr"
+        }
+        r> "ptr<" + self.elem[0].toString() + ">"
+    }
+
+    // arrayString 数组类型的源码写法。
+    fn self arrayString() : string {
+        if self.elem.len() == 0
+        {
+            r> "[]"
+        }
+        if self.fixedLen > 0
+        {
+            r> "[" + intToString(self.fixedLen) + "]" + self.elem[0].toString()
+        }
+        r> "[]" + self.elem[0].toString()
+    }
+
+    // mapString Map 类型的源码写法。键固定为 string（09_map.md §1）。
+    fn self mapString() : string {
+        val mut v := "void"
+        if self.value.len() > 0
+        {
+            v = self.value[0].toString()
+        }
+        r> "{string: " + v + "}"
+    }
+
+    // funcString 函数值类型的源码写法。
+    fn self funcString() : string {
+        val mut ps := ""
+        val mut i := 0
+        for i < self.params.len()
+        {
+            if i > 0
+            {
+                ps = ps + ", "
+            }
+            ps = ps + self.params[i].toString()
+            i = i + 1
+        }
+        val mut rt := "void"
+        if self.multiReturns.len() > 0
+        {
+            val mut parts := ""
+            val mut k := 0
+            for k < self.multiReturns.len()
+            {
+                if k > 0
+                {
+                    parts = parts + ", "
+                }
+                parts = parts + self.multiReturns[k].toString()
+                k = k + 1
+            }
+            rt = "(" + parts + ")"
+        }
+        else if self.ret.len() > 0
+        {
+            rt = self.ret[0].toString()
+        }
+        r> "fn(" + ps + "): " + rt
+    }
+
+    // ── 相等性 ────────────────────────────────────────────────────────────
+
+    // equals 类型相等性。
+    //
+    // 复合类型结构化比较：数组比元素与长度、Map 比值类型、
+    // 结构体/枚举比名字 + 包名（跨包同名是不同类型，见 D338）。
+    fn self equals(other DataType) : bool {
+        if self.kind != other.kind
+        {
+            r> false
+        }
+        r> match self.kind
+        {
+            Kind.Array => self.equalsArray(other)
+            Kind.Map => self.equalsMap(other)
+            Kind.Ptr => self.sameElemKind(other)
+            Kind.Task => self.sameElemKind(other)
+            Kind.Chan => self.sameElemKind(other)
+            Kind.Shared => self.sameElemKind(other)
+            Kind.Struct => self.name == other.name && self.pkg == other.pkg
+            Kind.Enum => self.name == other.name && self.pkg == other.pkg
+            Kind.Func => self.equalsFunc(other)
+            _ => true  // 原始类型按 kind 相等即可
+        }
+    }
+
+    // equalsArray 数组相等性：定长长度 + 元素类型。
+    fn self equalsArray(other DataType) : bool {
+        if self.fixedLen != other.fixedLen
+        {
+            r> false
+        }
+        if self.elem.len() == 0 && other.elem.len() == 0
+        {
+            r> true
+        }
+        if self.elem.len() != other.elem.len()
+        {
+            r> false
+        }
+        r> self.elem[0].equals(other.elem[0])
+    }
+
+    // equalsMap Map 相等性：键固定 string，只比值类型。
+    fn self equalsMap(other DataType) : bool {
+        if self.value.len() == 0 && other.value.len() == 0
+        {
+            r> true
+        }
+        if self.value.len() != other.value.len()
+        {
+            r> false
+        }
+        r> self.value[0].equals(other.value[0])
+    }
+
+    // equalsFunc 函数值相等性：逐参数 + 返回值。
+    fn self equalsFunc(other DataType) : bool {
+        if self.params.len() != other.params.len()
+        {
+            r> false
+        }
+        if self.multiReturns.len() != other.multiReturns.len()
+        {
+            r> false
+        }
+        val mut i := 0
+        for i < self.params.len()
+        {
+            if !self.params[i].equals(other.params[i])
+            {
+                r> false
+            }
+            i = i + 1
+        }
+        if self.multiReturns.len() > 0
+        {
+            val mut k := 0
+            for k < self.multiReturns.len()
+            {
+                if !self.multiReturns[k].equals(other.multiReturns[k])
+                {
+                    r> false
+                }
+                k = k + 1
+            }
+            r> true
+        }
+        r> self.ret[0].equals(other.ret[0])
+    }
+}
+
+// ============================================================================
+// 内置类型解析
+// ============================================================================
+
+// ResolveTypeName 把源码类型名解析成内置类型。
+//
+// 返回空数组表示**不是内置类型**——调用方应去符号表查
+// （用户定义的结构体/枚举/类型别名）。
+//
+// 注意 `i64` → i64、`f64` → f64：Nsoar 的 `i64` 恒为 64 位
+// （类型系统 §2），不随平台变化。平台字长整数另用 isize/usize。
+fn ResolveTypeName(name string) : []DataType {
+    if name == "i8" { r> wrap(Prim(Kind.I8)) }
+    if name == "i16" { r> wrap(Prim(Kind.I16)) }
+    if name == "i32" { r> wrap(Prim(Kind.I32)) }
+    if name == "i64" { r> wrap(Prim(Kind.I64)) }
+    if name == "i128" { r> wrap(Prim(Kind.I128)) }
+    if name == "isize"
+    {
+        if TargetWordBits == 32 { r> wrap(Prim(Kind.I32)) }
+        r> wrap(Prim(Kind.I64))
+    }
+    if name == "u8" { r> wrap(Prim(Kind.U8)) }
+    if name == "u16" { r> wrap(Prim(Kind.U16)) }
+    if name == "u32" { r> wrap(Prim(Kind.U32)) }
+    if name == "u64" { r> wrap(Prim(Kind.U64)) }
+    if name == "u128" { r> wrap(Prim(Kind.U128)) }
+    if name == "usize"
+    {
+        if TargetWordBits == 32 { r> wrap(Prim(Kind.U32)) }
+        r> wrap(Prim(Kind.U64))
+    }
+    if name == "f32" { r> wrap(Prim(Kind.F32)) }
+    if name == "f64" { r> wrap(Prim(Kind.F64)) }
+    if name == "bool" { r> wrap(Prim(Kind.Bool)) }
+    if name == "string" { r> wrap(Prim(Kind.String)) }
+    if name == "void" { r> wrap(Prim(Kind.Void)) }
+    if name == "ptr" { r> wrap(Prim(Kind.Ptr)) }
+    val none []DataType = []
+    r> none
+}
+
+// wrap 把单个类型包成「查到了」的形式。
+fn wrap(t DataType) : []DataType {
+    val mut one []DataType = []
+    one.push(t)
+    r> one
+}
+
+// intToString 十进制整数转字符串。
+fn intToString(n i64) : string {
+    if n == 0
+    {
+        r> "0"
+    }
+    val mut neg := false
+    val mut v := n
+    if v < 0
+    {
+        neg = true
+        v = 0 - v
+    }
+    val mut digits := ""
+    for v > 0
+    {
+        digits = digitChar(v % 10) + digits
+        v = v / 10
+    }
+    if neg
+    {
+        r> "-" + digits
+    }
+    r> digits
+}
+
+// digitChar 个位数字转对应字符（0..9）。
+//
+// 用 if 链而不是 match：match 只接受枚举，d 是 i64。
+fn digitChar(d i64) : string {
+    if d == 0
+    {
+        r> "0"
+    }
+    if d == 1
+    {
+        r> "1"
+    }
+    if d == 2
+    {
+        r> "2"
+    }
+    if d == 3
+    {
+        r> "3"
+    }
+    if d == 4
+    {
+        r> "4"
+    }
+    if d == 5
+    {
+        r> "5"
+    }
+    if d == 6
+    {
+        r> "6"
+    }
+    if d == 7
+    {
+        r> "7"
+    }
+    if d == 8
+    {
+        r> "8"
+    }
+    r> "9"
+}
+
+
+// DeepCopyType 递归深拷贝一个 DataType（含所有子数组与字段/变体）。
+//
+// `.clone()` 只复制一层：`DataType` 的 elem/key/value/params/ret/fields/
+// variants/multiReturns 都是子数组，浅拷贝后仍与源共享底层缓冲，
+// 源析构时子数组被释放 → 目标悬垂（实测 ASan：nClone 的 memmove 越界）。
+// 凡是「跨函数/跨生命周期保存一份类型」的地方都必须用它。
+fn DeepCopyType(t DataType) : DataType {
+    // 先显式复制：`val mut out := t` 会把 t 移走，之后读 t.elem 等就悬垂。
+    val mut out := t.clone()
+    val mut el []DataType = []
+    val mut i := 0
+    for i < t.elem.len()
+    {
+        val mut e0 := t.elem[i].clone()
+        el.push(DeepCopyType(e0))
+        i = i + 1
+    }
+    out.elem = el
+    val mut ky []DataType = []
+    i = 0
+    for i < t.key.len()
+    {
+        val mut k0 := t.key[i].clone()
+        ky.push(DeepCopyType(k0))
+        i = i + 1
+    }
+    out.key = ky
+    val mut vl []DataType = []
+    i = 0
+    for i < t.value.len()
+    {
+        val mut v0 := t.value[i].clone()
+        vl.push(DeepCopyType(v0))
+        i = i + 1
+    }
+    out.value = vl
+    val mut ps []DataType = []
+    i = 0
+    for i < t.params.len()
+    {
+        val mut p0 := t.params[i].clone()
+        ps.push(DeepCopyType(p0))
+        i = i + 1
+    }
+    out.params = ps
+    val mut rt []DataType = []
+    i = 0
+    for i < t.ret.len()
+    {
+        val mut r0 := t.ret[i].clone()
+        rt.push(DeepCopyType(r0))
+        i = i + 1
+    }
+    out.ret = rt
+    val mut mrs []DataType = []
+    i = 0
+    for i < t.multiReturns.len()
+    {
+        val mut m0 := t.multiReturns[i].clone()
+        mrs.push(DeepCopyType(m0))
+        i = i + 1
+    }
+    out.multiReturns = mrs
+    val mut fds []StructField = []
+    i = 0
+    for i < t.fields.len()
+    {
+        val mut f0 := t.fields[i].clone()
+        val mut ft := DeepCopyType(f0.typ)
+        fds.push(StructField { name: f0.name, typ: ft, exported: f0.exported, index: f0.index })
+        i = i + 1
+    }
+    out.fields = fds
+    val mut vrs []EnumVariant = []
+    i = 0
+    for i < t.variants.len()
+    {
+        val mut vname := t.variants[i].name.clone()
+        val mut vindex := t.variants[i].index
+        val mut vf []StructField = []
+        val mut j := 0
+        for j < t.variants[i].fields.len()
+        {
+            val mut x0 := t.variants[i].fields[j].clone()
+            val mut xt := DeepCopyType(x0.typ)
+            vf.push(StructField { name: x0.name, typ: xt, exported: x0.exported, index: x0.index })
+            j = j + 1
+        }
+        vrs.push(EnumVariant { name: vname, index: vindex, fields: vf })
+        i = i + 1
+    }
+    out.variants = vrs
+    r> out
+}
+
+// TargetWordBits 目标平台的指针宽度（32 或 64）。默认 64。
+// （Go: core.TargetWordBits，core/types.go:535）
+val mut TargetWordBits i64 = 64
+
+// SetTargetWordBits 由构建流程按目标平台设置（`arm` 目标为 32，其余为 64）。
+// （Go: core.SetTargetWordBits，core/types.go:538）
+fn SetTargetWordBits(bits i64) {
+    TargetWordBits = bits
+}
+
+
+// ── Drop 方式常量（Go: core/types.go:646-670）──
+//
+// 用具名常量而不是裸字符串——散落在四个包里的 "array"/"map"/... 一旦拼错
+// 就是「静默不释放」（泄漏）或「按错方式释放」（堆损坏），而字符串拼写错误
+// 编译器发现不了。
+val DropNone string = ""
+val DropArray string = "array"
+val DropMap string = "map"
+val DropStruct string = "struct"
+// DropStack 本体不在堆上（栈/arena 帧）：只释放字段，不 free 本体。
+// 由注入器在确定分配方式后覆盖写入。
+val DropStack string = "stack"
+val DropChan string = "chan"
+val DropShared string = "shared"
+val DropString string = "string"
+val DropFunc string = "fn"
+
+// seenContains 字符串数组里是否包含某个值（isMoveTypeRec 的递归保护用）。
+fn seenContains(xs []string, want string) : bool {
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i] == want
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}

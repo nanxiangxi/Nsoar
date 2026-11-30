@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §2
+// 设计要求: 泛型函数体内可用类型参数声明闭包返回类型，闭包可捕获 T 值
+// 判定点: make(5) 中闭包返回 T 并捕获 x，结果为 5
+
+package main
+import "fmt"
+
+fn make<T>(x T) : T
+{
+    val f := fn() : T
+    {
+        r> x
+    }
+    r> f()
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(make(5)))
+}

@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §6（显式转换）
+// 设计要求: 浮点转整数越界必须明确报错，不能产生垃圾值（LLVM fptosi 越界是 poison）
+// 判定点: i64(1e19) 运行期 panic「浮点转整数超出可表示范围」，而非崩溃/死循环
+package main
+import "fmt"
+
+fn main()
+{
+    val x f64 = 10000000000000000000.0
+    val r i64 = i64(x)
+    fmt.Println(fmt.ToString(r))
+}

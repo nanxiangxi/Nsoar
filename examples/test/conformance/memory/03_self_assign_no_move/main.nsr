@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §1
+// 设计要求: 自赋值不构成所有权转移
+// 判定点: a = a 之后 a 仍可用，输出 5
+package main
+import "fmt"
+
+struct Box
+{
+    v i64
+}
+
+fn main()
+{
+    val mut a := Box{ v: 5 }
+    a = a
+    fmt.Println(fmt.ToString(a.v))
+}

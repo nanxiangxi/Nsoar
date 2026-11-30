@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §1
+// 设计要求: 前向引用支持相互递归
+// 判定点: is_even 与 is_odd 互相调用，is_even(10) 为 true
+
+package main
+import "fmt"
+
+fn is_even(n i64) : bool
+{
+    if n == 0
+    {
+        r> true
+    }
+    r> is_odd(n - 1)
+}
+
+fn is_odd(n i64) : bool
+{
+    if n == 0
+    {
+        r> false
+    }
+    r> is_even(n - 1)
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(is_even(10)))
+}

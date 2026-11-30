@@ -1,0 +1,14 @@
+# nsoar.lock - 自动生成，请勿手动编辑
+lock_version = 1
+
+[[packages]]
+name = "fmt"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:fc7c4b87fe4e7b0ed0bffc03cc7b2edc48c7afa5f8b49d29c0b43863a501c44b"
+
+[[packages]]
+name = "strlib"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:9e4d5a03c17a273f9f7d971159ae2c407d0e824c981dc31f862cbc5ac14a0754"

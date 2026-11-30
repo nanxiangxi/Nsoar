@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §os
+// 判定点: FileModTimeMs 对真实文件返回正数（秒级精度）、缺失路径返回 -1。
+package main
+
+import (
+    "fmt"
+    "os"
+)
+
+fn main()
+{
+    val p := os.CreateTemp("nsoar_mtime")
+    if !os.WriteFile(p, "x")
+    {
+        fmt.Println("write-failed")
+        r>
+    }
+    val t := os.FileModTimeMs(p)
+    fmt.Println("mtime=" + fmt.ToString(t > 0))
+    fmt.Println("size=" + fmt.ToString(os.FileSize(p)))
+    os.RemoveFile(p)
+    fmt.Println("missing=" + fmt.ToString(os.FileModTimeMs(p) == 0 - 1))
+}

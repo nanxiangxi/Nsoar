@@ -1,0 +1,22 @@
+package main
+import "fmt"
+
+struct Box
+{
+    items []i64
+    other []i64
+}
+
+fn main()
+{
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 500000
+    {
+        val b := Box { items: [i, 1], other: [2, 3] }
+        val m := b.items.move()
+        total = total + m.len() + b.other.len()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

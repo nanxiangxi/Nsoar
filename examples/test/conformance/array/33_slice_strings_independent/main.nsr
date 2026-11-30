@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §6
+// 设计要求: 切片元素字符串按引用计数 retain，结果独立可用
+// 判定点: 切片中的字符串可正常拼接
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := ["aa", "bb", "cc"]
+    val p := a[1:3]
+    fmt.Println(p[0] + p[1])
+}

@@ -1,0 +1,23 @@
+// 设计来源: 组合交叉验证（D350/D378）—— 非 string 键 Map 的取值类型推断
+// 设计要求: map[K≠string]V 的下标读取必须返回 V 类型，不能退化成 i64
+//            （否则 string 值按指针数值打印、i128 值被截断）
+// 判定点: map[i64]string 取到 "hello"；map[Color]string 取到 "hi"
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+}
+
+fn main()
+{
+    val mut m map[i64]string = {}
+    m.set(1, "hello")
+    fmt.Println(m[1])
+
+    val mut cm map[Color]string = {}
+    cm.set(Color.Red, "hi")
+    fmt.Println(cm[Color.Red])
+}

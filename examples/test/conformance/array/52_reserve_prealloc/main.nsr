@@ -1,0 +1,59 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5.1（D374）
+// 设计要求: `arr.reserve(n)` 预分配容量（cap >= n），不改变 len；
+//           只增不减；arena 数组与堆数组都必须正确（arena 内存不能 realloc）。
+// 判定点:
+//   1. reserve 后 len 不变、cap 达到要求；
+//   2. 随后 push 到该容量，内容全部正确；
+//   3. 重复 reserve 更小值不改 cap（只增不减）；
+//   4. 堆数组与 arena 数组（局部零值 + 逐次 push）两条路径都正确。
+package main
+import "fmt"
+
+fn heapCase() : i64
+{
+    val mut a []i64 = []
+    a.reserve(1000)
+    val lenAfter := a.len()
+    val capAfter := a.cap()
+    val mut i := 0
+    for i < 1000
+    {
+        a.push(i * 3)
+        i = i + 1
+    }
+    // 只增不减：reserve 更小的值不应缩小容量
+    a.reserve(10)
+    fmt.Println(fmt.Sprintf3("heap len={} cap={} x={}", lenAfter, capAfter, 0))
+    assume(a.len() > 999)
+    fmt.Println(fmt.Sprintf3("heap final_len={} last={} x={}", a.len(), a[999], 0))
+    r> a.cap()
+}
+
+fn arenaCase() : i64
+{
+    // 局部数组逃不出函数 → 编译器把它放进作用域 arena
+    val mut b []i64 = []
+    b.reserve(500)
+    val mut i := 0
+    for i < 500
+    {
+        b.push(i)
+        i = i + 1
+    }
+    val mut s := 0
+    val mut k := 0
+    for k < b.len()
+    {
+        s = s + b[k]
+        k = k + 1
+    }
+    r> s
+}
+
+fn main()
+{
+    val c := heapCase()
+    fmt.Println(fmt.Sprintf3("cap_kept={} x={} y={}", c, 0, 0))
+    // 0+1+...+499 = 124750
+    fmt.Println(fmt.Sprintf3("arena_sum={} x={} y={}", arenaCase(), 0, 0))
+}

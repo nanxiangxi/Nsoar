@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1、§4
+// 设计要求: 全局变量可以不写初始值，取类型零值
+// 判定点: i64/string/数组/Map/结构体零值均正确
+
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+    y string
+}
+
+val mut Z i64
+val mut S string
+val mut A []i64
+val mut M map[string]i64
+val mut Q P
+
+fn main()
+{
+    fmt.Println(fmt.ToString(Z))
+    fmt.Println(fmt.ToString(S.len()))
+    fmt.Println(fmt.ToString(A.len()))
+    fmt.Println(fmt.ToString(M.len()))
+    fmt.Println(fmt.ToString(Q.x))
+    fmt.Println(fmt.ToString(Q.y.len()))
+}

@@ -1,0 +1,52 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 7
+
+define []i64 @take() {
+  bb0: [entry]
+    %__nsoar_rmark_205 = val_decl i64
+    scope_begin %fn region=1
+    %v1561 = struct.new Box
+    %v1562 = arr.new i64
+    arr.set %v1562, 0, 1
+    arr.set %v1562, 1, 2
+    arr.set %v1562, 2, 3
+    struct.set %v1561, items : []i64, %v1562
+    %b = val_decl Box, %v1561
+    %v1563 = val_ref %b
+    %v1564 = val_ref %items
+    %v1565 = struct.get %v1563, items
+    %v1566 = val_ref %b
+    struct.set %v1566, items : []i64, 0
+    drop %b : struct
+    %v1567 = val_ref %__nsoar_rmark_205
+    <nil> = call void @nsoar_region_transfer(%v1567)
+    ret %v1565
+}
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_206 = val_decl i64
+    scope_begin %fn region=1
+    %v1568 = call []i64 @take()
+    %xs = val_decl []i64, %v1568
+    %v1569 = val_ref %xs
+    %v1570 = arr.len %v1569
+    %v1571 = icmp sgt %v1570, 0
+    assume %v1571
+    %v1572 = val_ref %xs
+    %v1573 = arr.len %v1572
+    %v1574 = icmp sgt %v1573, 2
+    assume %v1574
+    %v1581 = val_ref %xs
+    %v1582 = arr.get %v1581, 0
+    %v1583 = val_ref %xs
+    %v1584 = arr.get %v1583, 2
+    %v1585 = add %v1582, %v1584
+    %v1586 = call string @fmt.ToString_i64(%v1585)
+    %v1587 = call void @fmt.Println_string(%v1586)
+    <nil> = call void @nsoar_string_release(%v1586)
+    %v1588 = val_ref %__nsoar_rmark_206
+    <nil> = call void @nsoar_region_release(%v1588)
+    ret void
+}
+

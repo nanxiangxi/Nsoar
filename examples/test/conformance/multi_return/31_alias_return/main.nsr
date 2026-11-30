@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §8（类型别名可用于返回类型）
+// 设计要求: 返回类型列表可以使用类型别名
+// 判定点: type Distance i64 作为返回类型时与底层类型互通
+package main
+import "fmt"
+
+type Distance i64
+
+fn f() : (Distance, i64) { r> 5, 6 }
+
+fn main()
+{
+    val a, b := f()
+    fmt.Println(fmt.ToString(a + b))
+}

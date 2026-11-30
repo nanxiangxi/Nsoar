@@ -1,0 +1,24 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = struct.new lib.Circle
+    %v41 = call void @lib.MakeBox(%v40)
+    %b = val_decl i64
+    %v42 = call string @fmt.ToString_i64(0)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %a = val_decl i64, 0
+    %v44 = call void @a.area()
+    %v45 = call string @fmt.ToString_i64(<nil>)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    %v47 = call string @fmt.ToString_i64(0)
+    %v48 = call void @fmt.Println_string(%v47)
+    <nil> = call void @nsoar_string_release(%v47)
+    scope_end %fn_exit pops=0 vars=[b a]
+    ret void
+}
+

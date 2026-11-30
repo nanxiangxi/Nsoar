@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1、§2
+// 设计要求: 可变块的条目可以只写类型（零值），并且可重新赋值
+// 判定点: val mut ( alpha i64, beta i64 ) 两个条目都可赋值
+
+package main
+import "fmt"
+
+fn main() {
+    val mut ( alpha i64, beta i64 )
+    alpha = 1
+    beta = alpha + 1
+    fmt.Println(fmt.ToString(beta))
+}

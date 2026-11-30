@@ -1,0 +1,64 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 7
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %root = val_decl string, @.str.0
+    %v40 = val_ref %root
+    %v41 = call void @os.RemoveAll(%v40)
+    %v42 = val_ref %root
+    %v43 = call void @os.PathJoin(%v42, @.str.1)
+    %v44 = call void @os.PathJoin(<nil>, @.str.2)
+    %v45 = call void @os.MkdirAll(<nil>)
+    %v46 = call string @fmt.ToString_i64(<nil>)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = val_ref %root
+    %v49 = call void @os.PathJoin(%v48, @.str.1)
+    %v50 = call void @os.PathJoin(<nil>, @.str.2)
+    %v51 = call void @os.PathJoin(<nil>, @.str.3)
+    %v52 = call void @os.WriteFile(<nil>, @.str.4)
+    %v53 = call string @fmt.ToString_i64(<nil>)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    %v55 = val_ref %root
+    %v56 = call void @os.PathJoin(%v55, @.str.5)
+    %v57 = call void @os.WriteFile(<nil>, @.str.6)
+    %v58 = call string @fmt.ToString_i64(<nil>)
+    %v59 = call void @fmt.Println_string(%v58)
+    <nil> = call void @nsoar_string_release(%v58)
+    %v60 = call string @fmt.ToString_i64(0)
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    %v62 = val_ref %root
+    %v63 = call void @os.PathJoin(%v62, @.str.1)
+    %v64 = call void @os.IsDir(<nil>)
+    %v65 = call string @fmt.ToString_i64(<nil>)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    %v67 = val_ref %root
+    %v68 = call void @os.RemoveAll(%v67)
+    %v69 = call string @fmt.ToString_i64(<nil>)
+    %v70 = call void @fmt.Println_string(%v69)
+    <nil> = call void @nsoar_string_release(%v69)
+    %v71 = val_ref %root
+    %v72 = call void @os.IsDir(%v71)
+    %v73 = call string @fmt.ToString_i64(<nil>)
+    %v74 = call void @fmt.Println_string(%v73)
+    <nil> = call void @nsoar_string_release(%v73)
+    %v75 = val_ref %root
+    %v76 = call void @os.PathJoin(%v75, @.str.5)
+    %v77 = call void @os.FileExists(<nil>)
+    %v78 = call string @fmt.ToString_i64(<nil>)
+    %v79 = call void @fmt.Println_string(%v78)
+    <nil> = call void @nsoar_string_release(%v78)
+    %v80 = val_ref %root
+    %v81 = call void @os.RemoveAll(%v80)
+    %v82 = call string @fmt.ToString_i64(<nil>)
+    %v83 = call void @fmt.Println_string(%v82)
+    <nil> = call void @nsoar_string_release(%v82)
+    scope_end %fn_exit pops=0 vars=[root]
+    ret void
+}
+

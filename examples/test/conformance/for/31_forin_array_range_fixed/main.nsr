@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: 遍历范围（长度）在开始时确定
+// 判定点: 循环中 push 不增加本轮迭代次数
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut xs := [1, 2, 3]
+    val mut seen := 0
+    for x in xs
+    {
+        seen = seen + 1
+        xs.push(9)
+        fmt.Println(fmt.ToString(x))
+    }
+    fmt.Println(fmt.ToString(seen))
+    fmt.Println(fmt.ToString(xs.len()))
+}

@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 常量表达式支持逻辑、比较、位运算
+// 判定点: 布尔与位运算结果正确
+
+package main
+import "fmt"
+
+val B := (1 < 2) && !false
+val N := (1 << 3) | 2
+val S := "ab" == "ab"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(B))
+    fmt.Println(fmt.ToString(N))
+    fmt.Println(fmt.ToString(S))
+}

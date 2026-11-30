@@ -1,0 +1,38 @@
+package runtime
+
+// ============================================================================
+// 运行时自举（Runtime Bootstrap）— Nsoar 实现的运行时内核算法
+//
+// 本包由编译器**隐式导入**（见 build.injectRuntimeImport），因此这里定义的
+// linkname 函数会随每个用户程序编译，产出编译器 ABI 期望的符号名。
+// 用户程序不需要、也无权显式 import 或调用这些符号。
+//
+// 三层架构（docs/语言文档/09_编译器/05_运行时与并发架构.md §10.8）：
+//   上层   纯安全 Nsoar 代码
+//   内核   极小的 unsafe 子集（mem.* / ptr<T>）
+//   底座   malloc / 原子 / 线程 / syscall（C，不可用 Nsoar 表达）
+// ============================================================================
+
+// boolToString 布尔转字符串（ABI：nsoar_bool_to_string）。
+linkname("nsoar_bool_to_string")
+fn boolToString(value i64) : string
+{
+    if value != 0
+    {
+        r> "true"
+    }
+    r> "false"
+}
+
+
+
+// 调度器作用域栈顶（D247）：thread_local_as 绑定固定 ABI 符号，
+// C 侧按 nsoar_t_scope 直接读写（迁移期共享状态）。
+// 最终这些 C 读者也会搬走，届时删掉这条绑定即可。
+thread_local_as("nsoar_t_scope") mut gScope ptr
+
+// 当前任务指针（D247）：与 gScope 同理，存储归 Nsoar，C 侧按名字 extern。
+thread_local_as("nsoar_t_cur_task") mut gCurTask ptr
+
+// 当前 worker 指针（D247）：存储归 Nsoar，C 侧 extern。
+thread_local_as("nsoar_t_worker") mut gCurWorker ptr

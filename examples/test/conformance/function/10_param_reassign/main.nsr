@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5（参数在函数内是可变绑定）
+// 设计要求: 参数是函数内的可变局部绑定，重新赋值不影响调用方
+// 判定点: bump(10) 返回 11，调用方 n 仍为 10
+
+package main
+import "fmt"
+
+fn bump(x i64) : i64
+{
+    x = x + 1
+    r> x
+}
+
+fn main()
+{
+    val n := 10
+    fmt.Println(fmt.ToString(bump(n)))
+    fmt.Println(fmt.ToString(n))
+}

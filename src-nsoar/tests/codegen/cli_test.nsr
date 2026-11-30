@@ -1,0 +1,54 @@
+// 自举 CLI 命令解析测试。
+package main
+import "fmt"
+import "strlib"
+import "nsoar/cli"
+
+fn eq(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got '" + got + "' want '" + want + "'")
+    r> 1
+}
+fn ok(name string, cond bool) : i64
+{
+    if cond
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name)
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+    fails = fails + eq("cmd_version", cli.ParseCmdName("version"), "version")
+    fails = fails + eq("cmd_help", cli.ParseCmdName("help"), "help")
+    fails = fails + eq("cmd_build", cli.ParseCmdName("build"), "build")
+    fails = fails + eq("cmd_unknown", cli.ParseCmdName("frobnicate"), "unknown:frobnicate")
+
+    val o1 := cli.ParseBuildArgs(["-v", "main.nsr"])
+    fails = fails + eq("build_input", o1.input, "main.nsr")
+    fails = fails + ok("build_verbose", o1.verbose)
+
+    val o2 := cli.ParseBuildArgs(["-o", "out", "--debug", "app.nsr"])
+    fails = fails + eq("build_output", o2.output, "out")
+    fails = fails + ok("build_debug", o2.debug)
+    fails = fails + eq("build_input2", o2.input, "app.nsr")
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

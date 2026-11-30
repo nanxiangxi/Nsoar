@@ -1,0 +1,11 @@
+package filebad
+
+struct secret_type
+{
+    value i64
+}
+
+fn only_a() : i64
+{
+    r> 9
+}

@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 字符串常量支持编译期拼接
+// 判定点: "ab" + "cd" 在编译期求值
+
+package main
+import "fmt"
+
+val S := "ab" + "cd"
+
+fn main()
+{
+    fmt.Println(S)
+}

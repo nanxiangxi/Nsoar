@@ -1,0 +1,98 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 4
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new string
+    arr.set %v40, 0, @.str.0
+    arr.set %v40, 1, @.str.1
+    %parts = val_decl []string, %v40
+    %n1 = val_decl mut i64, 0
+    %v41 = val_ref %n1
+    %v42 = call string @fmt.ToString_i64(%v41)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = call void @fmt.Println_string(@.str.2)
+    <nil> = call void @nsoar_string_release(@.str.2)
+    %n2 = val_decl mut i64, 0
+    %v45 = val_ref %parts
+    %v46 = arr.len %v45
+    %v47 = icmp eq %v46, 2
+    br %v47, label %bb1, label %bb2
+  bb1: [if.then]
+    %__idx_48 = val_decl mut i64, 0
+    %v49 = val_ref %parts
+    %v50 = arr.len %v49
+    br label %bb3
+  bb2: [if.else]
+    br label %bb7
+  bb3: [for.cond]
+    %v51 = val_ref %__idx_48
+    %v52 = icmp slt %v51, %v50
+    br %v52, label %bb4, label %bb6
+  bb4: [for.body]
+    %v53 = arr.get %v49, %v51
+    %__e_54 = val_decl string, %v53
+    %v55 = val_ref %n2
+    %v56 = add %v55, 2
+    write %n2, %v56
+    %v58 = val_ref %n2
+    %v59 = add %v58, 1
+    write %n2, %v59
+    br label %bb5
+  bb5: [for.inc]
+    %v61 = val_ref %__idx_48
+    %v62 = add %v61, 1
+    write %__idx_48, %v62
+    br label %bb3
+  bb6: [for.exit]
+    br label %bb7
+  bb7: [if.merge]
+    %v63 = val_ref %n2
+    %v64 = call string @fmt.ToString_i64(%v63)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    %n3 = val_decl mut i64, 0
+    %v66 = val_ref %parts
+    %v67 = arr.len %v66
+    %v68 = icmp eq %v67, 2
+    br %v68, label %bb8, label %bb9
+  bb8: [if.then]
+    %i = val_decl mut i64, 0
+    br label %bb10
+  bb9: [if.else]
+    br label %bb14
+  bb10: [for.cond]
+    %v69 = val_ref %i
+    %v70 = icmp slt %v69, 3
+    br %v70, label %bb11, label %bb13
+  bb11: [for.body]
+    %v71 = val_ref %n3
+    %v72 = val_ref %i
+    %v73 = add %v71, %v72
+    write %n3, %v73
+    %v75 = val_ref %i
+    %v76 = add %v75, 1
+    write %i, %v76
+    br label %bb12
+  bb12: [for.update]
+    br label %bb10
+  bb13: [for.exit]
+    br label %bb14
+  bb14: [if.merge]
+    %v78 = val_ref %n3
+    %v79 = call string @fmt.ToString_i64(%v78)
+    %v80 = call void @fmt.Println_string(%v79)
+    <nil> = call void @nsoar_string_release(%v79)
+    %n4 = val_decl mut i64, 0
+    %v81 = val_ref %n4
+    %v82 = call string @fmt.ToString_i64(%v81)
+    %v83 = call void @fmt.Println_string(%v82)
+    <nil> = call void @nsoar_string_release(%v82)
+    %v84 = call void @fmt.Println_string(@.str.3)
+    <nil> = call void @nsoar_string_release(@.str.3)
+    scope_end %fn_exit pops=1 vars=[parts n1 n2 n3 i n4]
+    ret void
+}
+

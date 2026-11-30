@@ -1,0 +1,21 @@
+// Map 字面量的内联值结构体值：运行期按 desc 字段级复制 + 释放源本体。
+package main
+import "fmt"
+
+struct Box
+{
+    label string
+}
+
+fn main()
+{
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 300000
+    {
+        val m := { 1: Box { label: fmt.ToString(i) } }
+        total = total + m.len()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

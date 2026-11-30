@@ -1,0 +1,32 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3.3/§10.3
+// 设计要求: 泛型 impl 块的实例方法可使用类型参数作为返回类型
+// 判定点: p.get_first() 返回 A=i64，p.get_second() 返回 B=string
+
+package main
+import "fmt"
+
+struct Pair<A, B>
+{
+    first  A
+    second B
+}
+
+impl<A, B> Pair<A, B>
+{
+    fn self get_first() : A
+    {
+        r> self.first
+    }
+
+    fn self get_second() : B
+    {
+        r> self.second
+    }
+}
+
+fn main()
+{
+    val p := Pair<i64, string> { first: 42, second: "hello" }
+    fmt.Println(fmt.ToString(p.get_first()))
+    fmt.Println(p.get_second())
+}

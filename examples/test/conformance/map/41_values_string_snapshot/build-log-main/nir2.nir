@@ -1,0 +1,64 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 11
+
+define []string @values_of() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = map.new string, string
+    %v1562 = alloca i64
+    store @.str.7, %v1562
+    %v1563 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1561, @.str.6, %v1563, desc, 8)
+    %v1564 = alloca i64
+    store @.str.9, %v1564
+    %v1565 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1561, @.str.8, %v1565, desc, 8)
+    %m = val_decl map[string]string, %v1561
+    %v1566 = val_ref %m
+    %v1567 = call i64 @nsoar_map_values_desc_h(%v1566, desc, c"", 8, 8)
+    drop %m : stack
+    ret %v1567
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1568 = call []string @values_of()
+    %vs = val_decl []string, %v1568
+    %v1575 = val_ref %vs
+    %v1576 = arr.len %v1575
+    %v1577 = call string @fmt.ToString_i64(%v1576)
+    %v1578 = call void @fmt.Println_string(%v1577)
+    <nil> = call void @nsoar_string_release(%v1577)
+    %total = val_decl mut i64, 0
+    %__idx_1579 = val_decl mut i64, 0
+    %v1580 = val_ref %vs
+    %v1581 = arr.len %v1580
+    br label %bb1
+  bb1: [for.cond]
+    %v1582 = val_ref %__idx_1579
+    %v1583 = icmp slt %v1582, %v1581
+    br %v1583, label %bb2, label %bb4
+  bb2: [for.body]
+    %v1584 = arr.get %v1580, %v1582
+    %__v_1585 = val_decl string, %v1584
+    %v1586 = val_ref %total
+    %v1587 = val_ref %__v_1585
+    %v1588 = str.len %v1587
+    %v1589 = add %v1586, %v1588
+    write %total, %v1589
+    br label %bb3
+  bb3: [for.inc]
+    %v1590 = val_ref %__idx_1579
+    %v1591 = add %v1590, 1
+    write %__idx_1579, %v1591
+    br label %bb1
+  bb4: [for.exit]
+    %v1592 = val_ref %total
+    %v1593 = call string @fmt.ToString_i64(%v1592)
+    %v1594 = call void @fmt.Println_string(%v1593)
+    <nil> = call void @nsoar_string_release(%v1593)
+    drop %vs : array
+    ret void
+}
+

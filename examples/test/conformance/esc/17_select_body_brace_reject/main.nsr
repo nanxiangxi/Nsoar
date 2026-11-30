@@ -1,0 +1,15 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5.1
+// 设计要求: select 分支体必须用 {}（与 switch 一致）
+// 判定点: 分支体缺少 {}，编译报错「期望 '{'」
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a Chan<i64> = chan.new(2)
+    select {
+    case m := a.recv():
+        fmt.Println("x")
+    }
+}

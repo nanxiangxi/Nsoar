@@ -1,0 +1,62 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 1
+
+define []i64 @build(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    %arr = val_decl mut []i64, %v40
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v41 = val_ref %i
+    %v42 = val_ref %n
+    %v43 = icmp slt %v41, %v42
+    br %v43, label %bb2, label %bb4
+  bb2: [for.body]
+    %v44 = val_ref %arr
+    %v45 = val_ref %i
+    %v46 = arr.push %v44, %v45
+    %v47 = val_ref %i
+    %v48 = add %v47, 1
+    write %i, %v48
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v50 = val_ref %arr
+    scope_end %fn_exit pops=1 vars=[arr i]
+    ret %v50
+}
+
+define i8* @make_bundle(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v51 = struct.new Bundle
+    %v52 = val_ref %n
+    %v53 = call []i64 @build(%v52)
+    struct.set %v51, items, %v53
+    struct.set %v51, label, @.str.0
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v51
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v54 = call i8* @make_bundle(3)
+    %b = val_decl i8*, %v54
+    %v55 = call string @fmt.ToString_i64(0)
+    %v56 = call void @fmt.Println_string(%v55)
+    <nil> = call void @nsoar_string_release(%v55)
+    %v57 = call string @fmt.ToString_i64(0)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    %v59 = arr.get 0, 2
+    %v60 = call string @fmt.ToString_i64(%v59)
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    scope_end %fn_exit pops=0 vars=[b]
+    ret void
+}
+

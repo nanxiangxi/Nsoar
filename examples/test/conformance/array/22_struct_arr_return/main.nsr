@@ -1,0 +1,38 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5（结构体元素数组跨函数返回）
+// 设计要求: 函数返回 `[]T`（T 为结构体）后，调用方索引读到的字段必须与写入一致。
+// 判定点: 返回的是同一个数组指针，元素槽里存的是结构体指针；
+//          历史缺陷: 扩容后槽内容被写坏成标量值，跨函数返回后一读即崩
+//          （连长度都打印不出来，stdout 缓冲随进程一起丢）。此处逐元素核对。
+
+package main
+import "fmt"
+
+struct Pair
+{
+    a i64
+    b i64
+}
+
+fn makePairs(n i64) : []Pair
+{
+    val mut out []Pair = []
+    val mut i := i64(0)
+    for i < n
+    {
+        out.push(Pair { a: i, b: i * i })
+        i = i + 1
+    }
+    r> out
+}
+
+fn main()
+{
+    val ps := makePairs(7)
+    fmt.Println(fmt.ToString(ps.len()))
+    val mut k := i64(0)
+    for k < ps.len()
+    {
+        fmt.Println(fmt.ToString(ps[k].a) + ":" + fmt.ToString(ps[k].b))
+        k = k + 1
+    }
+}

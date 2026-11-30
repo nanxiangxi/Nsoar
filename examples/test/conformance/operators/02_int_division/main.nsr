@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 整数除法向零截断、取模符号随被除数
+// 判定点: -10/3、-10%3、10%-3
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(-10 / 3))
+    fmt.Println(fmt.ToString(-10 % 3))
+    fmt.Println(fmt.ToString(10 % -3))
+    fmt.Println(fmt.ToString(-8 / 3))
+}

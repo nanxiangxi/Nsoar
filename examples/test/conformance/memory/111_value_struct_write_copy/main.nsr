@@ -1,0 +1,20 @@
+// 设计来源: docs/开发流程/内存管理/设计-借用视图句柄语义.md §2（§9.1 A/V5）
+// 设计要求: 内联值类型（全标量结构体）没有对象身份；副本被写时必须复制，
+//           不能因宿主只读而共享本体。
+// 判定点: 写 n.x = 9 后 a[0].x 仍为 1。
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+fn main()
+{
+    val mut a []P = [P { x: 1 }]
+    val mut n := a[0]
+    n.x = 9
+    fmt.Println(fmt.ToString(a[0].x))
+    fmt.Println(fmt.ToString(n.x))
+}

@@ -1,0 +1,157 @@
+package net
+
+// ============================================================================
+// net 标准库 — TCP 监听/连接（第一版）
+//
+// 模型与 chan 一致：句柄是 i64（运行时对象，magic 校验 + 引用计数），
+// 包装结构体用约定名 `clone` / `drop` 拿到「跨任务传递」与「作用域结束自动
+// 关闭」：连接不再使用时由编译器调用析构关闭 socket；要交给别的任务，写
+// `.clone()`（引用计数 +1，最后一个引用释放时才真正 close）。
+//
+// 挂起点（调用需写 `!`）：Accept / Read / Write —— 阻塞系统调用交给运行时
+// 的 I/O 线程池，任务挂起 Fiber 而不占住 worker（与 io.ReadLine 同一机制）。
+//
+//   val l := net.Listen(8080)           // 失败 panic（端口占用/权限）
+//   scope {
+//       val conn := l.Accept()!         // conn.Valid() == false 表示监听已关闭
+//       if !conn.Valid() { break }
+//       spawn echo(conn.clone())
+//   }
+//
+// 读语义：Read(max)! 返回字符串，**空串 = 对端关闭/出错（EOF）**。
+// 写语义：Write(s)! 返回已写字节数（< s.len() 表示中途出错/对端关闭）。
+// ============================================================================
+
+// --- 底座原语（由运行时提供，见 src/runtime/rt_net.inc） ---
+intrinsic fn __net_listen(port i64) : i64
+intrinsic fn __net_listen_port(h i64) : i64
+intrinsic fn __net_accept(h i64) : i64
+intrinsic fn __net_clone(h i64) : i64
+intrinsic fn __net_close(h i64)
+intrinsic fn __net_shutdown(h i64)
+intrinsic fn __net_read(h i64, max i64) : string
+intrinsic fn __net_write(h i64, data string) : i64
+intrinsic fn __net_connect(host string, port i64) : i64
+intrinsic fn __net_set_read_timeout(h i64, ms i64) : i64
+intrinsic fn __net_set_write_timeout(h i64, ms i64) : i64
+intrinsic fn __net_timed_out(h i64) : i64
+
+// ============================================================================
+// Conn：一条 TCP 连接
+// ============================================================================
+struct Conn {
+    h i64
+}
+
+impl Conn {
+    // From 由裸句柄构造（取一份所有权：引用计数 +1）
+    fn From(h i64) : Conn {
+        r> Conn { h: __net_clone(h) }
+    }
+
+    // clone = 约定名：跨任务传递时编译器调用它复制一份独立所有权
+    fn self clone() : Conn {
+        r> Conn { h: __net_clone(self.h) }
+    }
+
+    // Valid 句柄有效（Accept 在监听已关闭时返回 h=0 的 Conn）
+    fn self Valid() : bool {
+        r> self.h != 0
+    }
+
+    // Read 读取最多 max 字节；**空字符串 = 对端已关闭/出错（EOF）**。挂起点。
+    // （TCP 的 recv 只会返回 >0 或 0，故空串与 EOF 无歧义。）
+    fn self Read(max i64) : string {
+        r> __net_read(self.h, max)!
+    }
+
+    // SetReadTimeout 设置读超时（毫秒；0 = 不超时）。
+    // 超时发生时 Read 返回空串（与 EOF 相同），用 TimedOut() 区分。
+    // 读超时在任务与 main 协调线程路径均生效（运行时用 select 等待可读）。
+    fn self SetReadTimeout(ms i64) {
+        __net_set_read_timeout(self.h, ms)
+    }
+
+    // SetWriteTimeout 设置写超时（毫秒；0 = 不超时）；超时返回已写字节数。
+    // 写超时当前在默认无栈后端 + Windows IOCP 路径生效。
+    fn self SetWriteTimeout(ms i64) {
+        __net_set_write_timeout(self.h, ms)
+    }
+
+    // TimedOut 最近一次 Read/Write 是否因超时返回
+    fn self TimedOut() : bool {
+        r> __net_timed_out(self.h) == 1
+    }
+
+    // Write 写出整个字符串，返回已写字节数。挂起点。
+    fn self Write(data string) : i64 {
+        r> __net_write(self.h, data)!
+    }
+
+    // WriteLine 写出一行（自动补换行）
+    fn self WriteLine(data string) : i64 {
+        r> __net_write(self.h, data + "\n")!
+    }
+
+    // Close 提前关闭（幂等）；之后自动析构再调用也安全
+    fn self Close() {
+        __net_shutdown(self.h)
+    }
+
+    // drop = 用户自定义析构：作用域结束由编译器自动调用
+    fn self mut drop() {
+        __net_close(self.h)
+        self.h = 0
+    }
+}
+
+// ============================================================================
+// Listener：监听套接字
+// ============================================================================
+struct Listener {
+    h i64
+}
+
+impl Listener {
+    // Accept 接受一个连接；监听已关闭/出错时返回 h == 0 的 Conn
+    // （用 conn.Valid() 判别，随后 Conn 的析构对 h==0 是安全空操作）。挂起点。
+    fn self Accept() : Conn {
+        val raw := __net_accept(self.h)!
+        r> Conn { h: raw }
+    }
+
+    // Port 实际监听端口（Listen(0) 时由内核分配，用它取回）
+    fn self Port() : i64 {
+        r> __net_listen_port(self.h)
+    }
+
+    // Close 停止监听（挂起中的 Accept 会返回 None，循环据此退出）
+    fn self Close() {
+        __net_shutdown(self.h)
+    }
+
+    fn self clone() : Listener {
+        r> Listener { h: __net_clone(self.h) }
+    }
+
+    fn self mut drop() {
+        __net_close(self.h)
+        self.h = 0
+    }
+}
+
+// ============================================================================
+// 构造
+// ============================================================================
+
+// Listen 监听 TCP 端口（0 = 内核分配）；失败 panic（端口占用/权限不足）。
+// 挂起点标记 `!` 仅为一致性：本调用不阻塞（socket/bind/listen 都是即时返回）。
+fn Listen(port i64) : Listener {
+    r> Listener { h: __net_listen(port) }
+}
+
+// Connect 连接 host:port（IPv4 字面量或主机名）。挂起点（含 DNS）。
+// 失败返回 h == 0 的 Conn（用 conn.Valid() 判别）。
+fn Connect(host string, port i64) : Conn {
+    r> Conn { h: __net_connect(host, port)! }
+}

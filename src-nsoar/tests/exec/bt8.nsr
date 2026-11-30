@@ -1,0 +1,11 @@
+package main
+import "fmt"
+import "big"
+
+fn main()
+{
+    val e, ok := big.SetString("-123")
+    fmt.Println("ok=" + fmt.ToString(ok))
+    fmt.Println("str=" + big.String(e))
+    fmt.Println("sign=" + fmt.ToString(big.Sign(e)))
+}

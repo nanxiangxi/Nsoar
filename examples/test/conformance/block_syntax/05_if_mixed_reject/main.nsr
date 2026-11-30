@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §3、§4.2（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: 多行块不能在 { 同一行写语句（用户文档 §4）
+// 判定点: if true { a() 后换行继续写语句必须被拒绝
+package main
+import "fmt"
+
+fn main()
+{
+    if true { fmt.Println("a")
+        fmt.Println("b") }
+}

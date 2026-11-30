@@ -1,0 +1,231 @@
+package time
+import "fmt"
+import "strlib"
+
+// ============================================================================
+// time 标准库 — 计时
+// ============================================================================
+
+// 内部指令声明（由运行时实现）
+intrinsic fn __time_ms() : i64
+intrinsic fn __time_us() : i64
+intrinsic fn __sleep_ms(ms i64) : i64
+
+// NowUs 单调微秒（QueryPerformanceCounter / CLOCK_MONOTONIC）。
+// 基准测试请用它：NowMs 走 GetTickCount64，只有 15.6ms 分辨率。
+fn NowUs() : i64 {
+    r> __time_us()
+}
+
+// NowMs 墙钟毫秒（单调递增；用于计时与基准测试）
+// val t0 := time.NowMs()
+// ... work ...
+// fmt.Println(time.NowMs() - t0)
+fn NowMs() : i64 {
+    r> __time_ms()
+}
+
+// Sleep 挂起当前任务 ms 毫秒（Fiber 感知：不阻塞 worker 线程）。
+// 这是挂起点，调用方必须写挂起标记：
+//   time.Sleep(100)!
+fn Sleep(ms i64) {
+    __sleep_ms(ms)!
+}
+
+// Since 自 t0（NowUs 返回的微秒）以来的微秒数。等价 Go 的 time.Since().Microseconds()。
+fn Since(t0 i64) : i64 {
+    r> NowUs() - t0
+}
+
+// SinceMs 自 t0（NowMs 返回的毫秒）以来的毫秒数。
+fn SinceMs(t0 i64) : i64 {
+    r> NowMs() - t0
+}
+
+// ============================================================================
+// UTC 时间格式化（毫秒时间戳 → 年月日时分秒）
+// ============================================================================
+
+fn floorDiv(a i64, b i64) : i64
+{
+    if a >= 0
+    {
+        r> a / b
+    }
+    r> (a - b + 1) / b
+}
+
+// Civil 把毫秒时间戳拆成 UTC 的 (年, 月, 日, 时, 分, 秒)。
+fn Civil(ms i64) : (i64, i64, i64, i64, i64, i64)
+{
+    val days := floorDiv(ms, 86400000)
+    val mut rem := ms - days * 86400000
+    if rem < 0
+    {
+        rem = rem + 86400000
+    }
+    val h := rem / 3600000
+    val mi := (rem % 3600000) / 60000
+    val se := (rem % 60000) / 1000
+
+    val z := days + 719468
+    val era := floorDiv(z, 146097)
+    val doe := z - era * 146097
+    val yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    val mut y := yoe + era * 400
+    val doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+    val mp := (5 * doy + 2) / 153
+    val d := doy - (153 * mp + 2) / 5 + 1
+    val mut m := mp + 3
+    if mp >= 10
+    {
+        m = mp - 9
+    }
+    if m <= 2
+    {
+        y = y + 1
+    }
+    r> y, m, d, h, mi, se
+}
+
+// FormatDate 返回 "YYYY-MM-DD"（UTC）。
+fn FormatDate(ms i64) : string
+{
+    val y, m, d, _, _, _ := Civil(ms)
+    r> fmt.ToDecPad(y, 4) + "-" + fmt.ToDecPad(m, 2) + "-" + fmt.ToDecPad(d, 2)
+}
+
+// FormatClock 返回 "HH:MM:SS"（UTC）。
+fn FormatClock(ms i64) : string
+{
+    val _, _, _, h, mi, se := Civil(ms)
+    r> fmt.ToDecPad(h, 2) + ":" + fmt.ToDecPad(mi, 2) + ":" + fmt.ToDecPad(se, 2)
+}
+
+// Format 返回 "YYYY-MM-DD HH:MM:SS"（UTC）。
+fn Format(ms i64) : string
+{
+    r> FormatDate(ms) + " " + FormatClock(ms)
+}
+
+// FormatRFC3339 返回 "YYYY-MM-DDTHH:MM:SSZ"（UTC）。
+fn FormatRFC3339(ms i64) : string
+{
+    r> FormatDate(ms) + "T" + FormatClock(ms) + "Z"
+}
+
+// ============================================================================
+// UTC 解析（2026-11-30）：Civil 的逆运算
+// ============================================================================
+
+// daysFromCivil 公历年月日 → 1970-01-01 起的天数（Howard Hinnant 算法）。
+fn daysFromCivil(y i64, m i64, d i64) : i64
+{
+    val mut yy := y
+    if m <= 2
+    {
+        yy = yy - 1
+    }
+    val era := floorDiv(yy, 400)
+    val yoe := yy - era * 400
+    val mut mp := m - 3
+    if m <= 2
+    {
+        mp = m + 9
+    }
+    val doy := (153 * mp + 2) / 5 + d - 1
+    val doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+    r> era * 146097 + doe - 719468
+}
+
+// parseNDigits 从 s[start] 起解析 n 位十进制（严格数字），失败返回 -1。
+fn parseNDigits(s string, start i64, n i64) : i64
+{
+    if start < 0 || start + n > s.len()
+    {
+        r> 0 - 1
+    }
+    val mut v := 0
+    val mut i := 0
+    for i < n
+    {
+        val c := strlib.ByteAt(s, start + i)
+        if c < 48 || c > 57
+        {
+            r> 0 - 1
+        }
+        v = v * 10 + (c - 48)
+        i = i + 1
+    }
+    r> v
+}
+
+// ParseDate 解析 "YYYY-MM-DD"（UTC 零点），返回毫秒时间戳。
+// 非法格式、越界月/日、或日历上不存在的日期（如 2023-02-29）返回 ok=false。
+fn ParseDate(s string) : (i64, bool)
+{
+    if s.len() != 10
+    {
+        r> 0, false
+    }
+    if strlib.ByteAt(s, 4) != 45 || strlib.ByteAt(s, 7) != 45
+    {
+        r> 0, false
+    }
+    val y := parseNDigits(s, 0, 4)
+    val m := parseNDigits(s, 5, 2)
+    val d := parseNDigits(s, 8, 2)
+    if y < 0 || m < 1 || m > 12 || d < 1 || d > 31
+    {
+        r> 0, false
+    }
+    val ms := daysFromCivil(y, m, d) * 86400000
+    // 回代校验：拒绝 2 月 30 日等不存在日期。
+    val y2, m2, d2, _, _, _ := Civil(ms)
+    if y2 != y || m2 != m || d2 != d
+    {
+        r> 0, false
+    }
+    r> ms, true
+}
+
+// ParseDateTime 解析 "YYYY-MM-DD HH:MM:SS"（UTC）。
+fn ParseDateTime(s string) : (i64, bool)
+{
+    if s.len() != 19
+    {
+        r> 0, false
+    }
+    if strlib.ByteAt(s, 10) != 32 || strlib.ByteAt(s, 13) != 58 || strlib.ByteAt(s, 16) != 58
+    {
+        r> 0, false
+    }
+    val dayMS, ok := ParseDate(strlib.SubStr(s, 0, 10))
+    if !ok
+    {
+        r> 0, false
+    }
+    val h := parseNDigits(s, 11, 2)
+    val mi := parseNDigits(s, 14, 2)
+    val se := parseNDigits(s, 17, 2)
+    if h < 0 || h > 23 || mi < 0 || mi > 59 || se < 0 || se > 59
+    {
+        r> 0, false
+    }
+    r> dayMS + h * 3600000 + mi * 60000 + se * 1000, true
+}
+
+// ParseRFC3339 解析 "YYYY-MM-DDTHH:MM:SSZ"（仅 UTC）。
+fn ParseRFC3339(s string) : (i64, bool)
+{
+    if s.len() != 20
+    {
+        r> 0, false
+    }
+    if strlib.ByteAt(s, 10) != 84 || strlib.ByteAt(s, 19) != 90
+    {
+        r> 0, false
+    }
+    val ms, ok := ParseDateTime(strlib.SubStr(s, 0, 10) + " " + strlib.SubStr(s, 11, 8))
+    r> ms, ok
+}

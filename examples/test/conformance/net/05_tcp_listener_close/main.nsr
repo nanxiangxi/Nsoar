@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §6
+// 设计要求: `Listener.Close()` 之后 Accept 返回 h==0 的 Conn（Valid() == false），
+//           挂起中的 Accept 不能永久挂死
+// 判定点: 先关闭监听再 Accept，得到 invalid；重复 Close 幂等
+
+package main
+import "fmt"
+import "net"
+
+fn main()
+{
+    val mut l := net.Listen(0)
+    if l.Port() <= 0
+    {
+        fmt.Println("listen-failed")
+        r>
+    }
+    l.Close()
+    l.Close() // 幂等
+    val c := l.Accept()!
+    if c.Valid()
+    {
+        fmt.Println("accept-bad")
+    }
+    else
+    {
+        fmt.Println("accept-invalid-ok")
+    }
+}

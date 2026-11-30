@@ -1,0 +1,38 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 7
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1108 = stackalloc 16
+    <nil> = call void @nsoar_memzero(%v1108, 16)
+    struct.set %v1108, x, 1
+    struct.set %v1108, y, 2
+    %p = val_decl Point, %v1108
+    %total = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v1109 = val_ref %i
+    %v1110 = icmp slt %v1109, 3
+    br %v1110, label %bb2, label %bb4
+  bb2: [for.body]
+    %v1111 = val_ref %total
+    %v1112 = val_ref %p
+    %v1113 = call i64 @Point.sum(%v1112)
+    %v1114 = add %v1111, %v1113
+    write %total, %v1114
+    br label %bb3
+  bb3: [for.update]
+    %v1115 = val_ref %i
+    %v1116 = add %v1115, 1
+    write %i, %v1116
+    br label %bb1
+  bb4: [for.exit]
+    %v1117 = val_ref %total
+    %v1120 = call string @fmt.ToString_i64(%v1117)
+    %v1125 = call void @fmt.Println_string(%v1120)
+    <nil> = call void @nsoar_string_release(%v1120)
+    ret void
+}
+

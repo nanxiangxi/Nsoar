@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5（Option<T> 容器位置）
+// 判定点: 字面量里 Option.None 从容器声明类型获得元素类型；
+//         []Option<i64> / map[K]Option<i64> 字面量可含 Some/None 混合。
+package main
+import "fmt"
+
+fn main()
+{
+    val a []Option<i64> = [Option.Some(1), Option.None, Option.Some(2)]
+    val mut sum := 0
+    for o in a
+    {
+        if o.ok { sum = sum + o.value }
+    }
+    fmt.Println(fmt.ToString(sum))
+
+    val m map[string]Option<i64> = {"a": Option.Some(7), "b": Option.None}
+    if m["a"].ok { fmt.Println(fmt.ToString(m["a"].value)) }
+    fmt.Println(fmt.ToString(m["b"].ok))
+}

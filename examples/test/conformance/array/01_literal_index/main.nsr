@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §2、§3
+// 设计要求: 数组字面量、显式类型、下标访问、len
+// 判定点: 类型推断与显式类型两种写法都可读；下标从 0 开始
+
+package main
+import "fmt"
+
+fn main()
+{
+    val numbers := [1, 2, 3, 4, 5]
+    val names []string = ["Alice", "Bob"]
+    fmt.Println(fmt.ToString(numbers[0]))
+    fmt.Println(fmt.ToString(numbers.len()))
+    fmt.Println(names[1])
+}

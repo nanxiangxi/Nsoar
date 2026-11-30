@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §3.1/§3.3
+// 设计要求: 单行枚举（'{' 与 '}' 同一行，选项之间用 ',' 分隔）；
+//           显式声明枚举类型 val c Color = Color.Blue
+// 判定点: 编译成功，match 命中 Color.Blue 分支输出 blue
+
+package main
+import "fmt"
+
+enum Color { Red, Green, Blue }
+
+fn main()
+{
+    val c Color = Color.Blue
+    match c
+    {
+        Color.Red => { fmt.Println("red") }
+        Color.Green => { fmt.Println("green") }
+        Color.Blue => { fmt.Println("blue") }
+    }
+}

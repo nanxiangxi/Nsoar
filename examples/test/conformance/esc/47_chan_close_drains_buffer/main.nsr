@@ -1,0 +1,18 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: close 后缓冲区中已有消息仍可接收，耗尽后 recv 返回 ok=false
+// 判定点: close 后两次 recv 得到 1/2，第三次 ok=false
+
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(4)
+    ch.send(1)!
+    ch.send(2)!
+    ch.close()
+    val a := ch.recv()!
+    val b := ch.recv()!
+    val c := ch.recv()!
+    fmt.Println(fmt.ToString(a.value) + " " + fmt.ToString(b.value) + " " + fmt.ToString(c.ok))
+}

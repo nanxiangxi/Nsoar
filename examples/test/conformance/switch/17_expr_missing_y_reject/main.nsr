@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/06_switch.md §3
+// 设计要求: 值位置 switch 每个分支恰好一个 y>
+// 判定点: 分支缺少 y> 必须编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    val r := switch 1
+    {
+        case 1:
+        {
+            fmt.Println("x")
+        }
+        default:
+        {
+            y> 2
+        }
+    }
+    fmt.Println(fmt.ToString(r))
+}

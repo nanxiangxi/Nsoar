@@ -1,0 +1,119 @@
+// Package core —— 命名可见性判定
+//
+// 对应 Go 版 src/core/naming.go。
+package core
+
+import "strlib"
+
+// IsFilePrivateName 判断包级名字是否属于「本文件私有」可见级别
+// （05_naming.md：全小写，可含下划线与数字；首字符非大写）。
+// 编译器生成名（__ 前缀）不按用户私有名处理。
+fn IsFilePrivateName(name string) : bool {
+    if name == ""
+    {
+        r> false
+    }
+    if strlib.StartsWith(name, "__")
+    {
+        r> false
+    }
+    val c0 := strlib.ByteAt(name, 0)
+    if c0 < 97 || c0 > 122
+    {
+        r> false
+    }
+    val mut i := 1
+    for i < name.len()
+    {
+        val c := strlib.ByteAt(name, i)
+        if c >= 65 && c <= 90
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// FilePrivateQualifiedName 为「本文件私有」包级符号生成内部唯一名。
+// 同一包的不同文件允许各自声明同名私有符号，因此符号表/代码生成必须
+// 按文件区分；名字中包含文件哈希，语义层与翻译器使用同一算法。
+//
+// 不能使用 ".__" 片段：codegen 会把它当作 intrinsic 前缀并映射成
+// nsoar_*，进而误判为运行时函数、不生成函数体。这里用单下划线片段。
+//
+//	<pkg>._f<fnv32a(base(file))>_<name>
+fn FilePrivateQualifiedName(pkg string, file string, name string) : string {
+    val base := baseNameOfPath(file)
+    val h := Fnv32a(base)
+    r> pkg + "._f" + Hex8(h) + "_" + name
+}
+
+// baseNameOfPath 取路径的最后一段（Go: filepath.Base）。
+fn baseNameOfPath(p string) : string {
+    val mut s := p
+    val mut i := 0
+    for i < s.len()
+    {
+        if strlib.ByteAt(s, i) == 92
+        {
+            s = strlib.SubStr(s, i + 1, s.len() - i - 1)
+            i = 0
+        }
+        else
+        {
+            i = i + 1
+        }
+    }
+    val j := LastSlashIdx(s)
+    if j >= 0
+    {
+        r> strlib.SubStr(s, j + 1, s.len() - j - 1)
+    }
+    r> s
+}
+
+// LastSlashIdx 最后一个 '/' 的下标（无则 -1）。
+fn LastSlashIdx(s string) : i64 {
+    val mut i := s.len() - 1
+    for i >= 0
+    {
+        val c := strlib.ByteAt(s, i)
+        if c == 47
+        {
+            r> i
+        }
+        i = i - 1
+    }
+    r> -1
+}
+
+// Fnv32a FNV-1a 32 位哈希（Go: hash/fnv.New32a）。
+fn Fnv32a(s string) : i64 {
+    val mut h := i64(2166136261)
+    val mut i := 0
+    for i < s.len()
+    {
+        h = h ^ strlib.ByteAt(s, i)
+        h = h * 16777619
+        h = h % 4294967296
+        i = i + 1
+    }
+    r> h
+}
+
+// Hex8 32 位值的小写十六进制（8 位定宽，Go: %08x）。
+fn Hex8(v i64) : string {
+    val digits := "0123456789abcdef"
+    val mut out := ""
+    val mut x := v
+    val mut i := 0
+    for i < 8
+    {
+        val d := x % 16
+        out = strlib.SubStr(digits, d, 1) + out
+        x = x / 16
+        i = i + 1
+    }
+    r> out
+}

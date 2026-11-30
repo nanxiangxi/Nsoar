@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §3、§4.1（用户文档 docs/语言文档/01_语法/12_block_syntax.md §3）
+// 设计要求: `{` 只要求右边不能有内容；签名可以留在 `{` 左侧同一行（用户 2026-10-25 确认）
+// 判定点: fn add(...) : i64 { 后换行写函数体是合法写法，运行输出 5
+package main
+import "fmt"
+
+fn add(a i64, b i64) : i64 {
+    r> a + b
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(add(2, 3)))
+}

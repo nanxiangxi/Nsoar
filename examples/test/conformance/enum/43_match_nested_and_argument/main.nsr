@@ -1,0 +1,50 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5.3
+// 设计要求: match 表达式可嵌套并作为调用实参
+// 判定点: 外层分支 y> 返回内层 match 的值，结果传给函数
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+}
+
+enum Size
+{
+    Small
+    Large
+}
+
+fn describe(s Size) : string
+{
+    r> match s
+    {
+        Size.Small => { y> "S" }
+        Size.Large => { y> "L" }
+    }
+}
+
+fn tag(text string) : string
+{
+    r> "[" + text + "]"
+}
+
+fn main()
+{
+    val c := Color.Green
+    val s := Size.Large
+    val out := tag(match c
+    {
+        Color.Red => { y> describe(Size.Small) }
+        Color.Green => {
+            y> match s
+            {
+                Size.Small => { y> "small" }
+                Size.Large => { y> "large" }
+            }
+        }
+    })
+    fmt.Println(out)
+}

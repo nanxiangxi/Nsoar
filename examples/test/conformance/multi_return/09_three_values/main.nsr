@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §2
+// 设计要求: 返回类型列表可包含 3 个及以上类型，r> 与解包均按顺序对应
+// 判定点: (i64, string, bool) 三个返回值顺序正确、类型各自可用
+package main
+import "fmt"
+
+fn info() : (i64, string, bool)
+{
+    r> 7, "seven", true
+}
+
+fn main()
+{
+    val n, name, ok := info()
+    fmt.Println(fmt.ToString(n) + " " + name)
+    if ok { fmt.Println("yes") }
+}

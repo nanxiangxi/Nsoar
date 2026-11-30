@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §6.6、§7
+// 设计要求: 调用实参不能混用单行（逗号）与多行（换行）分隔
+// 判定点: `add(1,` 后换行写第二个实参必须被拒绝
+package main
+import "fmt"
+
+fn add(a i64, b i64) : i64
+{
+    r> a + b
+}
+
+fn main()
+{
+    val x := add(1,
+        2)
+    fmt.Println(fmt.ToString(x))
+}

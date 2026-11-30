@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md「浮点除以零不 panic，
+//           得到 inf / -inf / nan」
+// 设计要求: 非有限值的格式化必须是 `inf` / `-inf` / `nan`（与 C 的 %g 一致）
+// 判定点: 三行输出 inf / -inf / nan
+// 说明: D307 之前 floatToString 没有非有限值分支——+Inf 在指数归一化循环里
+//       `m = m / 10.0` 永远不收敛（**死循环**），NaN 掉进 `u64(NaN)` 的
+//       未定义转换（输出垃圾 "47.758"）。
+
+package main
+import "fmt"
+
+fn main()
+{
+    val z := 0.0
+    fmt.Println(fmt.ToString(1.0 / z))
+    fmt.Println(fmt.ToString(-1.0 / z))
+    fmt.Println(fmt.ToString(z / z))
+}

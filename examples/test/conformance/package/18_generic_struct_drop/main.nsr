@@ -1,0 +1,15 @@
+// 判定点: 跨包泛型结构体自定义析构在作用域结束时调用（drop marker 与特化名一致）
+package main
+
+import "fmt"
+import "gdropdemo/lib"
+
+fn main() {
+    val a lib.Res<i64> = lib.Make(1, "a")
+    fmt.Println(a.value)
+    if true {
+        val b lib.Res<string> = lib.Make("x", "b")
+        fmt.Println(b.value)
+    }
+    fmt.Println("end")
+}

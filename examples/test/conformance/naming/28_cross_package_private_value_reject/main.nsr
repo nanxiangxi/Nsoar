@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §1/§4
+// 设计要求: 跨包不能访问「本文件私有」变量（全小写）
+// 判定点: values.file_value 必须编译失败
+
+package main
+import "fmt"
+import "nsoartest/test/fixtures/naming/values"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(values.file_value))
+}

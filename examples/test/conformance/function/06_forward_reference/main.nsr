@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §1
+// 设计要求: 函数可在声明之前调用（同一包内前向引用）
+// 判定点: main 位于 later 之前，调用得到 4
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(later(3)))
+}
+
+fn later(x i64) : i64
+{
+    r> x + 1
+}

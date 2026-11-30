@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/04_并发/README.md §4 + §11（D302 关闭歧义）
+// 设计要求: 只在 `scope` 块体内挂起的函数，对调用方**同样**是「可能挂起」，
+//           调用处漏写 `!` 是编译错误
+// 判定点: 编译报错「调用可能挂起，请添加挂起标记 '!'」
+
+package main
+
+fn take(ch Chan<i64>) : i64
+{
+    val mut r := 0
+    scope
+    {
+        val v := ch.recv()!
+        r = v.value
+    }
+    r> r
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(1)
+    val v := take(ch)
+}

@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 跨包不能访问非导出全局值
+// 判定点: consts.hidden 必须编译失败
+
+package main
+
+import "nsoartest/test/fixtures/globals/consts"
+
+fn main()
+{
+    val x := consts.hidden
+}

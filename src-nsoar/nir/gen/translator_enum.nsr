@@ -1,0 +1,1079 @@
+// Package nir —— 带载荷枚举构造
+//
+// 对应 src/nir/gen/translator_enum.go。
+package gen
+
+import (
+    "nsoar/nir"
+    "fmt"
+    "strlib"
+    "nsoar/parser"
+)
+
+impl Gen {
+    // genEnumCtorArena 带载荷枚举变体构造。
+    //
+    // 布局与 Go 一致：`{ tag: i64, v0f0: T0, v0f1: T1, v1f0: ..., ... }`——
+    // 按「变体号 + 字段号」展开全部槽，未被当前变体使用的槽保持零值。
+    // 这样各变体字段类型互不干扰（同名字段不同类型也合法）。
+    fn self mut genEnumCtor(fi i64, bi i64, mut nodes []parser.AstNode, enm string, vnm string, args []i64) : EnumCtorResult {
+        val miss := EnumCtorResult { Ok: false, value: nir.Value.VNone }
+        if !self.enumVariants.has(enm)
+        {
+            r> miss
+        }
+        val mut vs := self.enumVariants[enm]
+        val mut tag := -1
+        val mut slotNames []string = []
+        val mut slotTypes []string = []
+        val mut vi := 0
+        for vi < vs.len()
+        {
+            val mut v0 := vs[vi]
+            if v0.Name == vnm
+            {
+                tag = v0.Tag
+                val mut vfns := v0.FieldNames.clone()
+                slotNames = vfns
+                val mut vfts := v0.FieldTypes.clone()
+                slotTypes = vfts
+            }
+            vi = vi + 1
+        }
+        if tag < 0
+        {
+            r> miss
+        }
+        // 本体槽表：tag + **最大变体**的载荷槽数（Go: maxSlots）。
+        // 各变体共用同一段本体空间，不能把全部变体的字段数累加——
+        // 那会把本体按「所有变体之和」分配（白占内存），且字段偏移
+        // 与布局登记（每个变体从槽 1 起）对不上。
+        val mut allNames []string = []
+        val mut allTypes []string = []
+        allNames.push("tag")
+        allTypes.push("i64")
+        val mut maxF := 0
+        val mut ai := 0
+        for ai < vs.len()
+        {
+            val mut v1 := vs[ai]
+            if v1.FieldNames.len() > maxF
+            {
+                maxF = v1.FieldNames.len()
+            }
+            ai = ai + 1
+        }
+        // 用当前变体的字段类型铺满 maxF 个槽（类型只影响槽宽，取当前变体够用）
+        val mut fj0 := 0
+        for fj0 < maxF
+        {
+            val mut st := "i64"
+            if fj0 < slotTypes.len()
+            {
+                val mut st0 := slotTypes[fj0].clone()
+                st = st0
+            }
+            allNames.push("v" + fmt.ToString(tag) + "f" + fmt.ToString(fj0))
+            allTypes.push(st)
+            fj0 = fj0 + 1
+        }
+        val rid := self.builder.NewVR()
+        val nilF []nir.Value = []
+        val mut allT2 := allTypes.clone()
+        self.module.AddInst(fi, bi, nir.Inst.StructNew(nir.Value.VReg(rid), enm, nilF, allT2, false))
+        // 写 tag
+        self.module.AddInst(fi, bi, nir.Inst.StructSet(nir.Value.VReg(rid), "tag", nir.Value.CInt(tag, ""), "i64", 0, 0))
+        // 写载荷
+        val mut k := 0
+        for k < args.len() && k < slotNames.len()
+        {
+            val mut av := args[k]
+            val mut aval := self.genExpr(fi, bi, nodes, av)
+            // 槽名含变体号；**偏移按变体内序号算**（Go 的
+            // registerEnumPayloadLayoutAs：第 k 个载荷恒在 8 + 前序 k 个
+            // 字段槽宽和）。不同变体共用同一段本体空间，不能跨变体累加。
+            val mut snm := "v" + fmt.ToString(tag) + "f" + fmt.ToString(k)
+            val mut off := 8
+            val mut oj := 0
+            for oj < k
+            {
+                val mut ot := slotTypes[oj].clone()
+                off = off + nir.SlotBytes(ot)
+                oj = oj + 1
+            }
+            val mut stk := slotTypes[k].clone()
+            self.module.AddInst(fi, bi, nir.Inst.StructSet(nir.Value.VReg(rid), snm, aval, stk, k + 1, off))
+            k = k + 1
+        }
+        r> EnumCtorResult { Ok: true, value: nir.Value.VReg(rid) }
+    }
+
+    // enumNameFromNIRType 由 NIR 类型串取枚举名（空 = 不是枚举）。
+    // 对应 Go enumNameFromNIRType（translator_enum.go:373）。
+    //
+    // 自举差异（数据结构映射，非简化）：带载荷枚举的 NIR 类型串就是
+    // 枚举名本身（collectEnums 直接用枚举名登记布局，没有 Go 的
+    // `Xxx_tagged` 后缀），因此判定改为：
+    //   - 带载荷 = enumVariants 有（Go 的 tagged 分支）；
+    //   - 纯标签 = enumTags 有、enumVariants 无（Go：变体表有、字段表无）。
+    // 包限定剥离（`.`）按 Go 结构保留（自举暂无跨包类型串，扫不到即原样）。
+    fn self mut enumNameFromNIRType(nirType string) : string {
+        if nirType == ""
+        {
+            r> ""
+        }
+        val mut full := nirType.clone()
+        val mut short := nirType.clone()
+        // 从后往前找 '.'（strlib 无 LastIndex；baseName 同款手扫）
+        val mut dot := -1
+        val mut di := short.len() - 1
+        for di >= 0
+        {
+            if strlib.ByteAt(short, di) == 46
+            {
+                dot = di
+            }
+            di = di - 1
+        }
+        if dot >= 0
+        {
+            short = strlib.SubStr(short, dot + 1, short.len() - dot - 1)
+        }
+        // 带载荷枚举（Go 的 `Xxx_tagged` 分支）
+        if strlib.EndsWith(short, "_tagged")
+        {
+            val mut shortEnum := strlib.SubStr(short, 0, short.len() - 7)
+            val mut fullEnum := strlib.SubStr(full, 0, full.len() - 7)
+            if self.enumVariants.has(fullEnum)
+            {
+                r> fullEnum
+            }
+            if self.enumVariants.has(shortEnum)
+            {
+                r> shortEnum
+            }
+            r> ""
+        }
+        // 带载荷枚举（自举：类型串无后缀，直接按枚举名判）
+        if self.enumVariants.has(full)
+        {
+            r> full
+        }
+        if self.enumVariants.has(short)
+        {
+            r> short
+        }
+        // 纯标签枚举：变体表（enumTags）有、载荷表（enumVariants）没有
+        if self.enumTags.has(full) && !self.enumVariants.has(full)
+        {
+            r> full
+        }
+        if self.enumTags.has(short) && !self.enumVariants.has(short)
+        {
+            r> short
+        }
+        r> ""
+    }
+
+    // enumDesc 生成带载荷枚举的 `T` 描述串。
+    // 对应 Go enumDesc（translator_enum.go:687）。
+    //
+    // 格式（与 semantic 的 enumPayloadDropDesc 严格一致）：
+    //   T<bodySlots>-<变体数>-(每变体: <字段数>-<字段描述>...)
+    // 字段描述直接递归 nirDescIn（Go 经 fieldDesc 回调转发同一函数，
+    // useDroppers 作形参传入——Nsoar 无此回调需要，结构等价）。
+    // 返回的 bool 是 degraded（字段递归中出现 visiting 保护的回退），
+    // 当前 drop 路径忽略它（Go 同样 `d, _ :=`）。
+    //
+    // bodySlots = 最大变体的槽数（含 tag 槽，按 SlotBytes/8 累加，Go:113-127）。
+    fn self mut enumDesc(enumName string, useDroppers bool, mut visiting map[string]bool) : (string, bool) {
+        if !self.enumVariants.has(enumName)
+        {
+            r> "", false
+        }
+        if visiting.has(enumName)
+        {
+            // 递归：退化为惰性（由调用方经类型表引用）
+            r> "", true
+        }
+        // 整个枚举展开期间都要标记 visiting：跨字段互相引用时防 desc
+        // 指数展开（Go:705 注释，48 变体互引实测栈溢出）。
+        visiting[enumName] = true
+        val infos := self.enumVariants[enumName]
+        // bodySlots：最大变体槽数（1 个 tag 槽 + 各字段 SlotBytes/8）
+        val mut bodySlots := 0
+        val mut bi := 0
+        for bi < infos.len()
+        {
+            val mut slots := 1
+            val mut fi := 0
+            val fts := infos[bi].FieldTypes
+            for fi < fts.len()
+            {
+                slots = slots + nir.SlotBytes(fts[fi]) / 8
+                fi = fi + 1
+            }
+            if slots > bodySlots
+            {
+                bodySlots = slots
+            }
+            bi = bi + 1
+        }
+        if bodySlots <= 0
+        {
+            bodySlots = 1
+        }
+        // 变体数后面必须带 `-`：与变体数相邻的首个 `nF` 也是十进制数字，
+        // 缺分隔符会被解析端读成一个数（Go:714 注释）。
+        val mut sb := "T" + fmt.ToString(bodySlots) + "-" + fmt.ToString(infos.len()) + "-"
+        val mut degraded := false
+        val mut vi := 0
+        for vi < infos.len()
+        {
+            val fts2 := infos[vi].FieldTypes
+            // 每个变体的字段数后必带 `-`（D378）：相邻变体字段数是十进制数字，
+            // 无载荷变体的 `0` 会与下一变体的 `1` 连读成 `01`（Go:720 注释）。
+            sb = sb + fmt.ToString(fts2.len()) + "-"
+            val mut fj := 0
+            for fj < fts2.len()
+            {
+                val mut ft := fts2[fj].clone()
+                sb = sb + self.nirDescIn(ft, visiting, useDroppers)
+                fj = fj + 1
+            }
+            vi = vi + 1
+        }
+        // visiting 清理（Go defer delete）
+        visiting.del(enumName)
+        r> sb, degraded
+    }
+
+}
+
+// ───────── 泛型枚举单态化与变体构造（Go translator_enum.go）─────────
+
+// specializeEnum 泛型枚举实例化，返回 canonical 名
+// （Go: specializeEnum，translator_enum.go）。
+//
+// Go 的做法是「构造退化 EnumStmt（类型参数已替换）→ registerEnumPayloadLayoutAs」。
+// 自举的 AST 是只读 arena，不能复制节点；改为直接按 genDef 的变体声明
+// **算出布局并登记**（等价于 registerEnumPayloadLayoutAs 的产物）。
+impl Gen {
+fn self mut specializeEnum(baseName string, typeArgs []string) : string
+{
+    if !self.genericEnums.has(baseName)
+    {
+        r> ""
+    }
+    val mut genDef := self.genericEnums[baseName]
+    // 归一化实参（源码规范名，与语义层一致）
+    val mut canonArgs []string = []
+    val mut i := 0
+    for i < typeArgs.len()
+    {
+        canonArgs.push(self.genericSourceArg(typeArgs[i]))
+        i = i + 1
+    }
+    val mut canonical := baseName + "<" + JoinComma(canonArgs) + ">"
+    if self.enumPayloadSlots.has(canonical)
+    {
+        r> canonical
+    }
+    // 类型参数映射（源码名）
+    val mut tpMap map[string]string = {}
+    val mut gNodes := self.nodesOf(genDef)
+    val mut tps := parser.NamesAt(gNodes, genDef)
+    val mut k := 0
+    for k < tps.len()
+    {
+        if k < canonArgs.len()
+        {
+            tpMap[tps[k]] = canonArgs[k]
+        }
+        k = k + 1
+    }
+    // 按 genDef 的变体声明算布局（变体字段类型里的 T 替换为具体源码名）
+    self.registerEnumLayoutSubstituted(genDef, canonical, tpMap)
+    r> canonical
+}
+}
+
+impl Gen {
+    // nodesOf 取 Gen 当前使用的 AST 节点表（Gen 不持有 nodes，需由调用方传）。
+    // 这里返回空表：specializeEnum 的形参化改造见调用点（genCall/genExpr
+    // 均已有 nodes）。为保持签名与 Go 一致（specializeEnum 无 nodes 参数），
+    // Gen 增加 astNodes 字段在 Translate 入口赋值。
+    fn self mut nodesOf(e i64) : []parser.AstNode
+    {
+        r> self.astNodes
+    }
+
+    // registerEnumLayoutSubstituted 按「变体声明 + 类型参数替换」登记枚举布局。
+    // 对应 Go 的 registerEnumPayloadLayoutAs(退化 EnumStmt, canonical)。
+    fn self mut registerEnumLayoutSubstituted(enumNode i64, canonical string, tpMap map[string]string)
+    {
+        val mut nodes := self.astNodes
+        val mut vs := parser.VariantsAt(nodes, enumNode)
+        val mut fmE map[string]string = {}
+        val mut imE map[string]i64 = {}
+        val mut ofE map[string]i64 = {}
+        val mut psE map[string][]string = {}
+        val mut voE map[string]i64 = {}
+        fmE["tag"] = "i64"
+        imE["tag"] = 0
+        ofE["tag"] = 0
+        self.structKeyOrderAppend(canonical)
+        val mut maxFields := 0
+        val mut vk := 0
+        for vk < vs.len()
+        {
+            val mut vname := vs[vk].name.clone()
+            voE[vname] = vk
+            val mut slots []string = []
+            val mut vfA := vs[vk].fields
+            val mut fjA := 0
+            for fjA < vfA.len()
+            {
+                val mut snmA := "v" + fmt.ToString(vk) + "f" + fmt.ToString(fjA)
+                val mut srcT := substTypeParamsStr(vfA[fjA].typ, tpMap)
+                val mut ftnA := self.nirTypeOfSource(srcT)
+                fmE[snmA] = ftnA
+                imE[snmA] = 1 + fjA
+                val mut boffA := 8
+                val mut pjA := 0
+                for pjA < fjA
+                {
+                    val mut pSrc := substTypeParamsStr(vfA[pjA].typ, tpMap)
+                    boffA = boffA + nir.SlotBytes(self.nirTypeOfSource(pSrc))
+                    pjA = pjA + 1
+                }
+                ofE[snmA] = boffA
+                slots.push(snmA)
+                fjA = fjA + 1
+            }
+            if vfA.len() > 0
+            {
+                psE[vname] = slots
+            }
+            if vfA.len() > maxFields
+            {
+                maxFields = vfA.len()
+            }
+            vk = vk + 1
+        }
+        self.structFields[canonical] = fmE
+        self.structFieldIndices[canonical] = imE
+        self.enumFieldOffsets[canonical] = ofE
+        self.enumPayloadSlots[canonical] = psE
+        self.enumVariantOrder[canonical] = voE
+        self.enumBodySlots[canonical] = 1 + maxFields
+    }
+}
+
+// substTypeParamsStr 把类型串里的类型参数替换成具体类型
+// （Go: substituteTypeParams，translator_generic.go 的字符串版）。
+fn substTypeParamsStr(t string, bind map[string]string) : string
+{
+    if t == ""
+    {
+        r> t
+    }
+    if bind.has(t)
+    {
+        r> bind[t]
+    }
+    val mut gOK, gBase, gArgs := ParseGenericName(t)
+    if gOK && gArgs.len() > 0
+    {
+        val mut out []string = []
+        val mut i := 0
+        for i < gArgs.len()
+        {
+            out.push(substTypeParamsStr(gArgs[i], bind))
+            i = i + 1
+        }
+        r> gBase + "<" + JoinComma(out) + ">"
+    }
+    r> t
+}
+
+// ───────── 枚举构造解析（Go translator_enum.go）─────────
+
+// payloadEnumOfVariant 该变体是否为带载荷变体（Go: payloadEnumOfVariant）。
+// payloadEnumOfVariant 该变体是否为带载荷变体（Go: payloadEnumOfVariant）。
+// Go 返回 (enumName, true) 而不是槽列表——调用方拿去再查 enumPayloadSlots。
+impl Gen {
+fn self mut payloadEnumOfVariant(enumName string, variant string) : (string, bool)
+{
+    if !self.enumPayloadSlots.has(enumName)
+    {
+        r> "", false
+    }
+    val mut m := self.enumPayloadSlots[enumName]
+    if !m.has(variant)
+    {
+        r> "", false
+    }
+    r> enumName, true
+}
+}
+
+// enumCtorOf 判断调用是否为枚举变体构造 `Shape.Circle(3)`
+// （Go: enumCtorOf，translator_enum.go）。
+//
+// 返回 (枚举名, 变体名, 是否成功)。
+impl Gen {
+fn self mut enumCtorOf(mut nodes []parser.AstNode, call i64) : (bool, string, string)
+{
+    if call < 0
+    {
+        r> false, "", ""
+    }
+    if parser.KindAt(nodes, call) != parser.Kind.CallExpr
+    {
+        r> false, "", ""
+    }
+    val mut fcallee := parser.SlotAt(nodes, call, 0)
+    if parser.KindAt(nodes, fcallee) != parser.Kind.InfixExpr
+    {
+        r> false, "", ""
+    }
+    if parser.OpAt(nodes, fcallee) != "."
+    {
+        r> false, "", ""
+    }
+    val mut vnode := parser.SlotAt(nodes, fcallee, 1)
+    if parser.KindAt(nodes, vnode) != parser.Kind.Identifier
+    {
+        r> false, "", ""
+    }
+    val mut variant := parser.NameAt(nodes, vnode)
+    // 枚举名：Left 可能是 Identifier(Shape) 或点号链(pkg.Shape)。
+    val mut enumName := ""
+    val mut lnode := parser.SlotAt(nodes, fcallee, 0)
+    if parser.KindAt(nodes, lnode) == parser.Kind.Identifier
+    {
+        enumName = parser.NameAt(nodes, lnode)
+    }
+    else if parser.KindAt(nodes, lnode) == parser.Kind.InfixExpr
+    {
+        val mut dn, dnOK := dottedPureName(nodes, lnode)
+        if dnOK
+        {
+            val mut li := LastDotIndex(dn)
+            if li >= 0
+            {
+                enumName = strlib.SubStr(dn, li + 1, dn.len() - li - 1)
+            }
+        }
+    }
+    if enumName == ""
+    {
+        r> false, "", ""
+    }
+    // 泛型枚举实例（D380）：`Maybe<i64>.Some(x)` 的 enumName 含 `<`——
+    // 先单态化得归一化名，再查变体。
+    if strlib.Index(enumName, "<") >= 0
+    {
+        val mut gOK, gBase, gArgs := ParseGenericName(enumName)
+        if gOK && gArgs.len() > 0
+        {
+            val mut b := self.resolveGenericEnumBase(gBase)
+            if self.genericEnums.has(b)
+            {
+                val mut canon := self.specializeEnum(b, gArgs)
+                if canon != ""
+                {
+                    val mut pN, pOK := self.payloadEnumOfVariant(canon, variant)
+                    if pOK
+                    {
+                        r> true, canon, variant
+                    }
+                }
+            }
+        }
+        r> false, "", ""
+    }
+    val mut pN2, pOK2 := self.payloadEnumOfVariant(enumName, variant)
+    if pOK2
+    {
+        r> true, enumName, variant
+    }
+    // 泛型枚举模板名（无实参，如 `Maybe.Some(x)`）+ 上下文实例 hint
+    val mut base := self.resolveGenericEnumBase(enumName)
+    if self.genericEnums.has(base) && self.enumInstanceHint != ""
+    {
+        val mut hOK, hBase, hArgs := ParseGenericName(self.enumInstanceHint)
+        if hOK && hArgs.len() > 0
+        {
+            if self.resolveGenericEnumBase(hBase) == base
+            {
+                val mut canon2 := self.specializeEnum(base, hArgs)
+                if canon2 != ""
+                {
+                    val mut pN3, pOK3 := self.payloadEnumOfVariant(canon2, variant)
+                    if pOK3
+                    {
+                        r> true, canon2, variant
+                    }
+                }
+            }
+        }
+        val mut pN4, pOK4 := self.payloadEnumOfVariant(self.enumInstanceHint, variant)
+        if pOK4
+        {
+            r> true, self.enumInstanceHint, variant
+        }
+    }
+    r> false, "", ""
+}
+}
+impl Gen {
+    // buildEnumVariantValue 构造带载荷枚举的变体值
+    // （Go: buildEnumVariantValue，translator_enum.go）。
+    //
+    // 布局：{ tag: i64, v<变体>f<字段>: T ... } 的堆结构体；按 argVals 逐个
+    // 写载荷槽。所有权处理（Go 的四步）：
+    //   1. string 载荷 → emitRetain（写进槽位后归枚举值所有）
+    //   2. arena 数组/Map 本体 → promoteArenaArgForMut / promoteArenaArg 晋升
+    //   3. match 载荷绑定变量（借用视图）→ emitArenaClone 深拷贝（D381）
+    //   4. bool 容器体 → cloneBoolBodyForContainer
+    //
+    // 自举差异：Go 的 promoteArenaArg 依赖 semantic.MemoryMarkers 的逐节点
+    // AllocRef 标记，自举语义层不产出该数据（见 README 的字段差异表）。
+    // 因此这里只走「varRegion / arenaDescs」这条 NIR 侧推导路径，与
+    // promoteArenaArgForMut 的判定口径一致。
+    fn self mut buildEnumVariantValue(fi i64, bi i64, mut nodes []parser.AstNode, enumName string, variant string, tagIdx i64, argExprs []i64) : nir.Value
+    {
+        val mut taggedName := self.enumTaggedTypeName(enumName)
+        if !self.structFields.has(taggedName)
+        {
+            r> nir.Value.CInt(tagIdx, "")
+        }
+        val mut fields := self.structFields[taggedName]
+        val mut indices := self.structFieldIndices[taggedName]
+        // bodySlots = 本体槽数（Go: len(indices)，若 enumBodySlots 有登记则用它）
+        val mut bodySlots := indices.len()
+        if self.enumBodySlots.has(enumName)
+        {
+            val mut n := self.enumBodySlots[enumName]
+            if n > 0
+            {
+                bodySlots = n
+            }
+        }
+        // nilFields：全 VNone（Go 的 make([]nir.Value, bodySlots) 是 nil 元素）
+        val mut nilFields []nir.Value = []
+        val mut z := 0
+        for z < bodySlots
+        {
+            nilFields.push(nir.Value.VNone)
+            z = z + 1
+        }
+        val vr := self.builder.NewVR()
+        val mut nilTypes []string = []
+        self.module.AddInst(fi, bi, nir.Inst.StructNew(nir.Value.VReg(vr), taggedName, nilFields, nilTypes, false))
+        // tag 槽
+        val mut tagIdxVal := i64(0)
+        if indices.has("tag")
+        {
+            tagIdxVal = indices["tag"]
+        }
+        self.module.AddInst(fi, bi, nir.Inst.StructSet(nir.Value.VReg(vr), "tag", nir.Value.CInt(tagIdx, ""), "i64", tagIdxVal, self.structFieldOffset(taggedName, "tag")))
+        // 载荷槽
+        val mut slots []string = []
+        if self.enumPayloadSlots.has(enumName)
+        {
+            val mut m := self.enumPayloadSlots[enumName]
+            if m.has(variant)
+            {
+                slots = m[variant].clone()
+            }
+        }
+        val mut i := 0
+        for i < argExprs.len()
+        {
+            if i >= slots.len()
+            {
+                i = argExprs.len()
+            }
+            else
+            {
+                val mut slotName := slots[i]
+                val mut ft := ""
+                if fields.has(slotName)
+                {
+                    ft = fields[slotName]
+                }
+                // 载荷已求值（argVals 的等价物）：这里直接翻译实参表达式。
+                // Go 的签名是 (argExprs, argVals) 双份——调用方已求值并做过
+                // retain；自举统一在下面按需处理。
+                val mut argNode := argExprs[i]
+                val mut value := self.genExpr(fi, bi, nodes, argNode)
+                if ft == "string"
+                {
+                    // 字符串别名：写进枚举槽位后归枚举值所有，析构会 release。
+                    // 若实参是借用的字符串（字段读取 / token.literal / 字面量），
+                    // 必须 retain —— 否则析构会释放全局字面量段
+                    // （ASan: attempting free on address which was not malloc()-ed）。
+                    // 无条件 retain（Go 同）：isStringFreshExpr 依赖类型推断，
+                    // 而 `self.cur.literal` 这类字段读取的推断可能失败 →
+                    // 误判为 fresh → 漏 retain → 析构释放字面量段。
+                    val mut vc := value.clone()
+                    self.emitRetain(fi, bi, vc)
+                }
+                // arena 值晋升（Go: promoteArenaArgForMut 优先，其次 promoteArenaArg）
+                val mut prOK, promoted := self.promoteArenaArgForMut(fi, bi, nodes, argNode, value.clone())
+                if prOK
+                {
+                    value = promoted
+                }
+                else
+                {
+                    value = value
+                }
+                // match 载荷绑定变量是 subject 载荷的借用视图（D381）：把它装进
+                // 新枚举时，新枚举会持有该载荷并负责析构，而 subject 析构时也会
+                // 释放同一块 → 双重释放（ASan double-free）。必须深拷贝出独立副本。
+                if parser.KindAt(nodes, argNode) == parser.Kind.Identifier
+                {
+                    val mut idv := parser.NameAt(nodes, argNode)
+                    if self.matchBindings.has(idv) && self.isFieldValueHeapType(ft)
+                    {
+                        val mut cdOK, cdDesc, cdTable := self.cloneDescWithTable(ft)
+                        if cdOK && cdDesc != "" && cdDesc != "i"
+                        {
+                            val mut vc2 := value.clone()
+                            val mut d := ArenaDesc { Desc: cdDesc, Table: cdTable }
+                            value = self.emitArenaClone(fi, bi, vc2, d)
+                        }
+                    }
+                }
+                // bool 容器体（Go: cloneBoolBodyForContainer）
+                val mut vc3 := value.clone()
+                value = self.cloneBoolBodyForContainer(fi, bi, vc3, ft)
+                val mut slotIdx := i64(0)
+                if indices.has(slotName)
+                {
+                    slotIdx = indices[slotName]
+                }
+                self.module.AddInst(fi, bi, nir.Inst.StructSet(nir.Value.VReg(vr), slotName, value, ft, slotIdx, self.structFieldOffset(taggedName, slotName)))
+                i = i + 1
+            }
+        }
+        r> nir.Value.VReg(vr)
+    }
+}
+
+impl Gen {
+    // translateEnumCtor 翻译枚举变体构造器 `Shape.Circle(3)`
+    // （Go: translateEnumCtor，translator_enum.go）。
+    //
+    // 本体进堆：枚举值可能逃逸（存容器/返回/跨任务），与 Option<T> 同路。
+    fn self mut translateEnumCtor(fi i64, bi i64, mut nodes []parser.AstNode, call i64, enumName string, variant string) : nir.Value
+    {
+        val mut savedArena := self.pendingArena
+        self.pendingArena = false
+        val mut tagIdx := i64(0)
+        if self.enumVariantOrder.has(enumName)
+        {
+            val mut m := self.enumVariantOrder[enumName]
+            if m.has(variant)
+            {
+                tagIdx = m[variant]
+            }
+        }
+        // 载荷实参若本身就是泛型枚举类型（嵌套构造，如 `Wrap(Box.Wrap(42))`
+        // 里的 `Box.Wrap(42)`），翻译前要把 enumInstanceHint 设成该槽的具体
+        // 字段类型（`Box<i64>`），否则内层 `Box.Wrap` 拿不到目标实例，退化出
+        // 非法 IR（D381）。
+        val mut slotTypes := self.enumVariantSlotTypes(enumName, variant)
+        val mut cargs := parser.KidsAt(nodes, call)
+        val mut cur := bi
+        val mut i := 0
+        for i < cargs.len()
+        {
+            val mut savedHint := self.enumInstanceHint
+            if i < slotTypes.len()
+            {
+                val mut hOK, hBase, hArgs := EnumGenericHintFor(slotTypes[i])
+                if hOK
+                {
+                    if self.genericEnums.has(hBase)
+                    {
+                        self.enumInstanceHint = slotTypes[i]
+                    }
+                }
+            }
+            self.genExpr(fi, cur, nodes, cargs[i])
+            self.enumInstanceHint = savedHint
+            cur = self.consumeMergeBlock(cur)
+            i = i + 1
+        }
+        self.pendingArena = savedArena
+        val mut cargsCopy := parser.KidsAt(nodes, call)
+        r> self.buildEnumVariantValue(fi, cur, nodes, enumName, variant, tagIdx, cargsCopy)
+    }
+
+    // enumVariantSlotTypes 某变体的载荷槽类型（源码类型名）
+    // （Go: enumVariantSlotTypes，translator_enum.go）。
+    fn self mut enumVariantSlotTypes(enumName string, variant string) : []string
+    {
+        val mut out []string = []
+        if !self.enumDecls.has(enumName)
+        {
+            r> out
+        }
+        val mut decls := self.enumDecls[enumName]
+        val mut i := 0
+        for i < decls.len()
+        {
+            val mut parts := SplitSOHEnum(decls[i])
+            if parts.len() > 0
+            {
+                if parts[0] == variant
+                {
+                    val mut k := 1
+                    for k < parts.len()
+                    {
+                        out.push(parts[k])
+                        k = k + 1
+                    }
+                    r> out
+                }
+            }
+            i = i + 1
+        }
+        r> out
+    }
+}
+
+// SplitSOHEnum 按 \x1f 切分 enumDecls 的编码串。
+fn SplitSOHEnum(s string) : []string
+{
+    val mut out []string = []
+    val mut cur := ""
+    val mut i := 0
+    for i < s.len()
+    {
+        val mut c := strlib.ByteAt(s, i)
+        if c == 31
+        {
+            out.push(cur)
+            cur = ""
+        }
+        else
+        {
+            cur = cur + strlib.SubStr(s, i, 1)
+        }
+        i = i + 1
+    }
+    out.push(cur)
+    r> out
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 enumnames.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— 枚举名解析与 match 载荷绑定
+//
+// 对应 src/nir/gen/translator_enum.go 的：
+//   enumPayloadSlotName / matchSubjectPayloadEnum / enumNameOfExpr /
+//   enumNameOfReceiver / enumVariantNameOfPattern / bindMatchCasePayload
+//
+// 背景：纯标签枚举在 NIR 里是 i64、带载荷枚举是 `Xxx_tagged` 堆结构。
+// 方法调用（`e.flip()`）需要**源码枚举名**才能拼出 `Dir.flip`——NIR 类型
+// 反查不出来，所以这里维护「表达式 → 枚举名」的解析。
+
+
+// EnumPayloadSlotName 带载荷枚举的槽名（Go: enumPayloadSlotName）。
+//
+// 槽名保留变体号（`v<变体>f<字段>`），因为不同变体在同一偏移上的类型可能
+// 完全不同（`Tree.N(l Tree)` 的 v0 是枚举指针、`Tree.L(v int)` 的 v0 是
+// i64），共用一个名字会让前者的类型被后者覆盖 → 生成 `store i64 <ptr>`。
+fn EnumPayloadSlotName(variantIdx i64, fieldIdx i64) : string
+{
+    r> "v" + fmt.ToString(variantIdx) + "f" + fmt.ToString(fieldIdx)
+}
+
+impl Gen
+{
+    // matchSubjectPayloadEnum match 的 subject 若是带载荷枚举，返回其类型名
+    // （Go: matchSubjectPayloadEnum，translator_enum.go）。
+    fn self mut matchSubjectPayloadEnum(mut nodes []parser.AstNode, subject i64) : string
+    {
+        val mut nirType := self.inferTypeFromExprWithContext(nodes, subject)
+        if nirType == ""
+        {
+            r> ""
+        }
+        // 泛型枚举实例（D380）：canonical 名本身含 `<...>`（如 `Maybe<i64>`），
+        // 必须先按原样查——不能截掉 `<`，否则退化成模板名 `Maybe`（未登记布局）。
+        val mut tagStripped := nirType
+        if strlib.EndsWith(tagStripped, "_tagged")
+        {
+            tagStripped = strlib.SubStr(tagStripped, 0, tagStripped.len() - 7)
+        }
+        // 时序补登（D381）：函数体可能先于构造点翻译。`match inner`（inner 的
+        // 类型是另一个泛型枚举实例，如 `Box<i64>`）时该实例尚未被 specializeEnum
+        // 登记 → isPayloadEnum 落空 → 模式退化成字段访问 → 报「无法确定字段」。
+        // 这里按含 `<` 的类型名主动单态化，保证布局已登记。
+        if strlib.Index(tagStripped, "<") >= 0
+        {
+            if !self.isPayloadEnum(tagStripped)
+            {
+                val mut gOK, gBase, gArgs := ParseGenericName(tagStripped)
+                if gOK && gArgs.len() > 0
+                {
+                    val mut rb := self.resolveGenericEnumBase(gBase)
+                    if self.genericEnums.has(rb)
+                    {
+                        self.specializeEnum(rb, gArgs)
+                    }
+                }
+            }
+        }
+        if self.isPayloadEnum(tagStripped)
+        {
+            r> tagStripped
+        }
+        // 去掉可能的包前缀与 <...> 实参（非泛型枚举的稳健处理）
+        val mut li := strlib.Index(tagStripped, "<")
+        if li >= 0
+        {
+            tagStripped = strlib.SubStr(tagStripped, 0, li)
+        }
+        val mut di := LastDotIndex(tagStripped)
+        if di >= 0
+        {
+            tagStripped = strlib.SubStr(tagStripped, di + 1, tagStripped.len() - di - 1)
+        }
+        if !self.isPayloadEnum(tagStripped)
+        {
+            r> ""
+        }
+        r> tagStripped
+    }
+
+    // enumNameOfExpr 表达式求值结果是哪个枚举（Go: enumNameOfExpr）。
+    fn self mut enumNameOfExpr(mut nodes []parser.AstNode, e i64) : string
+    {
+        if e < 0
+        {
+            r> ""
+        }
+        val mut k := parser.KindAt(nodes, e)
+        if k == parser.Kind.CallExpr
+        {
+            val mut ecOK, ecEnum, ecVar := self.enumCtorOf(nodes, e)
+            if ecOK
+            {
+                r> ecEnum
+            }
+            // 普通函数返回枚举：`val e := Make(9)` 之后 `e.method()` 要靠
+            // fnEnumReturns 把 e 识别为枚举（纯标签是 i64、带载荷是 xxx_tagged，
+            // 都无法从 NIR 类型反查方法登记名）。
+            val mut callee := parser.SlotAt(nodes, e, 0)
+            if parser.KindAt(nodes, callee) == parser.Kind.Identifier
+            {
+                val mut idv := parser.NameAt(nodes, callee)
+                val mut q := self.qualifySourceFuncName(idv)
+                if self.fnEnumReturns.has(q)
+                {
+                    r> self.fnEnumReturns[q]
+                }
+                if self.fnEnumReturns.has(idv)
+                {
+                    r> self.fnEnumReturns[idv]
+                }
+            }
+            if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr && parser.OpAt(nodes, callee) == "."
+            {
+                val mut rnode := parser.SlotAt(nodes, callee, 1)
+                // 包限定函数 pkg.Make(...)
+                val mut dpName, dpOK := dottedPureName(nodes, callee)
+                if dpOK
+                {
+                    if self.fnEnumReturns.has(dpName)
+                    {
+                        r> self.fnEnumReturns[dpName]
+                    }
+                    val mut rq := self.resolveQualifiedFunc(dpName)
+                    if self.fnEnumReturns.has(rq)
+                    {
+                        r> self.fnEnumReturns[rq]
+                    }
+                }
+                // 方法调用返回枚举（`fn self mut flip() : Dir`）
+                val mut lnode := parser.SlotAt(nodes, callee, 0)
+                val mut recvEnum := self.enumNameOfReceiver(nodes, lnode)
+                if recvEnum != ""
+                {
+                    if parser.KindAt(nodes, rnode) == parser.Kind.Identifier
+                    {
+                        val mut rv := parser.NameAt(nodes, rnode)
+                        val mut key := recvEnum + "." + rv
+                        if self.fnEnumReturns.has(key)
+                        {
+                            r> self.fnEnumReturns[key]
+                        }
+                    }
+                }
+                if parser.KindAt(nodes, lnode) == parser.Kind.Identifier
+                {
+                    val mut lv := parser.NameAt(nodes, lnode)
+                    if self.varTypes.has(lv)
+                    {
+                        val mut vt := self.varTypes[lv]
+                        if parser.KindAt(nodes, rnode) == parser.Kind.Identifier
+                        {
+                            val mut rv2 := parser.NameAt(nodes, rnode)
+                            val mut key2 := vt + "." + rv2
+                            if self.fnEnumReturns.has(key2)
+                            {
+                                r> self.fnEnumReturns[key2]
+                            }
+                        }
+                    }
+                }
+            }
+            r> ""
+        }
+        if k == parser.Kind.Identifier
+        {
+            val mut nm := parser.NameAt(nodes, e)
+            r> self.enumNameOfVar(nm)
+        }
+        if k == parser.Kind.InfixExpr && parser.OpAt(nodes, e) == "."
+        {
+            val mut lnode := parser.SlotAt(nodes, e, 0)
+            r> self.enumNameOfReceiver(nodes, lnode)
+        }
+        r> ""
+    }
+
+    // enumNameOfReceiver 接收者表达式对应的枚举名（Go: enumNameOfReceiver）。
+    fn self mut enumNameOfReceiver(mut nodes []parser.AstNode, recv i64) : string
+    {
+        if recv < 0
+        {
+            r> ""
+        }
+        val mut k := parser.KindAt(nodes, recv)
+        if k == parser.Kind.Identifier
+        {
+            r> self.enumNameOfVar(parser.NameAt(nodes, recv))
+        }
+        if k == parser.Kind.InfixExpr && parser.OpAt(nodes, recv) == "."
+        {
+            val mut lnode := parser.SlotAt(nodes, recv, 0)
+            val mut eaOK, enumType := self.enumAccessType(nodes, lnode)
+            if eaOK
+            {
+                r> enumType
+            }
+        }
+        if k == parser.Kind.CallExpr
+        {
+            r> self.enumNameOfExpr(nodes, recv)
+        }
+        r> ""
+    }
+
+    // enumVariantNameOfPattern 从 match 模式取变体名
+    // （Go: enumVariantNameOfPattern）。
+    //
+    // 支持三种写法：`Shape.Circle` / `Shape.Circle(r)` / `Circle(r)`。
+    fn self mut enumVariantNameOfPattern(mut nodes []parser.AstNode, pattern i64) : string
+    {
+        if pattern < 0
+        {
+            r> ""
+        }
+        val mut k := parser.KindAt(nodes, pattern)
+        // `Shape.Circle`：点号链右端
+        if k == parser.Kind.InfixExpr && parser.OpAt(nodes, pattern) == "."
+        {
+            val mut rnode := parser.SlotAt(nodes, pattern, 1)
+            if parser.KindAt(nodes, rnode) == parser.Kind.Identifier
+            {
+                r> parser.NameAt(nodes, rnode)
+            }
+            r> ""
+        }
+        // `Shape.Circle(r)`：调用形态，取被调名的右端
+        if k == parser.Kind.CallExpr
+        {
+            val mut callee := parser.SlotAt(nodes, pattern, 0)
+            if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr && parser.OpAt(nodes, callee) == "."
+            {
+                val mut rnode2 := parser.SlotAt(nodes, callee, 1)
+                if parser.KindAt(nodes, rnode2) == parser.Kind.Identifier
+                {
+                    r> parser.NameAt(nodes, rnode2)
+                }
+            }
+            if parser.KindAt(nodes, callee) == parser.Kind.Identifier
+            {
+                r> parser.NameAt(nodes, callee)
+            }
+            r> ""
+        }
+        // `Circle`：裸变体名
+        if k == parser.Kind.Identifier
+        {
+            r> parser.NameAt(nodes, pattern)
+        }
+        r> ""
+    }
+
+    // bindMatchCasePayload 把 match 臂的载荷绑定变量登记为 subject 的借用视图
+    // （Go: bindMatchCasePayload，translator_enum.go）。
+    //
+    // 这些变量不拥有堆本体（是 subject 载荷的视图），把它们的值装进新枚举/
+    // 容器时必须深拷贝（D381），否则双重释放。
+    fn self mut bindMatchCasePayload(fi i64, bi i64, mut nodes []parser.AstNode, enumName string, variant string, pattern i64, caseBody i64) : i64
+    {
+        val mut cur := bi
+        // 取该变体的载荷字段类型
+        val mut slotTypes := self.enumVariantSlotTypes(enumName, variant)
+        val mut patch := pattern
+        if patch < 0
+        {
+            r> cur
+        }
+        // 载荷绑定：`Shape.Circle(r)` 的 r、`Shape.Rect(w, h)` 的 w/h
+        if parser.KindAt(nodes, patch) != parser.Kind.CallExpr
+        {
+            r> cur
+        }
+        val mut args := parser.KidsAt(nodes, patch)
+        val mut i := 0
+        for i < args.len()
+        {
+            if i >= slotTypes.len()
+            {
+                i = args.len()
+            }
+            else
+            {
+                val mut argNode := args[i]
+                if parser.KindAt(nodes, argNode) == parser.Kind.Identifier
+                {
+                    val mut bname := parser.NameAt(nodes, argNode)
+                    val mut btyp := slotTypes[i]
+                    // 登记到 varTypes（后续引用按此类型翻译）
+                    self.varTypes[bname] = btyp
+                    // D381：记录「match 载荷绑定」——装进新枚举/容器时须深拷贝
+                    self.matchBindings[bname] = true
+                    // 从 subject 载荷槽读出并落成本地变量
+                    val mut rid := self.builder.NewVR()
+                    self.module.AddInst(fi, cur, nir.Inst.StructGet(nir.Value.VReg(rid), self.matchSubjectVal, bname, btyp, i + 1, self.structFieldOffset(self.enumTaggedTypeName(enumName), "v" + fmt.ToString(self.matchVariantIdx) + "f" + fmt.ToString(i))))
+                    self.module.AddInst(fi, cur, nir.Inst.ValDecl(bname, btyp, nir.Value.VReg(rid), false, 0))
+                }
+                i = i + 1
+            }
+        }
+        r> cur
+    }
+}

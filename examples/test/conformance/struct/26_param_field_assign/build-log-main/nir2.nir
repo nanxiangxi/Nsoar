@@ -1,0 +1,31 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 7
+
+define void @bump(P %p) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = val_ref %p
+    %__mut_param_p = val_decl mut P, %v1561
+    %v1562 = val_ref %__mut_param_p
+    struct.set %v1562, x : i64, 9
+    %v1569 = val_ref %__mut_param_p
+    %v1570 = val_ref %x
+    %v1571 = struct.get %v1569, x
+    %v1572 = call string @fmt.ToString_i64(%v1571)
+    %v1573 = call void @fmt.Println_string(%v1572)
+    <nil> = call void @nsoar_string_release(%v1572)
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1574 = struct.new P
+    struct.set %v1574, x : i64, 1
+    %p = val_decl P, %v1574
+    %v1575 = val_ref %p
+    %v1576 = call i8* @nsoar_clone_desc(%v1575, desc, c"")
+    %v1577 = call void @bump(%v1576)
+    ret void
+}
+

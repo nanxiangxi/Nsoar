@@ -1,0 +1,79 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 0
+
+define void @producer(i64 %ch, i64 %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v40 = val_ref %i
+    %v41 = val_ref %n
+    %v42 = icmp slt %v40, %v41
+    br %v42, label %bb2, label %bb4
+  bb2: [for.body]
+    %v43 = val_ref %i
+    %v44 = add %v43, 1
+    write %i, %v44
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v46 = val_ref %ch
+    <nil> = call void @nsoar_chan_close(%v46)
+    scope_end %fn_exit pops=0 vars=[i]
+    ret void
+}
+
+define i64 @consumer(i64 %ch) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %sum = val_decl mut i64, 0
+    %count = val_decl mut i64, 0
+    %done = val_decl mut i1, false
+    br label %bb1
+  bb1: [for.cond]
+    %v47 = val_ref %done
+    %v48 = not %v47
+    br %v48, label %bb2, label %bb4
+  bb2: [for.body]
+    %m = val_decl i64, 0
+    br 0, label %bb5, label %bb6
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v56 = val_ref %sum
+    %v57 = call string @fmt.ToString_i64(%v56)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    %v59 = val_ref %count
+    %v60 = call string @fmt.ToString_i64(%v59)
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    %v62 = val_ref %sum
+    scope_end %fn_exit pops=0 vars=[sum count done m]
+    ret %v62
+  bb5: [if.then]
+    %v49 = val_ref %sum
+    %v50 = add %v49, 0
+    write %sum, %v50
+    %v52 = val_ref %count
+    %v53 = add %v52, 1
+    write %count, %v53
+    br label %bb7
+  bb6: [if.else]
+    write %done, true
+    br label %bb7
+  bb7: [if.merge]
+    br label %bb3
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v63 = call i64 @nsoar_chan_new(2, c"i8", c"")
+    %ch = val_decl Chan<i64>, %v63
+    scope_end %fn_exit pops=0 vars=[ch]
+    ret void
+}
+

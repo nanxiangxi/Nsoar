@@ -1,0 +1,43 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1 / 05_内存管理（D331）
+// 设计要求: 载荷是移动类型（带载荷枚举/数组/结构体）时，传入即转移所有权，
+//           源变量之后不再释放——否则作用域收尾会重复释放（ASan 报 double-free）
+// 判定点: 嵌套枚举构造、载荷链式持有、局部变量作为载荷后不再使用
+
+package main
+
+import "fmt"
+
+enum Node
+{
+    IntLit(v i64)
+    Binary(l Node, op string, r Node)
+}
+
+impl Node
+{
+    fn self show() : string
+    {
+        r> match self
+        {
+            Node.IntLit(v) => fmt.ToString(v)
+            Node.Binary(l, op, r) => "(" + l.show() + " " + op + " " + r.show() + ")"
+        }
+    }
+}
+
+fn main()
+{
+    val a := Node.IntLit(2)
+    val inner := Node.Binary(Node.IntLit(3), "*", Node.IntLit(4))
+    val tree := Node.Binary(a, "+", inner)
+    fmt.Println(tree.show())
+
+    // 循环里反复构造/销毁：验证移动 + 释放配对无累积错误
+    val mut i := 0
+    for i < 20
+    {
+        val t := Node.Binary(Node.IntLit(i), "-", Node.IntLit(1))
+        fmt.Println(t.show())
+        i = i + 1
+    }
+}

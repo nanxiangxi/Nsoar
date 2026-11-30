@@ -1,0 +1,446 @@
+// Package parser —— Arena 只读访问层
+//
+// 语义层 / NIR 从 arena 读 AST 时统一走这里，不要在业务代码里直接写
+// `nodes[i].a`：槽位含义（a 是左还是条件？）散在调用方会迅速失控。
+// 本文件把「槽位语义」集中成命名访问器，与 `docs/开发流程/自举AST架构.md §4`
+// 的 Go↔arena 对照表一一对应。
+//
+// **所有函数都是只读的**：`mut nodes []parser.AstNode` 形参下读 `nodes[i].xxx`
+// 是只读视图，可重复读、不消费（与 struct 字段链 `ast.nodes[i]` 不同，
+// 后者会消费节点）。这条是实测结论，违反它会导致 use-after-move。
+package parser
+
+// ============================================================================
+// 基本访问
+// ============================================================================
+
+// KindAt 取节点种类（i < 0 或越界返回 NONE）。
+fn KindAt(mut nodes []AstNode, i i64) : Kind {
+    if i < 0 || i >= nodes.len()
+    {
+        r> Kind.NONE
+    }
+    r> nodes[i].kind
+}
+
+// SlotAt 取第 slot 个子索引（0..4 对应 a..e）；越界或无该槽位返回 -1。
+fn SlotAt(mut nodes []AstNode, i i64, slot i64) : i64 {
+    if i < 0 || i >= nodes.len()
+    {
+        r> -1
+    }
+    val mut out := -1
+    if slot == 0
+    {
+        out = nodes[i].a
+    }
+    else if slot == 1
+    {
+        out = nodes[i].b
+    }
+    else if slot == 2
+    {
+        out = nodes[i].c
+    }
+    else if slot == 3
+    {
+        out = nodes[i].d
+    }
+    else if slot == 4
+    {
+        out = nodes[i].e
+    }
+    r> out
+}
+
+// NameAt 主名字（Ident 的标识符、类型名、Import 路径等）。
+fn NameAt(mut nodes []AstNode, i i64) : string {
+    if i < 0 || i >= nodes.len()
+    {
+        r> ""
+    }
+    r> nodes[i].name
+}
+
+// Name2At 副名字（接收者类型、Impl 目标、ErrorTag 组名等）。
+fn Name2At(mut nodes []AstNode, i i64) : string {
+    if i < 0 || i >= nodes.len()
+    {
+        r> ""
+    }
+    r> nodes[i].name2
+}
+
+// OpAt 运算符（Infix / Prefix / Assign）。
+fn OpAt(mut nodes []AstNode, i i64) : string {
+    if i < 0 || i >= nodes.len()
+    {
+        r> ""
+    }
+    r> nodes[i].op
+}
+
+// IvalAt 整数字面量值。
+fn IvalAt(mut nodes []AstNode, i i64) : i64 {
+    if i < 0 || i >= nodes.len()
+    {
+        r> 0
+    }
+    r> nodes[i].ival
+}
+
+// FvalAt 浮点字面量值。
+fn FvalAt(mut nodes []AstNode, i i64) : f64 {
+    if i < 0 || i >= nodes.len()
+    {
+        r> 0.0
+    }
+    r> nodes[i].fval
+}
+
+// SvalAt 字符串字面量值。
+fn SvalAt(mut nodes []AstNode, i i64) : string {
+    if i < 0 || i >= nodes.len()
+    {
+        r> ""
+    }
+    r> nodes[i].sval
+}
+
+// BvalAt 布尔字面量值。
+fn BvalAt(mut nodes []AstNode, i i64) : bool {
+    if i < 0 || i >= nodes.len()
+    {
+        r> false
+    }
+    r> nodes[i].bval
+}
+
+// LineAt / ColAt 源码位置。
+fn LineAt(mut nodes []AstNode, i i64) : i64 {
+    if i < 0 || i >= nodes.len()
+    {
+        r> 0
+    }
+    r> nodes[i].line
+}
+
+fn ColAt(mut nodes []AstNode, i i64) : i64 {
+    if i < 0 || i >= nodes.len()
+    {
+        r> 0
+    }
+    r> nodes[i].col
+}
+
+// ============================================================================
+// 列表访问（返回副本，调用方可安全持有）
+// ============================================================================
+
+// KidsAt 变长子节点索引列表（Block 的语句 / Call 的实参 / Array 的元素 …）。
+fn KidsAt(mut nodes []AstNode, i i64) : []i64 {
+    val mut out []i64 = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].kids.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// Kids2At 第二组子索引（MapLit 的值 / Closure 的返回类型位置等）。
+fn Kids2At(mut nodes []AstNode, i i64) : []i64 {
+    val mut out []i64 = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].kids2.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// NamesAt 名字列表（Val 的变量名 / Fn 的类型参数 / Call 的类型实参 …）。
+fn NamesAt(mut nodes []AstNode, i i64) : []string {
+    val mut out []string = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].names.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// Names2At 第二组名字列表（Val 的类型标注 / Fn 的返回类型 …）。
+fn Names2At(mut nodes []AstNode, i i64) : []string {
+    val mut out []string = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].names2.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// ParamsAt 形参列表（Fn / Closure）。
+fn ParamsAt(mut nodes []AstNode, i i64) : []Param {
+    val mut out []Param = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].params.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// FieldsAt 字段列表（Struct）。
+fn FieldsAt(mut nodes []AstNode, i i64) : []Field {
+    val mut out []Field = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].fields.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// VariantsAt 枚举变体列表。
+fn VariantsAt(mut nodes []AstNode, i i64) : []Variant {
+    val mut out []Variant = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].variants.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// MethodSigsAt 接口方法签名列表。
+fn MethodSigsAt(mut nodes []AstNode, i i64) : []MethodSig {
+    val mut out []MethodSig = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].methodSigs.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// CasesAt match 分支列表。
+fn CasesAt(mut nodes []AstNode, i i64) : []AstCase {
+    val mut out []AstCase = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].cases.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// SwitchCasesAt switch 分支列表。
+fn SwitchCasesAt(mut nodes []AstNode, i i64) : []AstSwitchCase {
+    val mut out []AstSwitchCase = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].switchCases.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// SelectArmsAt select 分支列表。
+fn SelectArmsAt(mut nodes []AstNode, i i64) : []AstSelectArm {
+    val mut out []AstSelectArm = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].selectArms.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// ============================================================================
+// 标志位
+// ============================================================================
+
+// IsMutAt / IsExternAt / IsThreadLocalAt / IsThreadLocalAsAt
+fn IsMutAt(mut nodes []AstNode, i i64) : bool {
+    if i < 0 || i >= nodes.len()
+    {
+        r> false
+    }
+    r> nodes[i].isMut
+}
+
+fn IsExternAt(mut nodes []AstNode, i i64) : bool {
+    if i < 0 || i >= nodes.len()
+    {
+        r> false
+    }
+    r> nodes[i].isExtern
+}
+
+fn IsThreadLocalAt(mut nodes []AstNode, i i64) : bool {
+    if i < 0 || i >= nodes.len()
+    {
+        r> false
+    }
+    r> nodes[i].isThreadLocal
+}
+
+fn IsThreadLocalAsAt(mut nodes []AstNode, i i64) : bool {
+    if i < 0 || i >= nodes.len()
+    {
+        r> false
+    }
+    r> nodes[i].isThreadLocalAs
+}
+
+// IsRecvMutAt 方法接收者是否 mut。
+fn IsRecvMutAt(mut nodes []AstNode, i i64) : bool {
+    if i < 0 || i >= nodes.len()
+    {
+        r> false
+    }
+    r> nodes[i].recvMut
+}
+
+// IsIntrinsicAt intrinsic 函数（无函数体，codegen 内联）。
+fn IsIntrinsicAt(mut nodes []AstNode, i i64) : bool {
+    if i < 0 || i >= nodes.len()
+    {
+        r> false
+    }
+    r> nodes[i].isIntrinsic
+}
+
+// IsTryAt Scope 是 try_scope（带值）还是普通 scope。
+fn IsTryAt(mut nodes []AstNode, i i64) : bool {
+    if i < 0 || i >= nodes.len()
+    {
+        r> false
+    }
+    r> nodes[i].isTry
+}
+
+// ============================================================================
+// 语义期回填字段（对应 Go 的 AST 字段回填）
+// ============================================================================
+
+// MultiReturnsAt 多返回值解包后的类型名（Go: call.MultiReturns）。
+fn MultiReturnsAt(mut nodes []AstNode, i i64) : []string {
+    val mut out []string = []
+    if i < 0 || i >= nodes.len()
+    {
+        r> out
+    }
+    val mut src := nodes[i].multiReturns.clone()
+    val mut j := 0
+    for j < src.len()
+    {
+        out.push(src[j])
+        j = j + 1
+    }
+    r> out
+}
+
+// ValueTypeAt try_scope 块值类型名（Go: stmt.ValueType）。
+fn ValueTypeAt(mut nodes []AstNode, i i64) : string {
+    if i < 0 || i >= nodes.len()
+    {
+        r> ""
+    }
+    r> nodes[i].valueType
+}
+
+// ============================================================================
+// 回填（写操作，对应 Go 的 AST 字段回填）
+//
+// 这些必须接收 `mut ast Ast`（而不是 `mut nodes []AstNode`）：写操作要穿透到
+// 容器本体，`mut nodes` 形参只能读到借用视图、写不回去。
+// 对应 `docs/开发流程/自举AST架构.md §2.4` 的「回填直接写 ast.nodes[i].xxx」。
+// ============================================================================
+
+// SetMultiReturns 回填多返回值解包后的类型名（Go: call.MultiReturns = srcs）。
+fn SetMultiReturns(mut ast Ast, i i64, v []string) {
+    if i < 0 || i >= ast.nodes.len()
+    {
+        r>
+    }
+    val mut c := v.clone()
+    ast.nodes[i].multiReturns = c
+}
+
+// SetValueType 回填 try_scope 块值类型名（Go: stmt.ValueType = ...）。
+fn SetValueType(mut ast Ast, i i64, v string) {
+    if i < 0 || i >= ast.nodes.len()
+    {
+        r>
+    }
+    ast.nodes[i].valueType = v
+}

@@ -1,0 +1,37 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 2
+
+define []string @parts() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %s = val_decl string, @.str.0
+    %v40 = val_ref %s
+    %v41 = call void @strlib.Split(%v40, @.str.1)
+    scope_end %fn_exit pops=0 vars=[s]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v42 = call []string @parts()
+    %ps = val_decl []string, %v42
+    %v43 = val_ref %ps
+    %v44 = arr.get %v43, 0
+    %v45 = val_ref %ps
+    %v46 = arr.get %v45, 1
+    %v47 = str.concat %v44, %v46
+    %v48 = val_ref %ps
+    %v49 = arr.get %v48, 2
+    %v50 = str.concat %v47, %v49
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = val_ref %ps
+    %v53 = arr.len %v52
+    %v54 = call string @fmt.ToString_i64(%v53)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    scope_end %fn_exit pops=0 vars=[ps]
+    ret void
+}
+

@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.3（0 信任原则）/§3.3
+// 设计要求: 编译器自行推导错误类型并与签名比对；声明不含实际错误即编译报错
+// 判定点: 缺少 `!>` 且声明错误组不符、`!>` 传播但声明错误组不符，都必须编译失败
+package main
+
+fn risk() : i64 !AppError
+{
+    r> AppError::InvalidInput
+}
+
+fn wrapSilent() : i64 !DBError
+{
+    val v := risk()
+    r> v
+}
+
+fn wrapPropagate() : i64 !DBError
+{
+    val v := risk() !>
+    r> v
+}
+
+fn main()
+{
+}

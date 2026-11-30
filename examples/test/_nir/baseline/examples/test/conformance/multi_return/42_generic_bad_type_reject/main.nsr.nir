@@ -1,0 +1,21 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v41 = call i64 @pair_i64(1, 2)
+    %x = val_decl i64, %v41
+    %y = val_decl i64
+    scope_end %fn_exit pops=0 vars=[x y]
+    ret void
+}
+
+define i64 @pair_i64(i64 %a, i64 %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %a
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v40
+}
+

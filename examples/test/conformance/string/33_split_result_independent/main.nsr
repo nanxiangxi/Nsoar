@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §7
+// 设计要求: Split 的每个片段是独立字符串
+// 判定点: 返回片段数组后，调用方可安全读取
+
+package main
+import "fmt"
+import "strlib"
+
+fn parts() : []string
+{
+    val s := "a,b,c"
+    r> strlib.Split(s, ",")
+}
+
+fn main()
+{
+    val ps := parts()
+    assume(ps.len() > 0)
+    assume(ps.len() > 1)
+    assume(ps.len() > 2)
+    fmt.Println(ps[0] + ps[1] + ps[2])
+    fmt.Println(fmt.ToString(ps.len()))
+}

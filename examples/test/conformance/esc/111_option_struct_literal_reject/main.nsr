@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5（D303）
+// 设计要求: 内建 Option<T> 没有源码声明，本体由运行时 Option 池分配，
+//           结构体字面量与池化回收不配套 → 拒绝
+// 判定点: 编译报错「Option<T> 是内建类型，不能写结构体字面量」
+
+package main
+
+fn main()
+{
+    val o Option<i64> = Option<i64> { ok: true, value: 7 }
+}

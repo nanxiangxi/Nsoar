@@ -1,0 +1,51 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4
+// 设计要求: 效果传播对**方法体内的方法调用**同样成立——
+//           `self.a(other)` 里若 a 只读 other，则 other 不被转移。
+// 判定点: 两层方法调用后，实参仍可用。
+// 回归点: 方法在 fnAsts 里按「类型.方法」登记，而 walkCall 拿到的是
+//         「接收者表达式名.方法名」（`self.deep`）→ 查不到效果 → 一律按
+//         逃逸处理 → 只读形参链式传递后退化成移动。
+package main
+
+import "fmt"
+
+struct D
+{
+    kind i64
+}
+
+impl D {
+    fn self deep(other D) : bool
+    {
+        r> other.kind > 0
+    }
+
+    fn self equals(other D) : bool
+    {
+        if self.kind != other.kind
+        {
+            r> false
+        }
+        r> self.deep(other)
+    }
+}
+
+fn compare(a D, b D) : bool
+{
+    if a.equals(b)
+    {
+        r> true
+    }
+    // b 在 equals 之后仍然可用（只读借用链）
+    if b.kind > 0
+    {
+        r> true
+    }
+    r> false
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(compare(D { kind: 1 }, D { kind: 1 })))
+    fmt.Println(fmt.ToString(compare(D { kind: 0 }, D { kind: 1 })))
+}

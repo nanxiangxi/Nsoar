@@ -1,0 +1,35 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: 同一泛型结构体可拆分为多个 impl 块，方法名不重复时全部生效
+// 判定点: 两个 impl 块分别声明 f/g，Pair<i64,string> 都能调用，输出 1 与 a
+
+package main
+import "fmt"
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+impl<A, B> Pair<A, B>
+{
+    fn self f() : A
+    {
+        r> self.first
+    }
+}
+
+impl<A, B> Pair<A, B>
+{
+    fn self g() : B
+    {
+        r> self.second
+    }
+}
+
+fn main()
+{
+    val p Pair<i64, string> = Pair<i64, string> { first: 1, second: "a" }
+    fmt.Println(fmt.ToString(p.f()))
+    fmt.Println(p.g())
+}

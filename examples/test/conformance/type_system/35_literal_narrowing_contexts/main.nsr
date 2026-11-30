@@ -1,0 +1,62 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §4/§5
+// 设计要求: 整数字面量是未定型常量，在目标类型已知的位置按目标类型窄化；
+//           窄化只在可表示时发生，变量之间仍不允许隐式收窄
+// 判定点: val 初始化、调用实参、结构体字段、变量/字段赋值、数组/Map 元素、
+//         单/多返回值都接受可表示的窄类型字面量
+package main
+import "fmt"
+
+type Small i8
+type ID u32
+
+struct Rec {
+    n i8
+    id ID
+}
+
+fn take(x i8) : i64 {
+    r> i64(x)
+}
+
+fn takeSmall(x Small) : i64 {
+    r> i64(x)
+}
+
+fn ret() : i8 {
+    r> 100
+}
+
+fn multi() : (i8, u8) {
+    r> -100, 200
+}
+
+fn main()
+{
+    val mut x i8 = 100
+    x = 100
+    fmt.Println(fmt.ToString(take(100)))
+    fmt.Println(fmt.ToString(takeSmall(-100)))
+    fmt.Println(fmt.ToString(i64(x)))
+    fmt.Println(fmt.ToString(i64(ret())))
+
+    val r Rec = Rec { n: 100, id: 7 }
+    fmt.Println(fmt.ToString(i64(r.n)) + " " + fmt.ToString(i64(r.id)))
+
+    val mut rm Rec = Rec { n: 1, id: 2 }
+    rm.n = -100
+    rm.id = 4000000000
+    fmt.Println(fmt.ToString(i64(rm.n)) + " " + fmt.ToString(i64(rm.id)))
+
+    val mut xs []i8 = [100, -100]
+    fmt.Println(fmt.ToString(i64(xs[0])) + " " + fmt.ToString(i64(xs[1])))
+    xs[0] = 99
+    fmt.Println(fmt.ToString(i64(xs[0])))
+
+    val mut m map[string]i8 = {"a": 100, "b": -100}
+    fmt.Println(fmt.ToString(i64(m["a"])) + " " + fmt.ToString(i64(m["b"])))
+    m["c"] = 99
+    fmt.Println(fmt.ToString(i64(m["c"])))
+
+    val a, b := multi()
+    fmt.Println(fmt.ToString(i64(a)) + " " + fmt.ToString(i64(b)))
+}

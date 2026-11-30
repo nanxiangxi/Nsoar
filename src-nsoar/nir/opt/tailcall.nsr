@@ -1,0 +1,245 @@
+// Package niropt —— 尾调用标记
+//
+// 对应 src/nir/opt/tailcall.go。
+//
+// 判据（保守，宁可漏标不可错标）：
+//  1. 块的终结指令是 `ret <vr>`；
+//  2. 块内产生该 VR 的是一条 CallInst；
+//  3. 该 VR 全函数**恰好被使用 1 次**（就是那条 ret）——否则不是尾位置；
+//  4. 被调方不是运行时内部原语（调用约定不保证 tail 安全）；
+//  5. 返回类型是**标量**（LLVM 的 `tail` 是硬性要求：被调方返回指针时，
+//     调用方可能需要自己的栈帧持有该指针指向的对象，LLVM 直接报
+//     "cannot guarantee tail call"）。
+package opt
+
+import (
+    "strlib"
+    "nsoar/nir"
+)
+
+impl Optimizer
+{
+    // markTailCalls 给所有「结果立即被返回」的调用点打 tail 标记
+    // （Go: optimizer.markTailCalls）。
+    fn self mut markTailCalls()
+    {
+        // 函数名 → LinkName（判断是否运行时原语）
+        self.linkNames = {}
+        val mut fi := 0
+        for fi < self.module.Functions.len()
+        {
+            if self.module.Functions[fi].LinkName != ""
+            {
+                self.linkNames[self.module.Functions[fi].Name] = self.module.Functions[fi].LinkName
+            }
+            fi = fi + 1
+        }
+        val mut fj := 0
+        for fj < self.module.Functions.len()
+        {
+            val mut skip := false
+            if self.module.Functions[fj].IsIntrinsic || self.module.Functions[fj].Blocks.len() == 0
+            {
+                skip = true
+            }
+            // 状态机函数的帧协议由 state pass 管理，不标 tail
+            if self.module.Functions[fj].IsStateMachine
+            {
+                skip = true
+            }
+            if !skip
+            {
+                self.markTailCallsInFunction(fj)
+            }
+            fj = fj + 1
+        }
+    }
+
+    // markTailCallsInFunction 单函数的尾调用标记
+    // （Go: optimizer.markTailCallsInFunction）。
+    fn self mut markTailCallsInFunction(fi i64)
+    {
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut term := self.module.Functions[fi].Blocks[bi].Terminator
+            val mut isRet := false
+            val mut retVal := nir.Value.VNone
+            match term
+            {
+                nir.Inst.Return(v) =>
+                {
+                    isRet = true
+                    retVal = v
+                }
+                _ => { }
+            }
+            if isRet && !nir.IsNone(retVal)
+            {
+                val mut retVR := nir.RegIdOf(retVal)
+                if retVR >= 0
+                {
+                    // 从块尾往前找（调用点应紧邻 return）
+                    val mut ii := self.module.Functions[fi].Blocks[bi].Instrs.len() - 1
+                    val mut going := true
+                    for ii >= 0 && going
+                    {
+                        val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                        val mut isCall := false
+                        val mut callRes := i64(-2)
+                        val mut callFunc := ""
+                        match inst
+                        {
+                            nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) =>
+                            {
+                                isCall = true
+                                callRes = nir.RegIdOf(res)
+                                callFunc = fname
+                            }
+                            _ => { }
+                        }
+                        if isCall
+                        {
+                            if callRes != retVR
+                            {
+                                going = false // 不是这个 VR 的产生点
+                            }
+                            else
+                            {
+                                // 该调用结果必须只被这条 ret 使用（否则不是尾位置）
+                                if !self.callResultUsedElsewhere(fi, retVR)
+                                {
+                                    // 不标运行时内部原语：它们的调用约定不保证 tail 安全。
+                                    // 判据同时看调用名与目标函数的 LinkName
+                                    // （`linkname("nsoar_...")` 的函数在 NIR 里是普通名字，
+                                    //  只在链接期才变成 nsoar_ 前缀）。
+                                    val mut isPrim := IsRuntimePrimitive(callFunc)
+                                    if self.linkNames.has(callFunc)
+                                    {
+                                        if IsRuntimePrimitive(self.linkNames[callFunc])
+                                        {
+                                            isPrim = true
+                                        }
+                                    }
+                                    if !isPrim
+                                    {
+                                        // 只标返回标量的尾调用（LLVM 的 tail 是硬性要求）
+                                        val mut retTy := LlRetTypeOfCall(inst)
+                                        if IsScalarRetType(retTy)
+                                        {
+                                            // 改写该 Call：Tail=true
+                                            val mut blk := self.module.Functions[fi].Blocks[bi]
+                                            match blk.Instrs[ii]
+                                            {
+                                                nir.Inst.Call(res2, fname2, args2, retType2, suspend2, av2, cd2, cf2, bp2, tail2) =>
+                                                {
+                                                    blk.Instrs[ii] = nir.Inst.Call(res2, fname2, args2, retType2, suspend2, av2, cd2, cf2, bp2, true)
+                                                    self.module.Functions[fi].Blocks[bi] = blk
+                                                }
+                                                _ => { }
+                                            }
+                                        }
+                                    }
+                                }
+                                going = false
+                            }
+                        }
+                        else
+                        {
+                            ii = ii - 1
+                        }
+                    }
+                }
+            }
+            bi = bi + 1
+        }
+    }
+
+    // callResultUsedElsewhere 该 VR 是否被使用超过/少于 1 次
+    // （Go: optimizer.callResultUsedElsewhere）。
+    //
+    // 恰好 1 次使用（那条 return）才算尾位置；返回 true 表示「不是尾位置」。
+    fn self callResultUsedElsewhere(fi i64, vrID i64) : bool
+    {
+        val mut uses := i64(0)
+        val mut bi := 0
+        for bi < self.module.Functions[fi].Blocks.len()
+        {
+            val mut ii := 0
+            for ii < self.module.Functions[fi].Blocks[bi].Instrs.len()
+            {
+                val mut inst := self.module.Functions[fi].Blocks[bi].Instrs[ii]
+                val mut us := nir.InstUses(inst)
+                val mut ui := 0
+                for ui < us.len()
+                {
+                    if nir.RegIdOf(us[ui]) == vrID
+                    {
+                        uses = uses + 1
+                    }
+                    ui = ui + 1
+                }
+                ii = ii + 1
+            }
+            val mut term := self.module.Functions[fi].Blocks[bi].Terminator
+            if !nir.IsNoneInst(term)
+            {
+                val mut tus := nir.InstUses(term)
+                val mut ti := 0
+                for ti < tus.len()
+                {
+                    if nir.RegIdOf(tus[ti]) == vrID
+                    {
+                        uses = uses + 1
+                    }
+                    ti = ti + 1
+                }
+            }
+            bi = bi + 1
+        }
+        r> uses != 1
+    }
+}
+
+// LlRetTypeOfCall 调用的返回类型（Go: llRetTypeOfCall）。
+fn LlRetTypeOfCall(inst nir.Inst) : string
+{
+    r> match inst
+    {
+        nir.Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) => retType
+        _ => ""
+    }
+}
+
+// IsScalarRetType 是否标量返回类型（Go: isScalarRetType）。
+//
+// void 也算：纯副作用调用没有返回值，标 tail 无害。
+fn IsScalarRetType(t string) : bool
+{
+    if t == "void" || t == "i1" || t == "i8" || t == "i16" || t == "i32" || t == "i64"
+    {
+        r> true
+    }
+    if t == "u8" || t == "u16" || t == "u32" || t == "u64"
+    {
+        r> true
+    }
+    if t == "f32" || t == "f64" || t == "bool"
+    {
+        r> true
+    }
+    r> false
+}
+
+// IsRuntimePrimitive 是否运行时内部原语（Go: isRuntimePrimitive）。
+//
+// 运行时函数以 nsoar_ 前缀链接；它们的调用约定不保证 tail 安全
+// （可能依赖调用方栈帧，如返回指向栈缓冲的指针）。
+fn IsRuntimePrimitive(name string) : bool
+{
+    if strlib.StartsWith(name, "nsoar_")
+    {
+        r> true
+    }
+    r> false
+}

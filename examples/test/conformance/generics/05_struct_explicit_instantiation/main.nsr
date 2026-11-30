@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3.2/§3.4
+// 设计要求: 泛型结构体用 `结构体名<类型>` 实例化，字段可用类型参数
+// 判定点: Box<i64> { value: 42 } 的字段类型为 i64，读取得到 42
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+fn main()
+{
+    val b := Box<i64> { value: 42 }
+    fmt.Println(fmt.ToString(b.value))
+}

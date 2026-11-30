@@ -1,0 +1,90 @@
+package main
+import "fmt"
+import "strlib"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+import "nsoar/nir"
+import nirgen "nsoar/nir/gen"
+import nirlower "nsoar/nir/lower"
+import "nsoar/codegen"
+
+fn has(hay string, needle string) : bool
+{
+    r> strlib.Index(hay, needle) >= 0
+}
+fn ok(name string, cond bool) : i64
+{
+    if cond
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name)
+    r> 1
+}
+fn gen(src string) : string
+{
+    val toks := lexer.Tokenize(src, "t.nsr")
+    // 仅 arena 路径（parser.ParseArena + nir.Translate）；旧 enum 版已删除
+    val mut ast, pdiags, decls := parser.ParseArena(toks, "t.nsr")
+    if pdiags.count > 0
+    {
+        r> ""
+    }
+    val mut emptyC := semantic.ConstList { names: [], vals: [] }
+    val mut m := nirgen.Translate(ast, "t.nsr", emptyC)
+    nirlower.Lower(m)
+    val mut cg := codegen.NewCG()
+    cg.EmitModule(m)
+    r> cg.Text()
+}
+fn main()
+{
+    val mut fails := 0
+    val ir1 := gen("package main\n\nfn add(a i64, b i64) : i64\n{\n    r> a + b\n}\n")
+    fails = fails + ok("add_sig", has(ir1, "define i64 @add(i64 %a, i64 %b)"))
+    fails = fails + ok("add_inst", has(ir1, "%tmp.0 = add i64 %a, %b"))
+
+    val ir2 := gen("package main\n\nfn sq(x i64) : i64\n{\n    r> x * x\n}\n\nfn run() : i64\n{\n    val y := sq(5)\n    r> y\n}\n")
+    fails = fails + ok("call_sq", has(ir2, "call i64 @sq(i64 5)"))
+
+    val ir3 := gen("package main\n\nfn lt(a i64, b i64) : bool\n{\n    r> a < b\n}\n")
+    fails = fails + ok("icmp", has(ir3, "icmp slt i64 %a, %b"))
+
+    val ir4 := gen("package main\n\nfn f(x i64) : i64\n{\n    if x > 0\n    {\n        r> 1\n    }\n    else\n    {\n        r> 0\n    }\n}\n")
+    fails = fails + ok("if_condbr", has(ir4, "br i1 %tmp.0, label %bb.1, label %bb.2"))
+
+    val ir5 := gen("package main\n\nfn sum(n i64) : i64\n{\n    val mut i := 0\n    val mut s := 0\n    for i < n\n    {\n        s = s + i\n        i = i + 1\n    }\n    r> s\n}\n")
+    fails = fails + ok("for_backedge", has(ir5, "br label %bb.1"))
+
+    val ir6 := gen("package main\n\nfn fib(n i64) : i64\n{\n    val mut a := 0\n    val mut b := 1\n    val mut i := 0\n    for i < n\n    {\n        val t := a + b\n        a = b\n        b = t\n        i = i + 1\n    }\n    r> a\n}\n")
+    fails = fails + ok("loop_val_alloca", has(ir6, "%t = alloca i64"))
+
+    val ir7 := gen("package main\n\nfn f(x i64) : f64\n{\n    r> f64(x)\n}\n")
+    fails = fails + ok("cast_sitofp", has(ir7, "sitofp i64"))
+
+    val ir8 := gen("package main\n\nstruct Point\n{\n    x i64\n    y i64\n}\n\nfn mk() : i64\n{\n    val p := Point { x: 3, y: 4 }\n    r> p.x + p.y\n}\n")
+    fails = fails + ok("struct_new", has(ir8, "nsoar_struct_new"))
+    fails = fails + ok("struct_get", has(ir8, ".gep = getelementptr i8, i8*"))
+
+    val ir9 := gen("package main\n\nfn f() : i64\n{\n    val a := [10, 20, 30]\n    r> a[1]\n}\n")
+    fails = fails + ok("arr_new", has(ir9, "nsoar_array_new"))
+    // 数组字面量按索引写入（Go translateArrayLit 用 ArrSetInst，不是 push）
+    fails = fails + ok("arr_set", has(ir9, "nsoar_array_set"))
+    fails = fails + ok("arr_get", has(ir9, "nsoar_array_get(i8*"))
+
+    val ir10 := gen("package main\n\nfn f(x i64) : i64\n{\n    val mut r := 0\n    switch x\n    {\n        case 1: { r = 10 }\n        case 2: { r = 20 }\n        default: { r = 0 }\n    }\n    r> r\n}\n")
+    fails = fails + ok("switch_cmp", has(ir10, "icmp eq i64 %x, 1"))
+    fails = fails + ok("switch_cmp2", has(ir10, "icmp eq i64 %x, 2"))
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

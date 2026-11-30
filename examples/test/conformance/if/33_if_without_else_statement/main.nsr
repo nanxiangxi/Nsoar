@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §1
+// 设计要求: else 可选；条件为假时跳过整个 if
+// 判定点: 条件为假后继续执行后续语句
+
+package main
+import "fmt"
+
+fn main()
+{
+    if false
+    {
+        fmt.Println("skipped")
+    }
+    fmt.Println("after")
+}

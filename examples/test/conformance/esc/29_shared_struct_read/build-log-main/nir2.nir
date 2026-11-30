@@ -1,0 +1,63 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 8
+
+define void @worker(shared_Config %c) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1565 = val_ref %c
+    %v1566 = val_ref %name
+    %v1568 = call i8* @nsoar_shared_get(%v1565)
+    %v1567 = struct.get %v1568, name
+    %v1569 = call void @fmt.Println_string(%v1567)
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1570 = call i64 @nsoar_scope_begin()
+    %__fn_scope_1571 = val_decl i64, %v1570
+    %v1572 = struct.new Config
+    struct.set %v1572, name : string, @.str.7
+    %cfg = val_decl Config, %v1572
+    %v1573 = call i64 @nsoar_scope_begin()
+    %v1574 = val_ref %cfg
+    %v1575 = call i8* @nsoar_shared_new(%v1574, desc, c"")
+    %__spawn_arg_1576 = val_decl shared_Config, %v1575
+    %v1583 = call i8* @nsoar_closure_new(2, 0, 8)
+    %v1584 = ptrtoint @closure_1577 to i64
+    arr.set %v1583, 0, %v1584
+    %v1585 = val_ref %__spawn_arg_1576
+    arr.set %v1583, 1, %v1585
+    %v1589 = ptrtoint @spawn_drop_1586 to i64
+    %v1591 = ptrtoint @closure_1577 to i64
+    %v1590 = call i64 @nsoar_task_spawn_st(%v1583, %v1589, 0, c"", %v1591, 0, 0, 1, 1)
+    %v1592 = call i16 @nsoar_scope_end_err(%v1573)
+    %v1593 = sext i64
+    <nil> = call void @nsoar_scope_panic_if_err(%v1593)
+    br label %bb1
+  bb1: [scope_cont]
+    %v1594 = val_ref %__fn_scope_1571
+    <nil> = call void @nsoar_scope_end_to(%v1594)
+    ret void
+}
+
+define i64 @closure_1577(i8* %__closure) {
+  bb0: [entry]
+    %v1578 = val_ref %__closure
+    %v1579 = arr.get %v1578, 1
+    %__cap___spawn_arg_1576_1580 = val_decl shared_Config, %v1579
+    %v1581 = val_ref %__cap___spawn_arg_1576_1580
+    %v1582 = call void @worker(%v1581)
+    ret 0
+}
+
+define void @spawn_drop_1586(i8* %__obj) {
+  bb0: [entry]
+    %v1587 = val_ref %__obj
+    %v1588 = arr.get %v1587, 1
+    <nil> = call void @nsoar_shared_drop(%v1588)
+    <nil> = call void @nsoar_closure_release(%v1587)
+    ret void
+}
+

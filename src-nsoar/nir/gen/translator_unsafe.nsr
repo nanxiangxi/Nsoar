@@ -1,0 +1,889 @@
+// Package nirgen —— unsafe / mem.* 原语
+//
+// 对应 src/nir/gen/translator_unsafe.go。逐条对照：
+//   ptrElemLLVM / memNamespaceCallNIR / translateMemPrimitive / memSizeOfNIR
+//   resolveFuncCodeSymbol / translateAddressOf / ptrElemOf / splitCastName
+//   translatePtrMethod / emitPtrOffsetInline / emitSmallCopy / offsetOf
+package gen
+
+import (
+    "strlib"
+    "nsoar/nir"
+    "nsoar/parser"
+)
+
+// PtrElemLLVM 指针元素类型 → LLVM load/store 宽度（Go: ptrElemLLVM）。
+//
+// bool 在 Nsoar 内部按 1 字节存储（与结构体字段/数组元素一致）。
+// i64 / string / 容器 / 结构体 / 枚举 / 指针：一律 8 字节。
+fn PtrElemLLVM(elem string) : string
+{
+    if elem == "i8" || elem == "u8"
+    {
+        r> "i8"
+    }
+    if elem == "i16" || elem == "u16"
+    {
+        r> "i16"
+    }
+    if elem == "i32" || elem == "u32"
+    {
+        r> "i32"
+    }
+    if elem == "f32"
+    {
+        r> "float"
+    }
+    if elem == "f64"
+    {
+        r> "double"
+    }
+    if elem == "i128" || elem == "u128"
+    {
+        r> "i128"
+    }
+    if elem == "i1" || elem == "bool"
+    {
+        r> "i8"
+    }
+    r> "i64"
+}
+
+// PtrElemOf 取指针的元素类型（Go: ptrElemOf）。
+//
+// ptr<T> → T；未知时用 fallback。
+fn PtrElemOf(mut nodes []parser.AstNode, left i64, fallback string) : string
+{
+    val mut t := fallback
+    if left >= 0 && parser.KindAt(nodes, left) == parser.Kind.Identifier
+    {
+        val mut nm := parser.NameAt(nodes, left)
+        // 由调用方传入 fallback（自举无法从名字直接取静态类型）
+        t = fallback
+    }
+    if strlib.StartsWith(t, "ptr_")
+    {
+        r> strlib.SubStr(t, 4, t.len() - 4)
+    }
+    if t == "ptr"
+    {
+        r> "i8"
+    }
+    r> fallback
+}
+
+// SplitCastName 拆 `cast<T>` 的基础名与类型实参（Go: splitCastName）。
+//
+// 解析器可能把 `<T>` 并入方法名，这里兜底拆回。
+fn SplitCastName(name string, typeArgs []string) : (string, []string)
+{
+    val mut gOK, base, args := ParseGenericName(name)
+    if gOK && args.len() > 0
+    {
+        if typeArgs.len() == 0
+        {
+            r> base, args
+        }
+        r> base, typeArgs
+    }
+    r> name, typeArgs
+}
+
+impl Gen {
+    // memSizeOfNIR 类型的字节数（Go: memSizeOfNIR，translator_unsafe.go）。
+    fn self mut memSizeOfNIR(nirType string, depth i64) : i64
+    {
+        if nirType == "i1" || nirType == "i8" || nirType == "u8"
+        {
+            r> 1
+        }
+        if nirType == "i16" || nirType == "u16"
+        {
+            r> 2
+        }
+        if nirType == "i32" || nirType == "u32" || nirType == "f32"
+        {
+            r> 4
+        }
+        if nirType == "i128" || nirType == "u128"
+        {
+            r> 16
+        }
+        // 带载荷枚举（D337）：本体 = (1 + 最大变体字段数) × 8，
+        // 不能按 structFields 的槽名总数算（那是所有变体槽名的并集）。
+        val mut enumName := self.enumNameFromNIRType(nirType)
+        if enumName != ""
+        {
+            if self.enumBodySlots.has(enumName)
+            {
+                val mut n := self.enumBodySlots[enumName]
+                if n > 0
+                {
+                    r> n * 8
+                }
+            }
+        }
+        // 结构体：字段数 × 8（递归深度保护，防未知类型反复查找）
+        if depth < 4
+        {
+            val mut name := nirType
+            if strlib.StartsWith(name, "shared_")
+            {
+                name = strlib.SubStr(name, 7, name.len() - 7)
+            }
+            if self.structFields.has(name)
+            {
+                val mut fm := self.structFields[name]
+                val mut n2 := fm.len()
+                if n2 == 0
+                {
+                    r> 8
+                }
+                r> n2 * 8
+            }
+        }
+        // i64/f64/string/数组/Map/指针/句柄：8 字节
+        r> 8
+    }
+
+    // resolveFuncCodeSymbol 把源码函数名解析成「有代码体的符号」
+    // （Go: resolveFuncCodeSymbol，translator_unsafe.go）。
+    //
+    // 供 mem.addressOf(函数) 取裸代码地址。返回 "" 表示不是（可链接的）函数。
+    // 与 resolveQualifiedFunc 的差别：这里**必须**拿到真实定义/声明的符号，
+    // 且不接受「退化成原名的猜测」——否则会把普通变量名当成函数、
+    // 生成未定义符号引用。
+    fn self mut resolveFuncCodeSymbol(name string) : string
+    {
+        if name == ""
+        {
+            r> ""
+        }
+        if self.module.GetFunction(name) >= 0
+        {
+            r> name
+        }
+        val mut mapped := self.mapPackageAlias(name)
+        if mapped != name && self.module.GetFunction(mapped) >= 0
+        {
+            r> mapped
+        }
+        if self.currentPkg != ""
+        {
+            val mut cand := self.currentPkg + "." + name
+            if self.module.GetFunction(cand) >= 0
+            {
+                r> cand
+            }
+        }
+        val mut keys := self.loadedPkgKeys()
+        val mut i := 0
+        for i < keys.len()
+        {
+            val mut pkg := PackageNameFromPath(keys[i])
+            val mut cand2 := pkg + "." + name
+            if self.module.GetFunction(cand2) >= 0
+            {
+                r> cand2
+            }
+            i = i + 1
+        }
+        r> ""
+    }
+
+    // emitPtrOffsetInline 指针 + 字节偏移（Go: emitPtrOffsetInline）。
+    //
+    // 走运行时 nsoar_ptr_offset（i8* + i64 → i8*）。
+    fn self mut emitPtrOffsetInline(fi i64, bi i64, p nir.Value, n nir.Value) : nir.Value
+    {
+        val vr := self.builder.NewVR()
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut args []nir.Value = []
+        args.push(p)
+        args.push(n)
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(vr), "nsoar_ptr_offset", args, "i8*", false, av, cd, cf, false, false))
+        r> nir.Value.VReg(vr)
+    }
+
+    // emitSmallCopy 小整数 N 字节拷贝（Go: emitSmallCopy）。
+    //
+    // 逐字节 load/store（N ≤ 16）；超过时退化为运行时 memcpy。
+    fn self mut emitSmallCopy(fi i64, bi i64, dst nir.Value, src nir.Value, n i64)
+    {
+        if n <= 0
+        {
+            r>
+        }
+        if n > 16
+        {
+            val mut av []string = []
+            val mut cd []nir.CancelDrop = []
+            val mut cf []nir.CancelDefer = []
+            val mut args []nir.Value = []
+            args.push(dst)
+            args.push(src)
+            args.push(nir.Value.CInt(n, ""))
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_memcpy", args, "void", false, av, cd, cf, false, false))
+            r>
+        }
+        val mut i := i64(0)
+        for i < n
+        {
+            val mut sOff := self.emitPtrOffsetInline(fi, bi, src.clone(), nir.Value.CInt(i, ""))
+            val mut b := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Load(nir.Value.VReg(b), "i8", sOff))
+            val mut dOff := self.emitPtrOffsetInline(fi, bi, dst.clone(), nir.Value.CInt(i, ""))
+            self.module.AddInst(fi, bi, nir.Inst.Store(nir.Value.VReg(b), dOff, "i8"))
+            i = i + 1
+        }
+    }
+
+    // offsetOf 基址 + 常量偏移（Go: offsetOf）。
+    fn self mut offsetOf(fi i64, bi i64, base nir.Value, off i64) : nir.Value
+    {
+        if off == 0
+        {
+            r> base
+        }
+        r> self.emitPtrOffsetInline(fi, bi, base, nir.Value.CInt(off, ""))
+    }
+
+    // translateAddressOf 取变量/字段/元素的存储地址
+    // （Go: translateAddressOf，translator_unsafe.go）。
+    //
+    // 支持三种形态：
+    //   - 标识符：局部变量 → ValAddr；具名函数 → 代码地址（PtrToInt）
+    //   - 下标：基址 + index*elemSize
+    //   - 字段访问：基址 + structFieldOffset
+    fn self mut translateAddressOf(fi i64, bi i64, mut nodes []parser.AstNode, arg i64) : (bool, nir.Value)
+    {
+        if arg < 0
+        {
+            r> false, nir.Value.VNone
+        }
+        val mut k := parser.KindAt(nodes, arg)
+        // 1) 标识符
+        if k == parser.Kind.Identifier
+        {
+            val mut nm := parser.NameAt(nodes, arg)
+            // 具名函数 → 裸代码地址（i64）
+            if !self.varTypes.has(nm) && !self.globalNames.has(nm)
+            {
+                val mut sym := self.resolveFuncCodeSymbol(nm)
+                if sym != ""
+                {
+                    val vr := self.builder.NewVR()
+                    val mut av []string = []
+                    val mut cd []nir.CancelDrop = []
+                    val mut cf []nir.CancelDefer = []
+                    val mut args []nir.Value = []
+                    args.push(nir.Value.FnR(sym))
+                    self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(vr), "nsoar_fn_addr", args, "i64", false, av, cd, cf, false, false))
+                    r> true, nir.Value.VReg(vr)
+                }
+            }
+            // 全局变量 → GlobalAddr
+            if self.globalNames.has(nm) && !self.varTypes.has(nm)
+            {
+                val mut sym2 := nm
+                if self.globalNIRNames.has(nm)
+                {
+                    sym2 = self.globalNIRNames[nm]
+                }
+                val vr2 := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.GlobalAddr(nir.Value.VReg(vr2), sym2, self.globalTypeString(nm)))
+                r> true, nir.Value.VReg(vr2)
+            }
+            // 局部变量 → ValAddr
+            val vr3 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ValAddr(nir.Value.VReg(vr3), nm, false))
+            r> true, nir.Value.VReg(vr3)
+        }
+        // 2) 字段访问：基址 + structFieldOffset
+        if k == parser.Kind.InfixExpr && parser.OpAt(nodes, arg) == "."
+        {
+            val mut objNode := parser.SlotAt(nodes, arg, 0)
+            val mut fnode := parser.SlotAt(nodes, arg, 1)
+            if parser.KindAt(nodes, fnode) == parser.Kind.Identifier
+            {
+                val mut fname := parser.NameAt(nodes, fnode)
+                val mut okB, base := self.translateAddressOf(fi, bi, nodes, objNode)
+                if okB
+                {
+                    val mut st := self.inferTypeFromExprWithContext(nodes, objNode)
+                    if strlib.StartsWith(st, "shared_")
+                    {
+                        st = strlib.SubStr(st, 7, st.len() - 7)
+                    }
+                    val mut off := self.structFieldOffset(st, fname)
+                    r> true, self.offsetOf(fi, bi, base, off)
+                }
+            }
+        }
+        // 3) 下标：基址 + index*elemSize
+        if k == parser.Kind.IndexExpr
+        {
+            val mut arrNode := parser.SlotAt(nodes, arg, 0)
+            val mut idxNode := parser.SlotAt(nodes, arg, 1)
+            val mut okArr, arrPtr := self.translateAddressOf(fi, bi, nodes, arrNode)
+            if okArr
+            {
+                val mut idxVal := self.genExpr(fi, bi, nodes, idxNode)
+                val mut elemT := self.inferTypeOfIndexElem(nodes, arg)
+                val mut sz := nir.SlotBytes(elemT)
+                // 字节偏移 = index * slotBytes
+                val mut byteOff := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.Mul(nir.Value.VReg(byteOff), idxVal, nir.Value.CInt(sz, ""), "i64"))
+                r> true, self.emitPtrOffsetInline(fi, bi, arrPtr, nir.Value.VReg(byteOff))
+            }
+        }
+        r> false, nir.Value.VNone
+    }
+
+    // inferTypeOfIndexElem 下标表达式的元素类型（用于算槽宽）。
+    fn self mut inferTypeOfIndexElem(mut nodes []parser.AstNode, e i64) : string
+    {
+        val mut l := parser.SlotAt(nodes, e, 0)
+        val mut lt := self.inferTypeFromExprWithContext(nodes, l)
+        val mut elem := arrayElemNIRType(lt)
+        if elem != ""
+        {
+            r> elem
+        }
+        if strlib.StartsWith(lt, "map[")
+        {
+            val mut mk, mv := splitMapNIRType(lt)
+            if mv != ""
+            {
+                r> mv
+            }
+        }
+        r> "i64"
+    }
+}
+impl Gen {
+    // translateMemPrimitive 翻译 mem.* 原语（Go: translateMemPrimitive，translator_unsafe.go）。
+    //
+    // sizeOf/addressOf 是编译期操作；其余映射到运行时 C 原语。
+    // 返回 (是否已处理, 值)。false 表示不是该原语（调用方走普通调用）。
+    fn self mut translateMemPrimitive(fi i64, bi i64, mut nodes []parser.AstNode, call i64, prim string, targs []string) : (bool, nir.Value)
+    {
+        val mut cargs := parser.KidsAt(nodes, call)
+        val mut cur := bi
+        if prim == "sizeOf"
+        {
+            // 编译期常量：按实参的静态类型返回字节数。实参求值结果被丢弃
+            // （只做类型查询），因此这里完全不翻译它——避免副作用与临时对象。
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut src := ""
+            if parser.KindAt(nodes, cargs[0]) == parser.Kind.Identifier
+            {
+                val mut idv := parser.NameAt(nodes, cargs[0])
+                if self.varTypes.has(idv)
+                {
+                    src = self.varTypes[idv]
+                }
+                if self.varActualTypes.has(idv)
+                {
+                    src = self.varActualTypes[idv]
+                }
+            }
+            if src == ""
+            {
+                src = self.inferTypeFromExprWithContext(nodes, cargs[0])
+            }
+            r> true, nir.Value.CInt(self.memSizeOfNIR(src, 0), "")
+        }
+        if prim == "addressOf"
+        {
+            // 编译期：取变量的存储地址（alloca 指针）。
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut aoOK, aoV := self.translateAddressOf(fi, cur, nodes, cargs[0])
+            r> aoOK, aoV
+        }
+        if prim == "dataOf"
+        {
+            // 字符串的字节数据指针（文档 19_unsafe.md 5.1）。
+            // Nsoar 字符串在运行期的**值就是数据段指针**（nsoar_string_new 返回
+            // mem+HEADER，而非对象头），且数据段以 \0 结尾，正是 C 的 char*。
+            // 因此这里是一次恒等：翻译实参、原样返回，不产生任何指令。
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut v := self.genExpr(fi, cur, nodes, cargs[0])
+            r> true, v
+        }
+        if prim == "intToPtr"
+        {
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut n := self.genExpr(fi, cur, nodes, cargs[0])
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, cur, nir.Inst.IntToPtr(nir.Value.VReg(vr), n, "i8*"))
+            r> true, nir.Value.VReg(vr)
+        }
+        if prim == "ptrToInt"
+        {
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            // mem.addressOf(具名函数) 已经产出 i64 代码地址，再套 ptrtoint
+            // 会生成非法 IR（ptrtoint i64 ... to i64）——直接透传。
+            if parser.KindAt(nodes, cargs[0]) == parser.Kind.CallExpr
+            {
+                val mut memOK, memPrim, memTargs := MemNamespaceCallNIR(nodes, cargs[0])
+                if memOK && memPrim == "addressOf"
+                {
+                    val mut innerArgs := parser.KidsAt(nodes, cargs[0])
+                    if innerArgs.len() == 1
+                    {
+                        if parser.KindAt(nodes, innerArgs[0]) == parser.Kind.Identifier
+                        {
+                            val mut idv2 := parser.NameAt(nodes, innerArgs[0])
+                            if !self.varTypes.has(idv2)
+                            {
+                                if self.resolveFuncCodeSymbol(idv2) != ""
+                                {
+                                    val mut vv := self.genExpr(fi, cur, nodes, cargs[0])
+                                    r> true, vv
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val mut p := self.genExpr(fi, cur, nodes, cargs[0])
+            val vr2 := self.builder.NewVR()
+            self.module.AddInst(fi, cur, nir.Inst.PtrToInt(nir.Value.VReg(vr2), p, "i64"))
+            r> true, nir.Value.VReg(vr2)
+        }
+        // -- 原子原语（文档 01_语法/19_unsafe.md 5.4）--
+        // add/sub 返回「更新后的新值」，cas 返回「读到的旧值」。
+        if prim == "atomicLoad"
+        {
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, cur, nodes, cargs[0])
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, cur, nir.Inst.Atomic("load", nir.Value.VReg(vr), p, nir.Value.VNone, nir.Value.VNone))
+            r> true, nir.Value.VReg(vr)
+        }
+        if prim == "atomicStore"
+        {
+            if cargs.len() != 2
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, cur, nodes, cargs[0])
+            val mut v := self.genExpr(fi, cur, nodes, cargs[1])
+            self.module.AddInst(fi, cur, nir.Inst.Atomic("store", nir.Value.VNone, p, v, nir.Value.VNone))
+            r> true, nir.Value.CInt(0, "")
+        }
+        if prim == "atomicAdd" || prim == "atomicSub"
+        {
+            if cargs.len() != 2
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, cur, nodes, cargs[0])
+            val mut v := self.genExpr(fi, cur, nodes, cargs[1])
+            val mut op := "add"
+            if prim == "atomicSub"
+            {
+                op = "sub"
+            }
+            val vr2 := self.builder.NewVR()
+            self.module.AddInst(fi, cur, nir.Inst.Atomic(op, nir.Value.VReg(vr2), p, v, nir.Value.VNone))
+            r> true, nir.Value.VReg(vr2)
+        }
+        if prim == "atomicCas"
+        {
+            if cargs.len() != 3
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, cur, nodes, cargs[0])
+            val mut oldV := self.genExpr(fi, cur, nodes, cargs[1])
+            val mut newV := self.genExpr(fi, cur, nodes, cargs[2])
+            val vr3 := self.builder.NewVR()
+            self.module.AddInst(fi, cur, nir.Inst.Atomic("cas", nir.Value.VReg(vr3), p, oldV, newV))
+            r> true, nir.Value.VReg(vr3)
+        }
+        if prim == "atomicFence"
+        {
+            if cargs.len() != 0
+            {
+                r> false, nir.Value.VNone
+            }
+            // fence 不需要地址；Ptr 传 VNone 表示无操作数。
+            self.module.AddInst(fi, cur, nir.Inst.Atomic("fence", nir.Value.VNone, nir.Value.VNone, nir.Value.VNone, nir.Value.VNone))
+            r> true, nir.Value.CInt(0, "")
+        }
+        if prim == "call"
+        {
+            // mem.call<R>(fnptr, a1, ..., an)（文档 19_unsafe.md 5.6）
+            // fnptr 是裸代码地址（int）；参数按各自的平坦 LLVM 类型传递；
+            // 返回类型由显式类型实参 R 给出。
+            if cargs.len() < 1 || targs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut retType := self.nirTypeOfSource(targs[0])
+            if isPtrNIRType(retType)
+            {
+                retType = "i8*" // 裸指针返回值：按一个机器字传回
+            }
+            val mut addr := self.genExpr(fi, cur, nodes, cargs[0])
+            val fnPtr := self.builder.NewVR()
+            self.module.AddInst(fi, cur, nir.Inst.IntToPtr(nir.Value.VReg(fnPtr), addr, "i8*"))
+            val mut args []nir.Value = []
+            val mut argTypes []string = []
+            val mut ai := 1
+            for ai < cargs.len()
+            {
+                val mut av := self.genExpr(fi, cur, nodes, cargs[ai])
+                args.push(av)
+                // 指针实参按 i8* 传（一个机器字），其余按各自的标量类型。
+                val mut at := self.inferTypeFromExprWithContext(nodes, cargs[ai])
+                val mut ll := NirCallArgType(at)
+                if strlib.StartsWith(ll, "ptr") || at == "ptr" || strlib.StartsWith(at, "ptr_")
+                {
+                    ll = "i8*"
+                }
+                argTypes.push(ll)
+                ai = ai + 1
+            }
+            if retType != "void"
+            {
+                val retVR := self.builder.NewVR()
+                self.module.AddInst(fi, cur, nir.Inst.CallIndirect(nir.Value.VReg(retVR), nir.Value.VReg(fnPtr), args, retType, argTypes))
+                r> true, nir.Value.VReg(retVR)
+            }
+            self.module.AddInst(fi, cur, nir.Inst.CallIndirect(nir.Value.VNone, nir.Value.VReg(fnPtr), args, retType, argTypes))
+            r> true, nir.Value.CInt(0, "")
+        }
+        if prim == "loadPtr"
+        {
+            // 按机器字读指针（槽里存的是 i8*）：load i8*, ptr
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, cur, nodes, cargs[0])
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, cur, nir.Inst.Load(nir.Value.VReg(vr), "i8*", p))
+            r> true, nir.Value.VReg(vr)
+        }
+        if prim == "storePtr"
+        {
+            if cargs.len() != 2
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, cur, nodes, cargs[0])
+            val mut v := self.genExpr(fi, cur, nodes, cargs[1])
+            self.module.AddInst(fi, cur, nir.Inst.Store(v, p, "i8*"))
+            r> true, nir.Value.CInt(0, "")
+        }
+        if prim == "stringFrom"
+        {
+            // 从字节缓冲构造新字符串（文档 19_unsafe.md 5.2）。
+            // 运行时 nsoar_string_from(p, n) 复制 n 字节并返回 rc=1 的新字符串；
+            // 调用后缓冲可立即释放（已复制），因此这里不需要额外所有权处理。
+            if cargs.len() != 2
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut ptrVal := self.genExpr(fi, cur, nodes, cargs[0])
+            val mut lenVal := self.genExpr(fi, cur, nodes, cargs[1])
+            val vr2 := self.builder.NewVR()
+            val mut av []string = []
+            val mut cd []nir.CancelDrop = []
+            val mut cf []nir.CancelDefer = []
+            val mut a []nir.Value = []
+            a.push(ptrVal)
+            a.push(lenVal)
+            self.module.AddInst(fi, cur, nir.Inst.Call(nir.Value.VReg(vr2), "nsoar_string_from", a, "string", false, av, cd, cf, false, false))
+            self.stampLastCall(fi, cur)
+            r> true, nir.Value.VReg(vr2)
+        }
+        if prim == "alloc" || prim == "zeroed"
+        {
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut n := self.genExpr(fi, cur, nodes, cargs[0])
+            val vr3 := self.builder.NewVR()
+            val mut av2 []string = []
+            val mut cd2 []nir.CancelDrop = []
+            val mut cf2 []nir.CancelDefer = []
+            val mut a2 []nir.Value = []
+            a2.push(n)
+            self.module.AddInst(fi, cur, nir.Inst.Call(nir.Value.VReg(vr3), "nsoar_mem_" + prim, a2, "i8*", false, av2, cd2, cf2, false, false))
+            r> true, nir.Value.VReg(vr3)
+        }
+        if prim == "free"
+        {
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, cur, nodes, cargs[0])
+            val mut av3 []string = []
+            val mut cd3 []nir.CancelDrop = []
+            val mut cf3 []nir.CancelDefer = []
+            val mut a3 []nir.Value = []
+            a3.push(p)
+            self.module.AddInst(fi, cur, nir.Inst.Call(nir.Value.VNone, "nsoar_mem_free", a3, "void", false, av3, cd3, cf3, false, false))
+            r> true, nir.Value.CInt(0, "")
+        }
+        if prim == "realloc"
+        {
+            if cargs.len() != 2
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, cur, nodes, cargs[0])
+            val mut n := self.genExpr(fi, cur, nodes, cargs[1])
+            val vr4 := self.builder.NewVR()
+            val mut av4 []string = []
+            val mut cd4 []nir.CancelDrop = []
+            val mut cf4 []nir.CancelDefer = []
+            val mut a4 []nir.Value = []
+            a4.push(p)
+            a4.push(n)
+            self.module.AddInst(fi, cur, nir.Inst.Call(nir.Value.VReg(vr4), "nsoar_mem_realloc", a4, "i8*", false, av4, cd4, cf4, false, false))
+            r> true, nir.Value.VReg(vr4)
+        }
+        if prim == "copy" || prim == "move"
+        {
+            if cargs.len() != 3
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut dst := self.genExpr(fi, cur, nodes, cargs[0])
+            val mut src := self.genExpr(fi, cur, nodes, cargs[1])
+            val mut nv := self.genExpr(fi, cur, nodes, cargs[2])
+            // 小常量长度内联成 load + store：mem.copy 是真实函数调用（约 29ns/次），
+            // 在逐字节拼接的热循环（strlib.Join / Sprintf 形态）里是主要开销。
+            // 内联后既省调用又让 LLVM 合并相邻访问。
+            // move 不内联：重叠语义只有 memmove 能保证（copy 是 memcpy，不重叠）。
+            if prim == "copy"
+            {
+                val mut isSmallConst := false
+                val mut cval := i64(0)
+                match nv
+                {
+                    nir.Value.CInt(iv, bv) =>
+                    {
+                        if bv == "" && iv >= 1 && iv <= 8
+                        {
+                            isSmallConst = true
+                            cval = iv
+                        }
+                    }
+                    _ => { }
+                }
+                if isSmallConst
+                {
+                    self.emitSmallCopy(fi, cur, dst, src, cval)
+                    r> true, nir.Value.CInt(0, "")
+                }
+            }
+            val mut av5 []string = []
+            val mut cd5 []nir.CancelDrop = []
+            val mut cf5 []nir.CancelDefer = []
+            val mut a5 []nir.Value = []
+            a5.push(dst)
+            a5.push(src)
+            a5.push(nv)
+            self.module.AddInst(fi, cur, nir.Inst.Call(nir.Value.VNone, "nsoar_mem_" + prim, a5, "void", false, av5, cd5, cf5, false, false))
+            r> true, nir.Value.CInt(0, "")
+        }
+        if prim == "zero"
+        {
+            if cargs.len() != 2
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut dst := self.genExpr(fi, cur, nodes, cargs[0])
+            val mut n := self.genExpr(fi, cur, nodes, cargs[1])
+            val mut av6 []string = []
+            val mut cd6 []nir.CancelDrop = []
+            val mut cf6 []nir.CancelDefer = []
+            val mut a6 []nir.Value = []
+            a6.push(dst)
+            a6.push(n)
+            self.module.AddInst(fi, cur, nir.Inst.Call(nir.Value.VNone, "nsoar_mem_zero", a6, "void", false, av6, cd6, cf6, false, false))
+            r> true, nir.Value.CInt(0, "")
+        }
+        r> false, nir.Value.VNone
+    }
+}
+
+// NirCallArgType NIR 类型串 → 调用实参的 LLVM 类型
+// （Go: nirCallArgType，translator_types.go）。
+//
+// 与 codegen 的 mapTypeToLLVM 默认一致：未知（结构体名/ptr 等）按 i8*。
+fn NirCallArgType(t string) : string
+{
+    if t == "string" || isArrayNIRType(t) || strlib.StartsWith(t, "map")
+    {
+        r> "i8*"
+    }
+    if t == "f64" || t == "f32"
+    {
+        r> "double"
+    }
+    if t == "i1" || t == "bool"
+    {
+        r> "i1"
+    }
+    // 未知（结构体名/ptr 等）与 codegen mapTypeToLLVM 默认一致
+    r> "i8*"
+}
+
+// isPtrNIRType 是否为裸指针类型（Go: isPtrNIRType）。
+fn isPtrNIRType(t string) : bool
+{
+    if t == "ptr"
+    {
+        r> true
+    }
+    r> strlib.StartsWith(t, "ptr_")
+}
+impl Gen {
+    // translatePtrMethod 裸指针方法（Go: translatePtrMethod，translator_unsafe.go）。
+    //
+    // 支持 isNull / offset / load / store / cast（文档 01_语法/19_unsafe.md 4）。
+    // 返回 (是否已处理, 值)。
+    fn self mut translatePtrMethod(fi i64, bi i64, mut nodes []parser.AstNode, call i64, rightName string, recvNIR string) : (bool, nir.Value)
+    {
+        if parser.KindAt(nodes, call) != parser.Kind.CallExpr
+        {
+            r> false, nir.Value.VNone
+        }
+        val mut callee := parser.SlotAt(nodes, call, 0)
+        if parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+        {
+            r> false, nir.Value.VNone
+        }
+        if parser.OpAt(nodes, callee) != "."
+        {
+            r> false, nir.Value.VNone
+        }
+        val mut leftNode := parser.SlotAt(nodes, callee, 0)
+        val mut cargs := parser.KidsAt(nodes, call)
+        val mut targs := parser.NamesAt(nodes, call)
+        if rightName == "isNull"
+        {
+            if cargs.len() != 0
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, bi, nodes, leftNode)
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ICmp(nir.Value.VReg(vr), "eq", p, nir.Value.CInt(0, ""), "ptr"))
+            r> true, nir.Value.VReg(vr)
+        }
+        if rightName == "offset"
+        {
+            // 指针算术：按**字节**前进 n（可为负）。运行期就是一次整数加法。
+            //
+            // 必须内联成 ptrtoint + add + inttoptr（LLVM 会合并为单条 gep），
+            // **不能**调用 nsoar_ptr_offset：那是一次真实函数调用，在逐字节
+            // 拷贝/拼接的热循环里（strlib.Join / Sprintf 形态）实测慢 30%+。
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, bi, nodes, leftNode)
+            val mut n := self.genExpr(fi, bi, nodes, cargs[0])
+            r> true, self.emitPtrOffsetInline(fi, bi, p, n)
+        }
+        if rightName == "load"
+        {
+            if cargs.len() != 0
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, bi, nodes, leftNode)
+            // 读取宽度看**接收者表达式**的类型（p.cast<uint8>() 的接收者类型是
+            // ptr_uint8，而这里拿到的 recvNIR 是 cast 之前的 ptr）。
+            val mut elemT := self.ptrElemOf(nodes, leftNode, recvNIR)
+            val mut llType := PtrElemLLVM(PtrNIRElem(elemT))
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Load(nir.Value.VReg(vr), llType, p))
+            r> true, nir.Value.VReg(vr)
+        }
+        if rightName == "store"
+        {
+            if cargs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            val mut p := self.genExpr(fi, bi, nodes, leftNode)
+            val mut v := self.genExpr(fi, bi, nodes, cargs[0])
+            // 写入宽度由**指针的元素类型**决定（与 load 对称），不是由值的类型。
+            // ptr<byte>/裸 ptr 是 1 字节宽：p.store(0x48) 只写 1 字节。
+            // 此前直接用值类型 → 裸 ptr 上 store 整数写成 8 字节，越界覆盖缓冲区
+            // 之后的堆内容（mem.alloc(5) 后 store 8 字节 → 堆损坏）。
+            val mut elemT2 := self.ptrElemOf(nodes, leftNode, recvNIR)
+            val mut elemLLVM := PtrElemLLVM(PtrNIRElem(elemT2))
+            self.module.AddInst(fi, bi, nir.Inst.Store(v, p, elemLLVM))
+            r> true, nir.Value.CInt(0, "") // store 无值；调用处按语句丢弃
+        }
+        if rightName == "cast"
+        {
+            // 目标元素类型来自显式类型实参：p.cast<int64>()
+            // 运行期指针是同一机器字，无需任何指令——元素类型只影响后续 load/store。
+            if cargs.len() != 0 || targs.len() != 1
+            {
+                r> false, nir.Value.VNone
+            }
+            r> true, self.genExpr(fi, bi, nodes, leftNode)
+        }
+        r> false, nir.Value.VNone
+    }
+
+    // ptrElemOf 取指针接收者的元素类型（Go: ptrElemOf，translator_unsafe.go）。
+    //
+    // 优先用接收者表达式的推断类型（cast<T>() 之后是 ptr_T）；
+    // 取不到时退回 fallback（cast 之前的 recvNIR）。
+    fn self mut ptrElemOf(mut nodes []parser.AstNode, left i64, fallback string) : string
+    {
+        val mut t := self.inferTypeFromExprWithContext(nodes, left)
+        if strlib.StartsWith(t, "ptr_")
+        {
+            r> strlib.SubStr(t, 4, t.len() - 4)
+        }
+        if t == "ptr"
+        {
+            r> "i8"
+        }
+        if strlib.StartsWith(fallback, "ptr_")
+        {
+            r> strlib.SubStr(fallback, 4, fallback.len() - 4)
+        }
+        if fallback == "ptr"
+        {
+            r> "i8"
+        }
+        r> fallback
+    }
+}

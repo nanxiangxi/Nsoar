@@ -1,0 +1,39 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 2
+
+define i64 @size(map[string]i64 %m) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %m
+    %v41 = map.len %v40
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v41
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v42 = map.new string, i8*
+    %v43 = alloca i64
+    store 1, %v43
+    %v44 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v42, @.str.0, %v44, c"i", 8)
+    %v45 = alloca i64
+    store 2, %v45
+    %v46 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v42, @.str.1, %v46, c"i", 8)
+    %m = val_decl map[string]i64, %v42
+    %v47 = val_ref %m
+    %v48 = call i64 @size(%v47)
+    %v49 = call string @fmt.ToString_i64(%v48)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    %v51 = val_ref %m
+    %v52 = map.len %v51
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    scope_end %fn_exit pops=0 vars=[m]
+    ret void
+}
+

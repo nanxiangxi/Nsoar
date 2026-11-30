@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §4、§5
+// 设计要求: 结构体参数可接收可变方法调用（与数组/Map 的可变参数一致）
+// 判定点: 参数 p 上调用 fn self mut 方法合法
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+impl P
+{
+    fn self mut set(v i64)
+    {
+        self.x = v
+    }
+}
+
+fn bump(p P)
+{
+    p.set(9)
+    fmt.Println(fmt.ToString(p.x))
+}
+
+fn main()
+{
+    val p := P { x: 1 }
+    bump(p)
+}

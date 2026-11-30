@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 移位低于加减
+// 判定点: 1 << 2 + 1 = 1 << 3；1 + 1 << 2 = (1+1) << 2
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(1 << 2 + 1))
+    fmt.Println(fmt.ToString(1 + 1 << 2))
+    fmt.Println(fmt.ToString(16 >> 2 + 1))
+}

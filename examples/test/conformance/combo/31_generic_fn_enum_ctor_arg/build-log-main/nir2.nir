@@ -1,0 +1,60 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 12
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1582 = struct.new Box<i64>_tagged
+    struct.set %v1582, tag : i64, 1
+    struct.set %v1582, v1f0 : i64, 123
+    %v1583 = call void @show_i64(%v1582)
+    %v1584 = struct.new Box<i64>_tagged
+    struct.set %v1584, tag : i64, 1
+    struct.set %v1584, v1f0 : i64, 1
+    %v1585 = call void @show_i64(%v1584)
+    %v1602 = struct.new Pair<i64,string>_tagged
+    struct.set %v1602, tag : i64, 0
+    struct.set %v1602, v0f0 : i64, 7
+    struct.set %v1602, v0f1 : string, @.str.11
+    %v1603 = call void @showPair_i64_string(%v1602)
+    <nil> = call void @nsoar_drop_desc_h(%v1602, desc, c"")
+    ret void
+}
+
+define void @show_i64(Box<i64> %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1579 = val_ref %b
+    %v1580 = call string @Box_i64.show(%v1579)
+    %v1581 = call void @fmt.Println_string(%v1580)
+    ret void
+}
+
+define void @showPair_i64_string(Pair<i64,string> %p) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1586 = val_ref %p
+    %v1587 = struct.get %v1586, tag
+    %v1588 = icmp eq %v1587, 0
+    br %v1588, label %bb2, label %bb1
+  bb1: [match.merge]
+    ret void
+  bb2: [match.case.0]
+    %v1589 = struct.get %v1586, v0f0
+    %__pat_1590 = val_decl i64, %v1589
+    %v1591 = struct.get %v1586, v0f1
+    %__pat_1592 = val_decl string, %v1591
+    %v1593 = val_ref %__pat_1590
+    %v1594 = call string @fmt.ToString_i64(%v1593)
+    %v1595 = str.concat %v1594, @.str.10
+    <nil> = call void @nsoar_string_release(%v1594)
+    %v1598 = val_ref %__pat_1592
+    %v1599 = call string @fmt.ToString_string(%v1598)
+    %v1600 = str.concat %v1595, %v1599
+    <nil> = call void @nsoar_string_release(%v1595)
+    <nil> = call void @nsoar_string_release(%v1599)
+    %v1601 = call void @fmt.Println_string(%v1600)
+    <nil> = call void @nsoar_string_release(%v1600)
+    br label %bb1
+}
+

@@ -1,0 +1,58 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §hex / §sort / §slices
+// 判定点: hex.EncodeUpper、sort.Search 二分边界、slices Clone/Delete/Insert。
+package main
+
+import (
+    "fmt"
+    "hex"
+    "sort"
+    "slices"
+)
+
+fn ge4(x i64) : bool
+{
+    r> x >= 4
+}
+
+fn never(x i64) : bool
+{
+    r> false
+}
+
+fn always(x i64) : bool
+{
+    r> true
+}
+
+fn main()
+{
+    val bin, ok := hex.Decode("fafb")
+    if ok
+    {
+        fmt.Println("hexup=" + hex.EncodeUpper(bin))
+    }
+    else
+    {
+        fmt.Println("hexup=BAD")
+    }
+    fmt.Println("search=" + fmt.ToString(sort.SearchInts([]i64{1, 3, 4, 7}, 4)))
+    fmt.Println("search-none=" + fmt.ToString(sort.SearchInts([]i64{1, 3, 4, 7}, 9)))
+    fmt.Println("search-all=" + fmt.ToString(sort.SearchInts([]i64{1, 3, 4, 7}, 0)))
+
+    val mut c0 := []i64{4, 5, 6}
+    val cloned := slices.CloneT(c0)
+    assume(cloned.len() >= 3)
+    fmt.Println("clone=" + fmt.ToString(cloned.len()) + "," + fmt.ToString(cloned[2]))
+    val mut d0 := []i64{7, 8, 9}
+    val deleted := slices.DeleteT(d0, 1)
+    assume(deleted.len() >= 2)
+    fmt.Println("del=" + fmt.ToString(deleted.len()) + "," + fmt.ToString(deleted[1]))
+    val mut i0 := []i64{1, 3}
+    val inserted := slices.InsertT(i0, 1, 2)
+    assume(inserted.len() >= 3)
+    fmt.Println("ins=" + fmt.ToString(inserted.len()) + "," + fmt.ToString(inserted[1]) + "," + fmt.ToString(inserted[2]))
+    val mut t0 := []i64{1, 2}
+    val tail := slices.InsertT(t0, 2, 3)
+    assume(tail.len() >= 3)
+    fmt.Println("tail=" + fmt.ToString(tail.len()) + "," + fmt.ToString(tail[2]))
+}

@@ -1,0 +1,43 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.1 + 05_内存管理 §6
+// 设计要求: `f() !> {...}` 的结果值可能来自区域继承函数（本体在 arena 帧），
+//           存入容器前必须晋升为独立堆副本；语义层要给该变量填完整 desc，
+//           否则翻译器无法克隆，容器析构会 free arena 内存。
+// 判定点: 成功/失败分支各存一项，长度 2、字段与嵌套容器均可读
+package main
+import "fmt"
+
+struct Entry
+{
+    key string
+    weight i64
+    tags []string
+}
+
+fn build(k string, w i64) : Entry !BuildError
+{
+    if w <= 0
+    {
+        r> BuildError::BadWeight
+    }
+    r> Entry { key: k, weight: w, tags: []string{} }
+}
+
+fn main()
+{
+    val mut items []Entry = []
+    val e1 := build("ok", 7) !> {
+        r> Entry { key: "fallback", weight: 0, tags: []string{} }
+    }
+    items.push(e1)
+    val e2 := build("bad", -1) !> {
+        r> Entry { key: "fallback", weight: 0, tags: []string{} }
+    }
+    items.push(e2)
+    fmt.Println(fmt.ToString(items.len()))
+    assume(items.len() > 0)
+    fmt.Println(items[0].key)
+    assume(items.len() > 1)
+    fmt.Println(items[1].key)
+    assume(items.len() > 0)
+    fmt.Println(fmt.ToString(items[0].tags.len()))
+}

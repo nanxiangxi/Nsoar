@@ -1,0 +1,66 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §base64
+// 判定点: RFC 4648 标准/URL 字母表、带/不带填充、严格解码错误。
+package main
+
+import (
+    "fmt"
+    "base64"
+)
+
+fn show(s string)
+{
+    fmt.Println("enc[" + s + "]=" + base64.Encode(s))
+}
+
+fn chk(s string)
+{
+    val d, ok := base64.Decode(s)
+    if ok
+    {
+        fmt.Println("dec[" + s + "]=" + d)
+    }
+    else
+    {
+        fmt.Println("dec[" + s + "]=BAD")
+    }
+}
+
+fn main()
+{
+    show("")
+    show("f")
+    show("fo")
+    show("foo")
+    show("foobar")
+    show("subjects?_d")
+    fmt.Println("url=" + base64.EncodeURL("subjects?_d"))
+    fmt.Println("urlraw=" + base64.EncodeURLRaw("subjects?_d"))
+    fmt.Println("stdraw=" + base64.EncodeRaw("subjects?_d"))
+    chk("")
+    chk("Zg==")
+    chk("Zm9v")
+    chk("c3ViamVjdHM/X2Q=")
+    chk("Zg")
+    chk("Zg=")
+    chk("Z===")
+    chk("Zm9v!")
+    chk("Zh==")
+    val d, ok := base64.DecodeRaw("Zg")
+    if ok
+    {
+        fmt.Println("raw=" + d)
+    }
+    else
+    {
+        fmt.Println("raw=BAD")
+    }
+    val du, oku := base64.DecodeURL("c3ViamVjdHM_X2Q=")
+    if oku
+    {
+        fmt.Println("urldec=" + du)
+    }
+    else
+    {
+        fmt.Println("urldec=BAD")
+    }
+}

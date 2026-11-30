@@ -1,0 +1,23 @@
+// 设计来源: Nsoar/pkg/std/sync/1.0.0/sync.nsr（Once.Do）
+// 设计要求: 只有首个调用者执行闭包体，其余直接返回
+// 判定点: 串行两次 Do → 计数 1
+// 说明: 这条同时是 D306 的回归——`impl` 方法带 fn 形参时函数体此前**根本
+//       不会被发射**，链接期直接 undefined symbol（sync.Once.Do 因此不可用）。
+// 已知限制: Once.Do 不能在**被 spawn 的任务里**调用——Do 的 `_dyn` 版本既含
+//       间接调用（body()）又可能挂起（__park_wait），states 后端不支持
+//       「函数值 + 挂起」共存（见 docs/语言文档/04_并发/README.md §11）。
+
+package main
+import "fmt"
+import "sync"
+
+fn main()
+{
+    val mut once := sync.Once.New()
+    val mut c := sync.Atomic.New(0)
+    once.Do(fn() { c.Add(1) })!
+    once.Do(fn() { c.Add(1) })!
+    fmt.Println(fmt.ToString(c.Load()))
+    once.Free()
+    c.Free()
+}

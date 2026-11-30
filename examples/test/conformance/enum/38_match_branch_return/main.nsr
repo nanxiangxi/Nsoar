@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5
+// 设计要求: match 分支中可用 r> 结束函数
+// 判定点: 分支返回后不执行后续语句
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+}
+
+fn label(c Color) : string
+{
+    match c
+    {
+        Color.Red => { r> "red" }
+        Color.Green => { r> "green" }
+    }
+    r> "unknown"
+}
+
+fn main()
+{
+    fmt.Println(label(Color.Green))
+}

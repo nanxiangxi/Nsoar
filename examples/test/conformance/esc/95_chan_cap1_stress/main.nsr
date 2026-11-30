@@ -1,0 +1,48 @@
+// 设计来源: docs/语言设计/并发/架构设计.md（有界通道的挂起/唤醒协议）
+// 设计要求: 容量 1 的通道每条消息都必然撞「满」或「空」，必须靠
+//           登记-复查-挂起-唤醒协议完成交接，且不能丢唤醒、不能乱序
+// 判定点: 10 万条消息一条不丢、校验和正确（0..99999 之和）
+// 说明: 交接点落点策略（D290 小容量 SPSC 分核）改动后回归此用例
+
+package main
+import "fmt"
+
+fn sender(ch Chan<i64>, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        ch.send(i)!
+        i = i + 1
+    }
+    ch.close()
+}
+
+fn receiver(ch Chan<i64>) : i64
+{
+    val mut sum := 0
+    for
+    {
+        val m := ch.recv()!
+        if !m.ok
+        {
+            break
+        }
+        sum = sum + m.value
+    }
+    r> sum
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(1)
+    val mut total := 0
+    scope
+    {
+        val p := spawn sender(ch.clone(), 100000)
+        val c := spawn receiver(ch.clone())
+        p.wait()!
+        total = c.wait()!
+    }
+    fmt.Println(fmt.ToString(total))
+}

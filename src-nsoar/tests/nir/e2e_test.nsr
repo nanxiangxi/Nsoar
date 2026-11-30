@@ -1,0 +1,42 @@
+package main
+
+import "fmt"
+import "nsoar/nir"
+
+// 端到端：手工构造 `fn add(a i64, b i64): i64 { ret a+b }` 的 NIR，渲染 LLVM。
+fn main()
+{
+    // entry 块：%v0 = add %a, %b ; ret %v0
+    val mut entry := nir.NewBasicBlock(0, "entry")
+    entry.Instrs.push(nir.Inst.Add(nir.Value.VReg(0), nir.Value.VarR("a"), nir.Value.VarR("b"), "i64"))
+    entry.Terminator = nir.Inst.Return(nir.Value.VReg(0))
+
+    val mut fnAdd := nir.Function {
+        Name: "add"
+        Params: [nir.ParamDecl { Name: "a", Type: "i64", IsMut: false }, nir.ParamDecl { Name: "b", Type: "i64", IsMut: false }]
+        ReturnType: "i64"
+        ErrorType: ""
+        Blocks: [entry]
+        IsExport: false
+    }
+
+    val mut m := nir.NewModule("demo")
+    m.AddFunction(fnAdd)
+
+    val want := "define i64 @add(i64 %a, i64 %b) {\nbb0:\n  %v0 = add %a, %b\n  ret %v0\n}\n"
+    val got := nir.RenderModule(m)
+    if got == want
+    {
+        fmt.Println("PASS e2e")
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println("FAIL e2e")
+        fmt.Println("--- got ---")
+        fmt.Print(got)
+        fmt.Println("--- want ---")
+        fmt.Print(want)
+        fmt.Println("FAILED")
+    }
+}

@@ -1,0 +1,27 @@
+// 设计来源: docs/开发流程/内存管理/设计-析构段.md（S2-C Map）
+// 设计要求: Map 析构由运行时遍历原语暴露布局、编译器生成回调按类型释放；
+//           字符串键/值与结构体值都不得进 desc 解释器
+// 判定点: 20 轮构造/释放三种 Map，长度累加正确
+
+package main
+import "fmt"
+
+struct Box
+{
+    label string
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut r := 0
+    for r < 20
+    {
+        val m1 := { "k" + fmt.ToString(r): fmt.ToString(r) }
+        val m2 := { 1: fmt.ToString(r) }
+        val m3 := { 2: Box{ label: fmt.ToString(r) } }
+        total = total + m1.len() + m2.len() + m3.len()
+        r = r + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

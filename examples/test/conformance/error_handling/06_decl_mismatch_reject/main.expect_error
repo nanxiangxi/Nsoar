@@ -1,0 +1,2 @@
+函数 'wrapSilent' 体内调用了返回 '!AppError' 的函数，但函数签名只声明了 '!DBError'
+函数 'wrapPropagate' 使用 '!>' 传播错误 '!AppError'，但函数签名未声明该错误类型

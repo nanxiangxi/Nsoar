@@ -1,0 +1,77 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §6.1（纯值类型内联）
+// 设计要求: 非逃逸纯值结构体的局部变量槽直接存放本体字节（P2b-2c）：
+//           赋值按值复制、循环重声明不读残留、返回/入容器不泄漏帧槽地址、
+//           字符串字段 ARC 平衡（ASan 必须干净）。
+// 判定点: 赋值互不影响；循环累计正确；返回局部变量仍有效；容器副本独立；
+//         mut 参数字段修改对调用方可见。
+
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+    tag string
+}
+
+fn make(tag string) : P
+{
+    val p := P { x: 7, tag: tag }
+    r> p
+}
+
+fn echo(p P) : P
+{
+    r> p
+}
+
+fn bump(mut p P)
+{
+    p.x = p.x + 1
+}
+
+fn main()
+{
+    // 赋值是值复制：改 a 不影响 b
+    val mut a := P { x: 1, tag: "a" }
+    val mut b := P { x: 2, tag: "b" }
+    a = b
+    a.x = 9
+    fmt.Println(fmt.ToString(b.x))
+    fmt.Println(fmt.ToString(a.x))
+
+    // 循环内重声明：每轮都从空槽开始，不读到上一轮已释放指针
+    val mut i := i64(0)
+    val mut total := i64(0)
+    for i < 3
+    {
+        val p := P { x: i, tag: "t" + fmt.ToString(i) }
+        total = total + p.x + i64(p.tag.len())
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+
+    // 返回局部值：调用方拿到独立且有效的本体
+    val m := make("m")
+    fmt.Println(fmt.ToString(m.x) + m.tag)
+
+    // 参数按值复制：改副本不影响源
+    val mut e := echo(m.clone())
+    e.tag = "E"
+    fmt.Println(m.tag + e.tag)
+
+    // 入容器：数组持有独立副本
+    val mut xs []P = []
+    val mut q := P { x: 5, tag: "q" }
+    xs.push(q.clone())
+    q.tag = "Q"
+    assume(xs.len() > 0)
+    fmt.Println(xs[0].tag + q.tag)
+
+    // mut 参数：字段修改写回同一本体
+    bump(q)
+    fmt.Println(fmt.ToString(q.x))
+
+    // 返回字面量/参数均不把局部帧槽地址带出函数
+    fmt.Println(make("z").tag)
+}

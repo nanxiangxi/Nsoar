@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md 第 1 条、示例第 3 节
+// 设计要求: val mut 声明可变；赋值后读取到新值
+// 判定点: final_url 由 raw_url 初始化后追加前缀
+package main
+import "fmt"
+
+fn main() {
+    val raw_url := "example.com"
+    val mut final_url := raw_url
+    final_url = "https://" + final_url
+    fmt.Println(final_url)
+}

@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §3
+// 设计要求: 空分支没有 y>，不能用于值位置
+// 判定点: 空 then 分支必须编译失败
+
+package main
+
+fn main()
+{
+    val r := if true
+    {
+    }
+    else
+    {
+        y> 1
+    }
+}

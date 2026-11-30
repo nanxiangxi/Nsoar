@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §1
+// 设计要求: 结构体/数组等没有单一值的类型不能作 Map 键
+// 判定点: 用结构体作键必须编译失败
+package main
+
+struct P
+{
+    x i64
+}
+
+fn main()
+{
+    val mut m map[P]i64 = {}
+    m.set(P { x: 1 }, 2)
+}

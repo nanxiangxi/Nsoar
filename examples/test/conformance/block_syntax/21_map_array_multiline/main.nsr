@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §5.2、§5.3（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: Map 与数组多行用换行分隔（用户文档 §6.2）
+// 判定点: 多行 Map / 数组均可取值与 len，输出 6
+package main
+import "fmt"
+
+fn main()
+{
+    val m := {
+        "a": 1
+        "b": 2
+    }
+    val a := [
+        1
+        2
+        3
+    ]
+    fmt.Println(fmt.ToString(m["a"] + m["b"] + a.len()))
+}

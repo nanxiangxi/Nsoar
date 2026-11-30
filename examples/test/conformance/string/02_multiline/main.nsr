@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: 字面量内允许直接换行
+// 判定点: 换行保留在字符串内容中
+
+package main
+import "fmt"
+
+fn main()
+{
+    val s := "line1
+line2"
+    fmt.Println(s)
+}

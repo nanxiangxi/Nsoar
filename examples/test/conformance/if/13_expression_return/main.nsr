@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §3
+// 设计要求: if 表达式可作为 r> 的返回值
+// 判定点: pick(true) 返回 a
+
+package main
+import "fmt"
+
+fn pick(f bool) : string
+{
+    r> if f
+    {
+        y> "a"
+    }
+    else
+    {
+        y> "b"
+    }
+}
+
+fn main()
+{
+    fmt.Println(pick(true))
+}

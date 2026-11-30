@@ -1,0 +1,13 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.4
+// 设计要求: .move() 可用于显式赋值转移点 `val b := a.move()`
+// 判定点: b 取得数组所有权，b[0] == 1
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := []i64{1, 2}
+    val b := a.move()
+    fmt.Println(fmt.ToString(b[0]))
+}

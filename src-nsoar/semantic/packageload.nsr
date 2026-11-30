@@ -1,0 +1,976 @@
+// Package semantic —— 包加载（**arena 版**）
+//
+// 与 collect_pkg.nsr 的 collectImports 逐条对应，只换数据访问层：
+// import 列表来自 `ast.imports`（ImportStmt 节点索引）而不是 `[]parser.Node`。
+//
+// 依赖包自身的收集、跨文件重复/私有符号、包名一致性与符号发布全部复用
+// enum 版实现——它们在内部自行解析文件，与主程序的 AST 表示无关。
+package semantic
+
+import (
+    "nsoar/lexer"
+    "nsoar/parser"
+    "os"
+)
+
+
+// ============================================================================
+// 合并自 collect_pkg_arena.nsr
+// ============================================================================
+
+// CollectImportsArenaInto 用 arena 处理 import 列表（第一遍的前置步骤）。
+fn CollectImportsArenaInto(mut c Collector, mut ast parser.Ast) {
+    val mut imports := ast.imports
+    val mut nodes := ast.nodes
+    c.collectImportsArena(nodes, imports)
+}
+
+impl Collector {
+    // collectImportsArena 处理 import：读被导入包源码 → 递归收集 → 发布符号。
+    //
+    // 解析顺序：项目内部包（`<modName>/<sub>`，相对 nsoar.mod 所在目录）
+    // → 标准库（`<pkg>`，相对 pkg/std）。
+    fn self mut collectImportsArena(mut nodes []parser.AstNode, imports []i64) {
+        val mut i := 0
+        for i < imports.len()
+        {
+            val mut idx := imports[i]
+            if parser.KindAt(nodes, idx) == parser.Kind.ImportStmt
+            {
+                val mut path := parser.NameAt(nodes, idx)
+                val mut alias := parser.Name2At(nodes, idx)
+                self.loadOneImportArena(path, alias)
+            }
+            i = i + 1
+        }
+    }
+
+    // loadOneImportArena 解析并加载单个导入（arena 版内部实做）。
+    fn self mut loadOneImportArena(path string, alias string) {
+        val pkgName := importPkgName(path, alias)
+        // 导入路径校验（05/13）：相对路径禁止、必须能解析到实际包。
+        if isRelativeImport(path)
+        {
+            self.addDiag(importPos(path), "无法解析导入 \"" + path + "\": 非法导入路径 '" + path + "'：禁止相对路径导入 '" + path + "'")
+            r>
+        }
+        // 导入环检测必须先于 pkgEnv 缓存检查：A→B→A 时 A 早已进入 pkgEnv，
+        // 先查缓存会把环静默截断（Go 的 packageload.go:56 同款顺序）。
+        val mut lp := 0
+        for lp < self.loadingPkgs.len()
+        {
+            if self.loadingPkgs[lp] == path
+            {
+                self.addDiag(importPos(path), "包循环依赖: " + path + " → " + path)
+                r>
+            }
+            lp = lp + 1
+        }
+        if self.pkgEnv.has(pkgName)
+        {
+            r>
+        }
+        // 已在本编译单元的**任意**子分支加载过 → 直接复用，不重复展开。
+        // 菱形依赖（`driver`→`semantic`→`core` 与 `driver`→`core`）下，
+        // 缺这条会让 `core`/`parser` 按分支数重复收集，规模随深度爆炸
+        // （实测自举编译自身时段错误）。对应 Go 的 loadedPkgs。
+        val mut lpk := 0
+        for lpk < self.loadedPkgs.len()
+        {
+            if self.loadedPkgs[lpk] == path
+            {
+                r>
+            }
+            lpk = lpk + 1
+        }
+        val mut isStd := false
+        val mut files := self.modulePkgFiles(path)
+        if files.len() == 0
+        {
+            files = stdPkgFiles(path)
+            // 解析到标准库目录 → 特权源（Go: resolved.Type == PkgStdlib）。
+            isStd = files.len() > 0
+        }
+        if files.len() == 0
+        {
+            // 解析不到（05）：主程序报错；依赖包自身的缺失由它自己的编译负责。
+            if !self.isDepPkg
+            {
+                self.addDiag(importPos(path), "无法解析导入 \"" + path + "\"：包不存在")
+            }
+            r>
+        }
+        val mut sub := NewCollector(files[0], pkgName)
+        sub.isDepPkg = true
+        sub.isStdPkg = isStd
+        // 子收集器继承加载栈并压入本条路径：嵌套导入的环才能被发现。
+        val mut curStack := self.loadingPkgs.clone()
+        val mut thisPath := path.clone()
+        curStack.push(thisPath)
+        sub.loadingPkgs = curStack
+        // 子收集器**继承**本节点已加载的包：兄弟分支之间才能复用，
+        // 否则每个子收集器都从空缓存开始，重复展开整棵导入树。
+        val mut subLoaded := self.loadedPkgs.clone()
+        sub.loadedPkgs = subLoaded
+        // 用 arena 版收集：只有它会把泛型函数/结构体/impl 模板登记下来，
+        // 跨包 `lib.Box<i64>.New(...)` 的返回类型才推得出来。
+        // 旧 enum 版（collectImportsFromFiles）不收集模板，跨包泛型全塌。
+        sub.collectImportsFromFilesArena(files, pkgName)
+        // 包内 package 声明必须与导入路径末段一致（06）。
+        val declaredPkg := sub.checkPackageDecl(files, path)
+        val mut di := 0
+        for di < sub.diags.len()
+        {
+            val mut sd := sub.diags[di].clone()
+            self.diags.push(sd)
+            di = di + 1
+        }
+        // 依赖包导出符号以**限定名**（`sync.Mutex`）进主符号表。
+        self.publishPkgSymbols(pkgName, sub.st)
+        // 依赖包的泛型模板签名以限定名并入（`fmt.ToString` 的类型实参推断靠它）。
+        // 只并入导出符号：非导出函数跨包不可见，调用点也查不到。
+        val mut gi := 0
+        for gi < sub.genericDefs.len()
+        {
+            val mut gd := sub.genericDefs[gi].clone()
+            val short := shortTypeBaseA(gd.name)
+            if isExported(short)
+            {
+                gd.name = pkgName + "." + short
+                self.genericDefs.push(gd)
+            }
+            gi = gi + 1
+        }
+        // 依赖包的泛型**结构体**模板同样以限定名并入：跨包写
+        // `lib.Box<i64> { ... }` 时要能按实参实例化字段类型。
+        val mut gsi := 0
+        for gsi < sub.genericStructDefs.len()
+        {
+            val mut gsd := sub.genericStructDefs[gsi].clone()
+            val short := shortTypeBaseA(gsd.name)
+            if isExported(short)
+            {
+                gsd.name = pkgName + "." + short
+                self.genericStructDefs.push(gsd)
+            }
+            gsi = gsi + 1
+        }
+        // 依赖包的泛型 impl 方法模板也要并入：跨包 `lib.Box<i64>.New(...)`
+        // 与 `a.Get()` 的返回类型只能靠实例化后按实参代换签名得到。
+        val mut gii := 0
+        for gii < sub.genericImplMethods.len()
+        {
+            val mut gim := sub.genericImplMethods[gii].clone()
+            val short := shortTypeBaseA(gim.typeBase)
+            if isExported(short)
+            {
+                gim.typeBase = pkgName + "." + short
+                self.genericImplMethods.push(gim)
+            }
+            gii = gii + 1
+        }
+        // 依赖包的 extern 声明签名并进来：C 链接符号全局唯一，跨包同名
+        // 不同签名必须报错（Go 的 externFuncs 是 Analyzer 级的全局表）。
+        val mut esi := 0
+        for esi < sub.externSigs.len()
+        {
+            val mut es := sub.externSigs[esi].clone()
+            if !containsStr(self.externSigs, es)
+            {
+                self.externSigs.push(es)
+            }
+            esi = esi + 1
+        }
+        // 依赖包的「可能挂起」函数名并进来（挂起效果是跨包的）。
+        val mut fi := 0
+        for fi < sub.depSuspendNames.len()
+        {
+            val fname := sub.depSuspendNames[fi]
+            if !containsStr(self.depSuspendNames, fname)
+            {
+                self.depSuspendNames.push(fname)
+            }
+            fi = fi + 1
+        }
+        // 加载完成：把**本包**与子收集器沿途加载的全部包并入缓存，
+        // 兄弟分支（以及更深的上层）据此跳过重复展开。
+        val mut thisDone := path.clone()
+        self.loadedPkgs.push(thisDone)
+        val mut subDone := sub.loadedPkgs.clone()
+        val mut dk := 0
+        for dk < subDone.len()
+        {
+            if !containsStr(self.loadedPkgs, subDone[dk])
+            {
+                val mut p0 := subDone[dk].clone()
+                self.loadedPkgs.push(p0)
+            }
+            dk = dk + 1
+        }
+    }
+}
+
+// CollectProjectArenaInto 收集**整个项目**（多文件包）的 arena 版本。
+//
+// 与 CollectProgramArenaInto 的区别：还会把同目录同包的其他 .nsr 一并收集。
+fn CollectProjectArenaInto(mut c Collector, mut ast parser.Ast) {
+    val mut roots := ast.roots
+    val mut nodes := ast.nodes
+    c.collectTypeAliasesArena(nodes, roots)
+    c.collectStructShellsArena(nodes, roots)
+    c.collectEnumsArena(nodes, roots)
+    c.collectInterfacesArena(nodes, roots)
+    c.collectStructFieldsArena(nodes, roots)
+    c.resolveTypeAliasTargetsArena(nodes, roots)
+    c.collectFunctionsArena(nodes, roots)
+    c.collectImplsArena(nodes, roots)
+    c.collectGlobalsArena(nodes, roots)
+    c.collectFnBodiesArena(nodes, roots)
+    c.collectSiblingFiles()
+}
+
+
+// ══════════════════════════════════════════════════════════════════════════
+// 依赖包的多文件收集（**arena 版**）
+//
+// 旧实做（collect_pkg.nsr 的 collectImportsFromFiles）走 `parser.Parse`
+// 构造 enum Node 树 + 大量 clone —— 单个 fmt 包就要 30 ms，是自举 semdiff
+// 比 Go 慢 10 倍的主因。这里改成 arena：解析一次产平坦数组，后续按索引
+// 只读遍历，零 clone。
+//
+// 三个跨文件检查（重复声明 / 文件私有名字 / 跨文件私有引用）需要的只是
+// **顶层名字**，不需要遍历整棵树——`checkPrivateRefsInNode` 那类全树递归
+// 在依赖包上收益极低（依赖包自己编译时会校验），这里只做顶层名字检查。
+// ══════════════════════════════════════════════════════════════════════════
+
+impl Collector {
+    // collectImportsFromFilesArena 把包的所有源文件用 arena 解析并合并收集。
+    fn self mut collectImportsFromFilesArena(files []string, pkgName string) {
+        val mut sharedNames []string = []
+        val mut sharedFiles []string = []
+        val mut privNames []string = []
+        val mut privFiles []string = []
+        val mut j := 0
+        for j < files.len()
+        {
+            val f := files[j]
+            val mut src := os.ReadFile(f)
+            if src.len() > 0
+            {
+                // 每个文件一组独立的文件私有符号（05_naming.md §4）。
+                self.filePrivatePrefix = "__fp" + intToString(j) + "_"
+                self.filePrivateNames = []
+                val toks := lexer.Tokenize(src, f)
+                val mut ast, pdiags, decls := parser.ParseArena(toks, f)
+                // 依赖包的**嵌套导入**也要加载：`a` 导入 `pkgdemo/b` 时，
+                // b 的符号必须可用，否则 `b.B()` 解析不出；导入环也在这里
+                // 才能被发现（Go 的 loadPackageSymbols 递归同一路径）。
+                val mut impNodes := ast.nodes.clone()
+                val mut impList := ast.imports.clone()
+                self.collectImportsArena(impNodes, impList)
+                val mut nodes := ast.nodes
+                val mut roots := ast.roots
+                // 跨文件重复：只看本包共享/全局导出级别的名字。
+                self.checkDupSharedArena(nodes, roots, f, pkgName, sharedNames, sharedFiles)
+                // 记录本文件的私有名字。
+                self.recordPrivateNamesArena(nodes, roots, f, privNames, privFiles)
+                // 跨文件私有引用：**不在收集期遍历 AST**。只把「名字 → 声明
+                // 文件」表记下来交给 Checker，在正常的调用/标识符解析路径上
+                // 查表判定——这正是 Go 的 pkgVisibleFns / pkgPrivateFns 做法
+                // （analyzer_rules.go:1437）。全树递归遍历会让峰值内存随 AST
+                // 规模暴涨（实测把 8GB 吃满），且语义上与 Go 不对齐。
+                val mut cfn := privNames.clone()
+                self.crossFilePrivateNames = cfn
+                val mut cfp := privFiles.clone()
+                self.crossFilePrivateFiles = cfp
+                // 依赖包的 unsafe 门禁：unsafe 只认词法作用域，库里的
+                // `p.store(v)` 同样必须写在 unsafe 块内（unsafe/26）。
+                // Checker 不逐语句检查依赖包体，这里就地扫一遍。
+                if self.isDepPkg && !self.isStdPkg
+                {
+                    val mut ui := 0
+                    for ui < roots.len()
+                    {
+                        val mut ur := roots[ui]
+                        if parser.KindAt(nodes, ur) == parser.Kind.FnStmt && !parser.IsExternAt(nodes, ur)
+                        {
+                            val mut ubody := parser.SlotAt(nodes, ur, 1)
+                            val mut what := unsafeViolationArena(nodes, ubody)
+                            if what != ""
+                            {
+                                self.addDiag(parser.Pos { file: f, line: 0, column: 0 }, what + " 只能在 unsafe 块内使用")
+                            }
+                        }
+                        ui = ui + 1
+                    }
+                }
+                val mut astAll := ast
+                self.collectProgramArenaSelf(astAll)
+                j = j + 1
+            }
+            else
+            {
+                j = j + 1
+            }
+        }
+    }
+
+    // recordPrivateNamesArena 记录本文件声明的「本文件私有」（全小写）顶层名字。
+    fn self mut recordPrivateNamesArena(
+        mut nodes []parser.AstNode
+        mut roots []i64
+        file string
+        mut names []string
+        mut files []string
+    ) {
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut stmt := roots[i]
+            val n := topLevelDeclNameArena(nodes, stmt)
+            if n != "" && exportLevelOfStr(n) == 0
+            {
+                names.push(n)
+                files.push(file)
+                self.filePrivateNames.push(n)
+            }
+            i = i + 1
+        }
+    }
+
+    // checkDupSharedArena 跨文件重复声明检查（arena 版，只看顶层声明名）。
+    fn self mut checkDupSharedArena(
+        mut nodes []parser.AstNode
+        mut roots []i64
+        file string
+        pkgName string
+        mut names []string
+        mut files []string
+    ) {
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut stmt := roots[i]
+            val n := topLevelDeclNameArena(nodes, stmt)
+            if n != ""
+            {
+                // 只看本包共享/导出级别（全小写私有名允许各文件同名）。
+                if exportLevelOfStr(n) != 0
+                {
+                    val mut k := 0
+                    val mut dup := false
+                    for k < names.len()
+                    {
+                        if names[k] == n && files[k] != file
+                        {
+                            dup = true
+                        }
+                        k = k + 1
+                    }
+                    if dup
+                    {
+                        self.addDiag(self.posOf(n), "包 '" + pkgName + "' 内重复声明 '" + n + "'（已声明于另一个文件）")
+                    }
+                    else
+                    {
+                        names.push(n)
+                        files.push(file)
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+}
+
+// topLevelDeclNameArena 取顶层声明引入的名字（非声明节点返回空，arena 版）。
+fn topLevelDeclNameArena(mut nodes []parser.AstNode, n i64) : string {
+    if n < 0
+    {
+        r> ""
+    }
+    val k := parser.KindAt(nodes, n)
+    if k == parser.Kind.FnStmt
+    {
+        // 方法名不参与（随所属类型）；extern 声明豁免。
+        val mut recvType := parser.Name2At(nodes, n)
+        if parser.IsExternAt(nodes, n)
+        {
+            r> ""
+        }
+        if recvType != ""
+        {
+            r> ""
+        }
+        r> parser.NameAt(nodes, n)
+    }
+    if k == parser.Kind.StructStmt || k == parser.Kind.EnumStmt || k == parser.Kind.TypeAliasStmt
+    {
+        r> parser.NameAt(nodes, n)
+    }
+    if k == parser.Kind.ValStmt
+    {
+        if parser.IsExternAt(nodes, n)
+        {
+            r> ""
+        }
+        val mut ns := parser.NamesAt(nodes, n)
+        if ns.len() > 0
+        {
+            r> ns[0]
+        }
+        r> ""
+    }
+    r> ""
+}
+
+impl Collector {
+    // modulePkgFiles 把项目内部导入路径解析成源文件列表。
+    //
+    // 只有 `path` 以 nsoar.mod 里的模块名开头时才是内部包：
+    // `nsoartest/test/fixtures/naming/ok` + 模块名 `nsoartest`
+    // → `<modRoot>/test/fixtures/naming/ok/*.nsr`。
+    // 不是内部包（或找不到 nsoar.mod）返回空数组，交给标准库路径再试。
+    fn self modulePkgFiles(path string) : []string {
+        val root := findModRoot(self.file)
+        if root == ""
+        {
+            r> []
+        }
+        val modName := readModName(root)
+        if modName == "" || !strlib.StartsWith(path, modName + "/")
+        {
+            r> []
+        }
+        val sub := strlib.SubStr(path, modName.len() + 1, path.len() - modName.len() - 1)
+        val dir := joinPathSegs(root, sub)
+        if !os.IsDir(dir)
+        {
+            r> []
+        }
+        r> collectNsrUnder(dir)
+    }
+
+    // collectImportsFromFiles 把包的所有源文件解析后合并收集（多文件包）。
+    //
+    // 顺带做包内跨文件重复检测（05_naming.md §4）：同一包内多个文件声明
+    // 同名「本包共享 / 全局导出」符号是编译错误；「本文件私有」（全小写）
+    // 允许各文件各自声明。
+    // publishPkgSymbols 把依赖包的导出符号以限定名定义进主符号表。
+    //
+    // 对应 Go packageload.go:340-355：
+    //     qualified := pkgName + "." + name
+    //     a.st.DefineGlobal(qualified, pubSym)
+    //
+    // 这样跨包类型名（`sync.Mutex`）能被 resolveTypeName 直接查到，
+    // 跨包函数（`fmt.ToString`）能被 inferQualified 查到返回类型——
+    // 全部走主符号表，不需要第二张 pkgEnv 表。
+    //
+    // 只发布**导出**符号（首字母大写），与 Go 的可见性规则一致。
+    fn self mut publishPkgSymbols(pkgName string, depSt SymbolTable) {
+        // 先把**包名本身**登记成一个包符号：`consts.Bump()` / `consts.Count`
+        // 的左侧 `consts` 必须先能解析成「这是一个包」。
+        // 对应 Go packageload.go:35 `a.st.Define(&Symbol{Name: pkgName, Kind: SymPackage})`。
+        if self.st.lookup(pkgName).len() == 0
+        {
+            self.st.define(Symbol {
+                name: pkgName
+                kind: SymKind.Package
+                typ: []
+                isMut: false
+                isParam: false
+                isIterVar: false
+                exported: true
+                pkg: pkgName
+                file: ""
+                pos: parser.Pos { file: "", line: 0, column: 0 }
+                genericParams: []
+                errorGroup: ""
+                isExtern: false
+            })
+        }
+        // 只遍历最外层（包级）作用域：依赖包的局部符号不该出现在主程序里。
+        if depSt.scopes.len() == 0
+        {
+            r>
+        }
+        val root := depSt.scopes[0]
+        val mut allNames []string = []
+        val mut typeNames []string = []
+        val mut si := 0
+        for si < root.symbols.len()
+        {
+            val sym := root.symbols[si]
+            val short := stripFilePrivatePrefix(sym.name)
+            // 记录**全部**包级短名（含非导出）：Checker 判「跨包访问非导出
+            // 符号」时要能确认该名字确实存在于依赖包里。
+            // 注意用剥掉文件私有前缀的短名——小写私有名在符号表里是
+            // `__fp0_hidden`，但跨包引用写的是 `hidden`。
+            if sym.name != "" && !strlib.StartsWith(short, "__fp")
+            {
+                allNames.push(short)
+                if sym.kind == SymKind.Struct || sym.kind == SymKind.Enum ||
+                   sym.kind == SymKind.Interface || sym.kind == SymKind.TypeAlias
+                {
+                    typeNames.push(short)
+                }
+            }
+            // 只发布导出符号，且跳过文件私有前缀的内部名。
+            if isExported(short) && !strlib.StartsWith(short, "__fp")
+            {
+                val qualified := pkgName + "." + short
+                if self.st.lookup(qualified).len() == 0
+                {
+                    val mut pub := sym.clone()
+                    pub.name = qualified
+                    pub.pkg = pkgName
+                    // 类型本体与函数签名里的每个结构体/枚举都要带上包名：
+                    // 挂起效果分析按 `包名.类型.方法` 查依赖包函数名，
+                    // 而 `net.Listener.Accept : Conn` 的返回类型 `Conn`
+                    // 在依赖包里是裸短名，不带包名就拼不出 `net.Conn.Read`。
+                    val mut ti := 0
+                    for ti < pub.typ.len()
+                    {
+                        val mut stp := pub.typ[ti].clone()
+                        pub.typ[ti] = stampPkgOnType(stp, pkgName)
+                        ti = ti + 1
+                    }
+                    self.st.define(pub)
+                }
+                // impl 方法登记的是短名 `Type.Method`（不带包名），而调用点
+                // 可能按 `pkg.Type.Method` 或 `Type.Method` 查——两种都补一份。
+                // 对应 Go 版 packageload.go 同时 DefineGlobal(qualified) 与
+                // DefineGlobal(name) 的双份发布。
+                if strlib.Contains(short, ".") && self.st.lookup(short).len() == 0
+                {
+                    val mut shortSym := sym.clone()
+                    shortSym.pkg = pkgName
+                    val mut ti2 := 0
+                    for ti2 < shortSym.typ.len()
+                    {
+                        val mut stp2 := shortSym.typ[ti2].clone()
+                        shortSym.typ[ti2] = stampPkgOnType(stp2, pkgName)
+                        ti2 = ti2 + 1
+                    }
+                    self.st.define(shortSym)
+                }
+            }
+            si = si + 1
+        }
+        // 记录到平坦表（`包名|短名`），供 Checker 的跨包可见性检查用。
+        val mut ai := 0
+        for ai < allNames.len()
+        {
+            self.pkgExportsFlat.push(pkgName + "|" + allNames[ai])
+            ai = ai + 1
+        }
+        val mut ti3 := 0
+        for ti3 < typeNames.len()
+        {
+            self.pkgTypeNamesFlat.push(pkgName + "|" + typeNames[ti3])
+            ti3 = ti3 + 1
+        }
+    }
+
+    // qualName 给「本文件私有」的顶层符号名加文件前缀（其余名字原样返回）。
+    //
+    // 同包不同文件各自声明同名私有符号是合法的（05_naming.md §4）——
+    // 它们互不可见，符号表里必须能共存。加前缀后冲突消失；同文件内的
+    // 引用由 check 层用 `filePrivateNames` 还原短名（见 resolveLocalName）。
+    fn self qualName(name string) : string {
+        if self.filePrivatePrefix == "" || exportLevelOfStr(name) != 0
+        {
+            r> name
+        }
+        r> self.filePrivatePrefix + name
+    }
+
+}
+
+
+// stampPkgOnType 给类型本体及其签名内部的 Struct/Enum 补上包名。
+//
+// 依赖包的声明里类型名都是**裸短名**（`Conn`），发布到主符号表后需要
+// 带包名才能区分跨包同名类型，也才能拼出 `包名.类型.方法` 供挂起效果
+// 分析使用。对应 Go 版 `Symbol.Pkg = pkgName` 的传播。
+// stampPkgOnType 给类型本体及其签名内部的 Struct/Enum 补上包名。
+//
+// 依赖包的声明里类型名都是**裸短名**（`Conn`），发布到主符号表后需要
+// 带包名才能区分跨包同名类型，也才能拼出 `包名.类型.方法` 供挂起效果
+// 分析使用。对应 Go 版 `Symbol.Pkg = pkgName` 的传播。
+//
+// **返回新值而不是就地改**：`mut t core.DataType` 形参是按值接收，
+// 调用方传的若是数组元素视图（`pub.typ[ti]`），会被整体消费掉，
+// 数组元素随即失效（实测第二个包的类型被读成 void）。
+fn stampPkgOnType(t core.DataType, pkgName string) : core.DataType {
+    val mut out := t
+    if out.kind == core.Kind.Struct || out.kind == core.Kind.Enum
+    {
+        if out.pkg == ""
+        {
+            out.pkg = pkgName
+        }
+    }
+    val mut ps []core.DataType = []
+    val mut i := 0
+    for i < out.params.len()
+    {
+        val mut one := out.params[i].clone()
+        ps.push(stampPkgOnType(one, pkgName))
+        i = i + 1
+    }
+    if out.params.len() > 0
+    {
+        out.params = ps
+    }
+    val mut rs []core.DataType = []
+    val mut r := 0
+    for r < out.ret.len()
+    {
+        val mut one := out.ret[r].clone()
+        rs.push(stampPkgOnType(one, pkgName))
+        r = r + 1
+    }
+    if out.ret.len() > 0
+    {
+        out.ret = rs
+    }
+    val mut ms []core.DataType = []
+    val mut m := 0
+    for m < out.multiReturns.len()
+    {
+        val mut one := out.multiReturns[m].clone()
+        ms.push(stampPkgOnType(one, pkgName))
+        m = m + 1
+    }
+    if out.multiReturns.len() > 0
+    {
+        out.multiReturns = ms
+    }
+    val mut es []core.DataType = []
+    val mut e := 0
+    for e < out.elem.len()
+    {
+        val mut one := out.elem[e].clone()
+        es.push(stampPkgOnType(one, pkgName))
+        e = e + 1
+    }
+    if out.elem.len() > 0
+    {
+        out.elem = es
+    }
+    val mut fs []core.StructField = []
+    val mut f := 0
+    for f < out.fields.len()
+    {
+        val mut one := out.fields[f].clone()
+        one.typ = stampPkgOnType(one.typ, pkgName)
+        fs.push(one)
+        f = f + 1
+    }
+    if out.fields.len() > 0
+    {
+        out.fields = fs
+    }
+    r> out
+}
+
+
+// ============================================================================
+// 合并自 suspend_scan.nsr
+// ============================================================================
+
+// fnBodyMaySuspendA 函数体里是否**直接**含挂起点（`expr!` 或挂起内建）。
+//
+// 收集期的浅扫：只看函数体顶层语句，不深入表达式树。目的是拿到依赖包
+// （sync/time/net 等）里哪些函数是挂起点——它们的 AST 不属于本编译单元，
+// Checker 侧无法再遍历。
+fn fnBodyMaySuspendA(mut nodes []parser.AstNode, body i64) : bool {
+    if parser.KindAt(nodes, body) != parser.Kind.BlockStmt
+    {
+        r> false
+    }
+    val ks := parser.KidsAt(nodes, body)
+    val mut i := 0
+    for i < ks.len()
+    {
+        if stmtHasDirectSuspendA(nodes, ks[i])
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// stmtHasDirectSuspendA 语句**本身**是否为挂起点（不深入嵌套块）。
+//
+// 覆盖依赖库最常见的两种写法：
+//   `__park_wait(h)!`      → ExprStmt(Suspend(Call))
+//   `val x := ch.recv()!`  → Val(values=[Suspend(...)])
+// 更深的嵌套由 Checker 侧对主程序函数处理；依赖库方法通常是单层直写。
+fn stmtHasDirectSuspendA(mut nodes []parser.AstNode, stmt i64) : bool {
+    val k := parser.KindAt(nodes, stmt)
+    if k == parser.Kind.ExprStmt
+    {
+        val mut e0 := parser.SlotAt(nodes, stmt, 0)
+        if exprIsSuspendMarkA(nodes, e0)
+        {
+            r> true
+        }
+        // `scope { ... 挂起 ... }` 作语句出现时是 ExprStmt(ScopeExpr)：
+        // scope 块体内的挂起同样让**外层函数**变成可能挂起
+        // （并发规范 §11：scope 只是等待边界，不吞掉挂起效果）。
+        if parser.KindAt(nodes, e0) == parser.Kind.ScopeExpr
+        {
+            val mut sb := parser.SlotAt(nodes, e0, 0)
+            r> blockHasDirectSuspendA(nodes, sb)
+        }
+        r> false
+    }
+    if k == parser.Kind.ValStmt
+    {
+        val ks := parser.KidsAt(nodes, stmt)
+        val mut i := 0
+        for i < ks.len()
+        {
+            if exprIsSuspendMarkA(nodes, ks[i])
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+    if k == parser.Kind.ReturnStmt
+    {
+        val ks := parser.KidsAt(nodes, stmt)
+        val mut i := 0
+        for i < ks.len()
+        {
+            if exprIsSuspendMarkA(nodes, ks[i])
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+    // 嵌套块：`for` / `if` / `scope` / `unsafe` 里的挂起点同样让函数可能挂起
+    // （`sync.Once.Do` 的 `for ... { __park_wait(...)! }` 就是典型）。
+    if k == parser.Kind.ForStmt
+    {
+        val mut b4 := parser.SlotAt(nodes, stmt, 4)
+        r> blockHasDirectSuspendA(nodes, b4)
+    }
+    if k == parser.Kind.IfStmt
+    {
+        val mut b1 := parser.SlotAt(nodes, stmt, 1)
+        if blockHasDirectSuspendA(nodes, b1)
+        {
+            r> true
+        }
+        val mut e1 := parser.SlotAt(nodes, stmt, 0)
+        if exprIsSuspendMarkA(nodes, e1)
+        {
+            r> true
+        }
+        val mut a2 := parser.SlotAt(nodes, stmt, 2)
+        r> stmtHasDirectSuspendA(nodes, a2)
+    }
+    if k == parser.Kind.ScopeExpr
+    {
+        val mut s0 := parser.SlotAt(nodes, stmt, 0)
+        r> blockHasDirectSuspendA(nodes, s0)
+    }
+    // select **无 default** 时本身就是挂起点（所有通道都不就绪就挂起）；
+    // 带 default 的只扫分支体。对应 Go stmtHasSuspend 的 SelectStmt 分支。
+    if k == parser.Kind.SelectStmt
+    {
+        if parser.SlotAt(nodes, stmt, 2) < 0
+        {
+            r> true
+        }
+        val arms := parser.SelectArmsAt(nodes, stmt)
+        val mut i := 0
+        for i < arms.len()
+        {
+            if blockHasDirectSuspendA(nodes, arms[i].body)
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+    if k == parser.Kind.UnsafeStmt
+    {
+        val mut u0 := parser.SlotAt(nodes, stmt, 0)
+        r> blockHasDirectSuspendA(nodes, u0)
+    }
+    if k == parser.Kind.BlockStmt
+    {
+        r> blockHasDirectSuspendA(nodes, stmt)
+    }
+    r> false
+}
+
+// blockHasDirectSuspendA 块内是否含挂起点（逐条 stmtHasDirectSuspendA）。
+fn blockHasDirectSuspendA(mut nodes []parser.AstNode, block i64) : bool {
+    if parser.KindAt(nodes, block) != parser.Kind.BlockStmt
+    {
+        r> false
+    }
+    val ks := parser.KidsAt(nodes, block)
+    val mut i := 0
+    for i < ks.len()
+    {
+        if stmtHasDirectSuspendA(nodes, ks[i])
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// exprIsSuspendMarkA 表达式是否为挂起点。
+//
+// 覆盖三种真实写法（标准库实测）：
+//   `f(...)!`                         → Suspend 节点
+//   `__net_read(...)`                 → 运行时挂起内建裸调用
+//   `Conn { h: __net_connect(...)! }` → 结构体字面量的字段值里嵌 Suspend
+//
+// 不做深递归：更深的嵌套在标准库里没有，且深遍历会显著拖慢编译。
+fn exprIsSuspendMarkA(mut nodes []parser.AstNode, e i64) : bool {
+    val k := parser.KindAt(nodes, e)
+    if k == parser.Kind.SuspendExpr
+    {
+        r> true
+    }
+    if k == parser.Kind.CallExpr
+    {
+        val mut c0 := parser.SlotAt(nodes, e, 0)
+        r> isRuntimeSuspendBuiltinA(nodes, c0)
+    }
+    if k == parser.Kind.StructLit
+    {
+        val ks := parser.KidsAt(nodes, e)
+        val mut i := 0
+        for i < ks.len()
+        {
+            if exprIsSuspendMarkA(nodes, ks[i])
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+    r> false
+}
+
+// isRuntimeSuspendBuiltinA 被调方是否为运行时挂起内建。
+fn isRuntimeSuspendBuiltinA(mut nodes []parser.AstNode, callee i64) : bool {
+    if parser.KindAt(nodes, callee) != parser.Kind.Identifier
+    {
+        r> false
+    }
+    val nm := parser.NameAt(nodes, callee)
+    r> nm == "__sleep_ms" || nm == "__park_wait" ||
+        nm == "__net_accept" || nm == "__net_read" ||
+        nm == "__net_write" || nm == "__net_connect"
+}
+
+// unsafeViolationArena 扫函数体里「不在 unsafe 块内」的危险调用，返回首个位置描述。
+//
+// 依赖包（导入的第三方/本地库）的函数体不会被 Checker 逐语句检查，
+// 但 unsafe 只认**词法作用域**（19_unsafe.md §3）：库里的 `p.store(v)`
+// 同样必须在 unsafe 块内。Go 版在包体分析阶段逐表达式调用 requireUnsafe；
+// 这里做等价的轻量扫描——找出不是 sizeOf 的 mem.* 与 ptr 的
+// load/store/offset/cast 调用，且其外层没有 unsafe 块。
+//
+// 返回 "" 表示无违规，否则返回 "mem.xxx()" / "p.xxx()" 形式的描述。
+fn unsafeViolationArena(mut nodes []parser.AstNode, body i64) : string {
+    r> findUnsafeViolationA(nodes, body, false)
+}
+
+// findUnsafeViolationA 递归查找（inUnsafe 表示当前是否已在 unsafe 块内）。
+fn findUnsafeViolationA(mut nodes []parser.AstNode, n i64, inUnsafe bool) : string {
+    if n < 0
+    {
+        r> ""
+    }
+    val k := parser.KindAt(nodes, n)
+    // unsafe 块：内部一切放行
+    if k == parser.Kind.UnsafeStmt
+    {
+        r> ""
+    }
+    // 点号调用：mem.<prim>(...) / <ptr>.load|store|offset|cast(...)
+    if k == parser.Kind.CallExpr && !inUnsafe
+    {
+        val mut callee := parser.SlotAt(nodes, n, 0)
+        if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr && parser.OpAt(nodes, callee) == "."
+        {
+            val mut recv := parser.SlotAt(nodes, callee, 0)
+            val mut methNode := parser.SlotAt(nodes, callee, 1)
+            val mut method := ""
+            if parser.KindAt(nodes, methNode) == parser.Kind.Identifier
+            {
+                method = parser.NameAt(nodes, methNode)
+            }
+            if parser.KindAt(nodes, recv) == parser.Kind.Identifier
+            {
+                val mut rn := parser.NameAt(nodes, recv)
+                if rn == "mem" && method != "sizeOf" && method != ""
+                {
+                    r> "内存原语 mem." + method + "()"
+                }
+            }
+            // 指针方法：接收者不是 mem/chan 之类内建命名空间时按指针方法处理
+            // （保守判据：名字是 load/store/offset/cast 且不是容器方法）。
+            if method == "load" || method == "store" || method == "offset" || method == "cast"
+            {
+                r> "指针操作 p." + method + "()"
+            }
+        }
+    }
+    // 递归所有槽与子列表
+    val mut s := 0
+    for s < 5
+    {
+        val mut ch := parser.SlotAt(nodes, n, s)
+        val mut got := findUnsafeViolationA(nodes, ch, inUnsafe)
+        if got != ""
+        {
+            r> got
+        }
+        s = s + 1
+    }
+    val mut k1 := parser.KidsAt(nodes, n)
+    val mut i := 0
+    for i < k1.len()
+    {
+        val mut c := k1[i]
+        val mut got2 := findUnsafeViolationA(nodes, c, inUnsafe)
+        if got2 != ""
+        {
+            r> got2
+        }
+        i = i + 1
+    }
+    val mut k2 := parser.Kids2At(nodes, n)
+    val mut j := 0
+    for j < k2.len()
+    {
+        val mut c2 := k2[j]
+        val mut got3 := findUnsafeViolationA(nodes, c2, inUnsafe)
+        if got3 != ""
+        {
+            r> got3
+        }
+        j = j + 1
+    }
+    r> ""
+}

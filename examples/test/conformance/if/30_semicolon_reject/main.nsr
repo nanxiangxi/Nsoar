@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §5
+// 设计要求: 分号不是语法
+// 判定点: if 块内分号必须编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    if true
+    {
+        fmt.Println("a");
+    }
+}

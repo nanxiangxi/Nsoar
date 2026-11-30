@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md
+// 设计要求: 带符号整数字面量可直接初始化窄整数（字面量按声明类型解释）
+// 判定点: val b i8 = -128 得到 -128
+
+package main
+import "fmt"
+
+fn main()
+{
+    val b i8 = -128
+    val c i16 = -300
+    fmt.Println(fmt.ToString(i64(b)))
+    fmt.Println(fmt.ToString(i64(c)))
+    fmt.Println(fmt.ToString(i64(b / -1)))
+}

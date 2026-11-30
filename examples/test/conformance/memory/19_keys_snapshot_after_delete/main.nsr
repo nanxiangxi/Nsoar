@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §4
+// 设计要求: Map.keys() 返回独立快照，后续 del/set 不影响快照
+// 判定点: 删除 b、覆盖 a 后 keys 仍为 a,b
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[string]i64 = {"a": 1, "b": 2}
+    val keys := m.keys()
+    m.set("a", 9)
+    m.del("b")
+    assume(keys.len() > 0)
+    assume(keys.len() > 1)
+    fmt.Println(keys[0] + "," + keys[1])
+    fmt.Println(fmt.ToString(m.len()))
+}

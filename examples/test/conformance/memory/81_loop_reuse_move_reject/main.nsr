@@ -1,0 +1,42 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.5（D381 配对负例）
+// 设计要求: 循环体内 move 后**继续往下执行**（非 `r>` 终止路径）必须拒绝——
+//           第二轮迭代会读到已释放值。与 80_return_in_loop_move_ok 形成正反对照。
+//
+// 注意：被 move 的类型必须**含堆字段**（这里用 []i64）。string 是 ARC
+// 引用计数，含 string 的结构体是值类型，赋值只加引用、不转移所有权
+//（05_内存管理/README.md §2.1 的字段递归判定）。
+// 判定点: for 体内（move 后继续循环，非 `r>`）move box 进 wrap，编译失败
+package main
+import "fmt"
+
+struct P
+{
+    xs []i64
+}
+
+struct Box
+{
+    inner P
+}
+
+fn wrap(p P) : Box
+{
+    r> Box { inner: p }
+}
+
+fn loop(box P)
+{
+    val mut i := 0
+    for i < 3
+    {
+        // move box 后继续往下执行（非 `r>` 终止路径）→ 第二轮读到已释放值，必须拒绝
+        val x := wrap(box)
+        fmt.Println(fmt.ToString(x.inner.xs.len()))
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    loop(P { xs: [] })
+}

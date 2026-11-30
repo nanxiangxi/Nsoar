@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §2.1
+// 设计要求: 字符字面量 'a' 的类型是 u8(u8)，支持转义，可与整数比较
+// 判定点: 各转义与普通字符的数值正确，能参与比较
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString('a'))
+    fmt.Println(fmt.ToString('0'))
+    fmt.Println(fmt.ToString('\n'))
+    fmt.Println(fmt.ToString('\\'))
+    fmt.Println(fmt.ToString('\''))
+    val c u8 = 'Z'
+    fmt.Println(fmt.ToString(c))
+    if c == 'Z'
+    {
+        fmt.Println("match")
+    }
+    if c > 'A' && c < 'a'
+    {
+        fmt.Println("upper")
+    }
+}

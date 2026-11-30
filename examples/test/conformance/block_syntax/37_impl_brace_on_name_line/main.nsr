@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §3、§5
+// 设计要求: impl 块的多行块只要求 '{' 右边换行；类型名可留在 '{' 左侧
+// 判定点: `impl P {` + 换行方法 + 独占一行 '}' 合法
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+impl P {
+    fn self get() : i64
+    {
+        r> self.x
+    }
+}
+
+fn main()
+{
+    val p := P { x: 4 }
+    fmt.Println(fmt.ToString(p.get()))
+}

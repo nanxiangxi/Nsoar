@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.1
+// 设计要求: 纯值结构在分支内赋值也是复制，分支外源变量仍可用。
+// 判定点: 输出 1 1
+package main
+import "fmt"
+
+struct Box
+{
+    v i64
+}
+
+fn main()
+{
+    val a := Box{ v: 1 }
+    val mut flag := true
+    if flag {
+        val c := a
+        fmt.Println(fmt.ToString(c.v))
+    }
+    fmt.Println(fmt.ToString(a.v))
+}

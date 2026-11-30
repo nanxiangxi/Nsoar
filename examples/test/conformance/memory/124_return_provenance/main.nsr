@@ -1,0 +1,39 @@
+// 设计来源: docs/开发流程/内存管理/设计-P5返回transfer摘要.md
+// 设计要求: 返回来源摘要必须区分 Fresh（本帧新建）与 Param（实参转发）：
+//           参数转发链不需要 region.transfer，Fresh 字面量需要尾段移交。
+// 判定点: 参数转发返回的数组可正常读取，源数组仍有效；Fresh 字面量返回
+//         后调用方拿到有效对象（ASan 必须干净）。
+
+package main
+import "fmt"
+
+fn tail(xs []i64) : []i64
+{
+    r> xs
+}
+
+fn mid(xs []i64) : []i64
+{
+    r> tail(xs)
+}
+
+fn makeArr(n i64) : []i64
+{
+    r> [n, n + 1, n + 2]
+}
+
+fn main()
+{
+    // Param(0) → Param(0)：两级转发，不应为本帧移交尾段
+    val a := [1, 2, 3]
+    val b := mid(a.clone())
+    fmt.Println(fmt.ToString(b.len()))
+    assume(b.len() > 1)
+    fmt.Println(fmt.ToString(b[1]))
+    fmt.Println(fmt.ToString(a.len()))
+
+    // Fresh：字面量在本帧 region 新建，返回时 transfer 给调用方
+    val c := makeArr(7)
+    assume(c.len() > 2)
+    fmt.Println(fmt.ToString(c[2]))
+}

@@ -1,0 +1,35 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §4.1
+// 设计要求: 错误型多返回值 spawn 的成功/失败路径都能经 wait()! !> 处理
+// 判定点: 成功得到 5,ok；失败走处理块得到 -1,caught
+
+package main
+import "fmt"
+
+fn mayFail(n i64) : (i64, string) !WorkError
+{
+    if n < 0
+    {
+        r> WorkError::Bad
+    }
+    r> n, "ok"
+}
+
+fn main()
+{
+    scope
+    {
+        val t1 := spawn mayFail(5)
+        val a, b := t1.wait()! !> {
+            r> 0 - 1, "err"
+        }
+        fmt.Println(fmt.ToString(a) + "," + b)
+    }
+    scope
+    {
+        val t2 := spawn mayFail(0 - 1)
+        val c, d := t2.wait()! !> {
+            r> 0 - 1, "caught"
+        }
+        fmt.Println(fmt.ToString(c) + "," + d)
+    }
+}

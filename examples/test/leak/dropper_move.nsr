@@ -1,0 +1,25 @@
+package main
+import "fmt"
+val mut drops i64 = 0
+struct Res
+{
+ name string
+}
+impl Res
+{
+    fn self mut drop()
+    {
+        drops = drops + 1
+    }
+}
+fn main()
+{
+    val mut i i64 = 0
+    for i < 1000000
+    {
+        val a := Res { name: "a" }
+        val b := a
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(drops))
+}

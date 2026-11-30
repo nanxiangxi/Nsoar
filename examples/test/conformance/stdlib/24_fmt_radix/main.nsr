@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/06_标准库/README.md（fmt 段，D312）
+// 设计要求: 进制与补零格式化（编译器生成 IR 要写十六进制常量、调试信息要定宽）
+// 判定点: ToHex/ToHexUpper/ToHexPad/ToBin/ToOct/ToDecPad 全部正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToHex(255))
+    fmt.Println(fmt.ToHexUpper(255))
+    fmt.Println(fmt.ToHexPad(31, 4))
+    fmt.Println(fmt.ToBin(5))
+    fmt.Println(fmt.ToOct(8))
+    fmt.Println(fmt.ToDecPad(4, 4))
+    fmt.Println(fmt.ToHex(0))
+    fmt.Println(fmt.ToHex(0 - 16))
+}

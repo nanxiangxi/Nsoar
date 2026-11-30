@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §4、19_unsafe.md §8
+// 设计要求: --link-lib <name> → 链接器 -l<name>，让 extern fn 能用到
+//           非 libc 默认库的符号（这里用数学库的 sqrt）；调用点无需 unsafe
+// 判定点: --link-lib m 下 sqrt 可链接并返回正确结果
+package main
+import "fmt"
+
+extern fn sqrt(x f64) : f64
+
+fn main()
+{
+    fmt.Println(fmt.ToString(sqrt(9.0)))
+}

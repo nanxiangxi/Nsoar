@@ -1,0 +1,1655 @@
+// Package semantic —— 参数效果分析
+//
+// 目的：判断函数的每个参数是「只读借用」还是「变更/逃逸」。
+// 只读参数在调用点**不转移所有权**——调用后源变量仍可使用。
+//
+// 例子：
+//
+//	fn first(xs []i64) : i64 { r> xs[0] }      // xs 只读
+//	val a := []i64{1, 2}
+//	val x := first(a)
+//	val y := first(a)                          // a 仍可用（没被移走）
+//
+// 对比：
+//
+//	fn consume(xs []i64) { xs.push(1) }        // xs 被变更 → 移动
+//	val a := []i64{1, 2}
+//	consume(a)
+//	consume(a)                                 // 编译错误：a 已转移
+//
+// 方法：固定点迭代（单调升级，有限步终止）
+//   1. 所有参数初始为只读（乐观）
+//   2. 扫描函数体，发现变更/逃逸用法就升级为逃逸
+//   3. 调用点传播被调方的参数效果（传递闭包）
+//   4. 重复直到不再变化
+//
+// 保守原则：**未知函数/未知方法一律按逃逸处理**。判不准时宁可让调用点
+// 转移所有权（用户会看到「变量已转移」的错误），也不要误判成只读而
+// 放行一次 use-after-free。
+package semantic
+
+import (
+    "nsoar/core"
+    "nsoar/parser"
+)
+
+
+// ============================================================================
+// 合并自 effect.nsr
+// ============================================================================
+
+// ParamEffect 参数效果。
+enum ParamEffect
+{
+    // ReadOnly 只读：调用点不转移所有权
+    ReadOnly
+    // Escape 变更或逃逸：调用点必须转移所有权
+    Escape
+}
+
+// ParamEffects 一个函数的参数效果表（下标 = 形参序号）。
+struct ParamEffects
+{
+    // fnName 函数名（含类型前缀，如 "Box.add"）
+    fnName string
+    // effects 每个形参的效果
+    effects []ParamEffect
+    // mutFlags 每个形参是否声明为 `mut` 可变借用。
+    //
+    // `mut` 参数的效果**永远是只读**（调用点不转移所有权），哪怕函数体
+    // 里改了它——这正是 mut 的意义：借用而非转移。所以它们不参与升级。
+    mutFlags []bool
+    // hasBody 是否有函数体（无体的 extern/intrinsic 不参与分析）
+    hasBody bool
+}
+
+// EffectTable 所有函数的效果表。
+//
+// 用数组而不是 Map：Nsoar 的 Map 键虽已泛型化，但这里需要「按名字查找 +
+// 整体遍历」两种操作，数组更直接；规模是单个包的函数数，线性查找够用。
+struct EffectTable
+{
+    // entries 全部函数的效果条目
+    entries []ParamEffects
+}
+
+impl EffectTable {
+    // find 按名字查条目下标（-1 = 未找到）。
+    fn self find(name string) : i64 {
+        val mut i := 0
+        for i < self.entries.len()
+        {
+            if self.entries[i].fnName == name
+            {
+                r> i
+            }
+            i = i + 1
+        }
+        r> -1
+    }
+
+    // effectOf 查询某个函数第 index 个参数的效果。
+    //
+    // 未知函数 → 逃逸（保守）。这是安全方向：判不准时让调用点转移所有权。
+    fn self effectOf(name string, index i64) : ParamEffect {
+        val idx := self.find(name)
+        if idx < 0
+        {
+            r> ParamEffect.Escape
+        }
+        if index >= self.entries[idx].effects.len()
+        {
+            r> ParamEffect.Escape
+        }
+        r> self.entries[idx].effects[index]
+    }
+
+    // isReadOnly 某函数第 index 个参数是否为只读。
+    fn self isReadOnly(name string, index i64) : bool {
+        r> self.effectOf(name, index) == ParamEffect.ReadOnly
+    }
+
+    // isMutParam 某函数第 index 个参数是否声明为 `mut`。
+    fn self isMutParam(name string, index i64) : bool {
+        val idx := self.find(name)
+        if idx < 0
+        {
+            r> false
+        }
+        if index >= self.entries[idx].mutFlags.len()
+        {
+            r> false
+        }
+        r> self.entries[idx].mutFlags[index]
+    }
+
+    // has 该函数是否已在表中。
+    fn self has(name string) : bool {
+        r> self.find(name) >= 0
+    }
+
+    // set 写入/更新一个条目的效果。
+    fn self mut setAt(index i64, effect ParamEffect, paramIndex i64) {
+        if index < 0 || index >= self.entries.len()
+        {
+            r>
+        }
+        if paramIndex >= self.entries[index].effects.len()
+        {
+            r>
+        }
+        self.entries[index].effects[paramIndex] = effect
+    }
+}
+
+// ============================================================================
+// 分析器
+// ============================================================================
+
+// EffectAnalyzer 参数效果分析器。
+struct EffectAnalyzer
+{
+    // table 结果表
+    table EffectTable
+    // prog 语句列表（各函数体从这里取）
+    stmts []parser.Node
+    // st 符号表（推断方法接收者类型用，对齐 Go 的 `w.a.st`）
+    st SymbolTable
+    // changed 本轮是否有升级（固定点迭代的终止条件）
+    changed bool
+}
+
+// NewEffectAnalyzer 创建分析器。
+fn NewEffectAnalyzer() : EffectAnalyzer {
+    r> EffectAnalyzer {
+        table: EffectTable { entries: [] }
+        stmts: []
+        st: NewSymbolTable()
+        changed: false
+    }
+}
+
+impl EffectAnalyzer {
+    // analyze 分析一组语句里的所有函数，返回效果表。
+    //
+    // 固定点迭代：每一轮都重新扫描所有函数体，直到某一轮没有任何
+    // 参数升级为止。因为效果是**单调升级**（只读 → 逃逸），最多
+    // 升级一次，所以必然终止；上界是「函数数 × 参数数」轮。
+    fn self mut analyze(mut st SymbolTable, mut stmts []parser.Node) : EffectTable {
+        self.st = st
+        // 先留一份语句列表：固定点迭代的每一轮都要重新扫描所有函数体。
+        // `mut` 借用只在本函数内有效，所以这里深拷贝一份存进 self。
+        val mut own := stmts.clone()
+        self.stmts = own
+        self.collectEntries(stmts)
+        val maxIter := self.table.entries.len() + 1
+        val mut iter := 0
+        for iter < maxIter
+        {
+            self.changed = false
+            self.scanAll()
+            if !self.changed
+            {
+                val mut done := self.table.clone()
+                r> done
+            }
+            iter = iter + 1
+        }
+        val mut last := self.table.clone()
+        r> last
+    }
+
+    // collectEntries 第一遍：登记所有函数及其初始效果（全只读）。
+    fn self mut collectEntries(mut stmts []parser.Node) {
+        val mut i := 0
+        for i < stmts.len()
+        {
+            self.collectOne(stmts[i])
+            i = i + 1
+        }
+    }
+
+    // collectOne 登记一个顶层声明（函数或 impl 方法）。
+    fn self mut collectOne(n parser.Node) {
+        match n
+        {
+            parser.Node.Fn(name, recvType, recvMut, typeParams, params, retTypes, errorType, body, isIntrinsic, isExtern, linkName) =>
+            {
+                self.addEntry(fnFullName(recvType, name), params, isIntrinsic)
+            }
+            parser.Node.Impl(typeName, iface, typeParams, methods) =>
+            {
+                val mut i := 0
+                for i < methods.len()
+                {
+                    self.collectImplMethod(typeName, methods[i])
+                    i = i + 1
+                }
+            }
+            _ =>
+            {
+            }
+        }
+    }
+
+    // collectImplMethod 登记 impl 里的一个方法（名字是 `Type.method`）。
+    fn self mut collectImplMethod(typeName string, m parser.Node) {
+        match m
+        {
+            parser.Node.Fn(name, recvType, recvMut, typeParams, params, retTypes, errorType, body, isIntrinsic, isExtern, linkName) =>
+            {
+                self.addEntry(typeName + "." + name, params, isIntrinsic)
+            }
+            _ =>
+            {
+            }
+        }
+    }
+
+    // addEntry 追加一条效果记录（初始全只读）。
+    fn self mut addEntry(fullName string, params []parser.Param, isIntrinsic bool) {
+        if self.table.find(fullName) >= 0
+        {
+            r>
+        }
+        val mut effects []ParamEffect = []
+        val mut muts []bool = []
+        val mut i := 0
+        for i < params.len()
+        {
+            effects.push(ParamEffect.ReadOnly)
+            muts.push(params[i].isMut)
+            i = i + 1
+        }
+        self.table.entries.push(ParamEffects {
+            fnName: fullName
+            effects: effects
+            mutFlags: muts
+            hasBody: !isIntrinsic
+        })
+    }
+
+    // scanAll 一轮扫描：对每个函数的每个参数重算效果。
+    fn self mut scanAll() {
+        val mut i := 0
+        for i < self.stmts.len()
+        {
+            self.scanOne(self.stmts[i])
+            i = i + 1
+        }
+    }
+
+    // scanOne 扫描一个顶层声明。
+    fn self mut scanOne(n parser.Node) {
+        match n
+        {
+            parser.Node.Fn(name, recvType, recvMut, typeParams, params, retTypes, errorType, body, isIntrinsic, isExtern, linkName) =>
+            {
+                self.scanFn(fnFullName(recvType, name), params, body, isIntrinsic)
+            }
+            parser.Node.Impl(typeName, iface, typeParams, methods) =>
+            {
+                val mut i := 0
+                for i < methods.len()
+                {
+                    self.scanImplMethod(typeName, methods[i])
+                    i = i + 1
+                }
+            }
+            _ =>
+            {
+            }
+        }
+    }
+
+    // scanImplMethod 扫描 impl 方法。
+    fn self mut scanImplMethod(typeName string, m parser.Node) {
+        match m
+        {
+            parser.Node.Fn(name, recvType, recvMut, typeParams, params, retTypes, errorType, body, isIntrinsic, isExtern, linkName) =>
+            {
+                self.scanFn(typeName + "." + name, params, body, isIntrinsic)
+            }
+            _ =>
+            {
+            }
+        }
+    }
+
+    // scanFn 重算一个函数的各参数效果。
+    fn self mut scanFn(fullName string, params []parser.Param, body parser.Node, isIntrinsic bool) {
+        if isIntrinsic
+        {
+            r>
+        }
+        val idx := self.table.find(fullName)
+        if idx < 0
+        {
+            r>
+        }
+        val mut p := 0
+        for p < params.len()
+        {
+            // 已是逃逸：不必再扫（单调，不会降级）
+            if self.table.entries[idx].effects[p] == ParamEffect.Escape
+            {
+                p = p + 1
+                continue
+            }
+            // `mut` 参数永远是只读借用：无论函数体怎么改，调用点都不转移
+            if params[p].isMut
+            {
+                p = p + 1
+                continue
+            }
+            val effect := self.effectOfParam(params[p].name, params.clone(), body.clone())
+            if effect == ParamEffect.Escape
+            {
+                self.table.setAt(idx, ParamEffect.Escape, p)
+                self.changed = true
+            }
+            p = p + 1
+        }
+    }
+
+    // effectOfParam 判定某个参数在函数体里的效果。
+    fn self effectOfParam(paramName string, params []parser.Param, body parser.Node) : ParamEffect {
+        val mut w := Walker {
+            analyzer: self.clone()
+            param: paramName
+            params: params.clone()
+            effect: ParamEffect.ReadOnly
+        }
+        w.walkStmt(body)
+        r> w.effect
+    }
+}
+
+// ============================================================================
+// 函数体遍历器
+// ============================================================================
+
+// Walker 遍历函数体，判定某个参数的效果。
+//
+// 单调升级：ReadOnly → Escape。一旦判定为逃逸就立刻停止
+// （调用点必须按移动处理，继续走没有意义）。
+struct Walker
+{
+    // analyzer 效果表（查被调方的参数效果，用于传递闭包）
+    analyzer EffectAnalyzer
+    // param 被分析的参数名
+    param string
+    // params 当前函数的形参声明（推接收者类型用，对齐 Go 的 entry.stmt.Params）
+    params []parser.Param
+    // effect 当前判定结果
+    effect ParamEffect
+}
+
+// 辅助
+// ============================================================================
+
+// isParamIdent 节点是否就是指定参数的标识符。
+fn isParamIdent(n parser.Node, param string) : bool {
+    r> match n
+    {
+        parser.Node.Ident(name) => name == param
+        _ => false
+    }
+}
+
+// exprRefsParam 表达式里是否引用了指定参数（用于判定「写操作触及参数」）。
+//
+// `arr[i] = v` 的左值是 `Index(Ident(arr), i)`，只要链上出现参数名
+// 就说明这次写入落在参数持有的内存上 → 变更。
+fn exprRefsParam(e parser.Node, param string) : bool {
+    val mut hit := false
+    match e
+    {
+        parser.Node.Ident(name) =>
+        {
+            hit = name == param
+        }
+        parser.Node.Infix(left, op, right) =>
+        {
+            hit = exprRefsParam(left, param)
+            if !hit && op != "."
+            {
+                hit = exprRefsParam(right, param)
+            }
+        }
+        parser.Node.Index(left, idx) =>
+        {
+            hit = exprRefsParam(left, param)
+        }
+        parser.Node.Slice(left, low, high) =>
+        {
+            hit = exprRefsParam(left, param)
+        }
+        parser.Node.Prefix(op, right) =>
+        {
+            hit = exprRefsParam(right, param)
+        }
+        parser.Node.Cast(target, value) =>
+        {
+            hit = exprRefsParam(value, param)
+        }
+        _ =>
+        {
+        }
+    }
+    r> hit
+}
+
+// callFuncNameOf 取调用的函数名（`f` 或 `pkg.f`；方法返回空）。
+fn callFuncNameOf(callee parser.Node) : string {
+    r> match callee
+    {
+        parser.Node.Ident(name) => name
+        _ => ""
+    }
+}
+
+// isMethodCall 是否方法调用（`recv.method(...)`）。
+fn isMethodCall(callee parser.Node) : bool {
+    val mut yes := false
+    match callee
+    {
+        parser.Node.Infix(left, op, right) =>
+        {
+            yes = op == "."
+        }
+        _ =>
+        {
+        }
+    }
+    r> yes
+}
+
+// methodReceiverOf 取方法调用的接收者表达式。
+fn methodReceiverOf(callee parser.Node) : parser.Node {
+    r> match callee
+    {
+        parser.Node.Infix(left, op, right) => left.clone()
+        _ => parser.Node.Empty
+    }
+}
+
+// methodNameOf 取方法名。
+fn methodNameOf(callee parser.Node) : string {
+    val mut out := ""
+    match callee
+    {
+        parser.Node.Infix(left, op, right) =>
+        {
+            out = expNameOf(right)
+        }
+        _ =>
+        {
+        }
+    }
+    r> out
+}
+
+// isReadOnlyMethodName 内置只读方法白名单。
+//
+// 这些方法只读取接收者，不会改变它，也不会把它存到别处。
+// 不在白名单里的方法一律保守按逃逸处理。
+fn isReadOnlyMethodName(m string) : bool {
+    r> m == "len" || m == "get" || m == "has" || m == "keys" || m == "values" || m == "contains" ||
+        m == "toString" || m == "String"
+}
+
+// ============================================================================
+// 合并自 effect_arena.nsr
+// ============================================================================
+
+impl Walker {
+    // walkStmtArena 遍历一条语句（arena 版）。
+    fn self mut walkStmtArena(mut nodes []parser.AstNode, s i64) {
+        if self.done()
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, s)
+        if k == parser.Kind.BlockStmt
+        {
+            val mut ks := parser.KidsAt(nodes, s)
+            self.walkStmtsArena(nodes, ks)
+            r>
+        }
+        // val 声明 / return：值整体交出即逃逸
+        if k == parser.Kind.ValStmt || k == parser.Kind.ReturnStmt
+        {
+            val mut vs := parser.KidsAt(nodes, s)
+            val mut i := 0
+            for i < vs.len()
+            {
+                val mut v := vs[i]
+                if isParamIdentArena(nodes, v, self.param)
+                {
+                    self.escape()
+                    r>
+                }
+                self.walkExprArena(nodes, v)
+                if self.done()
+                {
+                    r>
+                }
+                i = i + 1
+            }
+            r>
+        }
+        if k == parser.Kind.ExprStmt || k == parser.Kind.DeferStmt
+        {
+            val mut ex := parser.SlotAt(nodes, s, 0)
+            self.walkExprArena(nodes, ex)
+            r>
+        }
+        if k == parser.Kind.IfStmt
+        {
+            val mut cond := parser.SlotAt(nodes, s, 0)
+            val mut body := parser.SlotAt(nodes, s, 1)
+            val mut alt := parser.SlotAt(nodes, s, 2)
+            self.walkExprArena(nodes, cond)
+            self.walkStmtArena(nodes, body)
+            if !self.done()
+            {
+                self.walkStmtArena(nodes, alt)
+            }
+            r>
+        }
+        if k == parser.Kind.ForStmt
+        {
+            val mut fi := parser.SlotAt(nodes, s, 0)
+            val mut fc := parser.SlotAt(nodes, s, 1)
+            val mut fu := parser.SlotAt(nodes, s, 2)
+            val mut fe := parser.SlotAt(nodes, s, 3)
+            val mut fb := parser.SlotAt(nodes, s, 4)
+            self.walkStmtArena(nodes, fi)
+            self.walkExprArena(nodes, fc)
+            // for-in 遍历是只读的
+            if !self.done()
+            {
+                self.walkExprArena(nodes, fe)
+            }
+            if !self.done()
+            {
+                self.walkStmtArena(nodes, fu)
+            }
+            if !self.done()
+            {
+                self.walkStmtArena(nodes, fb)
+            }
+            r>
+        }
+        if k == parser.Kind.SwitchStmt
+        {
+            val mut sub := parser.SlotAt(nodes, s, 0)
+            val mut dflt := parser.SlotAt(nodes, s, 2)
+            self.walkExprArena(nodes, sub)
+            val scs := parser.SwitchCasesAt(nodes, s)
+            val mut i := 0
+            for i < scs.len()
+            {
+                if self.done()
+                {
+                    r>
+                }
+                val mut k2 := 0
+                for k2 < scs[i].values.len()
+                {
+                    val mut cv := scs[i].values[k2]
+                    self.walkExprArena(nodes, cv)
+                    k2 = k2 + 1
+                }
+                val mut cb := scs[i].body
+                self.walkStmtArena(nodes, cb)
+                i = i + 1
+            }
+            if !self.done()
+            {
+                self.walkStmtArena(nodes, dflt)
+            }
+            r>
+        }
+        if k == parser.Kind.MatchStmt
+        {
+            val mut msub := parser.SlotAt(nodes, s, 0)
+            val mut mwild := parser.SlotAt(nodes, s, 2)
+            self.walkExprArena(nodes, msub)
+            // match 绑定变量绑定的是 subject 的**真实载荷**：分支里把它
+            // `r>`/`y>` 返回就等于把载荷移出 subject（Go 的
+            // matchBindingEscapes）。subject 是当前参数本身时，参数逃逸。
+            if isParamIdentArena(nodes, msub, self.param)
+            {
+                val mut escCase := parser.CasesAt(nodes, s)
+                val mut ei := 0
+                for ei < escCase.len()
+                {
+                    val mut binds := escCase[ei].bindings
+                    val mut bi := 0
+                    for bi < binds.len()
+                    {
+                        val mut bn := binds[bi]
+                        if bn != "" && bn != "_" && self.bindingReturnedArenaA(nodes, escCase[ei].body, bn)
+                        {
+                            self.escape()
+                            ei = escCase.len()
+                            bi = binds.len()
+                        }
+                        else
+                        {
+                            bi = bi + 1
+                        }
+                    }
+                    if !self.done()
+                    {
+                        ei = ei + 1
+                    }
+                }
+            }
+            val mcs := parser.CasesAt(nodes, s)
+            val mut i := 0
+            for i < mcs.len()
+            {
+                if self.done()
+                {
+                    r>
+                }
+                val mut cb := mcs[i].body
+                self.walkStmtArena(nodes, cb)
+                i = i + 1
+            }
+            if !self.done()
+            {
+                self.walkStmtArena(nodes, mwild)
+            }
+            r>
+        }
+        if k == parser.Kind.SelectStmt
+        {
+            val mut sdflt := parser.SlotAt(nodes, s, 2)
+            val arms := parser.SelectArmsAt(nodes, s)
+            val mut i := 0
+            for i < arms.len()
+            {
+                if self.done()
+                {
+                    r>
+                }
+                val mut ce := arms[i].chanExpr
+                val mut ab := arms[i].body
+                self.walkExprArena(nodes, ce)
+                self.walkStmtArena(nodes, ab)
+                i = i + 1
+            }
+            if !self.done()
+            {
+                self.walkStmtArena(nodes, sdflt)
+            }
+            r>
+        }
+        if k == parser.Kind.UnsafeStmt
+        {
+            // unsafe 是词法块，效果与普通块相同
+            val mut ub := parser.SlotAt(nodes, s, 0)
+            self.walkStmtArena(nodes, ub)
+            r>
+        }
+    }
+
+    // walkStmtsArena 遍历一组语句（arena 版）。
+    fn self mut walkStmtsArena(mut nodes []parser.AstNode, stmts []i64) {
+        val mut i := 0
+        for i < stmts.len()
+        {
+            if self.done()
+            {
+                r>
+            }
+            val mut one := stmts[i]
+            self.walkStmtArena(nodes, one)
+            i = i + 1
+        }
+    }
+
+    // walkExprArena 遍历一个表达式（arena 版）。
+    fn self mut walkExprArena(mut nodes []parser.AstNode, e i64) {
+        if self.done() || e < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.Identifier
+        {
+            // 纯引用不升级：逃逸由所在位置的父节点判定
+            r>
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut rr := parser.SlotAt(nodes, e, 1)
+            val mut opv := parser.OpAt(nodes, e)
+            self.walkExprArena(nodes, l)
+            if !self.done() && opv != "."
+            {
+                self.walkExprArena(nodes, rr)
+            }
+            r>
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut pr := parser.SlotAt(nodes, e, 0)
+            self.walkExprArena(nodes, pr)
+            r>
+        }
+        if k == parser.Kind.CallExpr
+        {
+            val mut callee := parser.SlotAt(nodes, e, 0)
+            val mut args := parser.KidsAt(nodes, e)
+            self.walkCallArena(nodes, callee, args)
+            r>
+        }
+        if k == parser.Kind.IndexExpr
+        {
+            val mut il := parser.SlotAt(nodes, e, 0)
+            val mut ii := parser.SlotAt(nodes, e, 1)
+            self.walkExprArena(nodes, il)
+            if !self.done()
+            {
+                self.walkExprArena(nodes, ii)
+            }
+            r>
+        }
+        if k == parser.Kind.SliceExpr
+        {
+            val mut sl := parser.SlotAt(nodes, e, 0)
+            self.walkExprArena(nodes, sl)
+            r>
+        }
+        if k == parser.Kind.CastExpr
+        {
+            val mut cv := parser.SlotAt(nodes, e, 0)
+            self.walkExprArena(nodes, cv)
+            r>
+        }
+        // 容器/结构体字面量：参数整体存入即逃逸（数组元素 / Map 值 / 字段值）
+        if k == parser.Kind.ArrayLit
+        {
+            val mut ks := parser.KidsAt(nodes, e)
+            self.walkElemsForEscapeArena(nodes, ks)
+            r>
+        }
+        if k == parser.Kind.MapLit
+        {
+            val mut ks := parser.Kids2At(nodes, e)
+            self.walkElemsForEscapeArena(nodes, ks)
+            r>
+        }
+        if k == parser.Kind.StructLit
+        {
+            val mut ks := parser.KidsAt(nodes, e)
+            self.walkElemsForEscapeArena(nodes, ks)
+            r>
+        }
+        if k == parser.Kind.AssignExpr
+        {
+            val mut al := parser.SlotAt(nodes, e, 0)
+            val mut ar := parser.SlotAt(nodes, e, 1)
+            // 写操作触及参数（arr[i] = v / obj.field = v / arr = ...）→ 变更
+            if exprRefsParamArena(nodes, al, self.param)
+            {
+                self.escape()
+                r>
+            }
+            // 整体别名：y = arr
+            if isParamIdentArena(nodes, ar, self.param)
+            {
+                self.escape()
+                r>
+            }
+            self.walkExprArena(nodes, ar)
+            r>
+        }
+        if k == parser.Kind.YieldExpr || k == parser.Kind.SuspendExpr
+        {
+            val mut yv := parser.SlotAt(nodes, e, 0)
+            self.walkExprArena(nodes, yv)
+            r>
+        }
+        if k == parser.Kind.ErrorHandlerExpr
+        {
+            val mut eh := parser.SlotAt(nodes, e, 0)
+            val mut hd := parser.SlotAt(nodes, e, 1)
+            self.walkExprArena(nodes, eh)
+            if !self.done()
+            {
+                self.walkStmtArena(nodes, hd)
+            }
+            r>
+        }
+        if k == parser.Kind.BlockExpr
+        {
+            val mut bb := parser.SlotAt(nodes, e, 0)
+            self.walkStmtArena(nodes, bb)
+            r>
+        }
+        if k == parser.Kind.IfStmt
+        {
+            val mut ic := parser.SlotAt(nodes, e, 0)
+            val mut ib := parser.SlotAt(nodes, e, 1)
+            val mut ia := parser.SlotAt(nodes, e, 2)
+            self.walkExprArena(nodes, ic)
+            self.walkStmtArena(nodes, ib)
+            if !self.done()
+            {
+                self.walkStmtArena(nodes, ia)
+            }
+            r>
+        }
+        if k == parser.Kind.MatchStmt
+        {
+            val mut ms := parser.SlotAt(nodes, e, 0)
+            val mut mw := parser.SlotAt(nodes, e, 2)
+            self.walkExprArena(nodes, ms)
+            val mcs := parser.CasesAt(nodes, e)
+            val mut i := 0
+            for i < mcs.len()
+            {
+                if self.done()
+                {
+                    r>
+                }
+                val mut cb := mcs[i].body
+                self.walkStmtArena(nodes, cb)
+                i = i + 1
+            }
+            if !self.done()
+            {
+                self.walkStmtArena(nodes, mw)
+            }
+            r>
+        }
+        if k == parser.Kind.SwitchStmt
+        {
+            val mut ss := parser.SlotAt(nodes, e, 0)
+            val mut sd := parser.SlotAt(nodes, e, 2)
+            self.walkExprArena(nodes, ss)
+            val scs := parser.SwitchCasesAt(nodes, e)
+            val mut i := 0
+            for i < scs.len()
+            {
+                if self.done()
+                {
+                    r>
+                }
+                val mut cb := scs[i].body
+                self.walkStmtArena(nodes, cb)
+                i = i + 1
+            }
+            if !self.done()
+            {
+                self.walkStmtArena(nodes, sd)
+            }
+            r>
+        }
+    }
+
+    // walkElemsForEscapeArena 逐元素检查「参数整体存入容器」→ 逃逸。
+    fn self mut walkElemsForEscapeArena(mut nodes []parser.AstNode, elems []i64) {
+        val mut i := 0
+        for i < elems.len()
+        {
+            if self.done()
+            {
+                r>
+            }
+            val mut one := elems[i]
+            if isParamIdentArena(nodes, one, self.param)
+            {
+                self.escape()
+                r>
+            }
+            self.walkExprArena(nodes, one)
+            i = i + 1
+        }
+    }
+}
+
+// isParamIdentArena 节点是否为指定参数的裸标识符引用。
+fn isParamIdentArena(mut nodes []parser.AstNode, n i64, param string) : bool {
+    if parser.KindAt(nodes, n) != parser.Kind.Identifier
+    {
+        r> false
+    }
+    val mut nm := parser.NameAt(nodes, n)
+    r> nm == param
+}
+
+// exprRefsParamArena 表达式里是否引用了指定参数（用于判定「写操作触及参数」）。
+//
+// `arr[i] = v` 的左值是 Index(Ident(arr), i)，只要链上出现参数名
+// 就说明这次写入落在参数持有的内存上 → 变更。
+fn exprRefsParamArena(mut nodes []parser.AstNode, e i64, param string) : bool {
+    if e < 0
+    {
+        r> false
+    }
+    val k := parser.KindAt(nodes, e)
+    if k == parser.Kind.Identifier
+    {
+        val mut nm := parser.NameAt(nodes, e)
+        r> nm == param
+    }
+    if k == parser.Kind.InfixExpr
+    {
+        val mut l := parser.SlotAt(nodes, e, 0)
+        val mut rr := parser.SlotAt(nodes, e, 1)
+        val mut opv := parser.OpAt(nodes, e)
+        if exprRefsParamArena(nodes, l, param)
+        {
+            r> true
+        }
+        if opv != "."
+        {
+            r> exprRefsParamArena(nodes, rr, param)
+        }
+        r> false
+    }
+    if k == parser.Kind.IndexExpr || k == parser.Kind.SliceExpr
+    {
+        val mut l := parser.SlotAt(nodes, e, 0)
+        r> exprRefsParamArena(nodes, l, param)
+    }
+    if k == parser.Kind.PrefixExpr || k == parser.Kind.CastExpr
+    {
+        val mut v := parser.SlotAt(nodes, e, 0)
+        r> exprRefsParamArena(nodes, v, param)
+    }
+    r> false
+}
+
+impl Walker {
+    // walkCallArena 处理调用（arena 版）。
+    //
+    // 三种情况（与 enum 版一致）：
+    //   1. 参数作为**实参**传给已知函数 → 按被调方该位置的效果传播；
+    //   2. 参数作为**接收者**调方法 → 按方法的接收者效果；
+    //   3. 未知函数/方法 → 保守按逃逸。
+    fn self mut walkCallArena(mut nodes []parser.AstNode, callee i64, args []i64) {
+        val ck := parser.KindAt(nodes, callee)
+        // 函数名（裸标识符调用才有）
+        val mut funcName := ""
+        if ck == parser.Kind.Identifier
+        {
+            funcName = parser.NameAt(nodes, callee)
+        }
+        // 0) 跨包函数（`fmt.Println`）：函数体不在本编译单元，默认只读。
+        if ck == parser.Kind.InfixExpr && parser.OpAt(nodes, callee) == "."
+        {
+            val recv0 := parser.SlotAt(nodes, callee, 0)
+            val mut rn0 := ""
+            if parser.KindAt(nodes, recv0) == parser.Kind.Identifier
+            {
+                rn0 = parser.NameAt(nodes, recv0)
+            }
+            if rn0 != ""
+            {
+                val mut st0 := self.analyzer.st.clone()
+                val s := st0.lookup(rn0)
+                if s.len() > 0 && s[0].kind == SymKind.Package
+                {
+                    val mut i := 0
+                    for i < args.len()
+                    {
+                        val mut a := args[i]
+                        self.walkExprArena(nodes, a)
+                        if self.done()
+                        {
+                            r>
+                        }
+                        i = i + 1
+                    }
+                    r>
+                }
+            }
+        }
+        // 1) 已知函数：按参数位置传播效果
+        if funcName != "" && self.analyzer.table.has(funcName)
+        {
+            val mut i := 0
+            for i < args.len()
+            {
+                if self.done()
+                {
+                    r>
+                }
+                val mut a := args[i]
+                if isParamIdentArena(nodes, a, self.param)
+                {
+                    if self.analyzer.table.effectOf(funcName, i) == ParamEffect.Escape
+                    {
+                        self.escape()
+                        r>
+                    }
+                }
+                else
+                {
+                    self.walkExprArena(nodes, a)
+                }
+                i = i + 1
+            }
+            r>
+        }
+        // 2) 方法调用：接收者是参数本身
+        if ck == parser.Kind.InfixExpr && parser.OpAt(nodes, callee) == "."
+        {
+            val mut recv := parser.SlotAt(nodes, callee, 0)
+            val mut method := ""
+            val mut mn := parser.SlotAt(nodes, callee, 1)
+            if parser.KindAt(nodes, mn) == parser.Kind.Identifier
+            {
+                method = parser.NameAt(nodes, mn)
+            }
+            if isParamIdentArena(nodes, recv, self.param)
+            {
+                // 内置只读方法不转移
+                if isReadOnlyMethodName(method)
+                {
+                    r>
+                }
+                // 通道方法（send/recv/close/clone）：只分析接收者，不转移句柄
+                if self.isChanReceiverArena(nodes, recv)
+                {
+                    r>
+                }
+                // 用户定义方法：查不到接收者效果就保守按逃逸
+                self.escape()
+                r>
+            }
+            self.walkExprArena(nodes, recv)
+        }
+        // 3) 其它：参数整体作为未知函数的实参 → 保守逃逸
+        val mut i := 0
+        for i < args.len()
+        {
+            if self.done()
+            {
+                r>
+            }
+            val mut a := args[i]
+            if isParamIdentArena(nodes, a, self.param)
+            {
+                self.escape()
+                r>
+            }
+            self.walkExprArena(nodes, a)
+            i = i + 1
+        }
+    }
+
+    // isChanReceiverArena 接收者是否为 Chan 类型（推断不出时按否处理）。
+    //
+    // 类型来源对齐 Go 的 paramDeclType：effect 阶段符号表里还没有函数体
+    // 局部变量，必须从**形参声明**（`ch Chan<[]i64>`）解析。
+    fn self isChanReceiverArena(mut nodes []parser.AstNode, recv i64) : bool {
+        if parser.KindAt(nodes, recv) != parser.Kind.Identifier
+        {
+            r> false
+        }
+        val mut nm := parser.NameAt(nodes, recv)
+        if nm == ""
+        {
+            r> false
+        }
+        val mut tstr := ""
+        val mut i := 0
+        for i < self.params.len()
+        {
+            if self.params[i].name == nm
+            {
+                tstr = self.params[i].typ
+            }
+            i = i + 1
+        }
+        if tstr == ""
+        {
+            r> false
+        }
+        val mut inf := NewInferrer("", "")
+        val mut st := self.analyzer.st.clone()
+        val mut ts := tstr
+        val t := inf.resolveTypeName(st, ts)
+        r> t.len() > 0 && t[0].kind == core.Kind.Chan
+    }
+}
+
+impl EffectAnalyzer {
+    // effectOfParamArena 判定某个参数在函数体里的效果（arena 版）。
+    fn self effectOfParamArena(paramName string, params []parser.Param, mut nodes []parser.AstNode, mut body i64) : ParamEffect {
+        val mut w := Walker {
+            analyzer: self.clone()
+            param: paramName
+            params: params.clone()
+            effect: ParamEffect.ReadOnly
+        }
+        w.walkStmtArena(nodes, body)
+        r> w.effect
+    }
+}
+
+impl Walker {
+    // bindingReturnedArena 分支体内是否把绑定变量 `r>`/`y>` 返回。
+    //
+    // 只有**返回**才算真正把载荷移出 subject：返回值所有权交给调用方，
+    // 而 subject 仍持有同一块内存 → 双持（Go 的 bindingReturned 同款）。
+    // 赋给局部变量是借用视图的深拷贝，不消费 subject。
+    fn self bindingReturnedArenaA(mut nodes []parser.AstNode, body i64, name string) : bool {
+        if body < 0
+        {
+            r> false
+        }
+        val k := parser.KindAt(nodes, body)
+        if k == parser.Kind.BlockStmt
+        {
+            val mut ss := parser.KidsAt(nodes, body)
+            val mut i := 0
+            for i < ss.len()
+            {
+                if self.bindingReturnedArenaA(nodes, ss[i], name)
+                {
+                    r> true
+                }
+                i = i + 1
+            }
+            r> false
+        }
+        if k == parser.Kind.ReturnStmt
+        {
+            val mut vs := parser.KidsAt(nodes, body)
+            val mut i := 0
+            for i < vs.len()
+            {
+                if exprRootIsNameA(nodes, vs[i], name)
+                {
+                    r> true
+                }
+                i = i + 1
+            }
+            r> false
+        }
+        if k == parser.Kind.ExprStmt
+        {
+            val mut e0 := parser.SlotAt(nodes, body, 0)
+            if parser.KindAt(nodes, e0) == parser.Kind.YieldExpr
+            {
+                val mut yv := parser.SlotAt(nodes, e0, 0)
+                r> exprRootIsNameA(nodes, yv, name)
+            }
+            r> false
+        }
+        // 嵌套块（if/for/match/scope）：继续深入
+        val mut s := 0
+        for s < 5
+        {
+            val mut ch := parser.SlotAt(nodes, body, s)
+            if self.bindingReturnedArenaA(nodes, ch, name)
+            {
+                r> true
+            }
+            s = s + 1
+        }
+        val mut kids := parser.KidsAt(nodes, body)
+        val mut j := 0
+        for j < kids.len()
+        {
+            if self.bindingReturnedArenaA(nodes, kids[j], name)
+            {
+                r> true
+            }
+            j = j + 1
+        }
+        r> false
+    }
+}
+
+// exprRootIsNameA 表达式的「根标识符」是否为指定名字（`b` / `b.xs` / `b[0]`）。
+fn exprRootIsNameA(mut nodes []parser.AstNode, e i64, name string) : bool {
+    if e < 0
+    {
+        r> false
+    }
+    val k := parser.KindAt(nodes, e)
+    if k == parser.Kind.Identifier
+    {
+        val mut nm := parser.NameAt(nodes, e)
+        r> nm == name
+    }
+    if k == parser.Kind.InfixExpr && parser.OpAt(nodes, e) == "."
+    {
+        val mut left := parser.SlotAt(nodes, e, 0)
+        r> exprRootIsNameA(nodes, left, name)
+    }
+    if k == parser.Kind.IndexExpr
+    {
+        val mut left := parser.SlotAt(nodes, e, 0)
+        r> exprRootIsNameA(nodes, left, name)
+    }
+    r> false
+}
+
+impl Walker {
+    // escape 升级为逃逸并停止。
+    fn self mut escape() {
+        self.effect = ParamEffect.Escape
+    }
+
+    // done 是否已经判定为逃逸（各遍历函数用它提前返回）。
+    fn self done() : bool {
+        r> self.effect == ParamEffect.Escape
+    }
+
+    // walkStmts 遍历一组语句（enum 版，逐条对应 arena 版 walkStmtsArena）。
+    fn self mut walkStmts(stmts []parser.Node) {
+        val mut i := 0
+        for i < stmts.len()
+        {
+            if self.done()
+            {
+                r>
+            }
+            val mut one := stmts[i].clone()
+            self.walkStmt(one)
+            i = i + 1
+        }
+    }
+
+    // walkBlock 遍历块语句（Go 的 walkBlock）。
+    fn self mut walkBlock(b parser.Node) {
+        match b
+        {
+            parser.Node.Block(stmts) => { self.walkStmts(stmts) }
+            _ => {}
+        }
+    }
+
+    // walkStmt 遍历一条语句（enum 版，逐条对应 arena 版 walkStmtArena）。
+    fn self mut walkStmt(s parser.Node) {
+        if self.done()
+        {
+            r>
+        }
+        match s
+        {
+            parser.Node.Block(stmts) => { self.walkStmts(stmts) }
+            parser.Node.Val(names, types, values, isMut, isExtern, isTL, isTLA, embedPat) =>
+            {
+                val mut i := 0
+                for i < values.len()
+                {
+                    val mut v := values[i].clone()
+                    if isParamIdent(v.clone(), self.param)
+                    {
+                        self.escape()
+                        r>
+                    }
+                    self.walkExpr(v)
+                    if self.done()
+                    {
+                        r>
+                    }
+                    i = i + 1
+                }
+            }
+            parser.Node.Return(values) =>
+            {
+                val mut i := 0
+                for i < values.len()
+                {
+                    val mut v := values[i].clone()
+                    if isParamIdent(v.clone(), self.param)
+                    {
+                        self.escape()
+                        r>
+                    }
+                    self.walkExpr(v)
+                    if self.done()
+                    {
+                        r>
+                    }
+                    i = i + 1
+                }
+            }
+            parser.Node.ExprStmt(expr) => { self.walkExpr(expr) }
+            parser.Node.Defer(expr) => { self.walkExpr(expr) }
+            parser.Node.If(cond, body, alt) =>
+            {
+                self.walkExpr(cond)
+                self.walkStmt(body)
+                if !self.done()
+                {
+                    self.walkStmt(alt)
+                }
+            }
+            parser.Node.For(init, cond, update, indexVar, iterVar, iterExpr, body) =>
+            {
+                self.walkStmt(init)
+                self.walkExpr(cond)
+                if !self.done()
+                {
+                    self.walkExpr(iterExpr)
+                }
+                if !self.done()
+                {
+                    self.walkStmt(update)
+                }
+                if !self.done()
+                {
+                    self.walkStmt(body)
+                }
+            }
+            parser.Node.Switch(subject, cases, defaultBody) =>
+            {
+                self.walkExpr(subject)
+                val mut i := 0
+                for i < cases.len()
+                {
+                    if self.done()
+                    {
+                        r>
+                    }
+                    val mut ci := cases[i]
+                    val mut k := 0
+                    for k < ci.values.len()
+                    {
+                        val mut cv := ci.values[k].clone()
+                        self.walkExpr(cv)
+                        k = k + 1
+                    }
+                    self.walkStmt(ci.body)
+                    i = i + 1
+                }
+                if !self.done()
+                {
+                    self.walkStmt(defaultBody)
+                }
+            }
+            parser.Node.Select(arms, defaultBody) =>
+            {
+                val mut i := 0
+                for i < arms.len()
+                {
+                    if self.done()
+                    {
+                        r>
+                    }
+                    val mut a := arms[i]
+                    self.walkExpr(a.chanExpr)
+                    self.walkStmt(a.body)
+                    i = i + 1
+                }
+                if !self.done()
+                {
+                    self.walkStmt(defaultBody)
+                }
+            }
+            parser.Node.Match(subject, cases, wildcard, wildcardShorthand) =>
+            {
+                self.walkExpr(subject)
+                val mut i := 0
+                for i < cases.len()
+                {
+                    if self.done()
+                    {
+                        r>
+                    }
+                    self.walkExpr(cases[i].pattern)
+                    self.walkStmt(cases[i].body)
+                    i = i + 1
+                }
+                if !self.done()
+                {
+                    self.walkStmt(wildcard)
+                }
+            }
+            parser.Node.Unsafe(body) => { self.walkStmt(body) }
+            _ => {}
+        }
+    }
+
+    // walkElemsForEscape 逐元素检查「参数整体存入容器」→ 逃逸。
+    fn self mut walkElemsForEscape(elems []parser.Node) {
+        val mut i := 0
+        for i < elems.len()
+        {
+            if self.done()
+            {
+                r>
+            }
+            val mut one := elems[i].clone()
+            if isParamIdent(one.clone(), self.param)
+            {
+                self.escape()
+                r>
+            }
+            self.walkExpr(one)
+            i = i + 1
+        }
+    }
+
+    // walkExpr 遍历一个表达式（enum 版，逐条对应 arena 版 walkExprArena）。
+    fn self mut walkExpr(e parser.Node) {
+        if self.done()
+        {
+            r>
+        }
+        match e
+        {
+            parser.Node.Ident(name) => {}
+            parser.Node.Infix(left, op, right) =>
+            {
+                self.walkExpr(left)
+                if !self.done() && op != "."
+                {
+                    self.walkExpr(right)
+                }
+            }
+            parser.Node.Prefix(op, right) => { self.walkExpr(right) }
+            parser.Node.Call(callee, args, typeArgs) => { self.walkCall(callee, args) }
+            parser.Node.Index(left, idx) =>
+            {
+                self.walkExpr(left)
+                if !self.done()
+                {
+                    self.walkExpr(idx)
+                }
+            }
+            parser.Node.Slice(left, low, high) =>
+            {
+                self.walkExpr(left)
+                if !self.done()
+                {
+                    self.walkExpr(low)
+                }
+                if !self.done()
+                {
+                    self.walkExpr(high)
+                }
+            }
+            parser.Node.Cast(target, value) => { self.walkExpr(value) }
+            parser.Node.Array(elems, typeHint) => { self.walkElemsForEscape(elems) }
+            parser.Node.MapLit2(keys, vals) =>
+            {
+                self.walkElemsForEscape(keys)
+                if !self.done()
+                {
+                    self.walkElemsForEscape(vals)
+                }
+            }
+            parser.Node.StructLit2(name, fieldNames, fieldVals) => { self.walkElemsForEscape(fieldVals) }
+            parser.Node.Assign(left, op, right) =>
+            {
+                if exprRefsParam(left.clone(), self.param)
+                {
+                    self.escape()
+                    r>
+                }
+                if isParamIdent(right.clone(), self.param)
+                {
+                    self.escape()
+                    r>
+                }
+                self.walkExpr(right)
+            }
+            parser.Node.Yield(value) => { self.walkExpr(value) }
+            parser.Node.Suspend(value) => { self.walkExpr(value) }
+            parser.Node.ErrorHandler(expr, handler) =>
+            {
+                self.walkExpr(expr)
+                if !self.done()
+                {
+                    self.walkStmt(handler)
+                }
+            }
+            parser.Node.BlockExpr2(block) => { self.walkStmt(block) }
+            parser.Node.If(cond, body, alt) =>
+            {
+                self.walkExpr(cond)
+                self.walkStmt(body)
+                if !self.done()
+                {
+                    self.walkStmt(alt)
+                }
+            }
+            parser.Node.Match(subject, cases, wildcard, wildcardShorthand) =>
+            {
+                self.walkExpr(subject)
+                val mut i := 0
+                for i < cases.len()
+                {
+                    if self.done()
+                    {
+                        r>
+                    }
+                    self.walkStmt(cases[i].body)
+                    i = i + 1
+                }
+                if !self.done()
+                {
+                    self.walkStmt(wildcard)
+                }
+            }
+            parser.Node.Switch(subject, cases, defaultBody) =>
+            {
+                self.walkExpr(subject)
+                val mut i := 0
+                for i < cases.len()
+                {
+                    if self.done()
+                    {
+                        r>
+                    }
+                    self.walkStmt(cases[i].body)
+                    i = i + 1
+                }
+                if !self.done()
+                {
+                    self.walkStmt(defaultBody)
+                }
+            }
+            parser.Node.Closure(params, retTypes, body) =>
+            {
+                if exprRefsParam(body.clone(), self.param)
+                {
+                    self.escape()
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // walkCall 函数调用（enum 版，逐条对应 arena 版 walkCallArena）。
+    fn self mut walkCall(callee parser.Node, args []parser.Node) {
+        val mut funcName := ""
+        val mut isDot := false
+        val mut method := ""
+        match callee.clone()
+        {
+            parser.Node.Ident(name) => { funcName = name }
+            parser.Node.Infix(left, op, right) =>
+            {
+                if op == "."
+                {
+                    isDot = true
+                    match right
+                    {
+                        parser.Node.Ident(mn) => { method = mn }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        // recv 用已有 helper 生成拥有值：先声明 Node.Empty 再赋值会
+        // 让变量被推断成借用视图，不能作为拥有值传给后续遍历。
+        val mut recv := methodReceiverOf(callee.clone())
+        // 已知函数：按参数位置传播效果
+        if funcName != "" && self.analyzer.table.has(funcName)
+        {
+            val mut i := 0
+            for i < args.len()
+            {
+                if self.done()
+                {
+                    r>
+                }
+                val mut a := args[i].clone()
+                if isParamIdent(a.clone(), self.param)
+                {
+                    if self.analyzer.table.effectOf(funcName, i) == ParamEffect.Escape
+                    {
+                        self.escape()
+                        r>
+                    }
+                }
+                else
+                {
+                    self.walkExpr(a)
+                }
+                i = i + 1
+            }
+            r>
+        }
+        // 方法调用：接收者是参数本身
+        if isDot
+        {
+            if isParamIdent(recv.clone(), self.param)
+            {
+                if isReadOnlyMethodName(method)
+                {
+                    r>
+                }
+                self.escape()
+                r>
+            }
+            self.walkExpr(recv)
+        }
+        // 其它：参数整体作为未知函数的实参 → 保守逃逸
+        val mut i := 0
+        for i < args.len()
+        {
+            if self.done()
+            {
+                r>
+            }
+            val mut a := args[i].clone()
+            if isParamIdent(a.clone(), self.param)
+            {
+                self.escape()
+                r>
+            }
+            self.walkExpr(a)
+            i = i + 1
+        }
+    }
+}

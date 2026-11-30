@@ -1,0 +1,23 @@
+// 设计来源: 组合交叉验证（D378）—— 容器字段 push 写回 × i128 字段在前
+// 设计要求: 结构体字段是容器、且该字段在 i128 字段之后时，push 写回的
+//            字段寻址必须用真实偏移（否则读到 i128 高位，数组越界）
+// 判定点: h.b=222、h.items[0]=大数、h.c=333，互不覆盖
+package main
+import "fmt"
+
+struct Holder
+{
+    b i128
+    items []i128
+    c i64
+}
+
+fn main()
+{
+    val mut h := Holder { b: 222, items: [], c: 333 }
+    h.items.push(170141183460469231731687303715884105727)
+    fmt.Println(fmt.ToString(h.b))
+    assume(h.items.len() > 0)
+    fmt.Println(fmt.ToString(h.items[0]))
+    fmt.Println(fmt.ToString(h.c))
+}

@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/19_unsafe.md §8（FFI 自动 pin）
+// 设计要求: 原先需要 mem.dataOf(s) 取字节指针才能传给 C；
+//           现在 string 直接作为 extern 实参，编译器自动 pin 成 char*
+// 判定点: strlen 得到正确长度，调用后字符串仍可用
+package main
+import "fmt"
+
+extern fn strlen(s string) : i64
+
+fn main()
+{
+    val s := "hello"
+    fmt.Println(fmt.ToString(strlen(s)))
+    fmt.Println(fmt.ToString(s.len()))
+    fmt.Println(fmt.ToString(strlen("abcdef")))
+}

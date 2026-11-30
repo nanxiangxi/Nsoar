@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5
+// 设计要求: 同一 match 中选项模式不能重复
+// 判定点: 两个 Color.Red 分支必须编译失败
+
+package main
+
+enum Color
+{
+    Red
+    Green
+}
+
+fn main()
+{
+    val c := Color.Red
+    match c
+    {
+        Color.Red => { }
+        Color.Red => { }
+        Color.Green => { }
+    }
+}

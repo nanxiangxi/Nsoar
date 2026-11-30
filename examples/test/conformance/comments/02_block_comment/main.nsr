@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §3
+// 设计要求: `/* */` 可跨多行，整体跳过
+// 判定点: 多行块注释被跳过，输出 7
+package main
+import "fmt"
+
+/*
+这是多行注释
+可以跨多行
+*/
+fn main()
+{
+    /* 单行块注释 */
+    val x := 7
+    fmt.Println(fmt.ToString(x))
+}

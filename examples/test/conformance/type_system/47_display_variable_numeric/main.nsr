@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §8
+// 设计要求: 数值类型变量都可以用 fmt.ToString 转换
+// 判定点: f64/f32/i8/u8/u64 变量打印正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a f64 = 2.5
+    val b f32 = 1.25
+    val c i8 = -3
+    val d u8 = 200
+    val e u64 = 9223372036854775807
+    fmt.Println(fmt.ToString(a))
+    fmt.Println(fmt.ToString(b))
+    fmt.Println(fmt.ToString(c))
+    fmt.Println(fmt.ToString(d))
+    fmt.Println(fmt.ToString(e))
+}

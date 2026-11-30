@@ -1,0 +1,42 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §6
+// 设计要求: 对端关闭连接时 `Read` 返回**空串**（EOF），不能挂死、不能返回脏数据
+// 判定点: 服务端接受后立刻 Close，客户端 Read 得到空串，进程正常退出
+
+package main
+import "fmt"
+import "net"
+
+fn closeImmediately(l net.Listener)
+{
+    val c := l.Accept()!
+    if c.Valid()
+    {
+        c.Close()
+    }
+}
+
+fn main()
+{
+    val l := net.Listen(0)
+    val port := l.Port()
+    scope
+    {
+        spawn closeImmediately(l.clone())
+        val c := net.Connect("127.0.0.1", port)!
+        if !c.Valid()
+        {
+            fmt.Println("connect-failed")
+            r>
+        }
+        val got := c.Read(1024)!
+        if got.len() == 0
+        {
+            fmt.Println("eof-ok")
+        }
+        else
+        {
+            fmt.Println("eof-bad")
+        }
+        c.Close()
+    }
+}

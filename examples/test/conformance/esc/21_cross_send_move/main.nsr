@@ -1,0 +1,17 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.4
+// 设计要求: .move() 字符串可跨通道发送
+// 判定点: ch.send(s.move())! 后接收方读到 x
+
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<string> = chan.new(4)
+    val s := "x"
+    ch.send(s.move())!
+    val m := ch.recv()!
+    if m.ok {
+        fmt.Println(m.value)
+    }
+}

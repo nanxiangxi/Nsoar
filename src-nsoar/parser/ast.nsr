@@ -1,0 +1,514 @@
+// Package parser —— Nsoar AST 与 Pratt 解析器
+//
+// AST 表示方案（D331/D337 的直接收益）：
+//   Node 是一个带载荷的枚举，每个变体就是一种语法结构。
+//   枚举本体按「最大变体」分配（约 32 字节），各变体共用这段空间。
+//
+// 设计要点：
+//   - 用「enum + match 解构」而不是「接口 + 类型断言」——穷尽性由编译器强制；
+//   - 子节点列表统一用 []Node；
+//   - 可选子节点（如 IfStmt.Alternative）用 Option<Node> 表达。
+package parser
+
+// Pos 源码位置。
+//
+// 与 lexer/token.Pos 字段相同但独立定义：parser 不应反向依赖 lexer 的
+// 类型细节（否则两个包形成概念耦合）。代价是两处都要转换，可接受。
+struct Pos
+{
+    // file 源文件路径（诊断要能指出是哪个文件出错）
+    file string
+    // line 行号，从 1 开始
+    line i64
+    // column 列号，从 1 开始，按码点计数
+    column i64
+}
+
+// Kind 节点种类
+enum Kind
+{
+    NONE
+
+    // ── 顶层 ──
+    Program
+    PackageStmt
+    ImportStmt
+
+    // ── 声明 ──
+    ValStmt
+    FnStmt
+    StructStmt
+    ImplStmt
+    EnumStmt
+    TypeAliasStmt
+    InterfaceStmt
+    ErrorStmt
+
+    // ── 语句 ──
+    BlockStmt
+    ExprStmt
+    IfStmt
+    MatchStmt
+    SwitchStmt
+    SelectStmt
+    ForStmt
+    ReturnStmt
+    BreakStmt
+    ContinueStmt
+    DeferStmt
+    UnsafeStmt
+
+    // ── 表达式 ──
+    Identifier
+    IntLit
+    FloatLit
+    StringLit
+    BoolLit
+    NilLit
+    InfixExpr
+    PrefixExpr
+    CallExpr
+    IndexExpr
+    SliceExpr
+    CastExpr
+    ArrayLit
+    MapLit
+    StructLit
+    YieldExpr
+    SpawnExpr
+    SuspendExpr
+    ScopeExpr
+    ErrorHandlerExpr
+    ErrorTagExpr
+    BlockExpr
+    UnionTypeExpr
+    AssignExpr
+    ClosureExpr
+}
+
+// IsExpr 判断节点种类是否为表达式（用于遍历/校验）
+fn IsExprKind(k Kind) : bool
+{
+    r> match k
+    {
+        Kind.Identifier => true
+        Kind.IntLit => true
+        Kind.FloatLit => true
+        Kind.StringLit => true
+        Kind.BoolLit => true
+        Kind.NilLit => true
+        Kind.InfixExpr => true
+        Kind.PrefixExpr => true
+        Kind.CallExpr => true
+        Kind.IndexExpr => true
+        Kind.SliceExpr => true
+        Kind.CastExpr => true
+        Kind.ArrayLit => true
+        Kind.MapLit => true
+        Kind.StructLit => true
+        Kind.YieldExpr => true
+        Kind.SpawnExpr => true
+        Kind.SuspendExpr => true
+        Kind.ScopeExpr => true
+        Kind.ErrorHandlerExpr => true
+        Kind.ErrorTagExpr => true
+        Kind.BlockExpr => true
+        Kind.UnionTypeExpr => true
+        Kind.AssignExpr => true
+        Kind.ClosureExpr => true
+        Kind.IfStmt => true
+        Kind.MatchStmt => true
+        Kind.SwitchStmt => true
+        _ => false
+    }
+}
+
+// IsStmtKind 判断节点种类是否为语句
+fn IsStmtKind(k Kind) : bool
+{
+    r> match k
+    {
+        Kind.PackageStmt => true
+        Kind.ImportStmt => true
+        Kind.ValStmt => true
+        Kind.FnStmt => true
+        Kind.StructStmt => true
+        Kind.ImplStmt => true
+        Kind.EnumStmt => true
+        Kind.TypeAliasStmt => true
+        Kind.InterfaceStmt => true
+        Kind.ErrorStmt => true
+        Kind.BlockStmt => true
+        Kind.ExprStmt => true
+        Kind.MatchStmt => true
+        Kind.SwitchStmt => true
+        Kind.SelectStmt => true
+        Kind.ForStmt => true
+        Kind.ReturnStmt => true
+        Kind.BreakStmt => true
+        Kind.ContinueStmt => true
+        Kind.DeferStmt => true
+        Kind.UnsafeStmt => true
+        Kind.IfStmt => true
+        _ => false
+    }
+}
+
+// ============================================================================
+// Node —— 统一的 AST 节点
+//
+// 一个带载荷的枚举，每个变体是一种语法结构。子节点用 Node 值本身承载
+// （枚举是移动类型，天然持有所有权）。
+//
+// 注意：Node 是**递归**类型（子节点也是 Node），本体按最大变体分配。
+// ============================================================================
+
+enum Node
+{
+    // ── 顶层 ──
+    Program(pkg string, imports []Node, stmts []Node)
+
+    // ── 声明 ──
+    Package(name string)
+    Import(path string, alias string)
+
+    // val 声明：名字、类型标注（可空）、初始值、是否 mut、是否 extern
+    // （`extern val g i64`：外部全局变量，无初始化器，读写限 unsafe 块）。
+    // isThreadLocal / isThreadLocalAs 标记线程局部声明（19_unsafe.md §5.5）：
+    // 前者用户可用但类型受限（不得带所有者）；后者是标准库专属的 ABI 逃生声明。
+    Val(
+        names []string
+        types []string
+        values []Node
+        isMut bool
+        isExtern bool
+        isThreadLocal bool
+        isThreadLocalAs bool
+        embedPat string      // 非空表示 embed("pat") 声明（21_embed.md）
+    )
+
+    // fn 声明：名字、接收者类型（可空）、类型参数名、参数、返回类型、错误类型、函数体
+    Fn(
+        name string
+        recvType string
+        recvMut bool
+        typeParams []string
+        params []Param
+        retTypes []string
+        errorType Node
+        body Node
+        isIntrinsic bool
+        // isExtern 外部函数声明（`extern fn abs(x i64) : i64`）：无函数体、
+        // 参数/返回类型受 ABI 白名单限制、只允许在 unsafe 块内调用。
+        isExtern bool
+        // linkName 非空表示 `linkname("sym")` 把链接符号固定为该名字。
+        // 只允许标准库使用（否则用户可劫持运行时 ABI 符号）。
+        linkName string
+    )
+
+    // struct 声明：名字、类型参数、字段
+    Struct(name string, typeParams []string, fields []Field)
+
+    // impl 块：目标类型、可选接口、类型参数、方法
+    Impl(typeName string, iface string, typeParams []string, methods []Node)
+
+    // enum 声明：名字、类型参数名（泛型枚举，空=非泛型）、变体（变体名 + 载荷字段）
+    Enum(name string, typeParams []string, variants []Variant)
+
+    // 类型别名
+    TypeAlias(name string, target string)
+
+    // 接口声明：名字、方法签名
+    Interface(name string, methods []MethodSig)
+
+    // 错误类型声明
+    ErrorDecl(name string, tags []string)
+
+    // ── 语句 ──
+    Block(stmts []Node)
+    ExprStmt(expr Node)
+    If(cond Node, body Node, alt Node)
+    Match(subject Node, cases []Case, wildcard Node, wildcardShorthand bool)
+    Switch(subject Node, cases []SwitchCase, defaultBody Node)
+    Select(arms []SelectArm, defaultBody Node)
+    For(init Node, cond Node, update Node, indexVar string, iterVar string, iterExpr Node, body Node)
+    Return(values []Node)
+    Break
+    Continue
+    Defer(expr Node)
+    Unsafe(body Node)
+
+    // ── 表达式 ──
+    Ident(name string)
+    IntLit(v i64, big string)
+    FloatLit(v f64)
+    StrLit(v string)
+    BoolLit(v bool)
+    NilLit
+    Infix(left Node, op string, right Node)
+    Prefix(op string, right Node)
+    Call(
+        callee Node
+        args []Node
+        typeArgs []string
+    )
+    Index(left Node, idx Node)
+    Slice(left Node, low Node, high Node)
+    Cast(target string, value Node)
+    Array(elems []Node, typeHint string)
+    MapLit2(keys []Node, vals []Node)
+    StructLit2(name string, fieldNames []string, fieldVals []Node)
+    Yield(value Node)
+    Spawn(call Node)
+    Suspend(value Node)
+    Scope(body Node, isTry bool)
+    ErrorHandler(expr Node, handler Node)
+    ErrorTag(group string, tag string)
+    BlockExpr2(block Node)
+    Assign(left Node, op string, right Node)
+
+    // 闭包：参数、返回类型、函数体
+    Closure(params []Param, retTypes []string, body Node)
+
+    // 联合类型 `A | B`（错误类型联合 !A !B 的 AST 表示，对齐 Go UnionTypeExpr）
+    UnionTypeExpr(types []Node)
+
+    // 空节点（可选位置用）
+    Empty
+}
+
+// Param 函数参数（也用于闭包/函数值类型的形参）。
+struct Param
+{
+    // name 参数名。匿名参数可为空（函数类型 `fn(i64)` 里只有类型）
+    name string
+    // typ 类型名的**源码文本**（如 "[]i64" / "map[string]i64" / "lib.Box<i64>"）。
+    //
+    // parser 不解析类型语义，只保留文本；由 semantic 负责解释成具体 Type。
+    // 这样泛型/别名/跨包类型都能原样传下去，不需要 parser 认识类型系统。
+    typ string
+    // isMut 是否为可变借用参数（`mut x []i64`）。
+    // 语义：按引用传递，被调方可以直接修改调用方的变量。
+    isMut bool
+}
+
+// Field 结构体字段（也用于枚举变体的载荷字段）。
+struct Field
+{
+    // name 字段名
+    name string
+    // typ 类型名的源码文本（同 Param.typ，由 semantic 解释）
+    typ string
+}
+
+// Variant 枚举的一个变体。
+//
+// 两种形态：
+//   - 纯标签     `Red`          → fields 为空
+//   - 带载荷     `Circle(radius i64)` → fields 非空
+//
+// 同一枚举里可以混用（见 16_enum.md §2.1）。
+struct Variant
+{
+    // name 变体名（如 "Red" / "Circle"）
+    name string
+    // fields 载荷字段。空数组表示纯标签变体
+    fields []Field
+}
+
+// MethodSig 接口里声明的方法签名（只有声明，没有实现）。
+struct MethodSig
+{
+    // name 方法名
+    name string
+    // params 形参列表。接口方法的首个形参固定是 self
+    params []Param
+    // retType 返回类型的源码文本
+    retType string
+}
+
+// Case match 的一个分支。
+//
+// 形如 `Shape.Circle(r) => { ... }`：
+//   pattern   = Shape.Circle(r) 这个模式表达式
+//   bindings  = ["r"]           载荷绑定变量名
+//   body      = { ... } 分支体
+struct Case
+{
+    // pattern 模式表达式（变体访问或变体调用形式）
+    pattern Node
+    // body 分支体（块表达式或单表达式简写）
+    body Node
+    // bindings 载荷绑定变量名，按变体声明顺序对应
+    bindings []string
+    // hasBindings 模式里是否写了括号（`X.Y()` 形式）。
+    // 用于区分「没写绑定」和「写了空绑定」
+    hasBindings bool
+    // shorthand 分支写成 `模式 => 表达式`（无块简写）。Go MatchCase.Shorthand。
+    shorthand bool
+}
+
+// SwitchCase switch 的一个 case 分支。
+//
+// 形如 `case 200, 301: { ... }`：values 可以有多个（任一命中即匹配）。
+struct SwitchCase
+{
+    // values case 后的值表达式列表（编译期常量）
+    values []Node
+    // body 分支体
+    body Node
+}
+
+// SelectArm select 的一个分支。
+//
+// 三种形态：
+//   - 接收  `case v := ch:`    → varName=v, chanExpr=ch, sendValue 空
+//   - 发送  `case ch <- v:`    → chanExpr=ch, sendValue=v, varName 空
+//   - 等待  `case ch:`         → chanExpr=ch，其余空
+struct SelectArm
+{
+    // varName 接收绑定变量名（接收形态才有）
+    varName string
+    // chanExpr 通道表达式
+    chanExpr Node
+    // sendValue 发送值表达式（发送形态才有）
+    sendValue Node
+    // body 分支体
+    body Node
+}
+
+// ============================================================================
+// 构造器 —— 简化节点构造（可选位置传 None）
+//
+// 名字用 New 前缀，避免与 enum 变体名（Ident/Fn/Block…）在同一命名空间冲突。
+// ============================================================================
+
+fn NewIdent(name string) : Node
+{
+    r> Node.Ident(name)
+}
+
+fn NewIntLit(v i64) : Node
+{
+    r> Node.IntLit(v, "")
+}
+
+fn NewStrLit(v string) : Node
+{
+    r> Node.StrLit(v)
+}
+
+fn NewBoolLit(v bool) : Node
+{
+    r> Node.BoolLit(v)
+}
+
+fn NewNilLit() : Node
+{
+    r> Node.NilLit
+}
+
+fn NewNone() : Node
+{
+    r> Node.Empty
+}
+
+fn NewBlock(stmts []Node) : Node
+{
+    r> Node.Block(stmts)
+}
+
+fn NewEmptyBlock() : Node
+{
+    val empty []Node = []
+    r> Node.Block(empty)
+}
+
+fn NewInfix(left Node, op string, right Node) : Node
+{
+    r> Node.Infix(left, op, right)
+}
+
+fn NewCall(callee Node, args []Node) : Node
+{
+    val ta []string = []
+    r> Node.Call(callee, args, ta)
+}
+
+
+
+// KindOf 取节点种类。
+//
+// 每个分支**不绑定载荷**（只写 `Node.X => ...`）——绑定载荷会让 match
+// 深拷贝整棵子树（Node 是递归类型），编译器生成 desc 时无限展开
+// （实测栈溢出）。不绑定则只需读 tag。
+fn KindOf(n Node) : Kind
+{
+    r> match n
+    {
+        Node.Program => Kind.Program
+        Node.Package => Kind.PackageStmt
+        Node.Import => Kind.ImportStmt
+        Node.Val => Kind.ValStmt
+        Node.Fn => Kind.FnStmt
+        Node.Struct => Kind.StructStmt
+        Node.Impl => Kind.ImplStmt
+        Node.Enum => Kind.EnumStmt
+        Node.TypeAlias => Kind.TypeAliasStmt
+        Node.Interface => Kind.InterfaceStmt
+        Node.ErrorDecl => Kind.ErrorStmt
+        Node.Block => Kind.BlockStmt
+        Node.ExprStmt => Kind.ExprStmt
+        Node.If => Kind.IfStmt
+        Node.Match => Kind.MatchStmt
+        Node.Switch => Kind.SwitchStmt
+        Node.Select => Kind.SelectStmt
+        Node.For => Kind.ForStmt
+        Node.Return => Kind.ReturnStmt
+        Node.Break => Kind.BreakStmt
+        Node.Continue => Kind.ContinueStmt
+        Node.Defer => Kind.DeferStmt
+        Node.Unsafe => Kind.UnsafeStmt
+        Node.Ident(_) => Kind.Identifier
+        Node.IntLit(_, _) => Kind.IntLit
+        Node.FloatLit(_) => Kind.FloatLit
+        Node.StrLit(_) => Kind.StringLit
+        Node.BoolLit(_) => Kind.BoolLit
+        Node.NilLit => Kind.NilLit
+        Node.Infix => Kind.InfixExpr
+        Node.Prefix => Kind.PrefixExpr
+        Node.Call => Kind.CallExpr
+        Node.Index => Kind.IndexExpr
+        Node.Slice => Kind.SliceExpr
+        Node.Cast => Kind.CastExpr
+        Node.Array => Kind.ArrayLit
+        Node.MapLit2 => Kind.MapLit
+        Node.StructLit2 => Kind.StructLit
+        Node.Yield => Kind.YieldExpr
+        Node.Spawn => Kind.SpawnExpr
+        Node.Suspend => Kind.SuspendExpr
+        Node.Scope => Kind.ScopeExpr
+        Node.ErrorHandler => Kind.ErrorHandlerExpr
+        Node.ErrorTag => Kind.ErrorTagExpr
+        Node.BlockExpr2 => Kind.BlockExpr
+        Node.Assign => Kind.AssignExpr
+        Node.Closure => Kind.ClosureExpr
+        Node.UnionTypeExpr => Kind.UnionTypeExpr
+        Node.Empty => Kind.NONE
+    }
+}
+
+// IsEmptyNode 节点是否为空占位（Node.Empty），**只读**、不消费。
+//
+// 与 KindOf 的区别：KindOf 按值取参，会把调用方的节点移走；本函数用
+// `mut` 只读借用，判完之后调用方仍可继续使用该变量。凡是「判一下然后
+// 还要用这个节点」的场景都必须用本函数（否则是 use-after-move，
+// 编译器此路径漏检，实测 ASan access-violation）。
+fn IsEmptyNode(mut n Node) : bool
+{
+    r> match n
+    {
+        Node.Empty => true
+        _ => false
+    }
+}

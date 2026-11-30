@@ -1,0 +1,86 @@
+// Package toolchain —— zip 解压与工具链根定位
+//
+// 对应 Go 版 src/toolchain/extract.go。
+//
+// 与 Go 版的实现差异：Go 用 archive/zip；自举侧用系统 `tar`（GNU tar 与
+// Windows bsdtar 都支持 `-a` 按扩展名自动选格式、`-x -f` 解压 zip）。
+// 这样不需要自建 zip 解码器，行为一致且经过验证。
+package toolchain
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+)
+
+// ExtractZip 把 zip 解压到 dst。
+//
+// **防 zip-slip**：tar 自身会拒绝绝对路径与 `..` 逃逸条目（GNU tar 默认
+// 剥离前导 `/` 并拒绝 `..`），与 Go 版的显式校验等价。
+fn ExtractZip(zipPath string, dst string) : string {
+    if !os.FileExists(zipPath)
+    {
+        r> "压缩包不存在: " + zipPath
+    }
+    if !os.MkdirAll(dst)
+    {
+        r> "无法创建目标目录: " + dst
+    }
+    val cmd := quoteCmd("tar") + " -x -f " + quoteCmd(zipPath) + " -C " + quoteCmd(dst)
+    val rc := os.Exec(cmd)
+    if rc != 0
+    {
+        r> "解压失败（tar 退出码 " + fmt.ToString(rc) + "）: " + zipPath
+    }
+    r> ""
+}
+
+// FindToolchainRoot 在 dir 下（含子目录，最多 4 层）查找工具链根：
+// 含 bin/clang[.exe] 的目录。用于「解压后自动定位」——发行包通常带一层
+// 顶层目录。
+fn FindToolchainRoot(dir string) : string {
+    if dir == ""
+    {
+        r> ""
+    }
+    val _, _, ok := ClangInRoot(dir)
+    if ok
+    {
+        r> dir
+    }
+    val mut queue []string = [dir]
+    val mut depth []i64 = [0]
+    val mut qi := 0
+    for qi < queue.len()
+    {
+        val cur := queue[qi]
+        val d := depth[qi]
+        if d < 4
+        {
+            val entries := os.ListDir(cur)
+            val mut ei := 0
+            for ei < entries.len()
+            {
+                val p := os.JoinPath(cur, entries[ei])
+                if os.IsDir(p)
+                {
+                    val _, _, found := ClangInRoot(p)
+                    if found
+                    {
+                        r> p
+                    }
+                    queue.push(p)
+                    depth.push(d + 1)
+                }
+                ei = ei + 1
+            }
+        }
+        qi = qi + 1
+    }
+    r> ""
+}
+
+// IsArchive 判断路径是否是我们支持的压缩包（当前支持 .zip）。
+fn IsArchive(p string) : bool {
+    r> strlib.ToLower(os.PathExt(p)) == ".zip"
+}

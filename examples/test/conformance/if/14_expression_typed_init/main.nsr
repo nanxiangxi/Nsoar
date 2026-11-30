@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §3
+// 设计要求: 显式类型声明可接收 if 表达式
+// 判定点: val r i64 = if ... 正常赋值
+
+package main
+import "fmt"
+
+fn main()
+{
+    val r i64 = if true
+    {
+        y> 1
+    }
+    else
+    {
+        y> 2
+    }
+    fmt.Println(fmt.ToString(r))
+}

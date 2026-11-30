@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §6
+// 设计要求: 带错误返回的函数暂不能作为一等值（错误需要 !> 消费）
+// 判定点: val g := fail（fail 返回 !E）必须编译失败
+package main
+
+fn fail() !AppError
+{
+    r> AppError::Bad
+}
+
+fn main()
+{
+    val g := fail
+}

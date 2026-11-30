@@ -1,0 +1,956 @@
+// Package module —— nsoar.mod 解析器（记录开发者意图：模块名、版本、依赖声明）
+//
+// 对应 Go 版 src/module/modfile.go。
+//
+// 格式（docs/语言设计/package/README.md §6.1）：
+//
+//	name = "myproject"
+//	version = "1.0.0"
+//	nsoar = "1.0"
+//
+//	[dependencies]
+//	"fmt" = "1.0"
+//	"network/http" = "^1.2.0"
+//
+//	[replacements]
+//	"old/module" = "new/module@v2.0.0"
+//
+//	[excludes]
+//	"testdata/**"
+//
+// 解析是引号感知的：引号内的 '#'、'//'、'='、'[' 不参与结构判定。
+// 解析不会因单个错误放弃整份文件；诊断以行号给出，由调用方决定如何呈现。
+package module
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+)
+
+// ModDiagnostic 清单文件诊断（行号从 1 开始；0 表示整份文件级别）。
+struct ModDiagnostic
+{
+    line i64
+    message string
+}
+
+// ModDiagnosticString 诊断的可读形式。
+fn ModDiagnosticString(d ModDiagnostic) : string {
+    if d.line > 0
+    {
+        r> "第 " + fmt.ToString(d.line) + " 行: " + d.message
+    }
+    r> d.message
+}
+
+// ModFile nsoar.mod 文件结构。
+//
+// Go 版用 map[string]string 存依赖/替换；自举侧按平行数组存
+//（struct 的 map 字段保存→重置→恢复必崩，fn 返回 map 一经使用也崩）。
+struct ModFile
+{
+    name string
+    version string
+    nsoar string
+    // dependencies 依赖声明（包名 → 版本约束），平行数组
+    depKeys []string
+    depVals []string
+    // replacements 替换声明（包名 → 目标[@版本]），平行数组
+    repKeys []string
+    repVals []string
+    excludes []string
+
+    path string
+}
+
+// NewModFile 返回空清单。
+fn NewModFile() : ModFile {
+    r> ModFile {
+        name: ""
+        version: ""
+        nsoar: ""
+        depKeys: []
+        depVals: []
+        repKeys: []
+        repVals: []
+        excludes: []
+        path: ""
+    }
+}
+
+// DepGet 查依赖；空串 + false 表示不存在。
+fn DepGet(m ModFile, key string) : (string, bool) {
+    val mut i := 0
+    for i < m.depKeys.len()
+    {
+        if m.depKeys[i] == key
+        {
+            r> m.depVals[i], true
+        }
+        i = i + 1
+    }
+    r> "", false
+}
+
+// DepSet 设置依赖（已存在则覆盖值）。
+fn DepSet(mut m ModFile, key string, value string) {
+    val mut i := 0
+    for i < m.depKeys.len()
+    {
+        if m.depKeys[i] == key
+        {
+            m.depVals[i] = value
+            r>
+        }
+        i = i + 1
+    }
+    m.depKeys.push(key)
+    m.depVals.push(value)
+}
+
+// DepRemove 删除依赖。
+fn DepRemove(mut m ModFile, key string) {
+    val mut nk []string = []
+    val mut nv []string = []
+    val mut i := 0
+    for i < m.depKeys.len()
+    {
+        if m.depKeys[i] != key
+        {
+            nk.push(m.depKeys[i])
+            nv.push(m.depVals[i])
+        }
+        i = i + 1
+    }
+    m.depKeys = nk
+    m.depVals = nv
+}
+
+// RepGet 查替换。
+fn RepGet(m ModFile, key string) : (string, bool) {
+    val mut i := 0
+    for i < m.repKeys.len()
+    {
+        if m.repKeys[i] == key
+        {
+            r> m.repVals[i], true
+        }
+        i = i + 1
+    }
+    r> "", false
+}
+
+// RepSet 设置替换。
+fn RepSet(mut m ModFile, key string, value string) {
+    val mut i := 0
+    for i < m.repKeys.len()
+    {
+        if m.repKeys[i] == key
+        {
+            m.repVals[i] = value
+            r>
+        }
+        i = i + 1
+    }
+    m.repKeys.push(key)
+    m.repVals.push(value)
+}
+
+// DepKeysSorted 依赖键升序（供 Format 与校验按稳定顺序遍历）。
+fn DepKeysSorted(m ModFile) : []string {
+    val mut keys []string = []
+    val mut i := 0
+    for i < m.depKeys.len()
+    {
+        keys.push(m.depKeys[i])
+        i = i + 1
+    }
+    r> SortStrings(keys)
+}
+
+// RepKeysSorted 替换键升序。
+fn RepKeysSorted(m ModFile) : []string {
+    val mut keys []string = []
+    val mut i := 0
+    for i < m.repKeys.len()
+    {
+        keys.push(m.repKeys[i])
+        i = i + 1
+    }
+    r> SortStrings(keys)
+}
+
+// SortStrings 字符串数组升序（插入排序，返回原数组）。
+fn SortStrings(arr []string) : []string {
+    val mut i := 1
+    for i < arr.len()
+    {
+        val key := arr[i]
+        val mut j := i - 1
+        for j >= 0
+        {
+            if arr[j] > key
+            {
+                arr[j + 1] = arr[j]
+                j = j - 1
+            }
+            else
+            {
+                break
+            }
+        }
+        arr[j + 1] = key
+        i = i + 1
+    }
+    r> arr
+}
+
+// ParseModFile 解析 nsoar.mod 文件。存在诊断时返回聚合错误；
+// 返回的清单始终包含已成功解析的字段。
+fn ParseModFile(path string) : (ModFile, string) {
+    val mod, diags, err := ParseModFileDetailed(path)
+    if err != ""
+    {
+        r> mod, err
+    }
+    if diags.len() > 0
+    {
+        val mut lines := ""
+        val mut i := 0
+        for i < diags.len()
+        {
+            if i > 0
+            {
+                lines = lines + "; "
+            }
+            lines = lines + ModDiagnosticString(diags[i])
+            i = i + 1
+        }
+        r> mod, path + ": " + lines
+    }
+    r> mod, ""
+}
+
+// ParseModFileDetailed 解析并返回逐条诊断（不因语法错误中断）。
+// 仅当文件无法读取时返回 err。
+fn ParseModFileDetailed(path string) : (ModFile, []ModDiagnostic, string) {
+    val data := os.ReadFile(path)
+    if data == ""
+    {
+        r> NewModFile(), [], "无法打开 " + path
+    }
+    val mod, diags := ParseModContent(data)
+    val mut m := mod
+    m.path = path
+    r> m, diags, ""
+}
+
+// ParseModContent 解析清单文本。
+fn ParseModContent(content string) : (ModFile, []ModDiagnostic) {
+    val mut mod := NewModFile()
+    val mut diags []ModDiagnostic = []
+
+    val mut section := ""
+    val mut seenName i64 = 0
+    val mut seenVersion i64 = 0
+    val mut seenNsoar i64 = 0
+    val mut seenDepsSec i64 = 0
+    val mut seenRepsSec i64 = 0
+    val mut seenExclSec i64 = 0
+    // 重复依赖/替换的首现行号（平行数组，与 depKeys/repKeys 同序）
+    val mut depFirst []i64 = []
+    val mut repFirst []i64 = []
+
+    val lines := strlib.Split(content, "\n")
+    val mut i := 0
+    for i < lines.len()
+    {
+        val lineNo := i + 1
+        val line := strlib.Trim(stripModComment(lines[i]))
+        if line == ""
+        {
+            i = i + 1
+            continue
+        }
+
+        // section 头
+        if strlib.StartsWith(line, "[")
+        {
+            if !strlib.EndsWith(line, "]")
+            {
+                diags.push(ModDiagnostic { line: i64(lineNo), message: "非法的段标题 '" + line + "'（缺少 ']'）" })
+                i = i + 1
+                continue
+            }
+            val name := strlib.Trim(strlib.SubStr(line, 1, line.len() - 2))
+            if name == "dependencies" || name == "replacements" || name == "excludes"
+            {
+                if name == "dependencies" && seenDepsSec > 0
+                {
+                    diags.push(ModDiagnostic { line: i64(lineNo), message: "重复的段 [dependencies]（首次出现在第 " + fmt.ToString(seenDepsSec) + " 行）" })
+                }
+                if name == "replacements" && seenRepsSec > 0
+                {
+                    diags.push(ModDiagnostic { line: i64(lineNo), message: "重复的段 [replacements]（首次出现在第 " + fmt.ToString(seenRepsSec) + " 行）" })
+                }
+                if name == "excludes" && seenExclSec > 0
+                {
+                    diags.push(ModDiagnostic { line: i64(lineNo), message: "重复的段 [excludes]（首次出现在第 " + fmt.ToString(seenExclSec) + " 行）" })
+                }
+                if name == "dependencies"
+                {
+                    seenDepsSec = i64(lineNo)
+                }
+                if name == "replacements"
+                {
+                    seenRepsSec = i64(lineNo)
+                }
+                if name == "excludes"
+                {
+                    seenExclSec = i64(lineNo)
+                }
+                section = name
+            }
+            else
+            {
+                diags.push(ModDiagnostic { line: i64(lineNo), message: "未知的段 [" + name + "]" })
+                section = ""
+            }
+            i = i + 1
+            continue
+        }
+
+        if section == "excludes"
+        {
+            if strlib.Contains(line, "=")
+            {
+                diags.push(ModDiagnostic { line: i64(lineNo), message: "[excludes] 段每行一个模式，不支持 key = value" })
+                i = i + 1
+                continue
+            }
+            val pattern := unquoteModValue(line)
+            if pattern == ""
+            {
+                diags.push(ModDiagnostic { line: i64(lineNo), message: "空的排除模式" })
+                i = i + 1
+                continue
+            }
+            mod.excludes.push(pattern)
+            i = i + 1
+            continue
+        }
+
+        val key, value, ok := parseModKeyValue(line)
+        if !ok
+        {
+            diags.push(ModDiagnostic { line: i64(lineNo), message: "无法解析的行 '" + line + "'（期望 key = \"value\"）" })
+            i = i + 1
+            continue
+        }
+        if key == ""
+        {
+            diags.push(ModDiagnostic { line: i64(lineNo), message: "空的键名" })
+            i = i + 1
+            continue
+        }
+        if section == ""
+        {
+            if key == "name"
+            {
+                if seenName > 0
+                {
+                    diags.push(ModDiagnostic { line: i64(lineNo), message: "重复的字段 'name'（首次出现在第 " + fmt.ToString(seenName) + " 行）" })
+                }
+                seenName = i64(lineNo)
+                mod.name = value
+            }
+            else if key == "version"
+            {
+                if seenVersion > 0
+                {
+                    diags.push(ModDiagnostic { line: i64(lineNo), message: "重复的字段 'version'（首次出现在第 " + fmt.ToString(seenVersion) + " 行）" })
+                }
+                seenVersion = i64(lineNo)
+                mod.version = value
+            }
+            else if key == "nsoar"
+            {
+                if seenNsoar > 0
+                {
+                    diags.push(ModDiagnostic { line: i64(lineNo), message: "重复的字段 'nsoar'（首次出现在第 " + fmt.ToString(seenNsoar) + " 行）" })
+                }
+                seenNsoar = i64(lineNo)
+                mod.nsoar = value
+            }
+            else
+            {
+                diags.push(ModDiagnostic { line: i64(lineNo), message: "未知的顶层字段 '" + key + "'" })
+            }
+        }
+        else if section == "dependencies"
+        {
+            val mut dup := false
+            val mut di := 0
+            for di < depFirst.len()
+            {
+                if mod.depKeys[di] == key
+                {
+                    dup = true
+                    diags.push(ModDiagnostic { line: i64(lineNo), message: "重复的依赖 '" + key + "'（首次出现在第 " + fmt.ToString(depFirst[di]) + " 行）" })
+                    break
+                }
+                di = di + 1
+            }
+            if !dup
+            {
+                depFirst.push(i64(lineNo))
+                mod.depKeys.push(key)
+                mod.depVals.push(value)
+            }
+        }
+        else if section == "replacements"
+        {
+            val mut dup := false
+            val mut di := 0
+            for di < repFirst.len()
+            {
+                if mod.repKeys[di] == key
+                {
+                    dup = true
+                    diags.push(ModDiagnostic { line: i64(lineNo), message: "重复的替换 '" + key + "'（首次出现在第 " + fmt.ToString(repFirst[di]) + " 行）" })
+                    break
+                }
+                di = di + 1
+            }
+            if !dup
+            {
+                repFirst.push(i64(lineNo))
+                mod.repKeys.push(key)
+                mod.repVals.push(value)
+            }
+        }
+        i = i + 1
+    }
+
+    // 结构校验
+    if mod.name == ""
+    {
+        diags.push(ModDiagnostic { line: 0, message: "缺少必需字段 name" })
+    }
+    else
+    {
+        val vnErr := ValidateModuleName(mod.name)
+        if vnErr != ""
+        {
+            diags.push(ModDiagnostic { line: 0, message: vnErr })
+        }
+    }
+    if mod.version != ""
+    {
+        val vx, verErr := ParseVersion(mod.version)
+        val _unused := vx
+        if verErr != ""
+        {
+            diags.push(ModDiagnostic { line: 0, message: "非法 version '" + mod.version + "'" })
+        }
+    }
+    val dkeys := DepKeysSorted(mod)
+    val mut di := 0
+    for di < dkeys.len()
+    {
+        val dep := dkeys[di]
+        val constraint, _ := DepGet(mod, dep)
+        val ipErr := ValidateImportPath(dep)
+        if ipErr != ""
+        {
+            diags.push(ModDiagnostic { line: 0, message: "依赖 '" + dep + "': " + ipErr })
+            di = di + 1
+            continue
+        }
+        if constraint == ""
+        {
+            diags.push(ModDiagnostic { line: 0, message: "依赖 '" + dep + "' 缺少版本约束" })
+            di = di + 1
+            continue
+        }
+        val cx, pcErr := ParseConstraint(constraint)
+        val _unused2 := cx
+        if pcErr != ""
+        {
+            diags.push(ModDiagnostic { line: 0, message: "依赖 '" + dep + "': " + pcErr })
+        }
+        di = di + 1
+    }
+    val rkeys := RepKeysSorted(mod)
+    val mut ri := 0
+    for ri < rkeys.len()
+    {
+        val name := rkeys[ri]
+        val ipErr := ValidateImportPath(name)
+        if ipErr != ""
+        {
+            diags.push(ModDiagnostic { line: 0, message: "替换 '" + name + "': " + ipErr })
+            ri = ri + 1
+            continue
+        }
+        val target, ver, prErr := ParseReplacementTarget(RepGetVal(mod, name))
+        if prErr != ""
+        {
+            diags.push(ModDiagnostic { line: 0, message: "替换 '" + name + "': " + prErr })
+            ri = ri + 1
+            continue
+        }
+        val tipErr := ValidateImportPath(target)
+        if tipErr != ""
+        {
+            diags.push(ModDiagnostic { line: 0, message: "替换 '" + name + "' 的目标 '" + target + "': " + tipErr })
+            ri = ri + 1
+            continue
+        }
+        if ver != ""
+        {
+            val rx, rvErr := ParseVersion(ver)
+                val _unused3 := rx
+            if rvErr != ""
+            {
+                diags.push(ModDiagnostic { line: 0, message: "替换 '" + name + "': 非法版本 '" + ver + "'" })
+            }
+        }
+        ri = ri + 1
+    }
+    val mut ei := 0
+    for ei < mod.excludes.len()
+    {
+        if strlib.Trim(mod.excludes[ei]) == ""
+        {
+            diags.push(ModDiagnostic { line: 0, message: "第 " + fmt.ToString(ei + 1) + " 个排除模式为空" })
+        }
+        ei = ei + 1
+    }
+
+    // nsoar 字段：声明本项目要求的编译器版本。只比较主版本号（0.y.z 的
+    // minor 也参与）。不匹配时警告级诊断（不阻断构建）。
+    if mod.nsoar != ""
+    {
+        val ncErr := checkNsoarVersionCompat(mod.nsoar)
+        if ncErr != ""
+        {
+            diags.push(ModDiagnostic { line: 0, message: ncErr })
+        }
+    }
+
+    r> mod, diags
+}
+
+// RepGetVal 取替换值（无则空串）。
+fn RepGetVal(m ModFile, key string) : string {
+    val v, _ := RepGet(m, key)
+    r> v
+}
+
+// checkNsoarVersionCompat 检查 mod 声明的 nsoar 版本与当前编译器是否兼容。
+fn checkNsoarVersionCompat(declared0 string) : string {
+    val declared := strlib.Trim(declared0)
+    if declared == ""
+    {
+        r> ""
+    }
+    val dv, derr := ParseVersion(declared)
+    if derr != ""
+    {
+        r> "非法的 nsoar 版本 '" + declared + "'"
+    }
+    val cv, cerr := ParseVersion(CompilerVersion)
+    if cerr != ""
+    {
+        r> "" // 编译器自身版本串异常时不误报
+    }
+    if dv.major != cv.major
+    {
+        r> "nsoar.mod 要求编译器 " + declared + "，当前为 " + CompilerVersion + "（主版本不匹配）"
+    }
+    if cv.major == 0 && dv.minor != cv.minor
+    {
+        r> "nsoar.mod 要求编译器 " + declared + "，当前为 " + CompilerVersion + "（0.x 阶段要求次版本一致）"
+    }
+    r> ""
+}
+
+// ValidateModuleName 校验模块名格式。
+fn ValidateModuleName(name0 string) : string {
+    val name := strlib.Trim(name0)
+    if name == ""
+    {
+        r> "模块名不能为空"
+    }
+    if name == "." || name == ".."
+    {
+        r> "非法模块名 '" + name + "'"
+    }
+    if strlib.Contains(name, "/") || strlib.Contains(name, "\\") ||
+       strlib.Contains(name, " ") || strlib.Contains(name, "\t")
+    {
+        r> "非法模块名 '" + name + "'（不能包含路径分隔符或空白）"
+    }
+    // 逐字节校验：仅字母、数字、'_'、'-'、'.'
+    val mut i := 0
+    for i < name.len()
+    {
+        val c := strlib.ByteAt(name, i)
+        val ok := c == 95 || c == 45 || c == 46 ||
+                  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57)
+        if !ok
+        {
+            r> "非法模块名 '" + name + "'（仅允许字母、数字、'_'、'-'、'.'）"
+        }
+        i = i + 1
+    }
+    val first := strlib.ByteAt(name, 0)
+    if !(first >= 97 && first <= 122) && !(first >= 65 && first <= 90) && first != 95
+    {
+        r> "非法模块名 '" + name + "'（必须以字母或 '_' 开头）"
+    }
+    if name != strlib.ToLower(name)
+    {
+        r> "模块名 '" + name + "' 必须全小写"
+    }
+    r> ""
+}
+
+// ValidateImportPath 校验导入路径格式。
+fn ValidateImportPath(path string) : string {
+    if path == ""
+    {
+        r> "导入路径不能为空"
+    }
+    if strlib.StartsWith(path, "/") || strlib.StartsWith(path, "\\")
+    {
+        r> "导入路径不能以 '/' 开头"
+    }
+    if strlib.Contains(path, "\\")
+    {
+        r> "导入路径不能包含反斜杠（请使用 '/'）"
+    }
+    if strlib.StartsWith(path, ".")
+    {
+        r> "禁止相对路径导入 '" + path + "'"
+    }
+    if strlib.Contains(path, " ") || strlib.Contains(path, "\t")
+    {
+        r> "导入路径不能包含空白"
+    }
+    if strlib.Contains(path, "//")
+    {
+        r> "导入路径不能包含连续的 '/'"
+    }
+    val segs := strlib.Split(path, "/")
+    val mut i := 0
+    for i < segs.len()
+    {
+        if segs[i] == ""
+        {
+            r> "导入路径不能包含空段"
+        }
+        if segs[i] == "." || segs[i] == ".."
+        {
+            r> "禁止相对路径导入 '" + path + "'"
+        }
+        i = i + 1
+    }
+    r> ""
+}
+
+// ParseReplacementTarget 解析替换目标 "path" 或 "path@version"。
+fn ParseReplacementTarget(target0 string) : (string, string, string) {
+    val target := strlib.Trim(target0)
+    if target == ""
+    {
+        r> "", "", "替换目标不能为空"
+    }
+    val at := LastIndexByte(target, strlib.ByteAt("@", 0))
+    if at >= 0
+    {
+        val path := strlib.Trim(strlib.SubStr(target, 0, at))
+        val version := strlib.Trim(strlib.SubStr(target, at + 1, target.len() - at - 1))
+        if version == ""
+        {
+            r> "", "", "替换目标 '" + target + "' 缺少版本"
+        }
+        if path == ""
+        {
+            r> "", "", "替换目标 '" + target + "' 缺少路径"
+        }
+        r> path, version, ""
+    }
+    r> target, "", ""
+}
+
+// LastIndexByte 从后往前找字节。
+fn LastIndexByte(s string, b i64) : i64 {
+    val mut i := s.len() - 1
+    for i >= 0
+    {
+        if strlib.ByteAt(s, i) == b
+        {
+            r> i
+        }
+        i = i - 1
+    }
+    r> -1
+}
+
+// Format 生成规范化清单文本。
+fn ModFormat(m ModFile) : string {
+    val mut b := "name = " + quoteModValue(m.name) + "\n"
+    if m.version != ""
+    {
+        b = b + "version = " + quoteModValue(m.version) + "\n"
+    }
+    if m.nsoar != ""
+    {
+        b = b + "nsoar = " + quoteModValue(m.nsoar) + "\n"
+    }
+    if m.depKeys.len() > 0
+    {
+        b = b + "\n[dependencies]\n"
+        val dkeys := DepKeysSorted(m)
+        val mut di := 0
+        for di < dkeys.len()
+        {
+            val v, _ := DepGet(m, dkeys[di])
+            b = b + quoteModValue(dkeys[di]) + " = " + quoteModValue(v) + "\n"
+            di = di + 1
+        }
+    }
+    if m.repKeys.len() > 0
+    {
+        b = b + "\n[replacements]\n"
+        val rkeys := RepKeysSorted(m)
+        val mut ri := 0
+        for ri < rkeys.len()
+        {
+            b = b + quoteModValue(rkeys[ri]) + " = " + quoteModValue(RepGetVal(m, rkeys[ri])) + "\n"
+            ri = ri + 1
+        }
+    }
+    if m.excludes.len() > 0
+    {
+        b = b + "\n[excludes]\n"
+        val mut ei := 0
+        for ei < m.excludes.len()
+        {
+            b = b + quoteModValue(m.excludes[ei]) + "\n"
+            ei = ei + 1
+        }
+    }
+    r> b
+}
+
+// WriteFile 原子写入规范化清单（同目录临时文件 + rename）。
+fn WriteModFile(mut m ModFile, path string) : string {
+    if m.path == ""
+    {
+        m.path = path
+    }
+    val dir := os.PathDir(path)
+    val tmp := os.CreateTemp(dir + "/.nsoar-tmp-")
+    if tmp == ""
+    {
+        r> "创建临时文件失败"
+    }
+    val okw := os.WriteFile(tmp, ModFormat(m))
+    if !okw
+    {
+        os.RemoveFile(tmp)
+        r> "写入 " + path + " 失败"
+    }
+    val okr := os.RenameFile(tmp, path)
+    if !okr
+    {
+        os.RemoveFile(tmp)
+        r> "写入 " + path + " 失败"
+    }
+    r> ""
+}
+
+// stripModComment 去掉引号外的注释（# 或 //）。
+fn stripModComment(line string) : string {
+    val mut inQuote := false
+    val mut i := 0
+    for i < line.len()
+    {
+        val c := strlib.ByteAt(line, i)
+        if c == 92 && inQuote
+        {
+            i = i + 2
+            continue
+        }
+        if c == 34
+        {
+            inQuote = !inQuote
+            i = i + 1
+            continue
+        }
+        if inQuote
+        {
+            i = i + 1
+            continue
+        }
+        if c == 35
+        {
+            r> strlib.SubStr(line, 0, i)
+        }
+        if c == 47 && i + 1 < line.len() && strlib.ByteAt(line, i + 1) == 47
+        {
+            r> strlib.SubStr(line, 0, i)
+        }
+        i = i + 1
+    }
+    r> line
+}
+
+// parseModKeyValue 在引号感知下按第一个 '=' 分割。
+fn parseModKeyValue(line string) : (string, string, bool) {
+    val mut inQuote := false
+    val mut eq := -1
+    val mut i := 0
+    for i < line.len()
+    {
+        val c := strlib.ByteAt(line, i)
+        if c == 92 && inQuote
+        {
+            i = i + 2
+            continue
+        }
+        if c == 34
+        {
+            inQuote = !inQuote
+            i = i + 1
+            continue
+        }
+        if c == 61 && !inQuote
+        {
+            eq = i
+            break
+        }
+        i = i + 1
+    }
+    if eq < 0
+    {
+        r> "", "", false
+    }
+    val key := unquoteModValue(strlib.Trim(strlib.SubStr(line, 0, eq)))
+    val value := unquoteModValue(strlib.Trim(strlib.SubStr(line, eq + 1, line.len() - eq - 1)))
+    r> key, value, true
+}
+
+// unquoteModValue 去掉包裹引号并还原转义；非引号文本原样返回。
+fn unquoteModValue(s0 string) : string {
+    val s := strlib.Trim(s0)
+    if s.len() < 2 || strlib.ByteAt(s, 0) != 34 || strlib.ByteAt(s, s.len() - 1) != 34
+    {
+        r> s
+    }
+    val inner := strlib.SubStr(s, 1, s.len() - 2)
+    if !strlib.Contains(inner, "\\")
+    {
+        r> inner
+    }
+    val mut b := ""
+    val mut i := 0
+    for i < inner.len()
+    {
+        val c := strlib.ByteAt(inner, i)
+        if c == 92 && i + 1 < inner.len()
+        {
+            val n := strlib.ByteAt(inner, i + 1)
+            if n == 110
+            {
+                b = b + "\n"
+            }
+            else if n == 116
+            {
+                b = b + "\t"
+            }
+            else if n == 92
+            {
+                b = b + "\\"
+            }
+            else if n == 34
+            {
+                b = b + "\""
+            }
+            else
+            {
+                b = b + strlib.SubStr(inner, i + 1, 1)
+            }
+            i = i + 2
+            continue
+        }
+        b = b + strlib.SubStr(inner, i, 1)
+        i = i + 1
+    }
+    r> b
+}
+
+// quoteModValue 生成带引号的清单值。
+fn quoteModValue(s string) : string {
+    val mut b := "\""
+    val mut i := 0
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if c == 92
+        {
+            b = b + "\\\\"
+        }
+        else if c == 34
+        {
+            b = b + "\\\""
+        }
+        else if c == 10
+        {
+            b = b + "\\n"
+        }
+        else if c == 9
+        {
+            b = b + "\\t"
+        }
+        else
+        {
+            b = b + strlib.SubStr(s, i, 1)
+        }
+        i = i + 1
+    }
+    b = b + "\""
+    r> b
+}
+
+// FindModFile 从指定目录向上查找 nsoar.mod。
+fn FindModFile(startDir string) : (string, string) {
+    val mut dir := startDir
+    val mut i := 0
+    for i < 64
+    {
+        val candidate := os.JoinPath(dir, "nsoar.mod")
+        if os.FileExists(candidate)
+        {
+            r> candidate, ""
+        }
+        val parent := os.PathDir(dir)
+        if parent == dir || parent == ""
+        {
+            break
+        }
+        dir = parent
+        i = i + 1
+    }
+    r> "", "未找到 nsoar.mod（从 " + startDir + " 向上查找）"
+}
+
+// FindModFileFromSource 从源文件路径查找 nsoar.mod。
+fn FindModFileFromSource(sourceFile string) : (string, string) {
+    val p, err := FindModFile(os.PathDir(sourceFile))
+    r> p, err
+}

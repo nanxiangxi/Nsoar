@@ -1,0 +1,17 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: Chan 是共享句柄，clone 指向同一通道
+// 判定点: 原句柄发送、clone 句柄接收，输出 5
+
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(2)
+    val ch2 := ch.clone()
+    ch.send(5)!
+    val m := ch2.recv()!
+    if m.ok {
+        fmt.Println(fmt.ToString(m.value))
+    }
+}

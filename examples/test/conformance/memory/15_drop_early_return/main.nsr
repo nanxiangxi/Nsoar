@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: 提前返回经过的所有作用域局部变量都被释放
+// 判定点: 返回前出现 drop a，未声明 b，随后输出 1 和 end
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn work(flag bool) : i64
+{
+    val a := Res{ name: "a" }
+    if flag {
+        r> 1
+    }
+    val b := Res{ name: "b" }
+    r> 2
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(work(true)))
+    fmt.Println("end")
+}

@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: 自定义析构可以读取自身字符串字段
+// 判定点: 作用域结束输出 bye a（字符串字段仍然有效）
+package main
+import "fmt"
+
+struct Named
+{
+    name string
+}
+
+impl Named
+{
+    fn self mut drop()
+    {
+        fmt.Println("bye " + self.name)
+    }
+}
+
+fn work()
+{
+    val n := Named{ name: "a" }
+    fmt.Println("in work")
+}
+
+fn main()
+{
+    work()
+}

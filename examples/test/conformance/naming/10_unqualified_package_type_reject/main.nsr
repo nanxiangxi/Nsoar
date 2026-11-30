@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §4
+// 设计要求: 其他包的类型必须使用包限定名（不能借用包内短名）
+// 判定点: 参数类型写 packageType（无 ok. 前缀）必须编译失败
+package main
+import "nsoartest/test/fixtures/naming/ok"
+
+fn take(value packageType) : i64
+{
+    r> 0
+}
+
+fn main()
+{
+}

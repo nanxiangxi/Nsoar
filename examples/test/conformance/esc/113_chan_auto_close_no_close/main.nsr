@@ -1,0 +1,42 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5.2（通道自动关闭）
+// 设计要求: 发送端句柄全部释放时通道自动关闭，用户**不需要**显式 close()；
+//           消费者在缓冲排空后自然收到 ok=false。
+// 判定点: 不写 close()，主线程 spawn 生产者后自己收，得到 10 并正常结束
+package main
+import "fmt"
+
+fn producer(ch Chan<i64>, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        ch.send(i)!
+        i = i + 1
+    }
+    // 没有 close()：函数返回时句柄释放 → 通道自动关闭
+}
+
+fn main()
+{
+    val mut sum := 0
+    scope {
+        val ch Chan<i64> = chan.new(4)
+        val t := spawn producer(ch.clone(), 5)
+        val mut running := true
+        for running
+        {
+            val r := ch.recv()!
+            if r.ok
+            {
+                sum = sum + r.value
+            }
+            else
+            {
+                running = false
+            }
+        }
+        t.wait()!
+    }
+    fmt.Println(fmt.ToString(sum))
+    fmt.Println("end")
+}

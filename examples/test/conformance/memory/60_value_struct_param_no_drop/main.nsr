@@ -1,0 +1,55 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3（所有权与释放）
+// 设计要求: **值类型结构体**（字段全为标量）作为函数参数传入时，被调方
+//           不拥有本体，函数退出时不得释放它。
+// 判定点: 历史缺陷有两层，本用例同时守住：
+//           1) `nthDescFragment` 取类型表第 N 段时没有截断到下一个 '\x01'，
+//              于是把后续所有片段（含带数组字段的）一起当成同一段解析 →
+//              `descHasHeap` 误判「纯标量结构体含堆内容」→ 值类型结构体
+//              形参仍生成 drop；
+//           2) 被调方 `nsoar_drop_desc(v, "@N-", ...)` 对本体 `mem.free`，
+//              而本体是**调用方栈上的**（值类型结构体的 alloca）→ ASan
+//              「attempting free on address which was not malloc()-ed」
+//              → 进程 0xC0000374 堆损坏、静默退出（stdout 全缓冲，缓冲随
+//              进程丢失，看起来像「完全没有输出」）。
+//           修好后：函数正常返回，调用方与全局计数都不受影响。
+
+package main
+import "fmt"
+
+struct Vec2
+{
+    x i64
+    y i64
+}
+
+struct Payload
+{
+    items []i64
+    tag string
+}
+
+// 值类型结构体（全标量字段）按值传参。
+fn sumOf(a Vec2, b Vec2) : i64
+{
+    r> a.x + a.y + b.x + b.y
+}
+
+// 同一函数里再造一个含堆字段的结构体，让类型表里同时存在
+// 「纯标量段」和「含数组段」——这正是历史上片段未截断时误判的场景。
+fn keep(p Payload) : i64
+{
+    r> p.items.len()
+}
+
+fn main()
+{
+    val a := Vec2 { x: 3, y: 4 }
+    val b := Vec2 { x: 10, y: 20 }
+    fmt.Println(fmt.ToString(sumOf(a, b)))
+    // 传参后源变量仍可用（值类型不转移所有权）
+    fmt.Println(fmt.ToString(a.x) + "," + fmt.ToString(a.y))
+
+    val p := Payload { items: [1, 2, 3], tag: "t" }
+    fmt.Println(fmt.ToString(keep(p)))
+    fmt.Println(fmt.ToString(p.items.len()))
+}

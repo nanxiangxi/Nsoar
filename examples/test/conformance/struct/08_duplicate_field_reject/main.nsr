@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §2.1
+// 设计要求: 同一结构体字面量中字段不能重复
+// 判定点: Point { x: 1, x: 2 } 必须编译失败
+package main
+
+struct Point
+{
+    x i64
+}
+
+fn main()
+{
+    val p := Point { x: 1, x: 2 }
+}

@@ -1,0 +1,33 @@
+// 设计来源: docs/开发流程/内存管理/设计-填充循环合并.md
+// 设计要求: 符号长度 + 整除上界的下标可被静态证明安全
+// 判定点: `for i < n { a.push }` 后，`for blk < n/4 { a[blk*4+t] }` 逐项求和
+
+package main
+import "fmt"
+
+fn main()
+{
+    val n := 12
+    val mut a := []i64{}
+    a.reserve(n)
+    val mut i := 0
+    for i < n
+    {
+        a.push(i)
+        i = i + 1
+    }
+    val nb := n / 4
+    val mut sum := 0
+    val mut blk := 0
+    for blk < nb
+    {
+        val mut t := 0
+        for t < 4
+        {
+            sum = sum + a[blk * 4 + t]
+            t = t + 1
+        }
+        blk = blk + 1
+    }
+    fmt.Println(fmt.ToString(sum))
+}

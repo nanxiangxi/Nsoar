@@ -1,0 +1,45 @@
+// 设计来源: docs/语言文档/六_标准库（fmt Sprintf）
+//           + docs/语言文档/09_编译器/05_运行时与并发架构.md §10（运行时自举）
+// 设计要求: fmt.Sprintf/Sprintf2/Sprintf3 由 Nsoar 实现（D213/D216），
+//           语义与原 C 版 str_fmt_impl 逐项一致，且性能不得退化。
+//           标准库现已允许使用 unsafe（受信任运行时，--deny-unsafe 只约束
+//           用户代码与第三方包），因此可用 mem.stringFrom 与 C 同构实现。
+// 判定点:
+//   1. 从左到右替换 n 个 "{}"；**多余占位符原样保留**；替换串不再被扫描
+//   2. 无占位符、空格式、单个 "{"、反转的 "}{" 等边界
+//   3. 性能：50k 次三段替换必须在上限内（防将来退化成 O(n^2)）
+package main
+import "fmt"
+import "time"
+
+fn main()
+{
+    fmt.Println("[" + fmt.Sprintf("{} + {} = {}", "1") + "]")
+    fmt.Println("[" + fmt.Sprintf2("{} and {}", "a", "b") + "]")
+    fmt.Println("[" + fmt.Sprintf3("{} {} {}", "a", "b", "c") + "]")
+    // 多余占位符保留
+    fmt.Println("[" + fmt.Sprintf2("{} and {} and {}", "a", "b") + "]")
+    fmt.Println("[" + fmt.Sprintf("{}{}", "x") + "]")
+    // 边界
+    fmt.Println("[" + fmt.Sprintf("no placeholder", "x") + "]")
+    fmt.Println("[" + fmt.Sprintf("{}", "") + "]")
+    fmt.Println("[" + fmt.Sprintf3("", "a", "b", "c") + "]")
+    fmt.Println("[" + fmt.Sprintf("{", "a") + "]")
+    fmt.Println("[" + fmt.Sprintf("}{", "a") + "]")
+    fmt.Println("[" + fmt.Sprintf2("a{}b{}c", "X", "Y") + "]")
+    // 非 ASCII
+    fmt.Println("[" + fmt.Sprintf2("{}与{}", "中文", "测试") + "]")
+
+    // 性能：50k 次三段替换
+    val f := "a={} b={} c={}"
+    val t0 := time.NowMs()
+    val mut n := 0
+    val mut i := 0
+    for i < 50000
+    {
+        n = n + fmt.Sprintf3(f, i, i + 1, i + 2).len()
+        i = i + 1
+    }
+    val t1 := time.NowMs()
+    fmt.Println(fmt.ToString(n > 0) + " " + fmt.ToString(t1 - t0 < 300) + " perf-ok")
+}

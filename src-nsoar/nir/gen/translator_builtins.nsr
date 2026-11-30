@@ -1,0 +1,877 @@
+// Package nir —— 内置 toString 注册
+//
+// 对应 src/nir/gen/translator_builtins.go 的 registerBuiltinToString 一族。
+package gen
+
+import (
+    "fmt"
+    "nsoar/nir"
+    "nsoar/parser"
+)
+
+
+impl Gen {
+    // registerBuiltinToStringArena 注册内置类型的 toString 方法并生成函数体，
+    // 与 Go 的 registerBuiltinToString（translator_builtins.go:19）逐条对应。
+    //
+    // 这些方法名含 `.`，在 NIR 日志里被当作标准库函数跳过，但它们消耗的
+    // 40 个 VR 必须与 Go 完全一致——否则用户函数的 VR 起点对不上。
+    // 每个方法体：val_ref self →（窄整数/浮点扩展）→ call 转换函数 → ret。
+    fn self mut registerBuiltinToString() {
+        self.genToStringThunk("i64.toString", "i64", "__int_to_string", false)
+        self.genToStringThunk("int.toString", "i64", "__int_to_string", false)
+        self.genToStringThunk("i8.toString", "i8", "__int_to_string", true)
+        self.genToStringThunk("i16.toString", "i16", "__int_to_string", true)
+        self.genToStringThunk("i32.toString", "i32", "__int_to_string", true)
+        self.genToStringThunk("i128.toString", "i128", "__int128_to_string", false)
+        self.genToStringThunk("u128.toString", "u128", "__uint128_to_string", false)
+        self.genToStringThunk("u64.toString", "u64", "__uint_to_string", false)
+        self.genToStringThunk("u8.toString", "u8", "__uint_to_string", true)
+        self.genToStringThunk("u16.toString", "u16", "__uint_to_string", true)
+        self.genToStringThunk("u32.toString", "u32", "__uint_to_string", true)
+        self.genToStringThunk("f64.toString", "f64", "__float_to_string", false)
+        self.genToStringThunk("float.toString", "f64", "__float_to_string", false)
+        self.genToStringThunk("f32.toString", "f32", "__float_to_string", true)
+        self.genToStringThunk("i1.toString", "i1", "__bool_to_string", false)
+        self.genToStringThunk("bool.toString", "i1", "__bool_to_string", false)
+        // string.toString：直接返回 self（无转换调用）
+        self.genStringToStringThunk()
+    }
+
+    // genToStringThunkArena 单个内置 toString 转发器。
+    // widen=true 表示需要先扩展（i8/i16/i32→sext、u8/u16/u32→zext、f32→fpext）。
+    fn self mut genToStringThunk(name string, typ string, conv string, widen bool) {
+        val mut ps []parser.Param = []
+        ps.push(parser.Param { name: "self", typ: typ, isMut: false })
+        val empty := parser.Node.Empty
+        val mut f := self.makeFunction(name, ps, "string", false, empty)
+        f.Weak = true
+        self.module.AddFunction(f)
+        val idx := self.module.GetFunction(name)
+        // val_ref self
+        val rid1 := self.builder.NewVR()
+        self.module.AddInst(idx, 0, nir.Inst.ValRef(nir.Value.VReg(rid1), "self", typ))
+        val mut arg := nir.Value.VReg(rid1)
+        if widen
+        {
+            val rid2 := self.builder.NewVR()
+            if typ == "f32"
+            {
+                self.module.AddInst(idx, 0, nir.Inst.FPExt(nir.Value.VReg(rid2), nir.Value.VReg(rid1), "f64"))
+            }
+            else if typ == "u8" || typ == "u16" || typ == "u32"
+            {
+                self.module.AddInst(idx, 0, nir.Inst.ZExt(nir.Value.VReg(rid2), nir.Value.VReg(rid1), "i64"))
+            }
+            else
+            {
+                self.module.AddInst(idx, 0, nir.Inst.SExt(nir.Value.VReg(rid2), nir.Value.VReg(rid1), "i64"))
+            }
+            arg = nir.Value.VReg(rid2)
+        }
+        // call conv
+        val rid3 := self.builder.NewVR()
+        val av []string = []
+        val cd []nir.CancelDrop = []
+        val cf []nir.CancelDefer = []
+        val mut args []nir.Value = []
+        args.push(arg)
+        self.module.AddInst(idx, 0, nir.Inst.Call(nir.Value.VReg(rid3), conv, args, "string", false, av, cd, cf, false, false))
+        self.module.SetTerminator(idx, 0, nir.Inst.Return(nir.Value.VReg(rid3)))
+    }
+
+    // genStringToStringThunkArena string.toString：直接返回 self。
+    fn self mut genStringToStringThunk() {
+        val mut ps []parser.Param = []
+        ps.push(parser.Param { name: "self", typ: "string", isMut: false })
+        val empty := parser.Node.Empty
+        val mut f := self.makeFunction("string.toString", ps, "string", false, empty)
+        f.Weak = true
+        self.module.AddFunction(f)
+        val idx := self.module.GetFunction("string.toString")
+        val rid1 := self.builder.NewVR()
+        self.module.AddInst(idx, 0, nir.Inst.ValRef(nir.Value.VReg(rid1), "self", "string"))
+        self.module.SetTerminator(idx, 0, nir.Inst.Return(nir.Value.VReg(rid1)))
+    }
+
+}
+
+impl Gen {
+    // genArrayLitArena 数组字面量（arena 版）。
+    fn self mut genArrayLit(fi i64, bi i64, mut nodes []parser.AstNode, elems []i64, typeHint string) : nir.Value {
+        val mut et := "i64"
+        if typeHint != ""
+        {
+            val mut th := typeHint
+            et = self.nirTypeOfSource(th)
+        }
+        else if elems.len() > 0
+        {
+            val mut e0 := elems[0]
+            et = self.inferTypeFromExprWithContext(nodes, e0)
+        }
+        val rid := self.builder.NewVR()
+        // 与 Go 的 translateArrayLit 一致：arr.new 的 size 直接给元素个数，
+        // 然后逐个 arr.set 写入（不是 arr.push）。Go: translator_builtins.go:661。
+        self.module.AddInst(fi, bi, nir.Inst.ArrNew(nir.Value.VReg(rid), et, nir.Value.CInt(elems.len(), ""), false))
+        // SADA：数组本体落在本作用域 arena 里 → 标记需 push
+        // （Go 的 markTopScopeArena，translator_val.go:471）。
+        self.markArenaNeeded()
+        val mut i := 0
+        for i < elems.len()
+        {
+            val mut one := elems[i]
+            // 别名字符串元素自动 retain（Go retainExprValue，:694）
+            val mut v := self.genExpr(fi, bi, nodes, one)
+            val mut vR := v.clone()
+            self.retainAliasValue(fi, bi, nodes, one, vR)
+            // 合流块（元素是 if/switch/match 表达式时）
+            val mut eb := bi
+            if self.switchMergeBlock >= 0
+            {
+                eb = self.switchMergeBlock
+                self.switchMergeBlock = -1
+            }
+            // 窄整数元素按 8 字节槽存储：先扩展到 i64（Go:707）
+            val mut eSrcT := self.inferTypeFromExprWithContext(nodes, one)
+            if self.isNarrowIntNIR(et)
+            {
+                val mut ridE := self.builder.NewVR()
+                val mut vC := v.clone()
+                v = self.emitCast(fi, eb, ridE, vC, eSrcT, "i64")
+            }
+            // 逐元素按索引写入
+            val mut vS := v.clone()
+            self.module.AddInst(fi, eb, nir.Inst.ArrSet(nir.Value.VReg(rid), nir.Value.CInt(i, ""), vS, et, false))
+            i = i + 1
+        }
+        r> nir.Value.VReg(rid)
+    }
+
+    // genMapLitArena Map 字面量 `{"k": v}`：建空 Map 后逐个 set。
+    // 对应 Go 的 translateMapLit（translator_builtins.go:717）。
+    //
+    // 关键：NIR 的 map.new 值类型固定 i8*（运行时所有值都是指针），
+    // 值先落栈 alloca 再按 desc 写入（emitMapSetDesc）。旧实现把值类型
+    // 写成源码类型（`map.new string, i64` + `map.set`），与 Go 差一条指令族。
+    fn self mut genMapLit(fi i64, bi i64, mut nodes []parser.AstNode, keys []i64, vals []i64) : nir.Value {
+        // 键类型优先级：字面量首键推断 > 声明标注 > 默认 string（Go:725）
+        val mut keyType := "string"
+        if keys.len() > 0
+        {
+            val mut k0 := keys[0]
+            val mut kt0 := self.inferTypeFromExprWithContext(nodes, k0)
+            if kt0 != ""
+            {
+                keyType = kt0
+            }
+        }
+        else
+        {
+            if self.mapKeyHint != ""
+            {
+                keyType = self.mapKeyHint
+            }
+        }
+        // 声明标注（`val m map[string]i64 = {...}`）决定 desc/槽位宽
+        val mut mapValHint := self.mapValueHint.clone()
+        // 值位置类型 i8*（Go:720 固定）
+        val mut valType := "i8*"
+        val rid := self.builder.NewVR()
+        val mut ktN := keyType.clone()
+        val mut vtN := valType.clone()
+        self.module.AddInst(fi, bi, nir.Inst.MapNew(nir.Value.VReg(rid), ktN, vtN))
+        val mut vi := 0
+        for vi < keys.len()
+        {
+            if vi < vals.len()
+            {
+                val mut kn := keys[vi]
+                val mut vn := vals[vi]
+                val mut kv := self.genExpr(fi, bi, nodes, kn)
+                // 合流块（键是 if/switch/match 表达式时）
+                val mut cb := bi
+                if self.switchMergeBlock >= 0
+                {
+                    cb = self.switchMergeBlock
+                    self.switchMergeBlock = -1
+                }
+                // 字符串别名自动 retain（Go retainExprValue）
+                val mut vv := self.genExpr(fi, cb, nodes, vn)
+                val mut vvR := vv.clone()
+                self.retainAliasValue(fi, cb, nodes, vn, vvR)
+                // 合流块（值是 if/switch/match 表达式时）
+                if self.switchMergeBlock >= 0
+                {
+                    cb = self.switchMergeBlock
+                    self.switchMergeBlock = -1
+                }
+                // 窄整数按机器字存入 i64 槽（读回按声明类型截取；Go:774）
+                val mut vtSrc := self.inferTypeFromExprWithContext(nodes, vn)
+                if self.isNarrowIntNIR(mapValHint)
+                {
+                    val mut ridN := self.builder.NewVR()
+                    val mut vvN := vv.clone()
+                    vv = self.emitCast(fi, cb, ridN, vvN, vtSrc, "i64")
+                }
+                // desc 化写入（Go:780）：字面量重复键时释放旧值
+                val mut valDesc := self.nirTypeToDropDesc(vtSrc)
+                val mut mvC := nir.Value.VReg(rid)
+                val mut kvC := kv.clone()
+                val mut vvC := vv.clone()
+                val mut kt2 := keyType.clone()
+                val mut vt2 := mapValHint.clone()
+                self.emitMapSetDesc(fi, cb, mvC, kvC, vvC, kt2, vt2, valDesc)
+            }
+            vi = vi + 1
+        }
+        r> nir.Value.VReg(rid)
+    }
+
+    // genStructLitArena 结构体字面量（arena 版）。
+    fn self mut genStructLit(fi i64, bi i64, mut nodes []parser.AstNode, name string, fieldNames []string, fieldVals []i64) : nir.Value {
+        val rid := self.builder.NewVR()
+        val mut fts []string = []
+        if self.structs.has(name)
+        {
+            val layouts := self.structs[name]
+            val mut li := 0
+            for li < layouts.len()
+            {
+                fts.push(layouts[li].Typ)
+                li = li + 1
+            }
+        }
+        val nilFields []nir.Value = []
+        self.module.AddInst(fi, bi, nir.Inst.StructNew(nir.Value.VReg(rid), name, nilFields, fts, false))
+        val mut i := 0
+        for i < fieldNames.len()
+        {
+            val fname := fieldNames[i]
+            val found, fl := self.findField(name, fname)
+            val mut fv0 := fieldVals[i]
+            val v := self.genExpr(fi, bi, nodes, fv0)
+            if found
+            {
+                self.module.AddInst(fi, bi, nir.Inst.StructSet(nir.Value.VReg(rid), fname, v, fl.Typ, fl.Index, fl.Offset))
+            }
+            i = i + 1
+        }
+        r> nir.Value.VReg(rid)
+    }
+
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 structlit.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— 结构体字面量翻译（栈本体 + 堆本体）
+//
+// 对应 src/nir/gen/translator_builtins.go 的：
+//   structLitLookupName / structLitSets / canStackStruct / translateStructLitStack /
+//   structFieldSourceType / zeroNIRValue
+
+
+impl Gen {
+    // structLitLookupName 结构体字面量的字段表查找名
+    // （Go: structLitLookupName，translator_builtins.go）。
+    //
+    // 三件事：
+    //   1. 包限定/别名限定（pkg.Point / alias.Point / P）→ 短类型名
+    //      （结构体字段表按短名登记；别名 `type P Point` 也必须映射，
+    //       否则字段索引全为 0 → 字段互相覆盖）
+    //   2. 泛型实例：先把类型参数按 currentTypeParams 换具体，再 specializeStruct，
+    //      返回 canonical 名（同时旁路记录 structLitTypeNames）
+    //   3. 类型推断形式 `Box { value: 42 }`：按字段值反推类型实参
+    fn self mut structLitLookupName(mut nodes []parser.AstNode, e i64) : string
+    {
+        val mut structName := parser.NameAt(nodes, e)
+        val mut lookupName := structName
+        // 包限定/别名限定：不含 `<` 时才映射
+        if strlib.Index(structName, "<") < 0
+        {
+            if self.typeNames.has(structName)
+            {
+                val mut mapped := self.typeNames[structName]
+                if mapped != structName
+                {
+                    if self.structFields.has(mapped)
+                    {
+                        structName = mapped
+                        lookupName = mapped
+                    }
+                }
+            }
+        }
+        val mut gOK, gBaseName, typeArgs := ParseGenericName(structName)
+        if gOK && typeArgs.len() > 0
+        {
+            // 特化函数体内：替换类型参数
+            val mut ta := typeArgs
+            val mut i := 0
+            for i < ta.len()
+            {
+                if self.currentTypeParams.has(ta[i])
+                {
+                    ta[i] = self.currentTypeParams[ta[i]]
+                }
+                i = i + 1
+            }
+            // 跨包泛型：短名（包体内 `Box<T>`）须按当前包解析为规范键 `lib.Box`
+            val mut rb := self.resolveGenericBase(gBaseName)
+            self.specializeStruct(rb, ta)
+            lookupName = self.genericCanonicalName(rb, ta)
+            // 旁路记录实例名：泛型 Body AST 被各单态化版本共享，不能改写 expr.Name
+            self.structLitTypeNames[fmt.ToString(e)] = lookupName
+            r> lookupName
+        }
+        // 类型推断形式：`Box { value: 42 }`（规范 §4.2/§4.3）。
+        val mut rBase := self.resolveGenericBase(structName)
+        if self.genericStructs.has(rBase)
+        {
+            val mut args, ok := self.inferStructLiteralTypeArgs(self.genericStructs[rBase], nodes, e)
+            if ok
+            {
+                self.specializeStruct(rBase, args)
+                lookupName = self.genericCanonicalName(rBase, args)
+                self.structLitTypeNames[fmt.ToString(e)] = lookupName
+                r> lookupName
+            }
+        }
+        r> lookupName
+    }
+
+    // inferStructLiteralTypeArgs 从结构体字面量的字段值反推类型实参
+    // （Go: inferStructLiteralTypeArgs，translator_generic.go）。
+    fn self mut inferStructLiteralTypeArgs(genericDef i64, mut nodes []parser.AstNode, e i64) : ([]string, bool)
+    {
+        val mut tps := parser.NamesAt(nodes, genericDef)
+        // wanted：类型参数名集合（只存 true 的集合，避开 map[string]bool 缺陷）
+        val mut wanted map[string]bool = {}
+        val mut wi := 0
+        for wi < tps.len()
+        {
+            wanted[tps[wi]] = true
+            wi = wi + 1
+        }
+        val mut bound map[string]string = {}
+        val mut fl := parser.FieldsAt(nodes, genericDef)
+        val mut fnames := parser.NamesAt(nodes, e)
+        val mut fvals := parser.KidsAt(nodes, e)
+        val mut fi := 0
+        for fi < fl.len()
+        {
+            val mut fname := fl[fi].name
+            val mut ftype := fl[fi].typ
+            if fname == "" || ftype == ""
+            {
+                fi = fi + 1
+                continue
+            }
+            // 找到该字段在字面量里提供的值
+            val mut vnode := i64(-1)
+            val mut k := 0
+            for k < fnames.len()
+            {
+                if fnames[k] == fname
+                {
+                    vnode = fvals[k]
+                    k = fnames.len()
+                }
+                else
+                {
+                    k = k + 1
+                }
+            }
+            if vnode >= 0
+            {
+                val mut at := self.inferTypeFromExprWithContext(nodes, vnode)
+                if at != "" && at != "array" && at != "map" && at != "struct"
+                {
+                    val mut bs := MatchTranslatorTypePattern(ftype, at, wanted)
+                    val mut bi := 0
+                    for bi < bs.len()
+                    {
+                        val mut bname, bvalue := SplitBind(bs[bi])
+                        if bound.has(bname)
+                        {
+                            if self.canonicalGenericTypeName(bound[bname]) != self.canonicalGenericTypeName(bvalue)
+                            {
+                                self.addError("类型参数 '" + bname + "' 的推断冲突: 先前推断为 '" + bound[bname] + "'，此处为 '" + bvalue + "'")
+                                val mut empty []string = []
+                                r> empty, false
+                            }
+                            bi = bi + 1
+                            continue
+                        }
+                        bound[bname] = bvalue
+                        bi = bi + 1
+                    }
+                }
+            }
+            fi = fi + 1
+        }
+        val mut args []string = []
+        val mut ai := 0
+        for ai < tps.len()
+        {
+            if !bound.has(tps[ai])
+            {
+                val mut empty2 []string = []
+                r> empty2, false
+            }
+            args.push(bound[tps[ai]])
+            ai = ai + 1
+        }
+        r> args, true
+    }
+
+    // structFieldSourceType 字段的源码类型名（仅泛型枚举字段有值）
+    // （Go: structFieldSourceType，translator_builtins.go）。
+    fn self mut structFieldSourceType(structName string, field string) : string
+    {
+        if !self.structFields.has(structName)
+        {
+            r> ""
+        }
+        val mut fm := self.structFields[structName]
+        if !fm.has(field)
+        {
+            r> ""
+        }
+        val mut ft := fm[field]
+        // 泛型枚举字段的 NIR 类型直接就是源码名（`Box<i64>`），原样返回；
+        // 若带 `_tagged` 后缀则去掉。
+        if strlib.EndsWith(ft, "_tagged")
+        {
+            r> strlib.SubStr(ft, 0, ft.len() - 7)
+        }
+        if strlib.Index(ft, "<") >= 0
+        {
+            r> ft
+        }
+        r> ""
+    }
+
+    // canStackStruct 该结构体变量能否用栈本体
+    // （Go: canStackStruct，translator_builtins.go）。
+    //
+    // 栈 = 未 move、未捕获、结构体本体；此处仅消费判定，不做二次推断。
+    fn self mut canStackStruct(varName string) : bool
+    {
+        if varName == ""
+        {
+            r> false
+        }
+        val mut m := self.markerOf(varName)
+        r> m.AllocKind == semanticAllocStack()
+    }
+
+    // translateStructLitStack 栈本体结构体字面量：StackAlloc + 声明点清零 + 字段写入
+    // （Go: translateStructLitStack，translator_builtins.go）。
+    //
+    // 字段数按声明类型（drop desc 按类型字段遍历），超限（>512B）回退堆分配。
+    fn self mut translateStructLitStack(fi i64, bi i64, mut nodes []parser.AstNode, e i64) : nir.Value
+    {
+        val mut lookupName := self.structLitLookupName(nodes, e)
+        val mut fieldCount := 0
+        if self.structFieldIndices.has(lookupName)
+        {
+            val mut im := self.structFieldIndices[lookupName]
+            fieldCount = im.len()
+        }
+        if fieldCount == 0
+        {
+            val mut fvals0 := parser.KidsAt(nodes, e)
+            fieldCount = fvals0.len()
+        }
+        // 本体大小 = Σ 各字段槽宽（含 128 位字段占两字，D378）。按「字段数×8」
+        // 会让含 i128 字段的栈结构体只分配一半空间 → store i128 越界写坏相邻栈。
+        val mut size := i64(0)
+        if self.structFields.has(lookupName)
+        {
+            val mut fm := self.structFields[lookupName]
+            val mut keys := self.structFieldKeysOf(lookupName)
+            val mut ki := 0
+            for ki < keys.len()
+            {
+                if fm.has(keys[ki])
+                {
+                    size = size + nir.SlotBytes(fm[keys[ki]])
+                }
+                ki = ki + 1
+            }
+        }
+        if size <= 0
+        {
+            size = fieldCount * 8
+        }
+        if fieldCount <= 0 || size > 512
+        {
+            r> nir.Value.VNone // 超限或未知：堆分配
+        }
+        val vrID := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.StackAlloc(nir.Value.VReg(vrID), size))
+        // 声明点清零：入口已清一次；循环复用槽位时残留上一轮已释放指针必须擦除
+        // （calloc 语义等价——栈本体的零值保证）
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut args []nir.Value = []
+        args.push(nir.Value.VReg(vrID))
+        args.push(nir.Value.CInt(size, ""))
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_memzero", args, "void", false, av, cd, cf, false, false))
+        r> self.structLitSets(fi, bi, nodes, e, lookupName, nir.Value.VReg(vrID))
+    }
+
+    // structLitSets 按声明顺序写结构体字段
+    // （Go: structLitSets，translator_builtins.go）。
+    fn self mut structLitSets(fi i64, bi i64, mut nodes []parser.AstNode, e i64, lookupName string, vr nir.Value) : nir.Value
+    {
+        val mut fnames := parser.NamesAt(nodes, e)
+        val mut fvals := parser.KidsAt(nodes, e)
+        val mut indices map[string]i64 = {}
+        if self.structFieldIndices.has(lookupName)
+        {
+            indices = self.structFieldIndices[lookupName].clone()
+        }
+        // 按结构体声明顺序发射（map 迭代顺序随机 → 生成代码不可复现；
+        // 字段求值顺序也随之确定）。字面量里只给了部分字段，其余按声明序补零。
+        val mut order := self.structFieldKeysOf(lookupName)
+        // 未提供的字段：**带载荷枚举**是堆指针，nil 不是合法零值（match 要读 tag）
+        // ——必须显式构造首变体的零值块（D331）。
+        val mut fields map[string]string = {}
+        if self.structFields.has(lookupName)
+        {
+            fields = self.structFields[lookupName].clone()
+        }
+        val mut oi := 0
+        for oi < order.len()
+        {
+            val mut fieldName := order[oi]
+            val mut provided := false
+            val mut pi := 0
+            for pi < fnames.len()
+            {
+                if fnames[pi] == fieldName
+                {
+                    provided = true
+                    pi = fnames.len()
+                }
+                else
+                {
+                    pi = pi + 1
+                }
+            }
+            if !provided
+            {
+                val mut ft := ""
+                if fields.has(fieldName)
+                {
+                    ft = fields[fieldName]
+                }
+                if self.isPayloadEnumTagged(ft)
+                {
+                    val mut zv := self.zeroNIRValue(fi, bi, ft)
+                    if !nir.IsNone(zv)
+                    {
+                        val mut idx := i64(0)
+                        if indices.has(fieldName)
+                        {
+                            idx = indices[fieldName]
+                        }
+                        self.module.AddInst(fi, bi, nir.Inst.StructSet(vr.clone(), fieldName, zv, ft, idx, self.structFieldOffset(lookupName, fieldName)))
+                    }
+                }
+            }
+            oi = oi + 1
+        }
+        // 已提供的字段：按**字面量顺序**求值（Go 用 expr.Fields 的 map，
+        // 但按 indices 排序；自举解析器已按源码顺序存 names/kids，直接用）。
+        val mut vi := 0
+        for vi < fnames.len()
+        {
+            val mut fieldName2 := fnames[vi]
+            val mut valExpr := fvals[vi]
+            // 字段值位置的泛型枚举上下文推断（D381）：`Holder { b: Box.Wrap(77) }`
+            // 的字段类型是 `Box<i64>`，据此设 enumInstanceHint，否则 `Box.Wrap`
+            // 退化成字段访问/普通调用。
+            val mut savedFieldHint := self.enumInstanceHint
+            val mut fsrc := self.structFieldSourceType(lookupName, fieldName2)
+            if fsrc != ""
+            {
+                val mut hintOK, hintBase, hintArgs := EnumGenericHintFor(fsrc)
+                if hintOK
+                {
+                    if self.genericEnums.has(self.resolveGenericEnumBase(hintBase))
+                    {
+                        self.enumInstanceHint = fsrc
+                    }
+                }
+            }
+            val mut value := self.retainExprValue(fi, bi, nodes, valExpr) // 字符串别名自动 retain
+            self.enumInstanceHint = savedFieldHint
+            // if/switch/match 表达式在合流块产值：字段写入必须发射到合流块
+            bi = self.consumeMergeBlock(bi)
+            // arena 值写入结构体字段：自动晋升为堆副本（结构体析构会 free 字段本体）
+            val mut prOK, promoted := self.promoteArenaArg(fi, bi, nodes, valExpr, value.clone())
+            if prOK
+            {
+                value = promoted
+            }
+            val mut fieldType := "i64"
+            val mut fieldIndex := i64(0)
+            if fields.has(fieldName2)
+            {
+                fieldType = fields[fieldName2]
+            }
+            if indices.has(fieldName2)
+            {
+                fieldIndex = indices[fieldName2]
+            }
+            // 定长数组字段值语义：源变量仍可用，字段必须持有独立副本
+            // （字面量/按值返回的调用结果已是新副本，可转移所有权）。
+            val mut fxN, fxFixed := fixedArrayNIRLen(fieldType)
+            if fxFixed && !prOK
+            {
+                val mut freshFix := self.isFreshFixedArrayExpr(nodes, valExpr)
+                if !freshFix
+                {
+                    val mut vcF := value.clone()
+                    value = self.cloneFixedArrayValue(fi, bi, vcF, fieldType)
+                }
+            }
+            // 未定型字面量按字段类型窄化（语义层已做可表示性检查）；
+            // 同时覆盖数值拓宽/浮点转换。
+            value = self.coerceNumeric(fi, bi, value, self.inferTypeFromExprWithContext(nodes, valExpr), fieldType)
+            // Option<T> 本体可能在调用帧里（D266 无分配）：装进容器字段必须深拷贝成
+            // 堆块，否则容器析构会在栈地址上 free，且帧被下次 recv 复用时字段被改写（D299）
+            value = self.cloneBoolBodyForContainer(fi, bi, value, fieldType)
+            self.module.AddInst(fi, bi, nir.Inst.StructSet(vr.clone(), fieldName2, value, fieldType, fieldIndex, self.structFieldOffset(lookupName, fieldName2)))
+            vi = vi + 1
+        }
+        r> vr
+    }
+
+    // zeroNIRValue 类型的零值 NIR 值（Go: zeroNIRValue，translator_globals.go）。
+    fn self mut zeroNIRValue(fi i64, bi i64, typ string) : nir.Value
+    {
+        if isArrayNIRType(typ)
+        {
+            val mut elem, n, isSlice, aok := parseArrayNIRType(typ)
+            val mut size := i64(0)
+            if !isSlice
+            {
+                size = n
+            }
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ArrNew(nir.Value.VReg(vr), elem, nir.Value.CInt(size, ""), false))
+            r> nir.Value.VReg(vr)
+        }
+        if strlib.StartsWith(typ, "map[")
+        {
+            val vr2 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.MapNew(nir.Value.VReg(vr2), "string", "i8*"))
+            r> nir.Value.VReg(vr2)
+        }
+        if typ == "i1"
+        {
+            r> nir.Value.CBool(false)
+        }
+        if typ == "f32" || typ == "f64" || typ == "double"
+        {
+            r> nir.Value.CFloat(0.0)
+        }
+        if typ == "string"
+        {
+            val sid := self.module.AddString("")
+            r> nir.Value.CStr("", sid)
+        }
+        if !self.structFields.has(typ)
+        {
+            r> nir.Value.VNone
+        }
+        // 结构体：递归构造零值字段
+        val mut fields := self.structFields[typ]
+        val mut indices := self.structFieldIndices[typ]
+        val mut names := self.structFieldKeysOf(typ)
+        // 按索引升序排序
+        val mut a := 1
+        for a < names.len()
+        {
+            val mut curS := names[a]
+            val mut b := a - 1
+            val mut going := true
+            for b >= 0 && going
+            {
+                val mut li := i64(0)
+                if indices.has(names[b])
+                {
+                    li = indices[names[b]]
+                }
+                val mut ci := i64(0)
+                if indices.has(curS)
+                {
+                    ci = indices[curS]
+                }
+                if li > ci
+                {
+                    names[b + 1] = names[b]
+                    b = b - 1
+                }
+                else
+                {
+                    going = false
+                }
+            }
+            names[b + 1] = curS
+            a = a + 1
+        }
+        val mut vals []nir.Value = []
+        val mut ftypes []string = []
+        val mut ni := 0
+        for ni < names.len()
+        {
+            val mut ft := ""
+            if fields.has(names[ni])
+            {
+                ft = fields[names[ni]]
+            }
+            ftypes.push(ft)
+            val mut iv := self.zeroNIRValue(fi, bi, ft)
+            if nir.IsNone(iv)
+            {
+                iv = nir.Value.CInt(0, "")
+            }
+            vals.push(iv)
+            ni = ni + 1
+        }
+        val vr3 := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.StructNew(nir.Value.VReg(vr3), typ, vals.clone(), ftypes.clone(), false))
+        val mut si := 0
+        for si < names.len()
+        {
+            val mut ft2 := ftypes[si]
+            self.module.AddInst(fi, bi, nir.Inst.StructSet(nir.Value.VReg(vr3), names[si], vals[si], ft2, si, self.structFieldOffset(typ, names[si])))
+            si = si + 1
+        }
+        r> nir.Value.VReg(vr3)
+    }
+}
+
+// semanticAllocStack 等同于 semantic.AllocStack（这里用字面量，避免 nirgen 依赖 semantic）。
+// 语义层的 AllocKind 是 i64 常量：None=0 Stack=1 Heap=2 Region=3（与 Go iota 一致）。
+fn semanticAllocStack() : i64
+{
+    r> 1
+}
+
+// MatchTranslatorTypePattern 类型模式匹配，返回若干 "名=值" 绑定
+// （Go: matchTranslatorTypePattern，translator_generic.go）。
+//
+// Go 返回 []typeBinding 结构体；自举用 "名=值" 编码串承载（调用方 SplitBind 解码）。
+fn MatchTranslatorTypePattern(pattern string, argType string, wanted map[string]bool) : []string
+{
+    val mut out []string = []
+    val mut pat := strlib.Trim(pattern)
+    val mut at := strlib.Trim(argType)
+    if wanted.has(pat)
+    {
+        out.push(pat + "=" + at)
+        r> out
+    }
+    // 定长数组 [N]T
+    val mut pn, pe, pok := core.ParseFixedArrayType(pat)
+    if pok
+    {
+        val mut an, ae, aok := core.ParseFixedArrayType(at)
+        if aok && pn == an
+        {
+            r> MatchTranslatorTypePattern(pe, ae, wanted)
+        }
+        r> out
+    }
+    // 动态数组 []T
+    if strlib.StartsWith(pat, "[]") && strlib.StartsWith(at, "[]")
+    {
+        r> MatchTranslatorTypePattern(strlib.SubStr(pat, 2, pat.len() - 2), strlib.SubStr(at, 2, at.len() - 2), wanted)
+    }
+    // 泛型 Base<A,B>
+    val mut pgOK, pgBase, pgArgs := ParseGenericName(pat)
+    if pgOK && pgArgs.len() > 0
+    {
+        val mut agOK, agBase, agArgs := ParseGenericName(at)
+        if agOK && agArgs.len() == pgArgs.len()
+        {
+            // 跨包：实参类型可能带包前缀，只比最后一段
+            val mut ld := LastDotIndex(agBase)
+            if ld >= 0
+            {
+                agBase = strlib.SubStr(agBase, ld + 1, agBase.len() - ld - 1)
+            }
+            if agBase == pgBase
+            {
+                val mut i := 0
+                for i < pgArgs.len()
+                {
+                    val mut sub := MatchTranslatorTypePattern(pgArgs[i], agArgs[i], wanted)
+                    val mut si := 0
+                    for si < sub.len()
+                    {
+                        out.push(sub[si])
+                        si = si + 1
+                    }
+                    i = i + 1
+                }
+            }
+        }
+    }
+    r> out
+}
+
+// SplitBind 拆 "名=值" 绑定串，返回值部分（名部分用 BindName）。
+fn SplitBind(b string) : (string, string)
+{
+    val mut i := strlib.Index(b, "=")
+    if i < 0
+    {
+        r> b, ""
+    }
+    r> strlib.SubStr(b, 0, i), strlib.SubStr(b, i + 1, b.len() - i - 1)
+}
+
+// BindName 取 "名=值" 的名字部分。
+fn BindName(b string) : string
+{
+    val mut i := strlib.Index(b, "=")
+    if i < 0
+    {
+        r> b
+    }
+    r> strlib.SubStr(b, 0, i)
+}
+
+// BindValue 取 "名=值" 的值部分。
+fn BindValue(b string) : string
+{
+    val mut i := strlib.Index(b, "=")
+    if i < 0
+    {
+        r> ""
+    }
+    r> strlib.SubStr(b, i + 1, b.len() - i - 1)
+}
+
+// EnumGenericHintFor 源码类型名是否为泛型枚举实例，返回 (base, args, ok)
+// （Go: enumGenericHintFor，translator_enum.go）。
+fn EnumGenericHintFor(srcType string) : (bool, string, []string)
+{
+    val mut gOK, base, args := ParseGenericName(srcType)
+    if !gOK || args.len() != 1
+    {
+        val mut empty []string = []
+        r> false, "", empty
+    }
+    r> true, base, args
+}
+

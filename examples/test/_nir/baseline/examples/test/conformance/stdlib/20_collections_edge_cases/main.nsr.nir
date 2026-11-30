@@ -1,0 +1,64 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call string @fmt.ToString_i64(0)
+    %v41 = call void @fmt.Println_string(%v40)
+    <nil> = call void @nsoar_string_release(%v40)
+    %v42 = call string @fmt.ToString_i64(0)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = arr.new i64
+    %v49 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v50 = ptrtoint @closure_45 to i64
+    arr.set %v49, 0, %v50
+    %v51 = call void @collections.ReduceInt(%v44, %v49, 7)
+    %v52 = call string @fmt.ToString_i64(<nil>)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    %v54 = arr.new i64
+    %v56 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v57 = ptrtoint @closure_55 to i64
+    arr.set %v56, 0, %v57
+    %v58 = call void @collections.SomeInt(%v54, %v56)
+    %v59 = call string @fmt.ToString_i64(<nil>)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    %v61 = arr.new i64
+    %v63 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v64 = ptrtoint @closure_62 to i64
+    arr.set %v63, 0, %v64
+    %v65 = call void @collections.EveryInt(%v61, %v63)
+    %v66 = call string @fmt.ToString_i64(<nil>)
+    %v67 = call void @fmt.Println_string(%v66)
+    <nil> = call void @nsoar_string_release(%v66)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define i64 @closure_45(i8* %__closure, i64 %a, i64 %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v46 = val_ref %a
+    %v47 = val_ref %b
+    %v48 = add %v46, %v47
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v48
+}
+
+define i1 @closure_55(i8* %__closure, i64 %v) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    scope_end %fn_exit pops=0 vars=[]
+    ret true
+}
+
+define i1 @closure_62(i8* %__closure, i64 %v) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    scope_end %fn_exit pops=0 vars=[]
+    ret false
+}
+

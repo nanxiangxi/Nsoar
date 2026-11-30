@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §5
+// 设计要求: 函数返回 try_scope 产出的容器时区域继承，调用方可用
+// 判定点: make() 返回 [1,2]，main 读到长度 2、末元素 2
+package main
+import "fmt"
+
+fn make() : []i64
+{
+    val a := try_scope {
+        val mut x := []i64{1, 2}
+        y> x
+    }
+    r> a
+}
+
+fn main()
+{
+    val b := make()
+    fmt.Println(fmt.ToString(b.len()))
+    assume(b.len() > 1)
+    fmt.Println(fmt.ToString(b[1]))
+}

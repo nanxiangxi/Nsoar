@@ -1,0 +1,24 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §4.2
+// 设计要求: 多返回函数值可存入数组/Map 并间接调用
+// 判定点: 数组元素与 Map 值解包均正确
+
+package main
+import "fmt"
+
+fn pair(x i64) : (i64, i64)
+{
+    r> x, x + 1
+}
+
+fn main()
+{
+    val arr []fn(i64) : (i64, i64) = [pair]
+    val a, b := arr[0](9)
+    fmt.Println(fmt.ToString(a) + "," + fmt.ToString(b))
+
+    val mut m map[string]fn(i64) : (i64, i64) = {}
+    m.set("f", pair)
+    val f := m.get("f")
+    val c, d := f(11)
+    fmt.Println(fmt.ToString(c) + "," + fmt.ToString(d))
+}

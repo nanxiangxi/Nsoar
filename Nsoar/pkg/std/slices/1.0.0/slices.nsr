@@ -1,0 +1,213 @@
+package slices
+
+// ============================================================================
+// slices 标准库 — 数组切片工具函数
+// ============================================================================
+
+// Contains 判断数组是否包含指定元素
+fn Contains(arr []i64, needle i64) : bool {
+    val mut i := 0
+    for i < arr.len() {
+        if arr[i] == needle {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// Index 返回元素首次出现的位置（未找到返回 -1）
+fn Index(arr []i64, needle i64) : i64 {
+    val mut i := 0
+    for i < arr.len() {
+        if arr[i] == needle {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// Min 返回数组最小值
+fn Min(arr []i64) : i64 {
+    val mut m := arr[0]
+    val mut i := 1
+    for i < arr.len() {
+        if arr[i] < m {
+            m = arr[i]
+        }
+        i = i + 1
+    }
+    r> m
+}
+
+// Max 返回数组最大值
+fn Max(arr []i64) : i64 {
+    val mut m := arr[0]
+    val mut i := 1
+    for i < arr.len() {
+        if arr[i] > m {
+            m = arr[i]
+        }
+        i = i + 1
+    }
+    r> m
+}
+
+// Sum 返回数组元素和
+fn Sum(arr []i64) : i64 {
+    val mut s := 0
+    val mut i := 0
+    for i < arr.len() {
+        s = s + arr[i]
+        i = i + 1
+    }
+    r> s
+}
+
+// Reverse 返回反转后的新数组
+fn Reverse(arr []i64) : []i64 {
+    val mut result := []i64{}
+    val mut i := arr.len() - 1
+    for i >= 0 {
+        result.push(arr[i])
+        i = i - 1
+    }
+    r> result
+}
+
+// Equal 判断两个数组是否相等
+fn Equal(a []i64, b []i64) : bool {
+    if a.len() != b.len() {
+        r> false
+    }
+    val mut i := 0
+    for i < a.len() {
+        if a[i] != b[i] {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// Fill 用指定值填充数组
+fn Fill(arr []i64, x i64) {
+    val mut i := 0
+    for i < arr.len() {
+        arr[i] = x
+        i = i + 1
+    }
+}
+
+// Range 生成 [start, end) 的整数序列
+fn Range(start i64, end i64) : []i64 {
+    val mut result := []i64{}
+    val mut i := start
+    for i < end {
+        result.push(i)
+        i = i + 1
+    }
+    r> result
+}
+
+// ============================================================================
+// 泛型版本
+// ============================================================================
+
+// ReverseT 返回反转后的新数组（不限元素类型）
+fn ReverseT<T>(arr []T) : []T {
+    val mut out := []T{}
+    val mut i := arr.len() - 1
+    for i >= 0 {
+        out.push(arr[i])
+        i = i - 1
+    }
+    r> out
+}
+
+// ContainsT 判断数组是否包含元素
+fn ContainsT<T>(arr []T, x T) : bool {
+    val mut i := 0
+    for i < arr.len() {
+        if arr[i] == x {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// IndexT 返回元素首次出现的位置（未找到返回 -1）
+fn IndexT<T>(arr []T, x T) : i64 {
+    val mut i := 0
+    for i < arr.len() {
+        if arr[i] == x {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// EqualT 逐元素比较两个数组（元素类型需支持 ==）
+fn EqualT<T>(a []T, b []T) : bool {
+    if a.len() != b.len() {
+        r> false
+    }
+    val mut i := 0
+    for i < a.len() {
+        if a[i] != b[i] {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// ============================================================================
+// 泛型追加（2026-11-30）：Clone / Delete / Insert
+// ============================================================================
+
+// CloneT 返回数组的独立副本（元素按 T 的 clone 语义复制）。
+fn CloneT<T>(mut arr []T) : []T {
+    r> arr.clone()
+}
+
+// DeleteT 返回删除下标 i 后的新数组；i 越界时返回原数组。
+fn DeleteT<T>(mut arr []T, i i64) : []T {
+    if i < 0 || i >= arr.len() {
+        r> arr.clone()
+    }
+    val mut out := []T{}
+    val mut k := 0
+    for k < arr.len() {
+        if k != i {
+            out.push(arr[k])
+        }
+        k = k + 1
+    }
+    r> out
+}
+
+// InsertT 在位置 i 插入 x，返回新数组；i 必须在 [0, len] 内，否则返回原数组。
+fn InsertT<T>(mut arr []T, i i64, x T) : []T {
+    if i < 0 || i > arr.len() {
+        r> arr.clone()
+    }
+    val mut out := []T{}
+    val mut k := 0
+    val mut done := false
+    for k < arr.len() {
+        if k == i {
+            out.push(x)
+            done = true
+        }
+        out.push(arr[k])
+        k = k + 1
+    }
+    if !done {
+        out.push(x)
+    }
+    r> out
+}

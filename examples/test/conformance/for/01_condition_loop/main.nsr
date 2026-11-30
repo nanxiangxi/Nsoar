@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §1、§2
+// 设计要求: 条件循环 for condition { ... }（类似 while）
+// 判定点: 条件为 false 时退出
+package main
+import "fmt"
+
+fn main() {
+    val mut count := 0
+    for count < 3
+    {
+        count = count + 1
+    }
+    fmt.Println(fmt.ToString(count))
+}

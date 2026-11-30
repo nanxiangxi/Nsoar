@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §2
+// 设计要求: 空字面量默认 map[string]i64
+// 判定点: len 为 0，set 后可按 i64 值使用
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m := {}
+    fmt.Println(fmt.ToString(m.len()))
+    m.set("k", 5)
+    fmt.Println(fmt.ToString(m["k"]))
+}

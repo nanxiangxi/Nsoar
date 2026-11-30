@@ -1,0 +1,33 @@
+// 设计来源: docs/语言文档/06_标准库/README.md（sync.Atomic）+ 04_并发/README.md
+// 设计要求: 跨任务无锁共享状态由标准库 sync.Atomic 提供**安全 API**——
+//           用户不需要（也无法）使用 mem.atomicAdd + mem.addressOf，
+//           unsafe/ptr/mem.* 已从用户语法移除（19_unsafe.md §1）。
+// 判定点: 4 个任务各做 2 万次 FetchAdd，总数必须精确等于 8 万
+//         （历史缺陷：①全局变量取址得到空指针；②atomicAdd 结果未使用被
+//          DCE 整条删除 —— 两种都表现为计数恒为 0）
+
+package main
+import "fmt"
+import "sync"
+
+fn work(c sync.Atomic)
+{
+    val mut i := 0
+    for i < 20000
+    {
+        c.FetchAdd(1)
+        i = 1 + i
+    }
+}
+
+fn main()
+{
+    val c := sync.Atomic.New(0)
+    scope {
+        spawn work(c.clone())
+        spawn work(c.clone())
+        spawn work(c.clone())
+        spawn work(c.clone())
+    }
+    fmt.Println(fmt.ToString(c.Load()))
+}

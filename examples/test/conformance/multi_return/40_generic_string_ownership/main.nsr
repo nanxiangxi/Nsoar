@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §8
+// 设计要求: 泛型多返回值中的字符串各自独立可用
+// 判定点: two<string>("hello") 解包后分别拼接互不影响
+package main
+import "fmt"
+
+fn two<T>(a T) : (T, T) { r> a, a }
+
+fn main()
+{
+    val mut x, y := two("hello")
+    x = x + "1"
+    y = y + "2"
+    fmt.Println(x + " " + y)
+}

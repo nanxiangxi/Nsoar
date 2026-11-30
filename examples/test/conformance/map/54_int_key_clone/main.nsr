@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §3（克隆）+ D350 泛型键（D382）
+// 设计要求: 非 string 键 Map 的 .clone() 必须正确——键是**值**（机器字），
+//           不能被当字符串解引用（此前 nClone 假定 string 键 → hash/copy 解引用
+//           键值当指针 → 段错误）。
+// 判定点: int 键 map 克隆后键值齐全、原 map 与新 map 独立
+package main
+import "fmt"
+fn main()
+{
+    val mut a map[i64]i64 = {}
+    a[3] = 30
+    a[7] = 70
+    val c := a.clone()
+    fmt.Println(fmt.ToString(c[3]) + "," + fmt.ToString(c[7]) + "," + fmt.ToString(c.len()))
+    // 改副本不影响原
+    val mut c2 := a.clone()
+    c2[3] = 999
+    fmt.Println(fmt.ToString(a[3]))
+}

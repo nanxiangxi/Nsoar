@@ -1,0 +1,8 @@
+package libx
+
+fn readB() : i64
+{
+    r> B
+}
+
+val mut A i64 = readB() + 1

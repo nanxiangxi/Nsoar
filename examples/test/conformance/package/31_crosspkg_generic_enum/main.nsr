@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.2（D380 泛型枚举）
+// 设计要求: 跨包泛型枚举——泛型函数返回枚举、跨包 match、递归泛型枚举、多实例、
+//            跨包 impl 方法
+// 判定点: Some2<i64> 解构=42；递归 Tree 求和=6；Maybe<string>="hi"；isSome=true
+package main
+import "fmt"
+import "gxenum/lib"
+
+fn main()
+{
+    val a := lib.Some2<i64>(42)
+    fmt.Println(fmt.ToString(match a
+    {
+        lib.Maybe.Some(v) => v
+        lib.Maybe.None => 0
+    }))
+    val t := lib.Tree<i64>.Node(lib.Tree<i64>.Leaf(1), lib.Tree<i64>.Node(lib.Tree<i64>.Leaf(2), lib.Tree<i64>.Leaf(3)))
+    fmt.Println(fmt.ToString(lib.TreeSum(t)))
+    val b := lib.Some2<string>("hi")
+    fmt.Println(match b
+    {
+        lib.Maybe.Some(v) => v
+        lib.Maybe.None => "none"
+    })
+    // 跨包 impl 方法
+    val c lib.Maybe<i64> = lib.Maybe<i64>.Some(7)
+    fmt.Println(fmt.ToString(c.isSome()))
+}

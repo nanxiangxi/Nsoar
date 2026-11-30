@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §8
+// 设计要求: Map 不支持内置 == / !=
+// 判定点: 比较必须编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := {"x": 1}
+    val b := {"x": 1}
+    if a == b
+    {
+        fmt.Println("eq")
+    }
+}

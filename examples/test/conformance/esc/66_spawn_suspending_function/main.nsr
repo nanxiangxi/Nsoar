@@ -1,0 +1,23 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.2、§2.3
+// 设计要求: spawn 的被调函数内部可挂起（send!），spawn 点本身无需 !
+// 判定点: 子任务发送 1 后主任务 recv 读到 1
+
+package main
+import "fmt"
+
+fn work(ch Chan<i64>)
+{
+    ch.send(1)!
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(2)
+    scope {
+        spawn work(ch.clone())
+    }
+    val m := ch.recv()!
+    if m.ok {
+        fmt.Println(fmt.ToString(m.value))
+    }
+}

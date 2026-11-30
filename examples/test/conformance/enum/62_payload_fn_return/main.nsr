@@ -1,0 +1,41 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1（D333）
+// 设计要求: 函数返回带载荷枚举后，调用结果可继续调用 impl 方法
+// 判定点: `val e := Make(n)` 的 e 被识别为枚举（不是 xxx_tagged / i64）
+
+package main
+
+import "fmt"
+
+enum Ev
+{
+    Click(x i64)
+    Quit
+}
+
+impl Ev
+{
+    fn self describe() : string
+    {
+        r> match self
+        {
+            Ev.Click(x) => "click " + fmt.ToString(x)
+            Ev.Quit => "quit"
+        }
+    }
+}
+
+fn Make(x i64) : Ev
+{
+    if x > 0
+    {
+        r> Ev.Click(x)
+    }
+    r> Ev.Quit
+}
+
+fn main()
+{
+    fmt.Println(Make(9).describe())
+    val e := Make(0)
+    fmt.Println(e.describe())
+}

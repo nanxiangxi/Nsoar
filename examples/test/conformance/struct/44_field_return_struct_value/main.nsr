@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5
+// 设计要求: 返回结构体类型的字段（非容器）同样深拷贝，源字段不受影响
+// 判定点: p.a + p.b + h.p.a = 10
+package main
+import "fmt"
+
+struct Pair
+{
+    a i64
+    b i64
+}
+
+struct Holder
+{
+    p Pair
+}
+
+fn pick(h Holder) : Pair
+{
+    r> h.p
+}
+
+fn main()
+{
+    val h := Holder { p: Pair { a: 3, b: 4 } }
+    val p := pick(h)
+    fmt.Println(fmt.ToString(p.a + p.b + h.p.a))
+}

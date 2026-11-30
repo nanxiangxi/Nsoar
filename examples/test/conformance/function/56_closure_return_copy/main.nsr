@@ -1,0 +1,31 @@
+// 设计来源: docs/开发流程/内存管理/当前进度.md（闭包对象 ARC 回收）
+// 设计要求: 返回局部闭包变量时保留引用交给调用方（局部随后释放），高阶函数传递安全
+// 判定点: pick(100)(1)=101；apply 高阶调用 20+3=23；多次 pick 各自独立
+package main
+import "fmt"
+
+fn makeAdder(n i64) : fn(i64) : i64
+{
+    r> fn(x i64) : i64 { r> x + n }
+}
+
+fn pick(n i64) : fn(i64) : i64
+{
+    val f := makeAdder(n)
+    r> f
+}
+
+fn apply(f fn(i64) : i64, x i64) : i64
+{
+    r> f(x)
+}
+
+fn main()
+{
+    val a := pick(100)
+    fmt.Println(fmt.ToString(a(1)))
+    fmt.Println(fmt.ToString(apply(makeAdder(20), 3)))
+    val b := pick(7)
+    fmt.Println(fmt.ToString(a(2)))
+    fmt.Println(fmt.ToString(b(2)))
+}

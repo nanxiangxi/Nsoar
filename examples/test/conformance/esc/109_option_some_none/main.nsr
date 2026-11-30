@@ -1,0 +1,49 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5（D303）
+// 设计要求: 内建构造器 Option.Some(v) / Option.None 产出 Option<T>；
+//           None 的元素类型来自上下文（val 标注 / 返回类型 / 形参类型）
+// 判定点: 返回位、标注位、实参位三种上下文都成立；i64/string/bool 三种元素类型
+//         都正确；输出四行（含构造值进容器后求和 2470）
+
+package main
+import "fmt"
+
+fn find(xs []i64, v i64) : Option<i64>
+{
+    for x in xs
+    {
+        if x == v { r> Option.Some(x) }
+    }
+    r> Option.None
+}
+
+fn show(o Option<string>)
+{
+    if o.ok { fmt.Println(o.value) } else { fmt.Println("none") }
+}
+
+fn main()
+{
+    val xs []i64 = [10, 20, 30]
+    val a := find(xs, 20)
+    val b := find(xs, 99)
+    val mut sum := 0
+    if a.ok { sum = sum + a.value }
+    if !b.ok { sum = sum + 2408 }
+
+    val s Option<string> = Option.Some("hello")
+    if s.ok { fmt.Println(s.value) }
+    val flag Option<bool> = Option.None
+    if !flag.ok { fmt.Println("flag-none") }
+
+    // 实参位：T 由形参类型提供
+    show(Option.None)
+
+    // 构造值进容器（D299 深拷贝路径）
+    val mut list []Option<i64> = []
+    list.push(Option.Some(42))
+    for o in list
+    {
+        if o.ok { sum = sum + o.value }
+    }
+    fmt.Println(fmt.ToString(sum))
+}

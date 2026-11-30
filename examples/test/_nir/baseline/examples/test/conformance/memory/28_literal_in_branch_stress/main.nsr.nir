@@ -1,0 +1,59 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %total = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v40 = val_ref %i
+    %v41 = icmp slt %v40, 2000
+    br %v41, label %bb2, label %bb4
+  bb2: [for.body]
+    %v42 = val_ref %i
+    %v43 = mod %v42, 2
+    %v44 = icmp eq %v43, 0
+    br %v44, label %bb5, label %bb6
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v62 = val_ref %total
+    %v63 = call string @fmt.ToString_i64(%v62)
+    %v64 = call void @fmt.Println_string(%v63)
+    <nil> = call void @nsoar_string_release(%v63)
+    scope_end %fn_exit pops=1 vars=[total i arr m]
+    ret void
+  bb5: [if.then]
+    %v45 = arr.new i64
+    arr.set %v45, 0, 1
+    arr.set %v45, 1, 2
+    arr.set %v45, 2, 3
+    %arr = val_decl []i64, %v45
+    %v46 = val_ref %total
+    %v47 = val_ref %arr
+    %v48 = arr.get %v47, 1
+    %v49 = add %v46, %v48
+    write %total, %v49
+    br label %bb7
+  bb6: [if.else]
+    %v51 = map.new string, i8*
+    %v52 = alloca i64
+    store 1, %v52
+    %v53 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v51, @.str.0, %v53, c"i", 8)
+    %m = val_decl map[string]i64, %v51
+    %v54 = val_ref %total
+    %v55 = val_ref %m
+    %v56 = map.get %v55, @.str.0
+    %v57 = add %v54, %v56
+    write %total, %v57
+    br label %bb7
+  bb7: [if.merge]
+    %v59 = val_ref %i
+    %v60 = add %v59, 1
+    write %i, %v60
+    br label %bb3
+}
+

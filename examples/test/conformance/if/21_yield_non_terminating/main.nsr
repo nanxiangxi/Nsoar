@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §3
+// 设计要求: y> 不终止执行，其后的语句仍执行
+// 判定点: 先输出 after，再输出结果 7
+
+package main
+import "fmt"
+
+fn main()
+{
+    val r := if true
+    {
+        y> 7
+        fmt.Println("after")
+    }
+    else
+    {
+        y> 8
+    }
+    fmt.Println(fmt.ToString(r))
+}

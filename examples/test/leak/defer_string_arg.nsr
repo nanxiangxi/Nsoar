@@ -1,0 +1,19 @@
+// defer 的字符串实参在 defer 语句处求值并持有独立引用；defer 调用发射后
+// 必须释放。隐藏变量没有语义 marker，注入器不会生成 drop。
+package main
+import "fmt"
+
+fn sink(s string)
+{
+}
+
+fn main()
+{
+    val mut i i64 = 0
+    for i < 300000
+    {
+        defer sink(fmt.ToString(i))
+        i = i + 1
+    }
+    fmt.Println("done")
+}

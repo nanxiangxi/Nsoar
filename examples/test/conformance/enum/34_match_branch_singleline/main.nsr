@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5
+// 设计要求: match 分支块可以是单行 { ... }
+// 判定点: 单行分支体正常执行
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+}
+
+fn main()
+{
+    val c := Color.Green
+    match c
+    {
+        Color.Red => { fmt.Println("red") }
+        Color.Green => { fmt.Println("green") }
+    }
+}

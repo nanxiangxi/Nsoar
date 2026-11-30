@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §2/§7
+// 设计要求: 泛型函数可递归调用自身并显式传递当前类型参数
+// 判定点: rec(9, 3) 递归三次后返回 9
+
+package main
+import "fmt"
+
+fn rec<T>(x T, n i64) : T
+{
+    if n <= 0
+    {
+        r> x
+    }
+    r> rec<T>(x, n - 1)
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(rec(9, 3)))
+}

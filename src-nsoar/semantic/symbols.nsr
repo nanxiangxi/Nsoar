@@ -1,0 +1,598 @@
+// Package semantic —— 符号表与作用域管理
+//
+// 语义分析的第一件事是**收集声明**：把源码里所有类型、函数、全局变量
+// 登记成符号，供后续类型检查与代码生成查询。
+//
+// 两遍扫描：
+//   第 1 遍 collectDecls —— 只登记**名字与签名**，不进函数体。
+//                          这样前向引用（`fn a()` 调用后面才定义的 `fn b()`）
+//                          天然成立，不需要额外处理顺序。
+//   第 2 遍 analyze      —— 逐个体检查类型与所有权，此时所有符号都已可见。
+//
+// 作用域模型是**词法作用域**：进入块压栈、离开弹栈；查名字从最内层
+// 向外逐层找，找到第一个即停（内层遮蔽外层）。
+package semantic
+
+import (
+    "fmt"
+    "nsoar/core"
+    "nsoar/parser"
+    "strlib"
+)
+
+
+// ============================================================================
+// 合并自 symbols.nsr
+// ============================================================================
+
+// ============================================================================
+// 符号种类
+// ============================================================================
+
+// SymKind 符号的种类。
+//
+// 决定「这个名字能怎么用」：
+//   - 类型类（结构体/枚举/别名）只能出现在类型位置
+//   - 值类（变量/常量/函数）只能出现在表达式位置
+//   - 包只能出现在 `pkg.Name` 的点号左边
+enum SymKind
+{
+    // Variable 变量（`val mut x := 1`）
+    Variable
+    // Constant 不可变绑定（`val x := 1`）
+    Constant
+    // Function 函数（含方法）
+    Function
+    // Struct 结构体类型
+    Struct
+    // Enum 枚举类型
+    Enum
+    // TypeAlias 类型别名（`type A = B`）
+    TypeAlias
+    // Interface 接口类型（只能作编译期约束，不能作值/元素类型）
+    Interface
+    // Package 导入的包
+    Package
+}
+
+// ============================================================================
+// 符号
+// ============================================================================
+
+// Symbol 一个已登记的符号。
+struct Symbol
+{
+    // name 符号名（不带包前缀的短名）
+    name string
+    // kind 符号种类
+    kind SymKind
+    // typ 该符号的类型。
+    //
+    // 函数符号的类型是 Func 类型（params + ret）。
+    // 类型符号（结构体/枚举）的类型就是它自身。
+    // 变量符号的类型是它的声明类型。未确定时为 None（空数组）。
+    typ []core.DataType
+
+    // isMut 是否为可变绑定（`val mut`）。
+    // 不可变绑定赋值是编译错误，这个标志供赋值检查使用。
+    isMut bool
+
+    // isParam 是否为函数形参。
+    // 形参在函数退出时不释放（所有权归调用方或被调方按效果转移）。
+    isParam bool
+
+    // isIterVar 是否为 for-in 的遍历/索引变量。
+    // 遍历变量是每轮新建的只读副本，不能赋新值。
+    isIterVar bool
+
+    // exported 是否对外可见（首字母大写）。
+    exported bool
+
+    // pkg 声明所属包名。空字符串表示主程序。
+    pkg string
+
+    // file 声明所在文件（用于文件私有可见性判断）。
+    file string
+
+    // pos 声明位置（诊断用）
+    pos parser.Pos
+
+    // genericParams 泛型声明的类型参数名列表（非泛型时为空）。
+    // 泛型符号本身不直接参与代码生成，实例化时才产生具体类型。
+    genericParams []string
+
+    // errorGroup 函数声明的错误组名（`!E` 里的 E；无错误组为空）。
+    // 调用点据此判断「被调方的错误是否已被消费/需要声明」。
+    errorGroup string
+
+    // isExtern 外部符号声明（`extern fn` / `extern val`）。
+    // 语义：只允许在 unsafe 块内调用/读取（20_extern.md §3/§9.3）。
+    isExtern bool
+
+    // recvMut 方法符号的接收者是否为 `fn self mut`（可变方法）。
+    // 只有 impl 方法会置位；普通函数/类型/变量恒为 false。
+    // 用途：`obj.mutMethod()` 要求 obj 是 `val mut`（05_内存管理 §7）。
+    recvMut bool
+
+    // isInstanceMethod impl 方法是否以 `self` 为接收者。
+    // `fn self get()` 是实例方法（必须 `obj.get`），
+    // `fn new(x i64)` 是关联函数（可以 `Type.new`）。
+    isInstanceMethod bool
+
+    // hasBody 函数是否有函数体。`fn exit(code i64)` 这类无体声明
+    // （既不是 extern 也不是 intrinsic）在调用点应报「未定义的函数」。
+    hasBody bool
+
+}
+
+impl Symbol {
+    // isType 该符号是否为类型（可用于类型位置）。
+    fn self isType() : bool {
+        r> self.kind == SymKind.Struct || self.kind == SymKind.Enum ||
+           self.kind == SymKind.TypeAlias || self.kind == SymKind.Interface
+    }
+
+    // isValue 该符号是否为值（可用于表达式位置）。
+    fn self isValue() : bool {
+        r> self.kind == SymKind.Variable || self.kind == SymKind.Constant ||
+           self.kind == SymKind.Function
+    }
+
+    // hasType 是否已确定类型。
+    fn self hasType() : bool {
+        r> self.typ.len() > 0
+    }
+
+    // typeOr 取类型；未确定时返回兜底类型。
+    //
+    // 兜底用 void 而不是 i64：未定类型若被误当成 i64，
+    // 后续算术检查会静默通过，掩盖真正的类型推断失败。
+    fn self typeOr(fallback core.DataType) : core.DataType {
+        if self.typ.len() > 0
+        {
+            r> self.typ[0]
+        }
+        r> fallback
+    }
+}
+
+// ============================================================================
+// 作用域
+// ============================================================================
+
+// Scope 一层词法作用域。
+//
+// 每层持有自己的符号表，并指向父作用域。查名字时沿 parent 链向外找。
+// 作用域是**移动类型**（含 []Symbol），离开块时整体丢弃即可。
+struct Scope
+{
+    // symbols 本层登记的符号
+    symbols []Symbol
+    // parent 外层作用域的下标（-1 表示最外层，不再向外查）
+    parent i64
+    // level 层级深度（0 = 包级/顶层）
+    level i64
+    // funcName 所属函数名（空表示不在函数内）。
+    // 用于「r> 只能在函数内」「break 只能在循环内」这类上下文检查。
+    funcName string
+}
+
+impl Scope {
+    // lookup 在本层按名字查符号，返回下标（-1 = 未找到）。
+    fn self lookup(name string) : i64 {
+        val mut i := 0
+        for i < self.symbols.len()
+        {
+            if self.symbols[i].name == name
+            {
+                r> i
+            }
+            i = i + 1
+        }
+        r> -1
+    }
+
+    // define 在本层定义符号；同名已存在时返回 false（不覆盖）。
+    //
+    // **不覆盖**是刻意的：同一作用域重复定义必须报错，而不是让后者
+    // 静默遮蔽前者——那会让「变量莫名取到别的值」这类 bug 极难排查。
+    // 内层同名声明确实合法（遮蔽），但那是不同 Scope 的事。
+    fn self mut define(sym Symbol) : bool {
+        if self.lookup(sym.name) >= 0
+        {
+            r> false
+        }
+        self.symbols.push(sym)
+        r> true
+    }
+}
+
+// ============================================================================
+// 符号表
+// ============================================================================
+
+// SymbolTable 符号表：作用域栈。
+//
+// 栈顶是当前作用域。进入块 push、离开块 pop。
+// 所有作用域都存在同一个数组里（Scope.parent 存下标而不是嵌套结构），
+// 这样 Nsoar 的元素传递不需要递归持有，作用域表本身是一个平坦数组。
+struct SymbolTable
+{
+    // scopes 全部作用域（栈）
+    scopes []Scope
+}
+
+impl SymbolTable {
+    // current 当前作用域（栈顶）。
+    fn self current() : Scope {
+        r> self.scopes[self.scopes.len() - 1]
+    }
+
+    // level 当前作用域层级。
+    fn self level() : i64 {
+        r> self.current().level
+    }
+
+    // enter 进入新作用域。
+    // 可选传入函数名（进入函数体时记录，供上下文检查）。
+    fn self mut enter(funcName string) {
+        val mut sc := Scope {
+            symbols: []
+            parent: self.scopes.len() - 1
+            level: self.scopes.len()
+            funcName: funcName
+        }
+        self.scopes.push(sc)
+    }
+
+    // exit 离开当前作用域。
+    //
+    // 不释放符号：作用域数组整体随语义分析结束而回收（泄漏可接受，
+    // 编译期内存不是长期驻留的）。
+    fn self mut exit() {
+        if self.scopes.len() > 1
+        {
+            self.scopes.pop()
+        }
+    }
+
+    // define 在当前作用域定义符号，返回是否成功（同名冲突时 false）。
+    //
+    // **直接写 self.scopes[idx] 的字段**，不要 `val sc := self.scopes[idx]`
+    // 再 `self.scopes[idx] = sc`：后者会把整个作用域（含全部已定义符号
+    // 及其递归 DataType）深拷贝两遍——依赖包有上百个符号时是 O(N²) 的
+    // 数据搬运，单个 fmt 包就要几十毫秒。
+    fn self mut define(sym Symbol) : bool {
+        val mut idx := self.scopes.len() - 1
+        if idx < 0
+        {
+            r> false
+        }
+        // 同名检查只比名字，不 clone 符号。
+        val mut k := 0
+        for k < self.scopes[idx].symbols.len()
+        {
+            if self.scopes[idx].symbols[k].name == sym.name
+            {
+                r> false
+            }
+            k = k + 1
+        }
+        self.scopes[idx].symbols.push(sym)
+        r> true
+    }
+
+    // defineGlobal 在包级作用域（scopes[0]）定义符号。
+    //
+    // 泛型结构体实例化用：实例名是全局的，不能登记在某个函数作用域里——
+    // 作用域弹栈后另一个函数就查不到了。
+    fn self mut defineGlobal(sym Symbol) : bool {
+        if self.scopes.len() == 0
+        {
+            r> false
+        }
+        val mut k := 0
+        for k < self.scopes[0].symbols.len()
+        {
+            if self.scopes[0].symbols[k].name == sym.name
+            {
+                r> false
+            }
+            k = k + 1
+        }
+        self.scopes[0].symbols.push(sym)
+        r> true
+    }
+
+    // setType 更新已有符号的类型（若存在任何作用域）。返回是否找到。
+    // 用于结构体壳的第二遍填字段：先建壳（空字段），解析完字段类型后回填。
+    //
+    // 同样**直接写字段**，不取整作用域副本再写回（那是两次深拷贝）。
+    fn self mut setType(name string, typ []core.DataType) : bool {
+        val mut si := -1
+        val mut ki := -1
+        val mut i := self.scopes.len() - 1
+        for i >= 0
+        {
+            if si >= 0
+            {
+                i = -1
+            }
+            else
+            {
+                val mut k := 0
+                for k < self.scopes[i].symbols.len()
+                {
+                    if si < 0 && self.scopes[i].symbols[k].name == name
+                    {
+                        si = i
+                        ki = k
+                    }
+                    k = k + 1
+                }
+                i = i - 1
+            }
+        }
+        if si < 0 || ki < 0
+        {
+            r> false
+        }
+        // 循环外单点写入：`typ` 是移动类型，循环内写会触发「循环内转移
+        // 循环外变量」的保护（它是对的，这里换个形状规避）。
+        self.scopes[si].symbols[ki].typ = typ
+        r> true
+    }
+
+
+    // lookup 从最内层向外查找符号。
+    // 返回 0 或 1 个 Symbol（Nsoar 没有可空引用，用数组表示）。
+    // lookup 从最内层向外查找符号。
+    //
+    // 返回的是**独立副本**：`Symbol.typ` 是 `[]DataType`（移动类型），
+    // 直接把符号表里的那份交出去，调用方一旦把它传给别的函数（按值），
+    // 宿主符号表里的数组就可能被一起释放，后续再查同一个名字会读到
+    // 已释放内存（实测 `x` 的类型从 i64 变成 i8 这类错乱）。
+    // 复制一份数组头 + 深拷贝元素，代价与「一次类型查询」相称。
+    fn self lookup(name string) : []Symbol {
+        val mut i := self.scopes.len() - 1
+        for i >= 0
+        {
+            val sc := self.scopes[i]
+            val mut k := 0
+            for k < sc.symbols.len()
+            {
+                if sc.symbols[k].name == name
+                {
+                    val mut sym := sc.symbols[k].clone()
+                    val mut one []Symbol = []
+                    one.push(sym)
+                    r> one
+                }
+                k = k + 1
+            }
+            i = i - 1
+        }
+        val none []Symbol = []
+        r> none
+    }
+
+    // lookupCurrent 只在当前作用域查（判断「本层是否已定义」）。
+    fn self lookupCurrent(name string) : []Symbol {
+        val sc := self.current()
+        val i := sc.lookup(name)
+        if i < 0
+        {
+            val none []Symbol = []
+            r> none
+        }
+        val mut one []Symbol = []
+        one.push(sc.symbols[i])
+        r> one
+    }
+
+    // inFunction 当前是否在函数体内。
+    fn self inFunction() : bool {
+        r> self.current().funcName != ""
+    }
+
+    // funcName 当前所在函数名。
+    fn self funcName() : string {
+        r> self.current().funcName
+    }
+
+    // allNames 全部作用域里的符号名（诊断/调试/测试用）。
+    fn self allNames() : []string {
+        val mut out []string = []
+        val mut si := 0
+        for si < self.scopes.len()
+        {
+            val mut k := 0
+            for k < self.scopes[si].symbols.len()
+            {
+                out.push(self.scopes[si].symbols[k].name)
+                k = k + 1
+            }
+            si = si + 1
+        }
+        r> out
+    }
+}
+
+// NewSymbolTable 创建符号表并压入最外层（包级）作用域。
+fn NewSymbolTable() : SymbolTable {
+    val mut st := SymbolTable { scopes: [] }
+    val mut root := Scope {
+        symbols: []
+        parent: -1
+        level: 0
+        funcName: ""
+    }
+    st.scopes.push(root)
+    r> st
+}
+
+impl SymbolTable {
+    // setErrorGroup 按名字设置符号的错误组（诊断/测试用）。
+    //
+    // 错误组通常由 checkFn 的签名解析写入；这个入口供单测显式注入。
+    fn self mut setErrorGroup(name string, eg string) : bool {
+        val mut i := self.scopes.len() - 1
+        val mut found := -1
+        for i >= 0
+        {
+            val mut k := 0
+            for k < self.scopes[i].symbols.len()
+            {
+                if self.scopes[i].symbols[k].name == name
+                {
+                    found = k
+                    val mut sym := self.scopes[i].symbols[k].clone()
+                    sym.errorGroup = eg
+                    self.scopes[i].symbols[k] = sym
+                    r> true
+                }
+                k = k + 1
+            }
+            i = i - 1
+        }
+        r> false
+    }
+}
+
+// ============================================================================
+// 合并自 desc.nsr
+// ============================================================================
+
+// DescBuilder 一次描述构建的临时状态：片段表 + 类型键索引 + 递归保护。
+struct DescBuilder
+{
+    frags []string
+    index map[string]i64
+    visiting map[string]bool
+}
+
+fn NewDescBuilder() : DescBuilder
+{
+    r> DescBuilder { frags: [], index: {}, visiting: {} }
+}
+
+fn descKey(t core.DataType) : string
+{
+    if t.pkg != ""
+    {
+        r> t.pkg + "." + t.name
+    }
+    r> t.name
+}
+
+impl DescBuilder
+{
+    // DropDescOfType 返回 (顶层描述, 类型表)，表内片段以 \x01 连接。
+    fn self mut DropDescOfType(t core.DataType) : (string, string)
+    {
+        val desc := self.dropOf(t)
+        r> desc, strlib.Join(self.frags, "\x01")
+    }
+
+    fn self mut dropOf(t core.DataType) : string
+    {
+        if t.kind == core.Kind.Struct
+        {
+            r> self.structDesc(t)
+        }
+        if t.kind == core.Kind.Enum
+        {
+            if t.enumHasPayload()
+            {
+                r> self.enumDesc(t)
+            }
+            r> "i"
+        }
+        r> match t.kind
+        {
+            core.Kind.String => "s"
+            core.Kind.I128 => "w"
+            core.Kind.U128 => "w"
+            core.Kind.Array => "a" + self.dropOf(t.elem[0])
+            core.Kind.Map => "m" + MapKeyKindDigit(t.key[0]) + self.dropOf(t.value[0])
+            core.Kind.Func => "f"
+            _ => "i"
+        }
+    }
+
+    // structDesc 结构体描述，经类型表 @N- 引用；新类型先占位再回填（自引用命中占位）。
+    fn self mut structDesc(t core.DataType) : string
+    {
+        val key := descKey(t)
+        if self.index.has(key)
+        {
+            r> "@" + fmt.ToString(self.index[key]) + "-"
+        }
+        val id := self.frags.len()
+        self.index[key] = id
+        self.frags.push("")
+        val mut sb := strlib.NewBuilder()
+        sb.Push("S")
+        sb.Push(fmt.ToString(t.fields.len()))
+        val mut i := 0
+        for i < t.fields.len()
+        {
+            val ft := t.fields[i].typ
+            sb.Push(self.dropOf(ft))
+            i = i + 1
+        }
+        self.frags[id] = sb.Build()
+        r> "@" + fmt.ToString(id) + "-"
+    }
+
+    // enumDesc 带载荷枚举：T<槽数>-<变体数>-<每变体: nF- 字段...>。
+    // 数字间用 `-` 分隔，否则相邻数字连读错位。
+    fn self mut enumDesc(t core.DataType) : string
+    {
+        val key := "$enum:" + descKey(t)
+        if self.index.has(key)
+        {
+            r> "@" + fmt.ToString(self.index[key]) + "-"
+        }
+        if self.visiting.has(key)
+        {
+            r> "i"
+        }
+        self.visiting[key] = true
+        val id := self.frags.len()
+        self.index[key] = id
+        self.frags.push("")
+        val mut maxFields := 0
+        val mut vi := 0
+        for vi < t.variants.len()
+        {
+            if t.variants[vi].fields.len() > maxFields
+            {
+                maxFields = t.variants[vi].fields.len()
+            }
+            vi = vi + 1
+        }
+        val mut sb := strlib.NewBuilder()
+        sb.Push("T")
+        sb.Push(fmt.ToString(1 + maxFields))
+        sb.Push("-")
+        sb.Push(fmt.ToString(t.variants.len()))
+        sb.Push("-")
+        vi = 0
+        for vi < t.variants.len()
+        {
+            val fs := t.variants[vi].fields
+            sb.Push(fmt.ToString(fs.len()))
+            sb.Push("-")
+            val mut fi := 0
+            for fi < fs.len()
+            {
+                sb.Push(self.dropOf(fs[fi].typ))
+                fi = fi + 1
+            }
+            vi = vi + 1
+        }
+        self.frags[id] = sb.Build()
+        r> "@" + fmt.ToString(id) + "-"
+    }
+}

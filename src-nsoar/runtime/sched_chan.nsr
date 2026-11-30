@@ -1,0 +1,1039 @@
+package runtime
+
+// ============================================================================
+// 通道切片 S9：Option 池 + 通道对象的生命周期（D247）
+//
+// 本文件职责：Option 池、通道对象生命周期、select 上下文、Parker。
+// 覆盖切片：S9–S12
+//
+// 调度器/通道/任务代码原在单个 sched.nsr（9000+ 行）里，现按 D239–D257 的
+// 切片边界拆分。同一 package runtime，跨文件符号直接可见。
+//
+// 这一刀只搬「对象怎么造、怎么算引用、怎么释放」，**不动 send/recv 的并发
+// 协议**（环形发布/挂起/唤醒仍在 C）。理由：send/recv 是并发正确性最密集的
+// 一段（发布-检查屏障、SPSC 契约、select 注册），必须在语义等价性有完整
+// 把握时整体搬走；而生命周期完全是普通数据结构操作。
+//
+// 控制块布局由 C 侧 offsetof 导出（nsoar_chan_off_* / nsoar_chan_cell_*），
+// 因为尚未迁移的 send/recv 仍在读写同一批字段。
+// ============================================================================
+
+intrinsic fn __chan_off_magic() : i64
+intrinsic fn __chan_off_refcount() : i64
+intrinsic fn __chan_off_cap() : i64
+intrinsic fn __chan_off_cells() : i64
+intrinsic fn __chan_off_elem_desc() : i64
+intrinsic fn __chan_off_elem_table() : i64
+intrinsic fn __chan_off_lock() : i64
+intrinsic fn __chan_off_cv() : i64
+intrinsic fn __chan_off_spsc() : i64
+intrinsic fn __chan_off_unbounded() : i64
+intrinsic fn __chan_off_closed() : i64
+intrinsic fn __chan_sizeof() : i64
+intrinsic fn __chan_cell_seq_off() : i64
+intrinsic fn __chan_cell_value_off() : i64
+intrinsic fn __chan_cell_sizeof() : i64
+
+extern fn nsoar_mem_alloc_aligned(n i64, align i64) : ptr
+extern fn nsoar_mem_free_aligned(p ptr)
+extern fn nsoar_rt_strdup(s ptr) : ptr
+
+extern fn nsoar_drop_desc(p ptr, desc ptr, table ptr)
+
+// 直接写字面量而不是包级 val：运行时的包级常量若无 nsr_init_globals
+// 调用者会停在 0（D244 踩过的坑），而这里必须非零。
+// 0x4E534348414E4C4C = "NSCHANLL"
+
+// ---- Option 块的线程局部空闲链 ----
+// 编译器为每个 Option 变量发射 nsoar_option_alloc/free；块大小固定 16 字节，
+// 空闲链直接借用块首 8 字节存 next（不额外分配节点）。
+// 字面量内联：运行时包的包级 val 若无 nsr_init_globals 调用者会停在 0
+// （D244 踩过的坑），而 mem.alloc(0) 只给 1 字节会把 Option 块写坏堆。
+thread_local mut tOptFree ptr
+thread_local mut tOptFreeN i64
+
+linkname("nsoar_option_alloc")
+fn optionAlloc() : ptr
+{
+    unsafe
+    {
+        // EXPERIMENT: bump-allocate from a TLS pool (no per-message free churn)
+        if !tOptFree.isNull()
+        {
+            val p := tOptFree
+            tOptFree = mem.loadPtr(p)
+            tOptFreeN = tOptFreeN - 1
+            r> p
+        }
+        val p := mem.alloc(16)
+        if p.isNull()
+        {
+            panicMsg("Option 分配失败")
+        }
+        r> p
+    }
+}
+
+// optionClone 把 Option 块复制到一个**独立的堆块**（D299）。
+//
+// 为什么需要：`chan.recv()` 的 Option 本体写进调用方帧缓冲（D266，无分配），
+// 它的生命周期只到本条语句。一旦把这个 Option **存进容器**（结构体字段、
+// 数组/切片元素），容器持有的是那个帧地址 —— 两个后果：
+//   ① 容器析构按「堆本体」释放它 → 在栈地址上 free；
+//   ② 下一次 recv 复用同一帧缓冲 → 字段被悄悄改写（悬垂）。
+// 所以进容器时必须深拷贝成堆块，由容器负责释放。
+linkname("nsoar_option_clone")
+fn optionClone(p ptr) : ptr
+{
+    unsafe
+    {
+        if p.isNull()
+        {
+            r> nilPtrValue()
+        }
+        val q := mem.alloc(16)
+        if q.isNull()
+        {
+            panicMsg("Option 分配失败")
+        }
+        memcpy(q, p, 16)
+        r> q
+    }
+}
+
+// optionFree 返回 Option 块到线程局部空闲链；超上限则真正 free。
+// （C 侧仍有一份实现，本函数以 linkname 挂同一 ABI 符号前需先删掉 C 版。）
+linkname("nsoar_option_free")
+fn optionFree(p ptr)
+{
+    if p.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        if tOptFreeN < 8192
+        {
+            mem.storePtr(p, tOptFree)
+            tOptFree = p
+            tOptFreeN = tOptFreeN + 1
+            r>
+        }
+        mem.free(p)
+    }
+}
+
+// ---- 通道对象的生命周期 ----
+
+fn chanField(c ptr, off i64) : i64
+{
+    unsafe
+    {
+        r> i64(c.offset(off).cast<i64>().load())
+    }
+}
+
+// setChanI32 写 4 字节字段（spsc/unbounded/closed/各项等待计数都是 i64）。
+// 必须按真实宽度写：用 8 字节写会覆盖相邻字段（spsc 在 204、unbounded 在
+// 208 —— 写 8 字节就会把 unbounded 一起改掉）。
+fn setChanField(c ptr, off i64, v i64)
+{
+    unsafe
+    {
+        c.offset(off).cast<i64>().store(i64(v))
+    }
+}
+
+fn setChanI32(c ptr, off i64, v i64)
+{
+    unsafe
+    {
+        c.offset(off).cast<i32>().store(i32(v))
+    }
+}
+
+// chanNewImpl 创建通道控制块 + 环形槽数组。
+//
+// 64 字节对齐：控制块的三组元数据各自独占缓存行（生产者私有 / 消费者私有 /
+// 共享冷行）。若同一行，每次发布都要把控制行抢到本核——每消息一次跨核行传递。
+//
+// 槽序号域加倍：位置 pos 可写时 seq == 2*pos，已写入可读时 seq == 2*pos+1。
+// 这样「可写/可读」两个状态用同一个字表达，配合 CAS 位置推进即构成 MPMC 环。
+linkname("nsoar_chan_new_impl")
+fn chanNewImpl(capacity0 i64, elemDesc ptr, elemTable ptr, spsc i64, unbounded i64) : ptr
+{
+    // 诊断计数开关在构造时解析一次：计数点只做一次全局读+分支。
+    chanStatsOn()
+    // 并发规范：只有有界通道，容量必须 > 0
+    if capacity0 <= 0
+    {
+        unsafe
+        {
+            panicMsg("通道容量必须大于 0（有界通道）")
+        }
+    }
+    unsafe
+    {
+        val sz := __chan_sizeof()
+        val c := nsoar_mem_alloc_aligned(sz, 64)
+        if c.isNull()
+        {
+            panicMsg("通道分配失败")
+        }
+        mem.zero(c, sz)
+        setChanField(c, __chan_off_magic(), 0x4E534348414E4C4C)
+        setChanField(c, __chan_off_refcount(), 1)
+        // 发送端句柄计数（08_并发生命周期模型 §5.2.1）：创建即 1，
+        // clone +1，句柄释放 -1，归零自动关闭。
+        setChanField(c, __chan_off_sender_refs(), 1)
+        // 槽数向上取整到 2 的幂（D263）：取下标就能用 `pos & (cap-1)` 代替
+        // `pos % cap`。后者编译成 `idivq`（20–40 周期），是通道快路径上最贵
+        // 的单条指令——实测占每消息成本的一半以上。
+        //
+        // 语义不变：环形**实际**能容纳的槽数 ≥ 请求容量，通道仍是「最多这么多
+        // 个待收元素」，只多不少（与 Go/Rust 的缓冲区向上取整一致）。
+        val mut capPow := 1
+        for capPow < capacity0
+        {
+            capPow = capPow * 2
+        }
+        setChanField(c, __chan_off_cap(), capPow)
+        val capN := capPow
+        val cellSz := __chan_cell_sizeof()
+        val cells := mem.zeroed(capN * cellSz)
+        if cells.isNull()
+        {
+            panicMsg("通道缓冲区分配失败")
+        }
+        // 初始：位置 i 可写（序号域加倍）
+        val seqOff := __chan_cell_seq_off()
+        val valOff := __chan_cell_value_off()
+        val mut i := 0
+        for i < capN
+        {
+            val cell := cells.offset(i * cellSz)
+            cell.offset(seqOff).cast<i64>().store(i64(2 * i))
+            cell.offset(valOff).cast<i64>().store(i64(0))
+            i = i + 1
+        }
+        mem.storePtr(c.offset(__chan_off_cells()), cells)
+        // 0 = 通用 MPMC；1 = 显式 new_spsc（需要运行期身份认领）；
+        // 2 = 编译器静态证明的自动 SPSC（免认领，走精简快路径，D293）。
+        val mut spscV := 0
+        if spsc != 0
+        {
+            spscV = 1
+        }
+        if spsc == 2
+        {
+            spscV = 2
+        }
+        setChanI32(c, __chan_off_spsc(), spscV)
+        val mut unbV := 0
+        if unbounded != 0
+        {
+            unbV = 1
+        }
+        setChanI32(c, __chan_off_unbounded(), unbV)
+        if !elemDesc.isNull()
+        {
+            mem.storePtr(c.offset(__chan_off_elem_desc()), nsoar_rt_strdup(elemDesc))
+        }
+        if !elemTable.isNull()
+        {
+            mem.storePtr(c.offset(__chan_off_elem_table()), nsoar_rt_strdup(elemTable))
+        }
+        r> c
+    }
+}
+
+// ---- 通道引用计数与释放 ----
+
+intrinsic fn __chan_off_recv_waiting() : i64
+intrinsic fn __chan_off_deq_pos() : i64
+intrinsic fn __chan_off_enq_pos() : i64
+intrinsic fn __chan_off_send_waiting() : i64
+intrinsic fn __chan_off_sender_refs() : i64
+
+// chanOfHandle 把句柄还原成控制块指针；magic 不对就报错返回 nil。
+fn chanOf(h i64) : ptr
+{
+    unsafe
+    {
+        val c := mem.intToPtr(h)
+        if c.isNull()
+        {
+            r> nilPtrValue()
+        }
+        if chanField(c, __chan_off_magic()) != 0x4E534348414E4C4C
+        {
+            chanBadHandle(c, chanField(c, __chan_off_magic()))
+            r> nilPtrValue()
+        }
+        r> c
+    }
+}
+
+// chanClone 共享通道句柄：引用计数 +1（持锁，与 drop 的顺序一致）。
+linkname("nsoar_chan_clone")
+fn chanClone(h i64) : ptr
+{
+    val c := chanOf(h)
+    if c.isNull()
+    {
+        r> nilPtrValue()
+    }
+    unsafe
+    {
+        // 无锁原子加（refcount 是 8 字节，见 NsoarChan 的注释）。
+        // 与 chanDrop 必须成对：两侧都用原子，不能一侧加锁一侧原子。
+        mem.atomicAdd(c.offset(__chan_off_refcount()), 1)
+        // clone 出的句柄默认是发送端（§5.2.1）。若编译器证明该 clone
+        // 只用于接收，会发射 nsoar_chan_clone_recvonly 抵消这一步。
+        mem.atomicAdd(c.offset(__chan_off_sender_refs()), 1)
+        r> c
+    }
+}
+
+// chanReleaseSender 放弃本句柄的发送端身份（08_并发生命周期模型 §5.2.3）。
+//
+// 编译器在「该通道变量此后只用于接收」的位置插入本调用：发送端计数 -1，
+// 归零即自动关闭。**不释放句柄本身**（refcount 不变）——句柄仍可用于 recv。
+//
+// 这样「spawn 生产者后主线程自己收」里，主线程在进入接收循环前放弃发送端
+// 身份，生产者任务结束时最后一个发送端释放 → 通道关闭 → 接收循环自然结束。
+// 多生产者场景不受影响：它们各自 clone 出独立发送端，计数正确。
+linkname("nsoar_chan_release_sender")
+fn chanReleaseSender(h i64)
+{
+    val c := chanOf(h)
+    if c.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        if mem.atomicSub(c.offset(__chan_off_sender_refs()), 1) <= 0
+        {
+            chanCloseImpl(c)
+        }
+    }
+}
+
+// chanCloseImpl 关闭通道控制块（已校验过 magic）。
+//
+// 幂等：已关闭时直接返回，不重复唤醒/重复广播（§6.3）。
+// 由两处调用：
+//   - 显式 chanClose（用户 close()）
+//   - chanDrop 中 sender_refs 归零（自动关闭，§5.2.1）
+fn chanCloseImpl(c ptr)
+{
+    unsafe
+    {
+        __lock_lock(c.offset(__chan_off_lock()))
+        if chanI32(c, __chan_off_closed()) != 0
+        {
+            __lock_unlock(c.offset(__chan_off_lock()))
+            r> // 幂等
+        }
+        setChanI32(c, __chan_off_closed(), 1)
+        nsoar_cond_broadcast(c.offset(__chan_off_cv()))
+        val recvs := chanPtr(c, __chan_off_recv_waiters())
+        val sends := chanPtr(c, __chan_off_send_waiters())
+        setChanPtr(c, __chan_off_recv_waiters(), nilPtrValue())
+        setChanPtr(c, __chan_off_send_waiters(), nilPtrValue())
+        val hasSels := !chanPtr(c, __chan_off_select_waiters()).isNull()
+        __lock_unlock(c.offset(__chan_off_lock()))
+        chanWakeChain(recvs, 0, c)
+        if hasSels
+        {
+            // 关闭对 select 即就绪（recv 得 None）
+            chanWakeSelects(c, 1)
+        }
+        val mut s := sends
+        for !s.isNull()
+        {
+            val next := mem.loadPtr(s.offset(__task_off_wait_next()))
+            mem.storePtr(s.offset(__task_off_wait_next()), nilPtrValue())
+            if loadI32(s, __task_off_stateless()) != 0
+            {
+                mem.atomicSub(sendWaitPtr(c), 1)
+                taskWake(s)
+            }
+            else
+            {
+                setTField(s, __task_off_state(), 0)
+                taskEnqueue(mem.loadPtr(s.offset(__task_off_owner())), s)
+            }
+            s = next
+        }
+    }
+}
+
+// chanDrop 释放一次句柄：计数归零才真正释放控制块与环形。
+linkname("nsoar_chan_drop")
+fn chanDrop(h i64)
+{
+    val c := chanOf(h)
+    if c.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        // 发送端计数 -1；归零即自动关闭（§5.2.1）。
+        //
+        // 计数语义 = 「仍可能 send 的句柄数」。只接收的句柄（new_recvonly /
+        // 编译器判定此后不再 send）**不计入**，它们 drop 时若计数已为 0
+        // 就说明所有发送端都已消失 → 关闭（幂等，不会重复触发）。
+        //
+        // 必须在 refcount 归零**之前**判断：控制块还活着才能关闭并唤醒。
+        val srefs := mem.atomicLoad(c.offset(__chan_off_sender_refs()))
+        if srefs > 0
+        {
+            if mem.atomicSub(c.offset(__chan_off_sender_refs()), 1) <= 0
+            {
+                chanCloseImpl(c)
+            }
+        }
+        else
+        {
+            // 只接收句柄释放：确认没有其他发送端，关闭通道。
+            chanCloseImpl(c)
+        }
+        // 与 chanClone 配对的无锁原子减；atomicSub 返回**减后的新值**。
+        val left := mem.atomicSub(c.offset(__chan_off_refcount()), 1)
+        if left <= 0
+        {
+            chanFreeImpl(c, 1)
+        }
+    }
+}
+
+// chanFreeImpl 释放控制块。
+//
+// releaseValues：环形里还有没被取走的值时，要按元素类型释放——位置
+// [deq, enq) 中已发布（seq == 2*pos+1）的槽。字符串/容器结果不释放就会泄漏。
+fn chanFreeImpl(c ptr, releaseValues i64)
+{
+    unsafe
+    {
+        val cells := mem.loadPtr(c.offset(__chan_off_cells()))
+        val elemDesc := mem.loadPtr(c.offset(__chan_off_elem_desc()))
+        val elemTable := mem.loadPtr(c.offset(__chan_off_elem_table()))
+        if releaseValues != 0 && !cells.isNull() && !elemDesc.isNull()
+        {
+            if elemDesc.cast<i8>().load() != 105 // 'i' = 整数，无需释放
+            {
+                val deq := c.offset(__chan_off_deq_pos()).cast<i64>().load()
+                val enq := c.offset(__chan_off_enq_pos()).cast<i64>().load()
+                val cap := chanField(c, __chan_off_cap())
+                val cellSz := __chan_cell_sizeof()
+                val seqOff := __chan_cell_seq_off()
+                val valOff := __chan_cell_value_off()
+                val mut pos := i64(deq)
+                for pos < i64(enq)
+                {
+                    val cell := cells.offset((pos % cap) * cellSz)
+                    val seq := cell.offset(seqOff).cast<i64>().load()
+                    val value := cell.offset(valOff).cast<i64>().load()
+                    if seq == i64(2 * pos + 1) && value != 0
+                    {
+                        val table := elemTable
+                        if table.isNull()
+                        {
+                            nsoar_drop_desc(mem.intToPtr(i64(value)), elemDesc, mem.dataOf(""))
+                        }
+                        else
+                        {
+                            nsoar_drop_desc(mem.intToPtr(i64(value)), elemDesc, table)
+                        }
+                    }
+                    pos = pos + 1
+                }
+            }
+        }
+        setChanField(c, __chan_off_magic(), 0)
+        if !cells.isNull()
+        {
+            mem.free(cells)
+        }
+        if !elemDesc.isNull()
+        {
+            mem.free(elemDesc)
+        }
+        if !elemTable.isNull()
+        {
+            mem.free(elemTable)
+        }
+        // 控制块是 64 字节对齐分配的，必须用配套的释放函数
+        nsoar_mem_free_aligned(c)
+    }
+}
+
+// ============================================================================
+// select 切片 S11：上下文对象的生命周期（D247）
+//
+// select 的注册/扫描/挂起仍在 C（它要和 send/recv 的等待链、通道锁、挂起
+// 协议协同）；这里只搬「对象怎么造、怎么算引用、怎么释放」——纯数据结构。
+// ============================================================================
+
+intrinsic fn __sel_off_chans() : i64
+intrinsic fn __sel_off_kinds() : i64
+intrinsic fn __sel_off_n() : i64
+intrinsic fn __sel_off_cap() : i64
+intrinsic fn __sel_off_result() : i64
+intrinsic fn __sel_off_task() : i64
+intrinsic fn __sel_sizeof() : i64
+
+extern fn nsoar_chan_clone(c ptr) : ptr
+extern fn nsoar_chan_drop(h i64)
+
+// selNew 分配 select 上下文：通道数组 + 分支种类数组（两者等长）。
+linkname("nsoar_select_new")
+fn selNew(n i64) : ptr
+{
+    if n <= 0
+    {
+        unsafe
+        {
+            panicMsg("select 至少需要一个通道")
+        }
+    }
+    unsafe
+    {
+        val s := mem.zeroed(__sel_sizeof())
+        if s.isNull()
+        {
+            panicMsg("select 分配失败")
+        }
+        setTField(s, __sel_off_cap(), n)
+        val chans := mem.zeroed(n * 8)
+        val kinds := mem.zeroed(n * 4)
+        if chans.isNull() || kinds.isNull()
+        {
+            panicMsg("select 通道数组分配失败")
+        }
+        mem.storePtr(s.offset(__sel_off_chans()), chans)
+        mem.storePtr(s.offset(__sel_off_kinds()), kinds)
+        r> s
+    }
+}
+
+// selAddKinds 登记一个分支（kind 0 = recv，1 = send）。
+fn selAddKinds(h ptr, ch ptr, kind i64, what string)
+{
+    unsafe
+    {
+        if h.isNull() || ch.isNull()
+        {
+            nsoar_panic(mem.dataOf(what))
+        }
+        val n := loadI32(h, __sel_off_n())
+        if n >= loadI32(h, __sel_off_cap())
+        {
+            panicMsg("select 通道数超出容量")
+        }
+        val kinds := mem.loadPtr(h.offset(__sel_off_kinds()))
+        storeI32(kinds, n * 4, kind)
+        val chans := mem.loadPtr(h.offset(__sel_off_chans()))
+        mem.storePtr(chans.offset(n * 8), ch)
+        setTField(h, __sel_off_n(), n + 1)
+        // select 存活期间持有通道引用，防止通道被提前 drop
+        nsoar_chan_clone(ch)
+    }
+}
+
+linkname("nsoar_select_add")
+fn selAdd(h ptr, ch ptr)
+{
+    selAddKinds(h, ch, 0, "select_add 空参数")
+}
+
+linkname("nsoar_select_add_send")
+fn selAddSend(h ptr, ch ptr)
+{
+    selAddKinds(h, ch, 1, "select_add_send 空参数")
+}
+
+// selTake 取走已就绪分支的 Option（所有权转移给调用方）。
+linkname("nsoar_select_take")
+fn selTake(h ptr) : ptr
+{
+    unsafe
+    {
+        if h.isNull()
+        {
+            r> nilPtrValue()
+        }
+        val opt := mem.loadPtr(h.offset(__sel_off_result()))
+        mem.storePtr(h.offset(__sel_off_result()), nilPtrValue())
+        r> opt
+    }
+}
+
+// selFree 释放 select 上下文：残余 Option + 每个通道的引用 + 两个数组。
+linkname("nsoar_select_free")
+fn selFree(h ptr)
+{
+    unsafe
+    {
+        if h.isNull()
+        {
+            r>
+        }
+        val result := mem.loadPtr(h.offset(__sel_off_result()))
+        if !result.isNull()
+        {
+            mem.free(result)
+        }
+        val n := loadI32(h, __sel_off_n())
+        val kinds := mem.loadPtr(h.offset(__sel_off_kinds()))
+        val chans := mem.loadPtr(h.offset(__sel_off_chans()))
+        val mut i := 0
+        for i < n
+        {
+            val ch := mem.loadPtr(chans.offset(i * 8))
+            if !ch.isNull()
+            {
+                nsoar_chan_drop(mem.ptrToInt(ch))
+            }
+            i = i + 1
+        }
+        if !kinds.isNull()
+        {
+            mem.free(kinds)
+        }
+        if !chans.isNull()
+        {
+            mem.free(chans)
+        }
+        mem.free(h)
+    }
+}
+
+// ============================================================================
+// 同步原语切片 S12：Parker 的生命周期（D247）
+//
+// NsoarParker = 计数信号量 + FIFO 等待链（sync 标准库的底座）：
+//   Post：有等待者 → 许可直接交给队首（唤醒它，不累计）；无 → permit++
+//   Wait：有许可 → permit--；无 → 登记等待链并挂起
+// 「先 Post 后 Wait」「先 Wait 后 Post」都不丢唤醒（permit 承担）。
+//
+// wait/wake 仍在 C（挂起协议）；这里搬对象创建、引用计数、释放。
+// ============================================================================
+
+intrinsic fn __park_off_magic() : i64
+intrinsic fn __park_off_refcount() : i64
+intrinsic fn __park_off_lock() : i64
+intrinsic fn __park_off_waiters_head() : i64
+intrinsic fn __park_sizeof() : i64
+intrinsic fn __park_magic_val() : i64
+
+// 活跃对象计数（诊断/回归用：验证自定义析构确实释放了句柄）。
+// 这两个计数器归 Nsoar 所有，C 侧通过 linkname 读。
+// 自旋参数与「正在自旋的 worker 数」：只在本文件内使用，直接本地持有。
+val mut gSpinning i64 = 0
+val mut gSpinItersCfg i64 = 0
+val mut gSpinInit i64 = 0
+val mut gStealEveryCfg i64 = 1
+val mut gSpinCapCfg i64 = 0
+
+// 唤醒路径的临时任务列表缓冲（等效于原 C 版的栈数组 sels[64]）。
+// 用线程局部复用而不是每次 mem.alloc：唤醒是每消息一次的热路径，
+// 一次 malloc/free 就够把 channel 基准拖慢一倍（实测 15ms → 78ms）。
+// 注意：全局静态缓冲而不是 TLS——TLS 访问本身（__tls_index 间接）比一次
+// 小对象 malloc 还贵（实测 79ms → 93ms）。这个缓冲只在**通道锁内**与
+// **持锁之后的唤醒循环**里使用，同一次唤醒不会重入（chanWakeReaders 与
+// chanWakeWriters 各自先摘链再调用，不会同时用同一块）。
+val mut gWakeBuf ptr
+
+// chanConsume 的输出槽（8 字节）。**必须线程局部**：多个读者并发调
+// chanRecv，共享一块会互相覆盖（实测直接崩溃）。TLS 的访问成本换来
+// 「每消息省一次 malloc/free」，实测净收益为正。
+thread_local mut tOutSlot ptr
+
+fn outSlot() : ptr
+{
+    if tOutSlot.isNull()
+    {
+        unsafe
+        {
+            tOutSlot = mem.zeroed(8)
+        }
+    }
+    r> tOutSlot
+}
+
+fn wakeBuf() : ptr
+{
+    if gWakeBuf.isNull()
+    {
+        unsafe
+        {
+            gWakeBuf = mem.zeroed(64 * 8)
+        }
+    }
+    r> gWakeBuf
+}
+
+val mut gParkLive i64 = 0
+val mut gCellLive i64 = 0
+
+linkname("nsoar_park_live")
+fn parkLive() : i64
+{
+    unsafe
+    {
+        r> mem.atomicLoad(mem.addressOf(gParkLive))
+    }
+}
+
+linkname("nsoar_cell_live")
+fn cellLive() : i64
+{
+    unsafe
+    {
+        r> mem.atomicLoad(mem.addressOf(gCellLive))
+    }
+}
+
+linkname("nsoar_park_new")
+fn parkNew() : i64
+{
+    unsafe
+    {
+        val p := mem.zeroed(__park_sizeof())
+        if p.isNull()
+        {
+            panicMsg("同步原语分配失败")
+        }
+        setChanField(p, __park_off_magic(), __park_magic_val())
+        setChanField(p, __park_off_refcount(), 1)
+        mem.atomicAdd(mem.addressOf(gParkLive), 1)
+        r> mem.ptrToInt(p)
+    }
+}
+
+// parkOf 把句柄还原成 Parker 指针；magic 不对时按两种错误区分 panic。
+fn parkOf(h i64, emptyMsg string, badMsg string) : ptr
+{
+    unsafe
+    {
+        val p := mem.intToPtr(h)
+        if p.isNull()
+        {
+            nsoar_panic(mem.dataOf(emptyMsg))
+        }
+        if chanField(p, __park_off_magic()) != __park_magic_val()
+        {
+            nsoar_panic(mem.dataOf(badMsg))
+        }
+        r> p
+    }
+}
+
+linkname("nsoar_park_clone")
+fn parkClone(h i64) : i64
+{
+    unsafe
+    {
+        val p := parkOf(h, "同步原语：空句柄", "同步原语：无效句柄")
+        __lock_lock(p.offset(__park_off_lock()))
+        setChanField(p, __park_off_refcount(), chanField(p, __park_off_refcount()) + 1)
+        __lock_unlock(p.offset(__park_off_lock()))
+    }
+    r> h
+}
+
+linkname("nsoar_park_drop")
+fn parkDrop(h i64)
+{
+    if h == 0
+    {
+        r>
+    }
+    unsafe
+    {
+        val p := mem.intToPtr(h)
+        if chanField(p, __park_off_magic()) != __park_magic_val()
+        {
+            r>
+        }
+        __lock_lock(p.offset(__park_off_lock()))
+        val left := chanField(p, __park_off_refcount()) - 1
+        setChanField(p, __park_off_refcount(), left)
+        val pending := !mem.loadPtr(p.offset(__park_off_waiters_head())).isNull()
+        __lock_unlock(p.offset(__park_off_lock()))
+        if left <= 0
+        {
+            if pending
+            {
+                panicMsg("销毁仍有等待者的同步原语")
+            }
+            setChanField(p, __park_off_magic(), 0)
+            mem.atomicSub(mem.addressOf(gParkLive), 1)
+            mem.free(p)
+        }
+    }
+}
+
+// ============================================================================
+// 调度器切片 S13：任务唤醒（parked 协议）（D247）
+//
+// 「唤醒一个已挂起的任务」是通道、select、park、定时器、I/O 共用的原语。
+// 协议只有两句话：
+//   1) 任务**真的**切出去了（parked=1）→ 置 Ready 并入队；
+//   2) 还在切出窗口内（parked=0）→ 只置 wake_pending，由 taskRun 在切出后
+//      自己补入队。
+// 少了第 2 条，同一个 Fiber 会被两个 worker 同时切入（栈被并发执行）。
+// ============================================================================
+
+
+// getenvInt 读环境变量为整数（不存在/空则返回 def）。
+//
+// 以前这是 C 里的 `nsoar_getenv_int`——两个 libc 调用包一层壳。
+// Rust/Zig 的写法是直接调 libc，这里同理。
+extern fn getenv(name ptr) : ptr
+extern fn atoll(s ptr) : i64
+
+fn getenvInt(name ptr, def i64) : i64
+{
+    unsafe
+    {
+        val e := getenv(name)
+        if e.isNull() || i64(e.cast<i8>().load()) == 0
+        {
+            r> def
+        }
+        r> atoll(e)
+    }
+}
+
+// rtPreemptMs 抢占阈值（D257）：读环境变量并缓存。
+// 之前是 C 里的 nsoar_rt_preempt_ms——只是 getenv + atoll + 合法性钳制，
+// 与 getenvInt 同一类，没有平台差异。
+val mut gPreemptMs i64 = 0
+val mut gPreemptInit i64 = 0
+
+fn preemptMs() : i64
+{
+    if gPreemptInit == 0
+    {
+        unsafe
+        {
+            val v := getenvInt(mem.dataOf("NSOAR_PREEMPT_MS"), 4)
+            if v > 0 && v < 1000
+            {
+                gPreemptMs = v
+            }
+            else
+            {
+                gPreemptMs = 4
+            }
+        }
+        gPreemptInit = 1
+    }
+    r> gPreemptMs
+}
+
+val mut gLocalWake i64 = 0
+val mut gLocalWakeInit i64 = 0
+
+// localWakeEnabled NSOAR_LOCAL_WAKE=0 可关闭（做 A/B）。
+// 用显式初始化标志而不是 -1 哨兵：运行时包级 val 的初值不会被执行。
+fn localWakeEnabled() : i64
+{
+    if gLocalWakeInit == 0
+    {
+        unsafe
+        {
+            gLocalWake = getenvInt(mem.dataOf("NSOAR_LOCAL_WAKE"), 1)
+        }
+        gLocalWakeInit = 1
+    }
+    r> gLocalWake
+}
+
+val mut gChanSpread i64 = 0
+val mut gChanSpreadInit i64 = 0
+val mut gChanSpreadCap i64 = 0
+val mut gChanSpreadCapInit i64 = 0
+
+// chanSpreadCap 通道容量不超过该值时，SPSC 两端被强制分到不同 worker（D290）。
+//
+// 为什么是「容量」而不是别的：容量决定了「两端是不是必须交替」。cap 小
+// 时生产者发不了几条就得等消费者取走，两端严格交替——挤在同一个 worker 上
+// 等于每条消息一次完整上下文切换；分到两个核上，交接延迟被另一条执行流掩盖。
+// 容量大时缓冲能吸收突发，两端很少同时阻塞，此时**同核**反而更优：环的
+// 头尾指针不出缓存行，跨核同步的成本（每消息一次缓存行往返）远大于省下的
+// 那几次挂起。
+//
+// 阈值 2 → 4（D301）：D290 定阈值时快路径还没瘦身（D293/D294 之前），
+// 当时 cap4 跨核 81→87us 略亏。快路径变便宜之后重测，拐点右移：
+// cap4 **76.5 → 56.0us（−27%，7 轮全部复现）**，cap8 42.3→43.9、
+// cap16 25.2→25.8（都在噪声内，且这两档本来就不受影响）。再往上
+// （spread=8/16）cap8 反而 42→45，说明 4 就是拐点。
+// 其余实测（1M 条，us，D290 时）：cap1 277→125、cap2 145→78、
+// cap8 48→94、cap16 32→91、cap1024 15→97 —— 大容量跨核一律更差。
+// 0 = 关闭。
+fn chanSpreadCap() : i64
+{
+    if gChanSpreadCapInit == 0
+    {
+        unsafe
+        {
+            gChanSpreadCap = getenvInt(mem.dataOf("NSOAR_CHAN_SPREAD_CAP"), 4)
+        }
+        gChanSpreadCapInit = 1
+    }
+    r> gChanSpreadCap
+}
+
+// chanSpreadEnabled 是否启用「小容量 SPSC 两端分核」（D290）。0 关闭做 A/B。
+fn chanSpreadEnabled() : i64
+{
+    if gChanSpreadInit == 0
+    {
+        unsafe
+        {
+            gChanSpread = getenvInt(mem.dataOf("NSOAR_CHAN_SPREAD"), 1)
+        }
+        gChanSpreadInit = 1
+    }
+    r> gChanSpread
+}
+
+// taskWake 唤醒一个挂起任务（parked 协议）。
+//
+// 无栈任务不绑定 worker：默认入队到**唤醒者本地队列**（与 Go 的 runqput
+// 同类），避免「唤醒 → 跨核回到 owner」的缓存行往返。有栈 Fiber 任务必须
+// 回 owner（栈亲和）。
+//
+// preferOwner != 0 表示这是一次**通道交接**（D290）：落点按通道容量分档。
+// 小容量 SPSC 两端每消息必须交替，同 worker 等于每消息一次完整上下文切换，
+// 分到两个核上让交接延迟被另一条执行流掩盖（cap1 1M 条 277ms → 125ms）；
+// 其余情况仍走本地唤醒——大容量时环的头尾不出缓存行，跨核反而慢 7 倍
+// （cap1024 15ms → 90ms，实测 20 次里 4 次掉进慢档）。
+linkname("nsoar_task_wake")
+fn taskWake(t ptr)
+{
+    taskWakeTo(t, 0, nullPtr())
+}
+
+// otherWorker 除 self 之外的某个 worker（轮转挑一个，2 个 worker 时就是对方）。
+// worker 数 <= 1 时返回 self（没有选择余地）。
+fn otherWorker(self ptr) : ptr
+{
+    unsafe
+    {
+        val live := __workers_live()
+        if live <= 1
+        {
+            r> self
+        }
+        val base := __workers_base()
+        val wsz := __worker_sizeof()
+        val idx := __rr_next_atomic() % live
+        val w := base.offset(idx * wsz)
+        if w == self
+        {
+            r> base.offset(((idx + 1) % live) * wsz)
+        }
+        r> w
+    }
+}
+
+fn taskWakeTo(t ptr, preferOwner i64, c ptr)
+{
+    unsafe
+    {
+        if t.isNull()
+        {
+            r>
+        }
+        val mut t0 := 0
+        if gChanStats != 0
+        {
+            t0 = nsoar_tsc()
+        }
+        val mut doEnqueue := 0
+        __lock_lock(t.offset(__task_off_lock()))
+        if loadI32(t, __task_off_state()) == 2 && loadI32(t, __task_off_parked()) != 0
+        {
+            setTField(t, __task_off_state(), 0)
+            mem.storePtr(t.offset(__task_off_block_obj()), nilPtrValue())
+            setTField(t, __task_off_block_kind(), 0)
+            doEnqueue = 1
+        }
+        else if loadI32(t, __task_off_state()) != 3
+        {
+            setTField(t, __task_off_wake_pending(), 1)
+        }
+        __lock_unlock(t.offset(__task_off_lock()))
+        if doEnqueue != 0
+        {
+            val mut target := mem.loadPtr(t.offset(__task_off_owner()))
+            // 小容量 SPSC 分核（D290）：两端每消息必须交替，同 worker 就是
+            // 串行。只对 SPSC 生效——单发单收只有一个唤醒方，搬一次就稳定；
+            // MPMC 有多个唤醒方，按唤醒方轮流搬会让接收者在 worker 间反复
+            // 迁移。搬开是**单向门**（对方的 owner 从此固定），所以必须按
+            // 容量设限，见 chanSpreadCap 的注释。
+            val spreadOk := preferOwner != 0 && chanSpreadEnabled() != 0 &&
+                chanSpreadCap() > 0 && !c.isNull() && !gCurWorker.isNull() &&
+                chanI32(c, __chan_off_spsc()) != 0 &&
+                chanI32(c, __chan_off_unbounded()) == 0 &&
+                chanI32(c, __chan_off_cap()) <= chanSpreadCap() &&
+                loadI32(t, __task_off_stateless()) != 0
+            if spreadOk
+            {
+                // owner 为空（任务从未跑过）时只能退回本地唤醒——不能把 nil
+                // 传给入队（runnextPut 会解引用空指针，队列入队则直接丢任务）。
+                if target.isNull()
+                {
+                    target = gCurWorker
+                }
+                else if target == gCurWorker
+                {
+                    // 两端被排到同一个 worker 上：SPSC ping-pong 会退化成
+                    // 串行（每消息一次完整上下文切换，实测 130ms → 285ms）。
+                    // 无栈任务不绑栈，改投另一个 worker 让两端各占一核。
+                    target = otherWorker(gCurWorker)
+                }
+            }
+            else if localWakeEnabled() != 0 && loadI32(t, __task_off_stateless()) != 0 && !gCurWorker.isNull()
+            {
+                target = gCurWorker
+            }
+            if traceOn() != 0
+            {
+                val wid := workerIdOf(target)
+                nsoar_rt_trace_wake_kind(loadI32(t, __task_off_trace_id()), wid, mem.dataOf(""))
+            }
+            // 本地唤醒优先走 runnext 单槽（省入队锁 + 出队锁）。槽已占用
+            // 或关闭开关时退回普通队列。
+            if runnextEnabled() != 0 && runnextPut(target, t) != 0
+            {
+                // runnext 不在队列里，睡在 cv 上的 worker 不会被队列唤醒，
+                // 必须显式 signal（Dekker 配对见 workerMain 的 park 段）。
+                if mem.atomicLoad(target.offset(__worker_off_parked())) != 0
+                {
+                    __lock_lock(wLock(target))
+                    nsoar_cond_signal(wCv(target))
+                    __lock_unlock(wLock(target))
+                }
+                if gChanStats != 0
+                {
+                    gCycWake = gCycWake + (nsoar_tsc() - t0)
+                }
+                r>
+            }
+            nsoar_task_enqueue(target, t)
+        }
+        if gChanStats != 0
+        {
+            gCycWake = gCycWake + (nsoar_tsc() - t0)
+        }
+    }
+}
+

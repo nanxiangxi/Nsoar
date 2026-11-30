@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §4（用户文档 docs/语言文档/01_语法/14_multi_return.md）
+// 设计要求: 每个返回值的类型必须与声明位置一致
+// 判定点: (i64, string) 却返回 (string, i64) 必须编译失败
+package main
+
+fn g() : (i64, string)
+{
+    r> "a", 1
+}
+
+fn main()
+{
+    val a, b := g()
+}

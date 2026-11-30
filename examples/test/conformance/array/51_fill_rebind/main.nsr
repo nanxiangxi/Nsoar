@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/05_内存管理（fill/append 合并只适用于本 region 新建数组）
+// 判定点: 变量被重绑定到外来数组后，push 循环不得走 arena 填充合并路径。
+package main
+import "fmt"
+
+fn fill(mut src []i64, n i64)
+{
+    val mut a []i64 = []
+    a = src
+    val mut i := i64(0)
+    for i < n
+    {
+        a.push(7)
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val mut src []i64 = []
+    src.push(1)
+    src.push(2)
+    fill(src, 3)
+    fmt.Println(fmt.ToString(src.len()))
+    val mut i := i64(0)
+    for i < src.len()
+    {
+        fmt.Println(fmt.ToString(src[i]))
+        i = i + 1
+    }
+}

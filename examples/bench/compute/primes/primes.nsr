@@ -1,0 +1,58 @@
+package main
+import "fmt"
+import "os"
+import "strlib"
+
+// 素数筛法（Sieve of Eratosthenes）：统计 N 以内的素数个数。
+// CLBG 标准题库之一，考察整数数组随机写 + 除法/取模。
+// 与 Go/Rust 版逐运算对齐：同一 flags 布局、同一筛选顺序。
+
+fn main()
+{
+    val n := strlib.ToInt(os.Arg(1))
+    val mut flags := []i64{}
+    flags.reserve(n + 1)
+    val mut i := 0
+    for i <= n
+    {
+        flags.push(1)
+        i = i + 1
+    }
+    // S5 静态边界：常量下标用长度守卫证明（守卫失败 = 空数组，等价于无需置零）。
+    if flags.len() > 0
+    {
+        flags[0] = 0
+    }
+    if flags.len() > 1
+    {
+        flags[1] = 0
+    }
+    val mut p := 2
+    for p * p <= n
+    {
+        // p 是循环变量（每轮被改写），S5 契约落在稳定副本上。
+        // p*p <= n 且 p>=2 ⇒ p <= n < flags.len() = n+1；用编译期契约
+        // 表达，避免热路径上每轮两次运行期边界比较。
+        val pi := p
+        assume(pi >= 0)
+        assume(pi < flags.len())
+        if flags[pi] == 1
+        {
+            val mut m := p * p
+            for m <= n
+            {
+                flags[m] = 0
+                m = m + p
+            }
+        }
+        p = p + 1
+    }
+    val mut count := 0
+    val mut k := 0
+    for k <= n
+    {
+        count = count + flags[k]
+        k = k + 1
+    }
+    fmt.Println("count=" + fmt.ToString(count))
+}

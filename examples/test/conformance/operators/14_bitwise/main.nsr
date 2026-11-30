@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 位运算与进制字面量
+// 判定点: & | ^ &^ 数值正确；0x/0b/0o 可解析
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(10 & 12))
+    fmt.Println(fmt.ToString(10 | 12))
+    fmt.Println(fmt.ToString(10 ^ 12))
+    fmt.Println(fmt.ToString(10 &^ 12))
+    fmt.Println(fmt.ToString(0xFF))
+    fmt.Println(fmt.ToString(0b1010))
+    fmt.Println(fmt.ToString(0o17))
+}

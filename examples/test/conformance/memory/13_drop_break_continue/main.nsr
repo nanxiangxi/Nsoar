@@ -1,0 +1,36 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: break / continue 跳出循环前释放循环体局部变量
+// 判定点: 第 1 轮正常结束、第 2 轮 continue、第 3 轮 break，各释放一次
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn main()
+{
+    val mut i := 0
+    for i < 5
+    {
+        val a := Res{ name: "a" }
+        i = i + 1
+        if i == 2 {
+            continue
+        }
+        if i == 3 {
+            break
+        }
+        fmt.Println("body")
+    }
+    fmt.Println("end")
+}

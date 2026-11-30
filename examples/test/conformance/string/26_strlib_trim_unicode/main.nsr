@@ -1,0 +1,55 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §7
+// 设计要求: Trim 去除首尾 Unicode 空白（含全角空格、NBSP 等全套集合）；
+//           ByteAt 返回字节值 0–255，越界 panic。
+// 判定点: D211 把 Trim 改为 Nsoar 实现后，行为必须与原 C 版逐字节一致；
+//         每条断言对应 C 版 nsr_is_unicode_space / nsr_utf8_width 的一个分支。
+
+package main
+import "fmt"
+import "strlib"
+
+fn show(tag string, s string)
+{
+    fmt.Println(tag + "[" + strlib.Trim(s) + "]")
+}
+
+fn main()
+{
+    // ASCII 空白（空格 / \t / \n / \r / \v / \f）
+    show("1", "  abc  ")
+    show("2", "\t\n\rabc\r\n\t ")
+    // 全空、全空白、无空白、单字符
+    show("3", "")
+    show("4", "     ")
+    show("5", "abc")
+    show("6", " a ")
+    // Unicode 空白：全角空格 U+3000、NBSP U+00A0
+    show("7", "　全角　")
+    show("8", " nb ")
+    // U+200B 零宽空格不是空白（必须保留）
+    show("9", "​x​")
+    // U+2000 与 U+200A（区间两端）
+    show("10", " y ")
+    // U+1680 欧甘空格
+    show("11", " z ")
+    // U+202F 窄不换行空格 / U+205F 中数学空格
+    show("12", " q ")
+    // 多字节字符不能被切坏；中间空白保留
+    show("13", "中 文")
+    show("14", " 中 ")
+    // U+0085 NEL（2 字节 UTF-8）
+    show("15", "a")
+    // U+2028 行分隔 / U+2029 段分隔
+    show("16", " a ")
+    show("17", " b ")
+
+    // ByteAt：ASCII 与 UTF-8 多字节序列的每个字节
+    fmt.Println(fmt.ToString(strlib.ByteAt("A", 0)))          // 65
+    fmt.Println(fmt.ToString(strlib.ByteAt("中", 0)))         // 228 (0xE4)
+    fmt.Println(fmt.ToString(strlib.ByteAt("中", 1)))         // 184 (0xB8)
+    fmt.Println(fmt.ToString(strlib.ByteAt("中", 2)))         // 173 (0xAD)
+    fmt.Println(fmt.ToString(strlib.ByteAt("", 0)))     // 194 (0xC2)
+    fmt.Println(fmt.ToString(strlib.ByteAt("", 1)))     // 133 (0x85)
+    // 高位字节必须是无符号值（0–255），不能是负数
+    fmt.Println(fmt.ToString(strlib.ByteAt("ÿ", 0) >= 0))     // true
+}

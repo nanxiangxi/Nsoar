@@ -1,0 +1,212 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 10
+
+define []Param @mkps() {
+  bb0: [entry]
+    %__nsoar_rmark_215 = val_decl i64
+    scope_begin %fn region=1
+    %v1639 = arr.new Param
+    %ps = val_decl mut []Param, %v1639
+    %v1640 = val_ref %ps
+    %v1641 = stackalloc 8
+    struct.set %v1641, name : string, @.str.6
+    %v1642 = arr.push %v1640, %v1641
+    write %ps, %v1642
+    %v1643 = val_ref %ps
+    %v1644 = stackalloc 8
+    struct.set %v1644, name : string, @.str.7
+    %v1645 = arr.push %v1643, %v1644
+    write %ps, %v1645
+    %v1646 = val_ref %ps
+    %v1647 = val_ref %__nsoar_rmark_215
+    <nil> = call void @nsoar_region_transfer(%v1647)
+    ret %v1646
+}
+
+define Node_tagged @headStmt(i8* %stmts__dp, i64 %stmts__ln) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1648 = val_ref %stmts__dp
+    %v1649 = val_ref %stmts__ln
+    %v1650 = icmp sgt %v1649, 0
+    assume %v1650
+    %v1651 = val_ref %stmts__dp
+    %v1652 = arr.get %v1651, 0
+    %v1653 = call i64 @nsoar_clone_desc_h(%v1652, desc, c"")
+    ret %v1653
+}
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_217 = val_decl i64
+    scope_begin %fn region=1
+    %v1654 = struct.new Analyzer
+    %v1655 = arr.new Node_tagged
+    %v1656 = call []Param @mkps()
+    %v1657 = call i64 @nsoar_clone_desc_h(%v1656, desc, c"")
+    %v1658 = arr.new Node_tagged
+    %v1659 = struct.new Node_tagged
+    struct.set %v1659, tag : i64, 2
+    struct.set %v1659, v2f0 : i64, 7
+    arr.set %v1658, 0, %v1659
+    %v1660 = struct.new Node_tagged
+    struct.set %v1660, tag : i64, 1
+    struct.set %v1660, v1f0 : []Node_tagged, %v1658
+    %v1661 = struct.new Node_tagged
+    struct.set %v1661, tag : i64, 0
+    struct.set %v1661, v0f0 : string, @.str.8
+    struct.set %v1661, v0f1 : []Param, %v1657
+    struct.set %v1661, v0f2 : Node_tagged, %v1660
+    arr.set %v1655, 0, %v1661
+    struct.set %v1654, stmts : []Node_tagged, %v1655
+    %a = val_decl mut Analyzer, %v1654
+    %total = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v1662 = val_ref %i
+    %v1663 = icmp slt %v1662, 3
+    br %v1663, label %bb2, label %bb4
+  bb2: [for.body]
+    %v1664 = val_ref %total
+    %v1665 = val_ref %a
+    %v1666 = call i64 @Analyzer.scanAll(%v1665)
+    %v1667 = add %v1664, %v1666
+    write %total, %v1667
+    %v1668 = val_ref %i
+    %v1669 = add %v1668, 1
+    write %i, %v1669
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v1676 = val_ref %total
+    %v1677 = call string @fmt.ToString_i64(%v1676)
+    %v1678 = call void @fmt.Println_string(%v1677)
+    <nil> = call void @nsoar_string_release(%v1677)
+    %v1679 = val_ref %a
+    %v1680 = val_ref %stmts
+    %v1681 = struct.get %v1679, stmts
+    %v1682 = arr.len %v1681
+    %v1683 = icmp sgt %v1682, 0
+    assume %v1683
+    %__match_result_1684 = val_decl mut i64, 0
+    %v1685 = val_ref %a
+    %v1686 = val_ref %stmts
+    %v1687 = struct.get %v1685, stmts
+    %v1688 = arr.get %v1687, 0
+    %v1689 = struct.get %v1688, tag
+    %v1690 = icmp eq %v1689, 0
+    br %v1690, label %bb6, label %bb9
+  bb5: [match.merge]
+    %v1747 = val_ref %__match_result_1684
+    %x = val_decl i64, %v1747
+    %v1748 = val_ref %x
+    %v1749 = call string @fmt.ToString_i64(%v1748)
+    %v1750 = call void @fmt.Println_string(%v1749)
+    <nil> = call void @nsoar_string_release(%v1749)
+    drop %a : struct
+    %v1751 = val_ref %__nsoar_rmark_217
+    <nil> = call void @nsoar_region_release(%v1751)
+    ret void
+  bb6: [match.case.0]
+    %v1693 = struct.get %v1688, v0f0
+    %__pat_1694 = val_decl string, %v1693
+    %v1695 = struct.get %v1688, v0f1
+    %__pat_1696 = val_decl []Param, %v1695
+    %v1697 = struct.get %v1688, v0f2
+    %__pat_1698 = val_decl Node_tagged, %v1697
+    %__match_result_1699 = val_decl mut i64, 0
+    %v1700 = val_ref %__pat_1698
+    %v1701 = struct.get %v1700, tag
+    %v1702 = icmp eq %v1701, 1
+    br %v1702, label %bb12, label %bb15
+  bb7: [match.case.1]
+    %v1740 = struct.get %v1688, v1f0
+    %__pat_1741 = val_decl []Node_tagged, %v1740
+    %v1742 = val_ref %__pat_1741
+    %v1743 = arr.len %v1742
+    write %__match_result_1684, %v1743
+    br label %bb5
+  bb8: [match.case.2]
+    %v1744 = struct.get %v1688, v2f0
+    %__pat_1745 = val_decl i64, %v1744
+    %v1746 = val_ref %__pat_1745
+    write %__match_result_1684, %v1746
+    br label %bb5
+  bb9: [match.cmp.1]
+    %v1691 = icmp eq %v1689, 1
+    br %v1691, label %bb7, label %bb10
+  bb10: [match.cmp.2]
+    %v1692 = icmp eq %v1689, 2
+    br %v1692, label %bb8, label %bb5
+  bb11: [match.merge]
+    %v1739 = val_ref %__match_result_1699
+    write %__match_result_1684, %v1739
+    br label %bb5
+  bb12: [match.case.0]
+    %v1705 = struct.get %v1700, v1f0
+    %__pat_1706 = val_decl []Node_tagged, %v1705
+    %__match_result_1707 = val_decl mut i64, 0
+    %v1708 = val_ref %__pat_1706
+    %v1709 = arr.deref %v1708
+    %v1710 = arr.len %v1708
+    %v1711 = call Node_tagged @headStmt(%v1709, %v1710)
+    %v1712 = struct.get %v1711, tag
+    %v1713 = icmp eq %v1712, 2
+    br %v1713, label %bb18, label %bb21
+  bb13: [match.case.1]
+    %v1730 = struct.get %v1700, v2f0
+    %__pat_1731 = val_decl i64, %v1730
+    %v1732 = val_ref %__pat_1731
+    write %__match_result_1699, %v1732
+    br label %bb11
+  bb14: [match.case.2]
+    %v1733 = struct.get %v1700, v0f0
+    %__pat_1734 = val_decl string, %v1733
+    %v1735 = struct.get %v1700, v0f1
+    %__pat_1736 = val_decl []Param, %v1735
+    %v1737 = struct.get %v1700, v0f2
+    %__pat_1738 = val_decl Node_tagged, %v1737
+    write %__match_result_1699, 0
+    br label %bb11
+  bb15: [match.cmp.1]
+    %v1703 = icmp eq %v1701, 2
+    br %v1703, label %bb13, label %bb16
+  bb16: [match.cmp.2]
+    %v1704 = icmp eq %v1701, 0
+    br %v1704, label %bb14, label %bb11
+  bb17: [match.merge]
+    %v1729 = val_ref %__match_result_1707
+    write %__match_result_1699, %v1729
+    br label %bb11
+  bb18: [match.case.0]
+    %v1716 = struct.get %v1711, v2f0
+    %__pat_1717 = val_decl i64, %v1716
+    %v1718 = val_ref %__pat_1717
+    write %__match_result_1707, %v1718
+    br label %bb17
+  bb19: [match.case.1]
+    %v1719 = struct.get %v1711, v1f0
+    %__pat_1720 = val_decl []Node_tagged, %v1719
+    %v1721 = val_ref %__pat_1720
+    %v1722 = arr.len %v1721
+    write %__match_result_1707, %v1722
+    br label %bb17
+  bb20: [match.case.2]
+    %v1723 = struct.get %v1711, v0f0
+    %__pat_1724 = val_decl string, %v1723
+    %v1725 = struct.get %v1711, v0f1
+    %__pat_1726 = val_decl []Param, %v1725
+    %v1727 = struct.get %v1711, v0f2
+    %__pat_1728 = val_decl Node_tagged, %v1727
+    write %__match_result_1707, 0
+    br label %bb17
+  bb21: [match.cmp.1]
+    %v1714 = icmp eq %v1712, 1
+    br %v1714, label %bb19, label %bb22
+  bb22: [match.cmp.2]
+    %v1715 = icmp eq %v1712, 0
+    br %v1715, label %bb20, label %bb17
+}
+

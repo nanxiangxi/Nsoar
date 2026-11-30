@@ -1,0 +1,24 @@
+package main
+import "fmt"
+import "os"
+import "strlib"
+import "time"
+
+// 整数 ALU 密集：线性同余累加，取模保持不溢出。逐运算与 Go/Rust 对齐。
+fn kernel(n i64) : i64 {
+    val mut acc := 0
+    val mut i := 0
+    for i < n {
+        acc = (acc * 2654435761 + i) % 1000000007
+        i = i + 1
+    }
+    r> acc
+}
+
+fn main() {
+    val n := strlib.ToInt(os.Arg(1))
+    val begin := time.NowUs()
+    val r := kernel(n)
+    fmt.Println(fmt.Sprintf("result={}", r))
+    fmt.Println(fmt.Sprintf("us={}", time.NowUs() - begin))
+}

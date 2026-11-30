@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 常量表达式支持数值显式转换
+// 判定点: i64(3.9) 向零截断、f64(3) 提升
+
+package main
+import "fmt"
+
+val I := i64(3.9)
+val F := f64(3)
+
+fn main()
+{
+    fmt.Println(fmt.ToString(I))
+    fmt.Println(fmt.ToString(i64(F)))
+}

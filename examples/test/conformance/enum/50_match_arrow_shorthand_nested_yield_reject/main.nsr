@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5.6
+// 设计要求: 无块简写的右侧本身已是产出值，不能再写 y>
+// 判定点: `模式 => y> 表达式` 编译报错
+
+package main
+
+enum Color
+{
+    Red
+    Green
+}
+
+fn main()
+{
+    val c := Color.Red
+    val x := match c
+    {
+        Color.Red => y> 1
+        Color.Green => 2
+    }
+}

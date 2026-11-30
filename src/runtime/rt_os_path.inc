@@ -1,0 +1,174 @@
+/* ============================================================================
+ * 环境变量 / 目录 / 路径 / 标准输入整体读取
+ *
+ * 供标准库 os / io 使用：
+ *   os.Getenv, os.Setenv, os.CurrentDir,
+ *   os.IsDir, os.Mkdir, os.MkdirAll, os.ListDir,
+ *   os.RenameFile, os.CopyFile,
+ *   os.PathJoin, os.PathBase, os.PathDir, os.PathExt,
+ *   io.ReadAll
+ * ============================================================================ */
+
+/* ============================================================================
+ * 平台垫片（D248）：只承载**构建期**差异，不含策略
+ *
+ * 环境变量 / 目录 / 文件操作本身都已迁到 Nsoar（src/runtime/nsr/mem.nsr）：
+ * getenv / _putenv_s / _getcwd / _mkdir / _rmdir / rename / fopen+fread+fwrite
+ * 全是普通 libc 调用，Nsoar 用 `extern fn` 直接调即可。
+ *
+ * 真正必须留在这两处 C 的，是**结构体布局跨平台不同**的调用：
+ *   · stat()：Windows 的 struct _stat64 与 POSIX 的 struct stat 字段布局不同
+ *   · 目录遍历：FindFirstFileA + WIN32_FIND_DATAA vs opendir + struct dirent
+ * 把布局知识塞进 Nsoar 只会让它跟着平台漂移，所以留在这里。
+ * ============================================================================ */
+
+/* 路径是否为目录（stat 的 S_IFDIR 判定）。 */
+long long nsoar_plat_is_dir(const char* path) {
+    if (!path || !*path) return 0;
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(path, &st) != 0) return 0;
+    return (st.st_mode & _S_IFMT) == _S_IFDIR ? 1 : 0;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    return (st.st_mode & S_IFMT) == S_IFDIR ? 1 : 0;
+#endif
+}
+
+/* 列出目录条目（不含 "." / ".."）；不可读返回空数组。
+ * 两遍扫描：先计数（才能一次分配精确的数组），再填充。 */
+char* nsoar_plat_list_dir(const char* path) {
+    char* empty = nsoar_array_new(8, 0);
+    if (!path || !*path) return empty;
+    long long count = 0;
+#ifdef _WIN32
+    char pattern[4096];
+    snprintf(pattern, sizeof(pattern), "%s\\*", path);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return empty;
+    do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        count++;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+
+    char* arr = nsoar_array_new(8, count);
+    long long idx = 0;
+    h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            char* name = nsoar_string_new(fd.cFileName, (long long)strlen(fd.cFileName));
+            memcpy(arr + idx * 8, &name, 8);
+            idx++;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    return arr;
+#else
+    DIR* d = opendir(path);
+    if (!d) return empty;
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        count++;
+    }
+    rewinddir(d);
+    char* arr = nsoar_array_new(8, count);
+    long long idx = 0;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        char* name = nsoar_string_new(ent->d_name, (long long)strlen(ent->d_name));
+        memcpy(arr + idx * 8, &name, 8);
+        idx++;
+    }
+    closedir(d);
+    return arr;
+#endif
+}
+
+/* io.ReadAll（读 stdin 到 EOF）已迁到 Nsoar（mem.nsr / ioReadAll，D248）。 */
+char* nsoar_io_read_all(void);
+
+/* ---- 环境变量 / 工作目录 / 目录创建删除（D316）----
+ * 这几个原语原先由 Nsoar 侧直接 extern Windows 专用 API
+ * （_putenv_s / _getcwd / _mkdir / _rmdir），导致 Linux 目标链接失败。
+ * 统一收到平台层，用 #ifdef 分派——与 is_dir / list_dir 的做法一致。 */
+
+long long nsoar_plat_setenv(const char* name, const char* value) {
+    if (!name || !*name) return 0;
+    if (!value) value = "";
+#ifdef _WIN32
+    return _putenv_s(name, value) == 0 ? 1 : 0;
+#else
+    return setenv(name, value, 1) == 0 ? 1 : 0;
+#endif
+}
+
+/* 当前工作目录写入调用方缓冲（size 字节）；失败返回 0。 */
+long long nsoar_plat_getcwd(char* buf, long long size) {
+    if (!buf || size <= 0) return 0;
+#ifdef _WIN32
+    return _getcwd(buf, (int)size) ? 1 : 0;
+#else
+    return getcwd(buf, (size_t)size) ? 1 : 0;
+#endif
+}
+
+/* 创建目录（已存在不算失败）；成功返回 1。 */
+long long nsoar_plat_mkdir(const char* path) {
+    if (!path || !*path) return 0;
+#ifdef _WIN32
+    if (_mkdir(path) == 0) return 1;
+#else
+    if (mkdir(path, 0755) == 0) return 1;
+#endif
+    return nsoar_plat_is_dir(path); /* 已存在且是目录 → 成功 */
+}
+
+/* 删除空目录；成功返回 1。 */
+long long nsoar_plat_rmdir(const char* path) {
+    if (!path || !*path) return 0;
+#ifdef _WIN32
+    return _rmdir(path) == 0 ? 1 : 0;
+#else
+    return rmdir(path) == 0 ? 1 : 0;
+#endif
+}
+
+/* ---- socket 关闭（D316）----
+ * Windows 的 socket 关闭是 closesocket()（Winsock），POSIX 是 close()。
+ * Nsoar 侧只认统一名字 nsoar_plat_sock_close / _shutdown。 */
+long long nsoar_plat_sock_close(long long s) {
+#ifdef _WIN32
+    return closesocket((SOCKET)s) == 0 ? 0 : -1;
+#else
+    return close((int)s) == 0 ? 0 : -1;
+#endif
+}
+
+long long nsoar_plat_sock_shutdown(long long s, long long how) {
+#ifdef _WIN32
+    return shutdown((SOCKET)s, (int)how) == 0 ? 0 : -1;
+#else
+    return shutdown((int)s, (int)how) == 0 ? 0 : -1;
+#endif
+}
+
+/* 文件最后修改时间（毫秒；失败 -1）。
+ * Windows _stat64 的 st_mtime 只有秒精度，返回 seconds*1000；
+ * POSIX 同样使用 st_mtime（秒）以保持跨平台一致。 */
+long long nsoar_plat_file_mtime_ms(const char* path) {
+    if (!path || !*path) return -1;
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(path, &st) != 0) return -1;
+    return (long long)st.st_mtime * 1000;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+    return (long long)st.st_mtime * 1000;
+#endif
+}

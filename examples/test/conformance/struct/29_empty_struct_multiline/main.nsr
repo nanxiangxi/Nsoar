@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §2
+// 设计要求: 空结构体允许，但定义仍必须多行
+// 判定点: 多行空结构体可声明零值并复制
+package main
+import "fmt"
+
+struct E
+{
+}
+
+fn main()
+{
+    val e E
+    val f := e
+    fmt.Println("ok")
+}

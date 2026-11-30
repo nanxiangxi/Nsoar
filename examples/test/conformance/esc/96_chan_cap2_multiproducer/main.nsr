@@ -1,0 +1,54 @@
+// 设计来源: docs/语言设计/并发/架构设计.md（有界通道的挂起/唤醒协议）
+// 设计要求: 小容量 MPMC 通道多个发送者同时挂起时，唤醒不得丢、不得重复投递
+// 判定点: 4 个发送者各发 25000 条（容量只有 2），全部送达，校验和正确
+// 说明: 多发送者形状不降级 SPSC，走 Vyukov 环 + 唤醒链；小容量分核策略
+//       只对 SPSC 生效，此用例守住 MPMC 侧的行为不变
+
+package main
+import "fmt"
+
+fn sender(ch Chan<i64>, base i64, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        ch.send(base + i)!
+        i = i + 1
+    }
+}
+
+fn receiver(ch Chan<i64>, n i64) : i64
+{
+    val mut sum := 0
+    val mut got := 0
+    for got < n
+    {
+        val m := ch.recv()!
+        if m.ok
+        {
+            sum = sum + m.value
+        }
+        got = got + 1
+    }
+    r> sum
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(2)
+    val mut total := 0
+    scope
+    {
+        val a := spawn sender(ch.clone(), 0, 25000)
+        val b := spawn sender(ch.clone(), 1000, 25000)
+        val c := spawn sender(ch.clone(), 2000, 25000)
+        val d := spawn sender(ch.clone(), 3000, 25000)
+        val r := spawn receiver(ch.clone(), 100000)
+        a.wait()!
+        b.wait()!
+        c.wait()!
+        d.wait()!
+        total = r.wait()!
+    }
+    fmt.Println(fmt.ToString(total))
+}

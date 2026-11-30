@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §11
+// 设计要求: 定长数组可作结构体字段；字面量/字段赋值都复制
+// 判定点: 结构体持有独立副本，修改源变量不影响字段，反之亦然
+
+package main
+import "fmt"
+
+struct Holder
+{
+    data [2]i64
+    name string
+}
+
+fn main()
+{
+    val mut a [2]i64 = [5, 6]
+    val h Holder = Holder { data: a, name: "h" }
+    a[0] = 50
+    fmt.Println(fmt.ToString(h.data[0]))
+    fmt.Println(fmt.ToString(a[0]))
+
+    val mut h2 Holder = Holder { data: [3, 4], name: "x" }
+    h2.data = a
+    a[1] = 66
+    fmt.Println(fmt.ToString(h2.data[1]))
+    fmt.Println(fmt.ToString(h2.name))
+}

@@ -1,0 +1,48 @@
+// 设计来源: docs/语言设计/并发/架构设计.md（编译期零成本 SPSC 判定）
+// 设计要求: chan.new 在「唯一发送者 + 唯一接收者」形状下由编译期自动降级为
+//           SPSC（位置推进免原子 RMW），行为与通用通道完全一致
+// 判定点: 1 个发送任务（send + close）+ 1 个接收任务（recv 到关闭），
+//         结果等于 0..99 之和；发送方 close 后接收方读到 ok=false
+
+package main
+import "fmt"
+
+fn sender(ch Chan<i64>, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        ch.send(i)!
+        i = i + 1
+    }
+    ch.close()
+}
+
+fn receiver(ch Chan<i64>) : i64
+{
+    val mut sum := 0
+    for
+    {
+        val m := ch.recv()!
+        if !m.ok
+        {
+            break
+        }
+        sum = sum + m.value
+    }
+    r> sum
+}
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(16)
+    val mut total := 0
+    scope
+    {
+        val p := spawn sender(ch.clone(), 100)
+        val c := spawn receiver(ch.clone())
+        p.wait()!
+        total = c.wait()!
+    }
+    fmt.Println(fmt.ToString(total))
+}

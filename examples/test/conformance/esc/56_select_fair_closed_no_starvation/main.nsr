@@ -1,0 +1,34 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5.1
+// 设计要求: 多个就绪分支公平轮询；已关闭通道不得永久霸占 select
+// 判定点: a 已关闭、b 有数据，连续两次 select 各命中一次（输出 1 1）
+// 说明: 纯源码顺序会让 a 两次都命中（2 0）
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a Chan<i64> = chan.new(2)
+    val b Chan<i64> = chan.new(2)
+    a.close()
+    b.send(7)!
+    val mut ca := 0
+    val mut cb := 0
+    select {
+    case m := a: {
+        ca = ca + 1
+    }
+    case m := b: {
+        cb = cb + 1
+    }
+    }
+    select {
+    case m := a: {
+        ca = ca + 1
+    }
+    case m := b: {
+        cb = cb + 1
+    }
+    }
+    fmt.Println(fmt.ToString(ca) + " " + fmt.ToString(cb))
+}

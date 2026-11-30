@@ -1,0 +1,25 @@
+// 设计来源: docs/开发流程/类型系统/设计-线性核心与隐式借用.md
+// 设计要求: for-in 迭代视图作为整体值入容器 → 自动物化副本，用户无需 .clone()。
+// 判定点: 宿主后续改写不影响容器里的副本。
+
+package main
+import "fmt"
+
+struct Inner
+{
+    xs []i64
+}
+
+fn main()
+{
+    val mut a []Inner = [Inner { xs: [1] }]
+    val mut box []Inner = []
+    for x in a
+    {
+        box.push(x)
+    }
+    a[0].xs = [9]
+    assume(box.len() > 0)
+    assume(box[0].xs.len() > 0)
+    fmt.Println(fmt.ToString(box[0].xs[0]))
+}

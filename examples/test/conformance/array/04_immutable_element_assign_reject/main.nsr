@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §4
+// 设计要求: val 绑定的数组元素不可修改
+// 判定点: 元素赋值必须编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    val fixed := [1, 2]
+    fixed[0] = 9
+    fmt.Println(fmt.ToString(fixed[0]))
+}

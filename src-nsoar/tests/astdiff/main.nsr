@@ -1,0 +1,572 @@
+package main
+
+// 规范化 AST dump：映射到 Go AST 的 struct 名与字段名，与 go_dump_full 同格式。
+import (
+    "fmt"
+    "io"
+    "os"
+    "nsoar/lexer"
+    "nsoar/parser"
+)
+
+val mut gDecls []parser.DeclPos = []
+
+fn constraintOf(declName string, idx i64) : string {
+    val mut i := 0
+    for i < gDecls.len()
+    {
+        if gDecls[i].name == declName && idx < gDecls[i].tpConstraints.len()
+        {
+            r> gDecls[i].tpConstraints[idx]
+        }
+        i = i + 1
+    }
+    r> ""
+}
+fn line(ind string, s string) { io.Eprintln(ind + s) }
+
+fn listN(label string, n i64, ind string) {
+    line(ind, "  " + label + "[" + fmt.ToString(n) + "]")
+}
+
+fn strList(label string, xs []string, ind string) {
+    if xs.len() == 0
+    {
+        listN(label, 0, ind)
+        r>
+    }
+    val mut s := ""
+    val mut i := 0
+    for i < xs.len()
+    {
+        if i > 0
+        {
+            s = s + ","
+        }
+        s = s + xs[i]
+        i = i + 1
+    }
+    line(ind, "  " + label + "=[" + s + "]")
+}
+
+fn identList(label string, xs []string, ind string) {
+    listN(label, xs.len(), ind)
+    val mut i := 0
+    for i < xs.len()
+    {
+        line(ind + "    ", "Identifier")
+        line(ind + "      ", "Value=" + xs[i])
+        i = i + 1
+    }
+}
+
+fn nodeList(label string, xs []parser.Node, ind string) {
+    listN(label, xs.len(), ind)
+    val mut i := 0
+    for i < xs.len()
+    {
+        if parser.KindOf(xs[i]) != parser.Kind.NONE
+        {
+            dump(xs[i], ind + "    ")
+        }
+        i = i + 1
+    }
+}
+
+fn optNode(label string, n parser.Node, ind string) {
+    if parser.KindOf(n) == parser.Kind.NONE
+    {
+        line(ind, "  " + label + "=<nil>")
+    }
+    else
+    {
+        line(ind, "  " + label + ":")
+        dump(n, ind + "    ")
+    }
+}
+
+fn nm(k parser.Kind) : string {
+    r> match k
+    {
+        parser.Kind.Program => "Program"
+        parser.Kind.PackageStmt => "PackageStmt"
+        parser.Kind.ImportStmt => "ImportStmt"
+        parser.Kind.ValStmt => "ValStmt"
+        parser.Kind.FnStmt => "FnStmt"
+        parser.Kind.StructStmt => "StructStmt"
+        parser.Kind.ImplStmt => "ImplStmt"
+        parser.Kind.EnumStmt => "EnumStmt"
+        parser.Kind.TypeAliasStmt => "TypeAliasStmt"
+        parser.Kind.InterfaceStmt => "InterfaceStmt"
+        parser.Kind.ErrorStmt => "ErrorStmt"
+        parser.Kind.BlockStmt => "BlockStmt"
+        parser.Kind.ExprStmt => "ExprStmt"
+        parser.Kind.IfStmt => "IfStmt"
+        parser.Kind.MatchStmt => "MatchStmt"
+        parser.Kind.SwitchStmt => "SwitchStmt"
+        parser.Kind.SelectStmt => "SelectStmt"
+        parser.Kind.ForStmt => "ForStmt"
+        parser.Kind.ReturnStmt => "ReturnStmt"
+        parser.Kind.BreakStmt => "BreakStmt"
+        parser.Kind.ContinueStmt => "ContinueStmt"
+        parser.Kind.DeferStmt => "DeferStmt"
+        parser.Kind.UnsafeStmt => "UnsafeStmt"
+        parser.Kind.Identifier => "Identifier"
+        parser.Kind.IntLit => "IntLit"
+        parser.Kind.FloatLit => "FloatLit"
+        parser.Kind.StringLit => "StringLit"
+        parser.Kind.BoolLit => "BoolLit"
+        parser.Kind.NilLit => "NilLit"
+        parser.Kind.InfixExpr => "InfixExpr"
+        parser.Kind.PrefixExpr => "PrefixExpr"
+        parser.Kind.CallExpr => "CallExpr"
+        parser.Kind.IndexExpr => "IndexExpr"
+        parser.Kind.SliceExpr => "SliceExpr"
+        parser.Kind.CastExpr => "CastExpr"
+        parser.Kind.ArrayLit => "ArrayLit"
+        parser.Kind.MapLit => "MapLit"
+        parser.Kind.StructLit => "StructLit"
+        parser.Kind.YieldExpr => "YieldExpr"
+        parser.Kind.SpawnExpr => "SpawnExpr"
+        parser.Kind.SuspendExpr => "SuspendExpr"
+        parser.Kind.ScopeExpr => "ScopeExpr"
+        parser.Kind.ErrorHandlerExpr => "ErrorHandlerExpr"
+        parser.Kind.ErrorTagExpr => "ErrorTagExpr"
+        parser.Kind.BlockExpr => "BlockExpr"
+        parser.Kind.UnionTypeExpr => "UnionTypeExpr"
+        parser.Kind.AssignExpr => "AssignExpr"
+        parser.Kind.ClosureExpr => "ClosureExpr"
+        _ => "OTHER"
+    }
+}
+
+fn identField(label string, v string, ind string) {
+    if v == ""
+    {
+        line(ind, "  " + label + "=<nil>")
+    }
+    else
+    {
+        line(ind, "  " + label + ":")
+        line(ind + "    ", "Identifier")
+        line(ind + "      ", "Value=" + v)
+    }
+}
+
+fn fieldDefs(label string, xs []parser.Field, ind string) {
+    listN(label, xs.len(), ind)
+    val mut i := 0
+    for i < xs.len()
+    {
+        line(ind + "    ", "StructFieldDef")
+        identField("Name", xs[i].name, ind + "    ")
+        // Go 的 StructFieldDef.Type 总是非 nil *Identifier。
+        line(ind + "      ", "Type:")
+        line(ind + "        ", "Identifier")
+        line(ind + "          ", "Value=" + xs[i].typ)
+        i = i + 1
+    }
+}
+
+fn dumpParams(label string, xs []parser.Param, ind string) {
+    listN(label, xs.len(), ind)
+    val mut i := 0
+    for i < xs.len()
+    {
+        line(ind + "    ", "Param")
+        identField("Name", xs[i].name, ind + "    ")
+        // Go 的 Param.Type 总是非 nil *Identifier（空标注时 Value=""）。
+        line(ind + "      ", "Type:")
+        line(ind + "        ", "Identifier")
+        line(ind + "          ", "Value=" + xs[i].typ)
+        line(ind + "      ", "IsMut=" + fmtB(xs[i].isMut))
+        i = i + 1
+    }
+}
+
+fn dumpTypeParams(label string, xs []string, declName string, ind string) {
+    listN(label, xs.len(), ind)
+    val mut i := 0
+    for i < xs.len()
+    {
+        line(ind + "    ", "TypeParam")
+        identField("Name", xs[i], ind + "    ")
+        val c := constraintOf(declName, i)
+        identField("Constraint", c, ind + "    ")
+        i = i + 1
+    }
+}
+
+fn dumpMatchCases(label string, xs []parser.Case, ind string) {
+    listN(label, xs.len(), ind)
+    val mut i := 0
+    for i < xs.len()
+    {
+        line(ind + "    ", "MatchCase")
+        optNode("Pattern", xs[i].pattern, ind + "    ")
+        optNode("Body", xs[i].body, ind + "    ")
+        line(ind + "      ", "Shorthand=" + fmtB(xs[i].shorthand))
+        identList("Bindings", xs[i].bindings, ind + "    ")
+        line(ind + "      ", "HasBindingArgs=" + fmtB(xs[i].hasBindings))
+        i = i + 1
+    }
+}
+
+fn dumpMethodSigs(label string, xs []parser.MethodSig, ind string) {
+    listN(label, xs.len(), ind)
+    val mut i := 0
+    for i < xs.len()
+    {
+        line(ind + "    ", "MethodSig")
+        identField("Name", xs[i].name, ind + "    ")
+        dumpParams("Params", xs[i].params, ind + "    ")
+        identField("ReturnType", xs[i].retType, ind + "    ")
+        i = i + 1
+    }
+}
+
+fn dumpSwitchCases(label string, xs []parser.SwitchCase, ind string) {
+    listN(label, xs.len(), ind)
+    val mut i := 0
+    for i < xs.len()
+    {
+        line(ind + "    ", "CaseClause")
+        nodeList("Values", xs[i].values, ind + "    ")
+        optNode("Body", xs[i].body, ind + "    ")
+        i = i + 1
+    }
+}
+
+fn dumpSelectArms(label string, xs []parser.SelectArm, ind string) {
+    listN(label, xs.len(), ind)
+    val mut i := 0
+    for i < xs.len()
+    {
+        line(ind + "    ", "SelectArm")
+        identField("Var", xs[i].varName, ind + "    ")
+        optNode("Chan", xs[i].chanExpr, ind + "    ")
+        optNode("SendValue", xs[i].sendValue, ind + "    ")
+        optNode("Body", xs[i].body, ind + "    ")
+        line(ind + "      ", "OptTyp=")
+        i = i + 1
+    }
+}
+
+fn dump(n parser.Node, ind string) {
+    line(ind, nm(parser.KindOf(n)))
+    dumpFields(n, ind)
+}
+
+fn dumpFields(n parser.Node, ind string) {
+    match n
+    {
+        parser.Node.Program(pkg, imports, stmts) =>
+        {
+            line(ind, "  PackageName=" + pkg)
+            nodeList("Imports", imports, ind)
+            nodeList("Stmts", stmts, ind)
+        }
+        parser.Node.Package(name) => { identField("Name", name, ind) }
+        parser.Node.Import(path, alias) =>
+        {
+            line(ind, "  Path=" + path)
+            identField("Alias", alias, ind)
+        }
+        parser.Node.Val(names, types, values, isMut, isExtern, isTL, isTLA, embedPat) =>
+        {
+            identList("Names", names, ind)
+            identList("Types", types, ind)
+            nodeList("Values", values, ind)
+            line(ind, "  IsMut=" + fmtB(isMut))
+            line(ind, "  IsThreadLocal=" + fmtB(isTL))
+            line(ind, "  ThreadLocalABIName=")
+            listN("MultiRetTypes", 0, ind)
+            line(ind, "  IsExtern=" + fmtB(isExtern))
+            line(ind, "  EmbedPattern=" + embedPat)
+        }
+        parser.Node.Fn(name, recvType, recvMut, typeParams, params, retTypes, errorType, body, isIntrinsic, isExtern, linkName) =>
+        {
+            identField("Name", name, ind)
+            if recvType == ""
+            {
+                line(ind, "  Receiver=<nil>")
+            }
+            else
+            {
+                line(ind, "  Receiver:")
+                line(ind + "    ", "Receiver")
+                line(ind + "      ", "Name:")
+                line(ind + "        ", "Identifier")
+                line(ind + "          ", "Value=self")
+                line(ind + "      ", "TypeName:")
+                line(ind + "        ", "Identifier")
+                line(ind + "          ", "Value=" + recvType)
+                line(ind + "      ", "IsMut=" + fmtB(recvMut))
+            }
+            dumpTypeParams("TypeParams", typeParams, name, ind)
+            dumpParams("Params", params, ind)
+            identList("ReturnTypes", retTypes, ind)
+            optNode("ErrorType", errorType, ind)
+            optNode("Body", body, ind)
+            line(ind, "  IsIntrinsic=" + fmtB(isIntrinsic))
+            line(ind, "  IsExtern=" + fmtB(isExtern))
+            line(ind, "  LinkName=" + linkName)
+        }
+        parser.Node.Struct(name, typeParams, fields) =>
+        {
+            identField("Name", name, ind)
+            dumpTypeParams("TypeParams", typeParams, name, ind)
+            fieldDefs("Fields", fields, ind)
+        }
+        parser.Node.Impl(typeName, iface, typeParams, methods) =>
+        {
+            identField("StructName", typeName, ind)
+            identField("Interface", iface, ind)
+            dumpTypeParams("TypeParams", typeParams, typeName, ind)
+            nodeList("Methods", methods, ind)
+        }
+        parser.Node.Enum(name, typeParams, variants) =>
+        {
+            // Go 的 EnumStmt.Name 总是非 nil *Identifier。
+            line(ind, "  Name:")
+            line(ind + "    ", "Identifier")
+            line(ind + "      ", "Value=" + name)
+            listN("Variants", variants.len(), ind)
+            val mut vi := 0
+            for vi < variants.len()
+            {
+                line(ind + "    ", "Identifier")
+                line(ind + "      ", "Value=" + variants[vi].name)
+                vi = vi + 1
+            }
+            listN("Decls", variants.len(), ind)
+            val mut di := 0
+            for di < variants.len()
+            {
+                line(ind + "    ", "EnumVariantDecl")
+                identField("Name", variants[di].name, ind + "    ")
+                fieldDefs("Fields", variants[di].fields, ind + "    ")
+                di = di + 1
+            }
+            dumpTypeParams("TypeParams", typeParams, name, ind)
+        }
+        parser.Node.TypeAlias(name, target) =>
+        {
+            identField("Name", name, ind)
+            // Go 的 TypeAliasStmt.Target 总是非 nil *Identifier。
+            line(ind, "  Target:")
+            line(ind + "    ", "Identifier")
+            line(ind + "      ", "Value=" + target)
+        }
+        parser.Node.Interface(name, methods) =>
+        {
+            identField("Name", name, ind)
+            dumpMethodSigs("Methods", methods, ind)
+        }
+        parser.Node.ErrorDecl(name, tags) =>
+        {
+            identField("Name", name, ind)
+            identList("Tags", tags, ind)
+        }
+        parser.Node.Block(stmts) => { nodeList("Stmts", stmts, ind) }
+        parser.Node.ExprStmt(expr) => { optNode("Expr", expr, ind) }
+        parser.Node.If(cond, body, alt) =>
+        {
+            optNode("Condition", cond, ind)
+            optNode("Consequence", body, ind)
+            optNode("Alternative", alt, ind)
+        }
+        parser.Node.For(initN, cond, update, indexVar, iterVar, iterExpr, body) =>
+        {
+            optNode("Init", initN, ind)
+            optNode("Condition", cond, ind)
+            optNode("Update", update, ind)
+            identField("IndexVar", indexVar, ind)
+            identField("IterVar", iterVar, ind)
+            optNode("IterExpr", iterExpr, ind)
+            optNode("Body", body, ind)
+        }
+        parser.Node.Return(values) => { nodeList("Values", values, ind) }
+        parser.Node.Break => {}
+        parser.Node.Continue => {}
+        parser.Node.Defer(expr) => { optNode("Expr", expr, ind) }
+        parser.Node.Unsafe(body) => { optNode("Body", body, ind) }
+        parser.Node.Ident(name) => { line(ind, "  Value=" + name) }
+        parser.Node.IntLit(v, big) =>
+        {
+            line(ind, "  Value=" + fmt.ToString(v))
+            line(ind, "  BigValue=" + big)
+        }
+        parser.Node.FloatLit(v) => { line(ind, "  Value=" + fmt.ToString(v)) }
+        parser.Node.StrLit(v) => { line(ind, "  Value=" + strlib.Replace(v, "\0", "\\0")) }
+        parser.Node.BoolLit(v) => { line(ind, "  Value=" + fmtB(v)) }
+        parser.Node.NilLit => {}
+        parser.Node.UnionTypeExpr(types) =>
+        {
+            nodeList("Types", types, ind)
+        }
+        parser.Node.Infix(left, op, right) =>
+        {
+            optNode("Left", left, ind)
+            line(ind, "  Operator=" + op)
+            optNode("Right", right, ind)
+        }
+        parser.Node.Prefix(op, right) =>
+        {
+            line(ind, "  Operator=" + op)
+            optNode("Right", right, ind)
+        }
+        parser.Node.Call(callee, args, typeArgs) =>
+        {
+            optNode("Func", callee, ind)
+            nodeList("Args", args, ind)
+            strList("TypeArgs", typeArgs, ind)
+            listN("MultiReturns", 0, ind)
+            line(ind, "  MultiError=false")
+        }
+        parser.Node.Index(left, idx) =>
+        {
+            optNode("Left", left, ind)
+            optNode("Index", idx, ind)
+        }
+        parser.Node.Slice(left, low, high) =>
+        {
+            optNode("Left", left, ind)
+            optNode("Low", low, ind)
+            optNode("High", high, ind)
+        }
+        parser.Node.Cast(target, value) =>
+        {
+            identField("Target", target, ind)
+            optNode("Value", value, ind)
+        }
+        parser.Node.Array(elems, typeHint) =>
+        {
+            nodeList("Elems", elems, ind)
+            identField("TypeHint", typeHint, ind)
+        }
+        parser.Node.MapLit2(keys, vals) =>
+        {
+            nodeList("Keys", keys, ind)
+            nodeList("Vals", vals, ind)
+        }
+        parser.Node.StructLit2(name, fieldNames, fieldVals) =>
+        {
+            identField("Name", name, ind)
+            // Go 侧 Fields 是 map[string]Expr：重复键后者覆盖前者，输出按字母序。
+            // nsr 侧是源码序数组，这里按 map 语义去重（保留最后一次）再排序。
+            val mut lastIdx []i64 = []
+            val mut oi := 0
+            for oi < fieldNames.len()
+            {
+                val mut found := false
+                val mut q := 0
+                for q < lastIdx.len()
+                {
+                    if fieldNames[lastIdx[q]] == fieldNames[oi]
+                    {
+                        lastIdx[q] = oi
+                        found = true
+                    }
+                    q = q + 1
+                }
+                if !found
+                {
+                    lastIdx.push(oi)
+                }
+                oi = oi + 1
+            }
+            line(ind, "  Fields{" + fmt.ToString(lastIdx.len()) + "}")
+            val mut a := 0
+            for a < lastIdx.len()
+            {
+                val mut b := a + 1
+                for b < lastIdx.len()
+                {
+                    if fieldNames[lastIdx[b]] < fieldNames[lastIdx[a]]
+                    {
+                        val tmp := lastIdx[a]
+                        lastIdx[a] = lastIdx[b]
+                        lastIdx[b] = tmp
+                    }
+                    b = b + 1
+                }
+                a = a + 1
+            }
+            val mut k := 0
+            for k < lastIdx.len()
+            {
+                val idx := lastIdx[k]
+                line(ind + "    ", fieldNames[idx] + ":")
+                dump(fieldVals[idx], ind + "      ")
+                k = k + 1
+            }
+        }
+        parser.Node.Yield(value) => { optNode("Value", value, ind) }
+        parser.Node.Spawn(call) => { optNode("Call", call, ind) }
+        parser.Node.Suspend(value) => { optNode("Value", value, ind) }
+        parser.Node.Scope(body, isTry) =>
+        {
+            optNode("Body", body, ind)
+            line(ind, "  IsTry=" + fmtB(isTry))
+            line(ind, "  ValueType=")
+        }
+        parser.Node.ErrorHandler(expr, handler) =>
+        {
+            optNode("Expr", expr, ind)
+            optNode("Handler", handler, ind)
+        }
+        parser.Node.ErrorTag(group, tag) =>
+        {
+            identField("GroupName", group, ind)
+            identField("TagName", tag, ind)
+        }
+        parser.Node.BlockExpr2(block) => { optNode("Block", block, ind) }
+        parser.Node.Assign(left, op, right) =>
+        {
+            optNode("Left", left, ind)
+            line(ind, "  Operator=" + op)
+            optNode("Right", right, ind)
+        }
+        parser.Node.Closure(params, retTypes, body) =>
+        {
+            dumpParams("Params", params, ind)
+            identList("ReturnTypes", retTypes, ind)
+            optNode("Body", body, ind)
+        }
+        parser.Node.Match(subject, cases, wildcard, wildShorthand) =>
+        {
+            optNode("Subject", subject, ind)
+            dumpMatchCases("Cases", cases, ind)
+            optNode("Wildcard", wildcard, ind)
+            line(ind, "  WildcardShorthand=" + fmtB(wildShorthand))
+            line(ind, "  Exhaustive=false")
+            line(ind, "  ValueType=<nil>")
+        }
+        parser.Node.Switch(subject, cases, defaultBody) =>
+        {
+            optNode("Subject", subject, ind)
+            dumpSwitchCases("Cases", cases, ind)
+            optNode("Default", defaultBody, ind)
+        }
+        parser.Node.Select(arms, defaultBody) =>
+        {
+            dumpSelectArms("Arms", arms, ind)
+            optNode("Default", defaultBody, ind)
+        }
+        _ => {}
+    }
+}
+
+fn fmtB(b bool) : string {
+    if b { r> "true" }
+    r> "false"
+}
+
+fn main() {
+    val src := os.ReadFile(os.Arg(1))
+    val toks := lexer.Tokenize(src, os.Arg(1))
+    val prog, diags, decls := parser.ParseWithDecls(toks, os.Arg(1))
+    gDecls = decls
+    dump(prog, "")
+}

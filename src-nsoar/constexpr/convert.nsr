@@ -1,0 +1,370 @@
+// Package constexpr —— 常量类型转换
+//
+// 对应 Go 版 src/constexpr/convert.go。
+package constexpr
+
+import (
+    "fmt"
+    "nsoar/core"
+    "nsoar/parser"
+)
+
+// Convert 把常量转换为目标类型（用于显式类型标注/复合字面量字段）。
+//
+// 隐式规则：整数只能转为可表示的整数或浮点；浮点不能隐式转整数。
+// 返回 (转换结果, 错误)：错误 msg 为空表示成功。
+fn Convert(v ConstValue, target []core.DataType, pos parser.Pos) : (ConstValue, ConstErr) {
+    if target.len() == 0
+    {
+        r> EmptyValue(), Err(pos, "目标类型未知")
+    }
+    val t := target[0]
+    if v.typ.len() > 0 && v.typ[0].equals(t)
+    {
+        val mut out := v
+        out.typ = target
+        r> out, Ok()
+    }
+    if t.isNumeric()
+    {
+        if v.kind == Kind.KindFloat
+        {
+            if t.isInteger()
+            {
+                r> EmptyValue(), Err(pos, "不能将浮点常量隐式转换为整数类型 '" + t.toString() + "'（请显式转换）")
+            }
+            if !floatFits(v.fval, t)
+            {
+                r> EmptyValue(), Err(pos, "常量 " + fmtFloat(v.fval) + " 超出类型 '" + t.toString() + "' 的表示范围")
+            }
+            r> ConstValue { kind: Kind.KindFloat, typ: target, fval: v.fval }, Ok()
+        }
+        if v.kind != Kind.KindInt
+        {
+            r> EmptyValue(), Err(pos, "不能将 '" + typeStr(v) + "' 常量转换为 '" + t.toString() + "'")
+        }
+        if t.isFloat()
+        {
+            // 大整数常量转浮点：无 big 时用 ival；有 big 时 ival 已无意义，
+            // 按 0 处理（Go 版同样走 Int 路径，见 convert.go 注释）。
+            val fv := i64ToFloat(v.ival)
+            r> ConstValue { kind: Kind.KindFloat, typ: target, fval: fv }, Ok()
+        }
+        // 128 位常量（big）：i64 装不下，保留原始十进制串（D377）。
+        // 目标为整数类型时原样传递 big，由下游 materializeConst 发 BigVal。
+        if v.big != ""
+        {
+            r> ConstValue { kind: Kind.KindInt, typ: target, big: v.big }, Ok()
+        }
+        if !intFits(v.ival, t)
+        {
+            r> EmptyValue(), Err(pos, "常量 " + fmtInt(v.ival) + " 超出类型 '" + t.toString() + "' 的表示范围")
+        }
+        r> ConstValue { kind: Kind.KindInt, typ: target, ival: v.ival }, Ok()
+    }
+    if t.kind == core.Kind.Bool
+    {
+        if v.kind != Kind.KindBool
+        {
+            r> EmptyValue(), Err(pos, "不能将 '" + typeStr(v) + "' 常量初始化为 'bool'")
+        }
+        r> ConstValue { kind: Kind.KindBool, typ: target, bval: v.bval }, Ok()
+    }
+    if t.kind == core.Kind.String
+    {
+        if v.kind != Kind.KindString
+        {
+            r> EmptyValue(), Err(pos, "不能将 '" + typeStr(v) + "' 常量初始化为 'string'")
+        }
+        r> ConstValue { kind: Kind.KindString, typ: target, sval: v.sval }, Ok()
+    }
+    if t.kind == core.Kind.Array
+    {
+        if v.kind != Kind.KindArray
+        {
+            r> EmptyValue(), Err(pos, "不能将 '" + typeStr(v) + "' 常量初始化为数组")
+        }
+        val mut elems []ConstValue = []
+        val mut i := 0
+        for i < v.elems.len()
+        {
+            val mut cv, ce := Convert(v.elems[i], t.elem, pos)
+            if Failed(ce)
+            {
+                r> EmptyValue(), ce
+            }
+            elems.push(cv)
+            i = i + 1
+        }
+        r> ConstValue { kind: Kind.KindArray, typ: target, elems: elems }, Ok()
+    }
+    if t.kind == core.Kind.Map
+    {
+        if v.kind != Kind.KindMap
+        {
+            r> EmptyValue(), Err(pos, "不能将 '" + typeStr(v) + "' 常量初始化为 Map")
+        }
+        if t.key.len() == 0 || t.key[0].kind != core.Kind.String
+        {
+            r> EmptyValue(), Err(pos, "Map 常量只支持 string 键")
+        }
+        val mut vals []ConstValue = []
+        val mut i := 0
+        for i < v.vals.len()
+        {
+            val mut cv, ce := Convert(v.vals[i], t.value, pos)
+            if Failed(ce)
+            {
+                r> EmptyValue(), ce
+            }
+            vals.push(cv)
+            i = i + 1
+        }
+        r> ConstValue { kind: Kind.KindMap, typ: target, keys: v.keys, vals: vals }, Ok()
+    }
+    if t.kind == core.Kind.Struct
+    {
+        if v.kind != Kind.KindStruct || v.name != t.name
+        {
+            r> EmptyValue(), Err(pos, "不能将 '" + typeStr(v) + "' 常量初始化为 '" + t.toString() + "'")
+        }
+        val mut fields []FieldValue = []
+        val mut fi := 0
+        for fi < t.fields.len()
+        {
+            val fname := t.fields[fi].name
+            val fv, ok := fieldByName(v.fields, fname)
+            if !ok
+            {
+                r> EmptyValue(), Err(pos, "结构体常量缺少字段 '" + fname + "'")
+            }
+            val mut cv, ce := Convert(fv, t.fields[fi].typ, pos)
+            if Failed(ce)
+            {
+                r> EmptyValue(), ce
+            }
+            fields.push(FieldValue { name: fname, value: cv })
+            fi = fi + 1
+        }
+        r> ConstValue { kind: Kind.KindStruct, typ: target, name: t.name, fields: fields }, Ok()
+    }
+    r> EmptyValue(), Err(pos, "类型 '" + t.toString() + "' 不支持编译期常量初始化")
+}
+
+// Cast 执行显式数值转换（与运行时 `i64(x)` / `f64(x)` 语义一致）：
+// 整数按位宽截断，浮点转整数向零截断。
+fn Cast(v ConstValue, target []core.DataType, pos parser.Pos) : (ConstValue, ConstErr) {
+    if target.len() == 0 || !target[0].isNumeric()
+    {
+        r> EmptyValue(), Err(pos, "显式转换目标必须是数值类型")
+    }
+    val t := target[0]
+    if v.typ.len() == 0 || !v.typ[0].isNumeric()
+    {
+        r> EmptyValue(), Err(pos, "显式转换要求数值操作数，得到 '" + typeStr(v) + "'")
+    }
+    if t.isFloat()
+    {
+        val mut f := f64(0)
+        if v.kind == Kind.KindFloat
+        {
+            f = v.fval
+        }
+        else
+        {
+            f = i64ToFloat(v.ival)
+        }
+        if t.kind == core.Kind.F32
+        {
+            if absFloat(f) > 3.4028234663852886e+38
+            {
+                r> EmptyValue(), Err(pos, "常量 " + fmtFloat(f) + " 超出 float32 表示范围")
+            }
+            f = truncFloat32(f)
+        }
+        r> ConstValue { kind: Kind.KindFloat, typ: target, fval: f }, Ok()
+    }
+    // 目标整数
+    val mut iv := i64(0)
+    if v.kind == Kind.KindFloat
+    {
+        val f := v.fval
+        if isNaN(f) || isInf(f) || f >= 9.2233720368547758e+18 || f < -9.2233720368547758e+18
+        {
+            r> EmptyValue(), Err(pos, "浮点常量 " + fmtFloat(f) + " 无法转换为整数")
+        }
+        iv = floatToI64(f) // 向零截断
+    }
+    else
+    {
+        iv = v.ival
+    }
+    r> ConstValue { kind: Kind.KindInt, typ: target, ival: truncToWidth(iv, intBits(t)) }, Ok()
+}
+
+// ── 辅助 ──────────────────────────────────────────────────────────────
+
+// EmptyValue 空值（转换失败时返回）。
+fn EmptyValue() : ConstValue {
+    r> ConstValue {
+        kind: Kind.KindInt
+        typ: []
+        ival: 0
+        big: ""
+        fval: 0.0
+        bval: false
+        sval: ""
+        elems: []
+        keys: []
+        vals: []
+        name: ""
+        fields: []
+    }
+}
+
+// fieldByName 按名字查结构体常量字段。
+fn fieldByName(fields []FieldValue, name string) : (ConstValue, bool) {
+    val mut i := 0
+    for i < fields.len()
+    {
+        if fields[i].name == name
+        {
+            val mut v := fields[i].value.clone()
+            r> v, true
+        }
+        i = i + 1
+    }
+    r> EmptyValue(), false
+}
+
+// typeStr 常量类型的可读串（类型未知时给 "<unknown>"）。
+fn typeStr(v ConstValue) : string {
+    if v.typ.len() == 0
+    {
+        r> "<unknown>"
+    }
+    r> v.typ[0].toString()
+}
+
+// intBits 整数类型的位宽。
+fn intBits(t core.DataType) i64 {
+    switch t.kind
+    {
+        case core.Kind.I8, core.Kind.U8: { r> 8 }
+        case core.Kind.I16, core.Kind.U16: { r> 16 }
+        case core.Kind.I32, core.Kind.U32: { r> 32 }
+        case core.Kind.I64, core.Kind.U64: { r> 64 }
+        case core.Kind.I128, core.Kind.U128: { r> 128 }
+        default: { r> 64 }
+    }
+}
+
+// intFits 值是否在目标整数类型的表示范围内。
+fn intFits(v i64, t core.DataType) : bool {
+    val bits := intBits(t)
+    if t.isSigned()
+    {
+        if bits >= 64
+        {
+            r> true
+        }
+        // 用移位算边界：bits < 64 时不会溢出
+        val mut one := i64(1)
+        val mut mn := i64(0) - (one * pow2i(bits - 1))
+        val mut mx := (one * pow2i(bits - 1)) - 1
+        r> v >= mn && v <= mx
+    }
+    // 无符号：负数不允许；64 位时 i64 正数一定可表示（u64 上限大于 i64）
+    if v < 0
+    {
+        r> false
+    }
+    if bits >= 64
+    {
+        r> true
+    }
+    r> v < pow2i(bits)
+}
+
+// pow2i 2 的 n 次幂（n < 63）。
+fn pow2i(n i64) i64 {
+    val mut r := i64(1)
+    val mut i := i64(0)
+    for i < n
+    {
+        r = r * 2
+        i = i + 1
+    }
+    r> r
+}
+
+// floatFits 浮点值能否用目标浮点类型表示。
+fn floatFits(f f64, t core.DataType) : bool {
+    if isNaN(f) || isInf(f)
+    {
+        r> false
+    }
+    if t.kind == core.Kind.F32
+    {
+        r> absFloat(f) <= 3.4028234663852886e+38
+    }
+    r> true
+}
+
+// truncToWidth 把整数按目标位宽截断（32 位高半清零/符号扩展）。
+fn truncToWidth(v i64, bits i64) i64 {
+    if bits >= 64
+    {
+        r> v
+    }
+    val mask := pow2i(bits) - 1
+    val mut x := v & mask
+    // 窄整数在 NIR 里按 i64 存放：保留原符号（与 Go 的 int64 截断再解释一致）
+    r> x
+}
+
+// ── 数值/格式化小工具（用 Nsoar 原生转换语法，不依赖第三方库）────────
+
+// i64ToFloat 整数 → 浮点。
+fn i64ToFloat(v i64) : f64 {
+    r> f64(v)
+}
+
+// floatToI64 浮点 → 整数（向零截断，Nsoar 原生语义）。
+fn floatToI64(f f64) : i64 {
+    r> i64(f)
+}
+
+// absFloat 浮点绝对值。
+fn absFloat(x f64) : f64 {
+    if x < 0.0
+    {
+        r> 0.0 - x
+    }
+    r> x
+}
+
+// truncFloat32 截断到 float32 精度（Nsoar 原生 f32 转换）。
+fn truncFloat32(x f64) : f64 {
+    r> f64(f32(x))
+}
+
+// isNaN 是否为 NaN（NaN 不等于自身）。
+fn isNaN(x f64) : bool {
+    r> x != x
+}
+
+// isInf 是否为无穷（绝对值超过 float64 最大值）。
+fn isInf(x f64) : bool {
+    r> absFloat(x) > 1.7976931348623157e+308
+}
+
+// fmtFloat 浮点转字符串（诊断消息用）。
+fn fmtFloat(x f64) : string {
+    r> fmt.ToString(x)
+}
+
+// fmtInt 整数转字符串（诊断消息用）。
+fn fmtInt(x i64) : string {
+    r> fmt.ToString(x)
+}

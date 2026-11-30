@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §4
+// 设计要求: 三段式初始化支持显式类型 `val mut i i64 = 0`（用 =，不能与 := 混用）
+// 判定点: 显式类型初始化正常工作
+package main
+import "fmt"
+
+fn main() {
+    for val mut index i64 = 0, index < 3, index = index + 1
+    {
+        fmt.Println(fmt.ToString(index))
+    }
+}

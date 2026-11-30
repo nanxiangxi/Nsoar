@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md 第 9 条
+// 设计要求: 所有语句不需要分号结尾，换行即分隔
+// 判定点: 连续多条语句不写分号，仍按行正确分隔
+package main
+import "fmt"
+
+fn main() {
+    val alpha := 1
+    val beta := 2
+    val gamma := alpha + beta
+    fmt.Println(fmt.ToString(gamma))
+}

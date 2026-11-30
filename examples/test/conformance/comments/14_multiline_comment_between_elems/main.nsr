@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §7
+// 设计要求: 跨行块注释不破坏多行数组的换行分隔
+// 判定点: 数组长度仍为 2
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := [
+        1
+        /* inter
+           element */
+        2
+    ]
+    fmt.Println(fmt.ToString(a.len()))
+}

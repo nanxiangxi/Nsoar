@@ -1,0 +1,36 @@
+// 设计来源: docs/开发流程/性能分析-整数取模热循环.md
+// 设计要求: 循环内「有符号取模 → 正整数常量」的分支式降级必须对全部 i64 精确
+// 判定点: 负数、零、INT64_MIN 的余数；非常量除数仍走原语义
+
+package main
+import "fmt"
+
+fn main()
+{
+    // 循环体内取模常量：触发分支式降级
+    val mut vals := []i64{}
+    vals.push(0)
+    vals.push(1)
+    vals.push(0 - 1)
+    vals.push(7)
+    vals.push(0 - 7)
+    vals.push(8)
+    vals.push(0 - 8)
+    vals.push(9223372036854775807)
+    vals.push(0 - 9223372036854775807 - 1)
+    val mut i := 0
+    for i < vals.len()
+    {
+        fmt.Println(fmt.ToString(vals[i] % 7))
+        i = i + 1
+    }
+
+    // 非常量除数：不应触发（也不是分支可优化的形态），语义照旧
+    val d := 7
+    val mut j := 0
+    for j < vals.len()
+    {
+        fmt.Println(fmt.ToString(vals[j] % d))
+        j = j + 1
+    }
+}

@@ -1,0 +1,17 @@
+package lib
+import "fmt"
+
+struct Point {
+    x i64
+    y i64
+}
+
+impl Point {
+    // 方法体内用 self.field 作为泛型调用的实参：
+    // 这要求跨包分析时 self 的类型已解析为 Point（而不是未知指针）。
+    fn self Sum() : string {
+        val sx := fmt.ToString(self.x)
+        val sy := fmt.ToString(self.y)
+        r> sx + "," + sy
+    }
+}

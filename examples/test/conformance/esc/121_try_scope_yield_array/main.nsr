@@ -1,0 +1,22 @@
+// 设计来源: docs/开发流程/内存管理/MAL落地状态.md（S4 return/scope 尾段移交）
+// 设计要求: try_scope 用 y> 产出容器时，块值的 arena 尾段移交给外层作用域，
+//           离开 try_scope 后仍然有效（region.transfer，不深拷贝）
+// 判定点: 长度 3、元素 1/2/3 可读
+package main
+import "fmt"
+
+fn make() : []i64
+{
+    r> []i64{ 1, 2, 3 }
+}
+
+fn main()
+{
+    val xs := try_scope {
+        val a := make()
+        y> a
+    }
+    assume(xs.len() > 0)
+    assume(xs.len() > 2)
+    fmt.Println(fmt.ToString(xs.len()) + ":" + fmt.ToString(xs[0]) + ":" + fmt.ToString(xs[2]))
+}

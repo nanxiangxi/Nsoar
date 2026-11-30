@@ -1,0 +1,44 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.1（传给会修改参数的函数 → 视为移动）
+// 设计要求: match 绑定变量是 subject 载荷的借用视图；若分支内把它**移出**
+//           （如 `r> b` 返回载荷），subject 的该载荷已被转走 —— 参数必须判为
+//           「移动」，调用后源变量不可再用；否则同一变量再次传入会重复移出
+//           同一份内存 → 双重释放。
+// 判定点: consume(a) 之后再次使用 a 必须编译失败
+package main
+import "fmt"
+
+struct Bag
+{
+    xs []i64
+}
+
+enum Nd
+{
+    Wrap(b Bag)
+    Empty
+}
+
+fn consume(n Nd) : Bag
+{
+    match n
+    {
+        Nd.Wrap(b) =>
+        {
+            r> b
+        }
+        Nd.Empty =>
+        {
+            val mut e []i64 = []
+            r> Bag { xs: e }
+        }
+    }
+}
+
+fn main()
+{
+    val a := Nd.Wrap(Bag { xs: [1, 2, 3] })
+    val got := consume(a)
+    // a 的载荷已被 consume 移出，此处再用必须编译失败
+    val got2 := consume(a)
+    fmt.ToString(got.xs.len() + got2.xs.len())
+}

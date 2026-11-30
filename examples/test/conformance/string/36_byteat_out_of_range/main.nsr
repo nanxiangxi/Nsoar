@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §7
+// 设计要求: strlib.ByteAt 越界 panic（与 At 的边界规则一致）
+// 判定点: ByteAt("abc", 3) 运行时 panic
+
+package main
+import "strlib"
+
+fn main()
+{
+    val b := strlib.ByteAt("abc", 3)
+}

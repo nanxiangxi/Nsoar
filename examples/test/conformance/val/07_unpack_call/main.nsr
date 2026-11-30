@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md 第 7 条
+// 设计要求: 保留函数返回值解包（val a, b := func()）
+// 判定点: 多返回值函数解包后两个变量都可使用
+package main
+import "fmt"
+
+fn pick(flag bool) : (string, i64) {
+    if flag {
+        r> "yes", 1
+    }
+    r> "no", 0
+}
+
+fn main() {
+    val text, number := pick(true)
+    fmt.Println(text + fmt.ToString(number))
+}

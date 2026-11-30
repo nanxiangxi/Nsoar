@@ -1,0 +1,44 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %d = val_decl i64, 0
+    %v59 = call void @d.label()
+    %v60 = call string @fmt.ToString_i64(<nil>)
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    %v62 = call void @d.flip()
+    %f = val_decl i64
+    %v63 = call void @f.label()
+    %v64 = call string @fmt.ToString_i64(<nil>)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    %v66 = call void @d.isUp()
+    %v67 = call string @fmt.ToString_i64(<nil>)
+    %v68 = call void @fmt.Println_string(%v67)
+    <nil> = call void @nsoar_string_release(%v67)
+    %v69 = val_ref %f
+    %v70 = call i1 @dirIsUp(%v69)
+    %v71 = call string @fmt.ToString_i1(%v70)
+    %v72 = call void @fmt.Println_string(%v71)
+    <nil> = call void @nsoar_string_release(%v71)
+    %v73 = call string @fmt.ToString_i64(0)
+    %v74 = call void @fmt.Println_string(%v73)
+    <nil> = call void @nsoar_string_release(%v73)
+    %v75 = call string @fmt.ToString_i64(0)
+    %v76 = call void @fmt.Println_string(%v75)
+    <nil> = call void @nsoar_string_release(%v75)
+    scope_end %fn_exit pops=0 vars=[d f]
+    ret void
+}
+
+define i1 @dirIsUp(i64 %d) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v77 = call void @d.isUp()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

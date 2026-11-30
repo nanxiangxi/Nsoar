@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md + 01_语法/10_string.md（D381）
+// 设计要求: string 是零值为空串的类型——部分结构体字面量未提供的 string 字段
+//           是 null 指针，但语义上等价于空串 ""：与 "" 比较必须相等、排序按空串。
+//           此前运行时 nsoar_string_eq 因 null 直接判不等（D381 修复）。
+// 判定点: null 字段 == "" 为 true、'' == null 为 true、'' < "a" 与 null < "a" 为 true、
+//         零值 string 变量 == "" 为 true、非空字段比较正确
+package main
+import "fmt"
+struct Rec
+{
+    name string
+    id i64
+}
+fn main()
+{
+    // 部分字面量：name 未提供 → null，应等于 ""
+    val r Rec = Rec { id: 1 }
+    fmt.Println(fmt.ToString(r.name == ""))          // true
+    fmt.Println(fmt.ToString("" == r.name))          // true
+    // 空串比较有序
+    fmt.Println(fmt.ToString("" < "a"))              // true
+    fmt.Println(fmt.ToString(r.name < "a"))          // true (null 当空串)
+    // 零值 string 变量
+    val mut s string
+    fmt.Println(fmt.ToString(s == ""))               // true
+    // 非空仍正确
+    val r2 Rec = Rec { name: "x", id: 2 }
+    fmt.Println(fmt.ToString(r2.name == "x"))        // true
+    fmt.Println(fmt.ToString(r2.name == ""))         // false
+}

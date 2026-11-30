@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §2
+// 设计要求: struct 只能定义在包级作用域（与 enum 一致）
+// 判定点: 函数体内声明 struct 必须编译失败
+package main
+
+fn main()
+{
+    struct Local
+    {
+        x i64
+    }
+    val l := Local { x: 1 }
+}

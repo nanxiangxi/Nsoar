@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §7（用户文档 docs/语言文档/02_类型系统/README.md）
+// 设计要求: 结构体未初始化时，每个字段取各自类型的零值
+// 判定点: 未初始化的结构体字段读出 0 / false / 空串，而不是未定义内存
+package main
+import "fmt"
+
+struct Small {
+    a i8
+    b u16
+    c f32
+    d bool
+    e string
+}
+
+fn main() {
+    val s Small
+    fmt.Println(fmt.ToString(i64(s.a)) + " " + fmt.ToString(i64(s.b)) + " " + fmt.ToString(i64(s.c)))
+    if s.d {
+        fmt.Println("true")
+    } else {
+        fmt.Println("false")
+    }
+    fmt.Println("[" + s.e + "]")
+}

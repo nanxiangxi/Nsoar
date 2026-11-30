@@ -1,0 +1,498 @@
+// Package nir —— 虚拟寄存器 LLVM 类型静态推导
+//
+// 对应 src/nir/vrtypes.go。无栈状态机把跨挂起点的值存进帧槽（按 i64 存），
+// 恢复时需按原类型还原。这里从每条指令自带类型字段静态推导 VR→LLVM 类型，
+// 与发射顺序无关、与是否发生状态机变换无关。
+package nir
+
+import "strlib"
+
+// VrInfo 一条指令其定义值的 (LLVM 类型, 寄存器值)。无定义时 typ="" reg=VNone。
+struct VrInfo
+{
+    Typ string
+    Reg Value
+}
+
+// MapTypeToLLVM 把 NIR 类型串映射为 LLVM 类型（空/未知 → i8*）。对照 Go mapTypeToLLVM。
+fn MapTypeToLLVM(typ string) : string
+{
+    // 已是 LLVM 指针类型（i8* / i8** / i32* …）：原样透传。
+    if strlib.EndsWith(typ, "*")
+    {
+        r> typ
+    }
+    // 切片/数组 `[]T`：运行时是堆指针。
+    if strlib.StartsWith(typ, "[]")
+    {
+        r> "i8*"
+    }
+    // Map：运行时是堆指针（控制块 + 桶）。
+    if strlib.StartsWith(typ, "map[")
+    {
+        r> "i8*"
+    }
+    if IsPrefix(typ, "task_") || IsPrefix(typ, "chan_") || IsPrefix(typ, "Chan") || IsPrefix(typ, "Task")
+    {
+        r> "i64"
+    }
+    if IsPrefix(typ, "shared_")
+    {
+        r> "i8*"
+    }
+    if typ == "ptr" || IsPrefix(typ, "ptr_")
+    {
+        r> "i8*"
+    }
+    if typ == "i1" || typ == "bool"
+    {
+        r> "i1"
+    }
+    if typ == "i8" || typ == "u8"
+    {
+        r> "i8"
+    }
+    if typ == "i16" || typ == "u16"
+    {
+        r> "i16"
+    }
+    if typ == "i32" || typ == "u32"
+    {
+        r> "i32"
+    }
+    if typ == "i64" || typ == "u64"
+    {
+        r> "i64"
+    }
+    if typ == "i128" || typ == "u128"
+    {
+        r> "i128"
+    }
+    if typ == "f32"
+    {
+        r> "float"
+    }
+    if typ == "f64"
+    {
+        r> "double"
+    }
+    if typ == "string"
+    {
+        r> "i8*"
+    }
+    if typ == "void"
+    {
+        r> "void"
+    }
+    r> "i8*"
+}
+
+// IsPrefix 字符串前缀判断（strlib.StartsWith 的薄封装，避免各处 import）。
+fn IsPrefix(s string, pfx string) : bool
+{
+    r> strlib.StartsWith(s, pfx)
+}
+
+// OrDefault 空串取默认值。
+fn OrDefault(s string, def string) : string
+{
+    if s == ""
+    {
+        r> def
+    }
+    r> s
+}
+
+// LlvmIntOf NIR 整数类型 → LLVM 整数类型（空 → i64）。
+fn LlvmIntOf(t string) : string
+{
+    if t == ""
+    {
+        r> "i64"
+    }
+    r> MapTypeToLLVM(t)
+}
+
+// SlotBytes 类型在容器槽/结构体字段/帧槽中的字节数：128 位=16，其余=8。
+fn SlotBytes(nirType string) : i64
+{
+    if nirType == "i128" || nirType == "u128"
+    {
+        r> 16
+    }
+    r> 8
+}
+
+// IsWideSlot 是否跨字槽类型（128 位）。
+fn IsWideSlot(nirType string) : bool
+{
+    r> SlotBytes(nirType) > 8
+}
+
+
+// VrTypeOf 指令定义值（若有）的 LLVM 类型。无定义返回 VNone。
+// 优先级：指令自带类型字段 > 操作数推导 > 类别固有。对照 Go 的 vrTypeOf。
+fn VrTypeOf(i Inst) : VrInfo
+{
+    r> match i
+    {
+        Inst.Add(res, lhs, rhs, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.Sub(res, lhs, rhs, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.Mul(res, lhs, rhs, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.Div(res, lhs, rhs, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.Mod(res, lhs, rhs, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.BitAnd(res, lhs, rhs, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.BitOr(res, lhs, rhs, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.BitXor(res, lhs, rhs, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.BitNot(res, v, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.Shl(res, lhs, rhs, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.Shr(res, lhs, rhs, typ) => VrInfo { Typ: LlvmIntOf(typ), Reg: res }
+        Inst.ICmp(res, cond, lhs, rhs, typ) => VrInfo { Typ: "i1", Reg: res }
+        Inst.FCmp(res, cond, lhs, rhs, typ) => VrInfo { Typ: "i1", Reg: res }
+        Inst.And(res, lhs, rhs) => VrInfo { Typ: "i1", Reg: res }
+        Inst.Or(res, lhs, rhs) => VrInfo { Typ: "i1", Reg: res }
+        Inst.Not(res, v) => VrInfo { Typ: "i1", Reg: res }
+        Inst.Alloca(res, typ) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.StackAlloc(res, size) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.Load(res, typ, ptr) => VrInfo { Typ: MapTypeToLLVM(typ), Reg: res }
+        Inst.ArrGet(res, arr, index, et, bp) => VrInfo { Typ: MapTypeToLLVM(OrDefault(et, "i64")), Reg: res }
+        Inst.ArrLen(res, arr) => VrInfo { Typ: "i64", Reg: res }
+        Inst.ArrReserve(res, arr, n, et, arena) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.ArrPush(res, arr, v, et, arena) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.ArrPop(res, arr, et) => VrInfo { Typ: MapTypeToLLVM(OrDefault(et, "i64")), Reg: res }
+        Inst.ArrRemove(res, arr, index, et) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.MapGet(res, m, key, kt, vt) => VrInfo { Typ: MapTypeToLLVM(OrDefault(vt, "i64")), Reg: res }
+        Inst.MapHas(res, m, key, kt, vt) => VrInfo { Typ: "i1", Reg: res }
+        Inst.MapLen(res, m) => VrInfo { Typ: "i64", Reg: res }
+        Inst.MapKeys(res, m, vt) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.MapValues(res, m, vt) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.StructGet(res, obj, field, ft, fi, fo) => VrInfo { Typ: structGetType(ft), Reg: res }
+        Inst.TupleGet(res, buffer, index, typ) => VrInfo { Typ: MapTypeToLLVM(typ), Reg: res }
+        Inst.StrLen(res, s) => VrInfo { Typ: "i64", Reg: res }
+        Inst.StrConcat(res, lhs, rhs) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.GlobalLoad(res, name, typ) => VrInfo { Typ: MapTypeToLLVM(typ), Reg: res }
+        Inst.ValRef(res, name, typ) => VrInfo { Typ: MapTypeToLLVM(typ), Reg: res }
+        Inst.Call(res, f, args, retType, suspend, active, cd, cf, bp, tail) => VrInfo { Typ: callType(retType), Reg: res }
+        Inst.Bitcast(res, v, from, to) => VrInfo { Typ: MapTypeToLLVM(to), Reg: res }
+        Inst.Trunc(res, v, to) => VrInfo { Typ: MapTypeToLLVM(to), Reg: res }
+        Inst.SExt(res, v, to) => VrInfo { Typ: MapTypeToLLVM(to), Reg: res }
+        Inst.ZExt(res, v, to) => VrInfo { Typ: MapTypeToLLVM(to), Reg: res }
+        Inst.SitToFp(res, v, from, to) => VrInfo { Typ: MapTypeToLLVM(to), Reg: res }
+        Inst.FPToSi(res, v, from, to) => VrInfo { Typ: MapTypeToLLVM(to), Reg: res }
+        Inst.FPExt(res, v, to) => VrInfo { Typ: MapTypeToLLVM(to), Reg: res }
+        Inst.FPTrunc(res, v, to) => VrInfo { Typ: MapTypeToLLVM(to), Reg: res }
+        Inst.IntToPtr(res, ival, typ) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.PtrToInt(res, ptr, typ) => VrInfo { Typ: MapTypeToLLVM(OrDefault(typ, "i64")), Reg: res }
+        Inst.ValAddr(res, name, asMutArg) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.ElemAddr(res, base, symbol, offset, index, elemSize, asMutArg) => VrInfo { Typ: "i8*", Reg: res }
+        Inst.GlobalAddr(res, name, typ) => VrInfo { Typ: "i8*", Reg: res }
+        _ => VrInfo { Typ: "", Reg: Value.VNone }
+    }
+}
+
+// structGetType 结构体字段类型：void 退化为 i8*。
+fn structGetType(ft string) : string
+{
+    val t := MapTypeToLLVM(ft)
+    if t == "void"
+    {
+        r> "i8*"
+    }
+    r> t
+}
+
+// callType 调用返回类型：void/空 → ""（无值）。
+fn callType(retType string) : string
+{
+    val rt := OrDefault(retType, "void")
+    if rt == "void"
+    {
+        r> ""
+    }
+    r> MapTypeToLLVM(rt)
+}
+
+// BuildVRTypeMap 扫描函数全部指令，静态推导每个定义 VR 的 LLVM 类型。
+// 返回 (id 列表, 类型列表) 平行数组（Nsoar 无 map[int]string 的直接等价物时用它）。
+// 推导不出的不填（调用方按需报错）。
+fn BuildVRTypeMap(f Function) : ([]i64, []string)
+{
+    val mut ids := []i64 {}
+    val mut tys := []string {}
+    val mut bi := 0
+    for bi < f.Blocks.len()
+    {
+        val mut ii := 0
+        val ins := f.Blocks[bi].Instrs
+        for ii < ins.len()
+        {
+            val info := VrTypeOf(ins[ii])
+            if info.Typ != "" && !IsNone(info.Reg)
+            {
+                ids.push(regIdOf(info.Reg))
+                tys.push(info.Typ)
+            }
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+    r> ids, tys
+}
+
+// regIdOf 取 Value.VReg 的 id（非 VReg 返回 -1）。
+fn regIdOf(v Value) : i64
+{
+    r> match v
+    {
+        Value.VReg(id) => id
+        _ => -1
+    }
+}
+
+// InstDefs 指令定义的值（0 或 1 个）。对照 Go 各 Defs()。
+fn InstDefs(i Inst) : []Value
+{
+    val mut out []Value = []
+    val info := VrTypeOf(i)
+    if !IsNone(info.Reg)
+    {
+        out.push(info.Reg)
+    }
+    r> out
+}
+
+// InstUses 指令使用的值（操作数）。对照 Go 各 Uses()。
+//
+// 关键：辅助函数只**就地**往 out 追加（返回 void），最后由本函数 `r> out`。
+// 若辅助函数把 mut 参数 out 再返回，会与调用方持有的 out 形成两个所有者 → 双释放。
+fn InstUses(i Inst) : []Value
+{
+    val mut out []Value = []
+    match i
+    {
+        Inst.Add(res, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.Sub(res, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.Mul(res, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.Div(res, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.Mod(res, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.ICmp(res, cond, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.FCmp(res, cond, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.And(res, lhs, rhs) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.Or(res, lhs, rhs) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.Not(res, v) => { nonNonePush(out, v) }
+        Inst.BitAnd(res, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.BitOr(res, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.BitXor(res, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.BitNot(res, v, typ) => { nonNonePush(out, v) }
+        Inst.Shl(res, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.Shr(res, lhs, rhs, typ) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.Alloca(res, typ) => { }
+        Inst.Load(res, typ, ptr) => { nonNonePush(out, ptr) }
+        Inst.Store(v, ptr, typ) => {
+            nonNonePush(out, v)
+            nonNonePush(out, ptr)
+        }
+        Inst.Bitcast(res, v, from, to) => { nonNonePush(out, v) }
+        Inst.Trunc(res, v, to) => { nonNonePush(out, v) }
+        Inst.SExt(res, v, to) => { nonNonePush(out, v) }
+        Inst.ZExt(res, v, to) => { nonNonePush(out, v) }
+        Inst.SitToFp(res, v, from, to) => { nonNonePush(out, v) }
+        Inst.FPToSi(res, v, from, to) => { nonNonePush(out, v) }
+        Inst.FPExt(res, v, to) => { nonNonePush(out, v) }
+        Inst.FPTrunc(res, v, to) => { nonNonePush(out, v) }
+        Inst.IntToPtr(res, ival, typ) => { nonNonePush(out, ival) }
+        Inst.PtrToInt(res, ptr, typ) => { nonNonePush(out, ptr) }
+        Inst.ArrNew(res, et, size, arena) => { nonNonePush(out, size) }
+        Inst.ArrGet(res, arr, index, et, bp) => {
+            nonNonePush(out, arr)
+            nonNonePush(out, index)
+        }
+        Inst.ArrSet(arr, index, v, et, bp) => {
+            nonNonePush(out, arr)
+            nonNonePush(out, index)
+            nonNonePush(out, v)
+        }
+        Inst.ArrLen(res, arr) => { nonNonePush(out, arr) }
+        Inst.ArrPush(res, arr, v, et, arena) => {
+            nonNonePush(out, arr)
+            nonNonePush(out, v)
+        }
+        Inst.ArrReserve(res, arr, n, et, arena) => {
+            nonNonePush(out, arr)
+            nonNonePush(out, n)
+        }
+        Inst.ArrPop(res, arr, et) => { nonNonePush(out, arr) }
+        Inst.ArrRemove(res, arr, index, et) => {
+            nonNonePush(out, arr)
+            nonNonePush(out, index)
+        }
+        Inst.MapNew(res, kt, vt) => { }
+        Inst.MapGet(res, m, key, kt, vt) => {
+            nonNonePush(out, m)
+            nonNonePush(out, key)
+        }
+        Inst.MapSet(m, key, v, kt, vt) => {
+            nonNonePush(out, m)
+            nonNonePush(out, key)
+            nonNonePush(out, v)
+        }
+        Inst.MapDel(m, key, kt, vt, desc) => {
+            nonNonePush(out, m)
+            nonNonePush(out, key)
+        }
+        Inst.MapHas(res, m, key, kt, vt) => {
+            nonNonePush(out, m)
+            nonNonePush(out, key)
+        }
+        Inst.MapLen(res, m) => { nonNonePush(out, m) }
+        Inst.MapKeys(res, m, vt) => { nonNonePush(out, m) }
+        Inst.MapValues(res, m, vt) => { nonNonePush(out, m) }
+        Inst.StructNew(res, name, fields, fts, arena) => {
+            val mut k := 0
+            for k < fields.len()
+            {
+                out.push(fields[k])
+                k = k + 1
+            }
+        }
+        Inst.StructGet(res, obj, field, ft, fi, fo) => { nonNonePush(out, obj) }
+        Inst.StructSet(obj, field, v, ft, fi, fo) => {
+            nonNonePush(out, obj)
+            nonNonePush(out, v)
+        }
+        Inst.StrNew(res, lit) => { }
+        Inst.StrConcat(res, lhs, rhs) =>
+        {
+            nonNonePush(out, lhs)
+            nonNonePush(out, rhs)
+        }
+        Inst.StrLen(res, s) => { nonNonePush(out, s) }
+        Inst.Call(res, fname, args, retType, suspend, av, cd, cf, bp, tail) => {
+            val mut k := 0
+            for k < args.len()
+            {
+                out.push(args[k])
+                k = k + 1
+            }
+        }
+        Inst.CallIndirect(res, fnPtr, args, retType, argTypes) =>
+        {
+            nonNonePush(out, fnPtr)
+            val mut q := 0
+            for q < args.len()
+            {
+                out.push(args[q])
+                q = q + 1
+            }
+        }
+        Inst.StateCall(res, status, fname, args, retType, argTypes, frame, frameSize) =>
+        {
+            nonNonePush(out, frame)
+            val mut q := 0
+            for q < args.len()
+            {
+                out.push(args[q])
+                q = q + 1
+            }
+        }
+        Inst.StateReturn(v) => { nonNonePush(out, v) }
+        Inst.CancelStateCall(fname, frame) => { nonNonePush(out, frame) }
+        Inst.FrameFree(frame) => { nonNonePush(out, frame) }
+        Inst.TupleSet(buffer, index, v, typ) => {
+            nonNonePush(out, buffer)
+            nonNonePush(out, v)
+        }
+        Inst.TupleGet(res, buffer, index, typ) => { nonNonePush(out, buffer) }
+        Inst.Drop(v, varName, kind, desc, table, dropperFn, pooledFree) => { nonNonePush(out, v) }
+        Inst.ValDecl(name, typ, init, isMut, line) => { nonNonePush(out, init) }
+        Inst.Write(name, v) => { nonNonePush(out, v) }
+        Inst.GlobalLoad(res, name, typ) => { }
+        Inst.GlobalStore(name, typ, v) => { nonNonePush(out, v) }
+        Inst.ValAddr(res, name, asMutArg) => { }
+        Inst.ElemAddr(res, base, symbol, offset, index, elemSize, asMutArg) => {
+            nonNonePush(out, base)
+            nonNonePush(out, index)
+        }
+        Inst.GlobalAddr(res, name, typ) => { }
+        Inst.ScopeBegin(label, arena) => { }
+        Inst.ScopeEnd(label, vars, pops) => { }
+        Inst.Branch(targetId) => { }
+        Inst.CondBranch(cond, thenId, elseId) => { nonNonePush(out, cond) }
+        Inst.Return(v) => { nonNonePush(out, v) }
+        Inst.Suspend(state) => { }
+        Inst.FrameAlloc(res, size) => { }
+        Inst.StateDispatch(startId, resumeIds, cancelKeys, cancelTargets) => { }
+        Inst.CancelReturn => { }
+        Inst.CancelDeferInst(d) => { }
+        Inst.CancelDropsInst(d) => { }
+        Inst.Atomic(op, res, ptr, a, b) => { }
+        Inst.None => { }
+        _ => { }
+    }
+    r> out
+}
+
+// nonNonePush 就地追加，返回 void。
+fn nonNonePush(mut out []Value, v Value)
+{
+    if !IsNone(v)
+    {
+        out.push(v)
+    }
+}

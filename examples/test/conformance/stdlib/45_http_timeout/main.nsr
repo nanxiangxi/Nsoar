@@ -1,0 +1,42 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §http
+// 判定点: GetTimeout 在服务端不响应时按超时返回错误（不永久阻塞）。
+package main
+
+import (
+    "fmt"
+    "http"
+    "net"
+    "time"
+)
+
+fn serve(l net.Listener)
+{
+    val c := l.Accept()!
+    if !c.Valid()
+    {
+        r>
+    }
+    time.Sleep(800)!
+    c.Close()
+}
+
+fn main()
+{
+    val l := net.Listen(0)
+    val port := l.Port()
+    if port <= 0
+    {
+        fmt.Println("listen-failed")
+        r>
+    }
+    val base := "http://127.0.0.1:" + fmt.ToString(port)
+    scope
+    {
+        spawn serve(l.clone())
+        val t0 := time.NowMs()
+        val resp, e := http.GetTimeout(base + "/slow", 100)!
+        val ms := time.SinceMs(t0)
+        fmt.Println("err=" + fmt.ToString(e != ""))
+        fmt.Println("fast=" + fmt.ToString(ms < 700))
+    }
+}

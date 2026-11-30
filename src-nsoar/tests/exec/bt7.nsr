@@ -1,0 +1,21 @@
+package main
+import "fmt"
+import "big"
+
+fn main()
+{
+    val a, _ := big.SetString("170141183460469231731687303715884105727")
+    val one := big.NewInt(1)
+    fmt.Println("add=" + big.String(big.Add(a, one)))
+    fmt.Println("orig=" + big.String(a))
+
+    val c, _ := big.SetString("999999999999")
+    val d, _ := big.SetString("999999999999")
+    fmt.Println("mul=" + big.String(big.Mul(c, d)))
+
+    val e, _ := big.SetString("-123")
+    fmt.Println("neg=" + big.String(e))
+    val f, _ := big.SetString("7")
+    val g, _ := big.SetString("2")
+    fmt.Println("quo=" + big.String(big.Quo(f, g)))
+}

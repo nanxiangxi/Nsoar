@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/06_switch.md §3
+// 设计要求: y> 不终止执行，其后的语句仍执行
+// 判定点: 先输出 after，再输出结果 5
+
+package main
+import "fmt"
+
+fn main()
+{
+    val r := switch 1
+    {
+        case 1:
+        {
+            y> 5
+            fmt.Println("after")
+        }
+        default:
+        {
+            y> 6
+        }
+    }
+    fmt.Println(fmt.ToString(r))
+}

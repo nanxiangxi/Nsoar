@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5
+// 设计要求: 返回本函数局部结构体的字段容器：所有权搬移给调用方，局部收尾不重复释放
+// 判定点: 返回的数组可读且不崩溃（源字段已置零）
+package main
+import "fmt"
+
+struct Box
+{
+    items []i64
+}
+
+fn take() : []i64
+{
+    val b := Box { items: [1, 2, 3] }
+    r> b.items
+}
+
+fn main()
+{
+    val xs := take()
+    assume(xs.len() > 0)
+    assume(xs.len() > 2)
+    fmt.Println(fmt.ToString(xs[0] + xs[2]))
+}

@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 浮点取模不支持
+// 判定点: 5.0 % 2.0 编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    val bad := 5.0 % 2.0
+    fmt.Println(fmt.ToString(bad))
+}

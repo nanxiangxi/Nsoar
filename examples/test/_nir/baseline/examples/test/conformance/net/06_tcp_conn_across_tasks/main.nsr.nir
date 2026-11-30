@@ -1,0 +1,47 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 0
+
+define void @echo(i64 %c) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %data = val_decl i64, 0
+    %v40 = val_ref %data
+    %v41 = arr.len %v40
+    %v42 = icmp sgt %v41, 0
+    br %v42, label %bb1, label %bb2
+  bb1: [if.then]
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v43 = call void @c.Close()
+    scope_end %fn_exit pops=0 vars=[data]
+    ret void
+}
+
+define void @acceptAndDispatch(i64 %l) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %c = val_decl i64, 0
+    %v44 = call void @c.Valid()
+    br <nil>, label %bb1, label %bb2
+  bb1: [if.then]
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    scope_end %fn_exit pops=0 vars=[c]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v45 = call void @net.Listen(0)
+    %l = val_decl i64
+    %v46 = call void @l.Port()
+    %port = val_decl i64
+    scope_end %fn_exit pops=0 vars=[l port]
+    ret void
+}
+

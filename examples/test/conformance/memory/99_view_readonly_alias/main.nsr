@@ -1,0 +1,22 @@
+// 设计来源: docs/开发流程/内存管理/设计-借用视图句柄语义.md §2（§9.1 A）
+// 设计要求: 区域所有者元素绑定是借用句柄（不复制）；宿主 push 不改变
+//           对象身份，视图仍读到同一个对象。
+// 判定点: b.xs[0] = 1；宿主长度 2。
+package main
+import "fmt"
+
+struct Inner
+{
+    xs []i64
+}
+
+fn main()
+{
+    val mut a []Inner = []
+    a.push(Inner { xs: [1, 2, 3] })
+    val b := a[0]
+    a.push(Inner { xs: [9] })
+    assume(b.xs.len() > 0)
+    fmt.Println(fmt.ToString(b.xs[0]))
+    fmt.Println(fmt.ToString(a.len()))
+}

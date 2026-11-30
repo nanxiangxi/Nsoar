@@ -1,0 +1,49 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §6.1（纯值类型内联）
+// 设计要求: 值结构体作为 Map 值时按本体字节内联存储；get/set/字段写入/
+//           values 快照/缺失键零值/删除都必须保持值语义。
+// 判定点: 读写独立、快照深拷贝、缺失键返回零值、删除后内容正确。
+
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+    y i64
+    tag string
+}
+
+fn show(p P) : string
+{
+    r> p.tag + ":" + fmt.ToString(p.x) + "," + fmt.ToString(p.y)
+}
+
+fn main()
+{
+    val mut m map[string]P = {}
+    m.set("a", P { x: 1, y: 10, tag: "a" })
+
+    // 读取是值复制：随后改 Map 不影响已绑定变量
+    val p := m["a"]
+    m["a"].tag = "A"
+    fmt.Println(p.tag)
+    fmt.Println(m["a"].tag)
+
+    // values 是独立快照
+    val vals := m.values()
+    assume(vals.len() > 0)
+    m["a"].x = 5
+    fmt.Println(fmt.ToString(vals[0].x))
+    fmt.Println(show(vals[0]))
+
+    // 缺失键零值
+    val missing := m["zz"]
+    fmt.Println(show(missing))
+
+    // 增删
+    m.set("b", P { x: 2, y: 20, tag: "b" })
+    fmt.Println(fmt.ToString(m.len()))
+    m.del("a")
+    fmt.Println(fmt.ToString(m.len()))
+    fmt.Println(show(m["b"]))
+}

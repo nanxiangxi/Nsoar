@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §4
+// 设计要求: 主程序（package main）多文件同样受「本文件私有」约束——
+//           全小写包级函数不能被同包其他文件访问。
+// 判定点: main.nsr 跨文件调用 a.nsr 的 helper_lower → 编译失败（文件私有）。
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(helper_lower(1)))
+}

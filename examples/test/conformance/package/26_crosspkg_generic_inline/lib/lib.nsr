@@ -1,0 +1,16 @@
+package lib
+
+struct Box<T> {
+    value T
+}
+
+fn Wrap<T>(v T) : Box<T> {
+    r> Box<T> { value: v }
+}
+
+// 返回类型是类型参数 T —— 符号表里的签名是模板。
+// 跨包内联使用时（fmt.ToString(lib.Unwrap(b))）必须能推出具体类型，
+// 否则外层泛型推断失败。
+fn Unwrap<T>(b Box<T>) : T {
+    r> b.value
+}

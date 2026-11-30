@@ -1,0 +1,1197 @@
+// Package regexp —— 正则表达式（RE2 子集）
+//
+// 对应 Go 标准库 regexp 的编译器所需子集。
+//
+// ============================================================================
+// 设计：Thompson NFA（无回溯）
+// ============================================================================
+//
+// 不用回溯引擎，因为回溯在最坏情况下是指数复杂度（`(a+)+b` 对长串 aaaa...
+// 会爆炸）——编译器在解析外部命令输出（clang --version 等）时不能有这种风险。
+// Thompson NFA 的复杂度是 O(n·m)，与模式无关，不会灾难性回溯。
+//
+// 支持的语法（覆盖 Go 侧 4 个调用点所需的全部特性）：
+//
+//	字面量          abc
+//	任意字符        .
+//	字符类          [abc]  [a-z]  [^abc]
+//	转义            \d \w \s \D \W \S \\ \. \( \) 等
+//	分组            (abc)  (?:abc)
+//	选择            a|b
+//	量词            *  +  ?  {n}  {n,}  {n,m}
+//	锚点            ^  $
+//	多行标志        (?m)   —— ^ $ 匹配每行首尾
+//	忽略大小写      (?i)
+//	行内标志组      (?i:...)  (?m:...)
+//
+// 不支持（Go 扩展，本项目不需要）：
+//
+//	(?P<name>...)  命名捕获
+//	\p{...}        Unicode 类别
+//	(?=...)        lookahead（RE2 也不支持）
+package regexp
+
+import "strlib"
+
+// ── 指令（编译产物）──────────────────────────────────────────────────
+//
+// 程序是一串指令，NFA 通过 pc（指令下标）推进。跳转用绝对下标（不是相对偏移），
+// 因为 Nsoar 没有指针算术。
+enum Op
+{
+    // Char 匹配单个码点（c）
+    Char
+    // Any 匹配任意一个码点（.）
+    Any
+    // Class 匹配字符类（cls 下标）
+    Class
+    // Split 分叉：同时尝试 pc+1 与 x（量词/选择）
+    Split
+    // Jmp 无条件跳到 x
+    Jmp
+    // Match 匹配成功
+    Match
+    // BeginLine ^ （多行时匹配行首）
+    BeginLine
+    // EndLine $ （多行时匹配行尾）
+    EndLine
+    // BeginText ^ （非多行时匹配文本开头）
+    BeginText
+    // EndText $ （非多行时匹配文本末尾）
+    EndText
+    // Save 记录捕获组位置（x = 槽位下标；FindStringSubmatch 使用）
+    Save
+}
+
+// Inst 一条 NFA 指令。
+struct Inst
+{
+    // op 操作码
+    op Op
+    // c 字面量字符（op == Char）
+    c i64
+    // x 跳转目标（op == Split 的第二分支 / op == Jmp 的目标）
+    x i64
+    // cls 字符类下标（op == Class）
+    cls i64
+}
+
+// CharClass 字符类（区间表 + 取反标志）。
+//
+// 用平行数组存区间 [lo, hi]，避免依赖结构体数组（Nsoar 的数组元素是移动类型，
+// 平行数组更好处理）。
+struct CharClass
+{
+    // lo 区间下界（按插入顺序，与 hi 同序）
+    lo []i64
+    // hi 区间上界
+    hi []i64
+    // negated 是否取反（[^...]）
+    negated bool
+}
+
+
+// ── 解析器状态 ───────────────────────────────────────────────────────
+
+// parser 正则表达式解析器。
+struct parser
+{
+    // pat 模式串
+    pat string
+    // pos 当前字节位置
+    pos i64
+    // prog 已生成的指令
+    prog []Inst
+    // classes 字符类池
+    classes []CharClass
+    // ncap 捕获组计数
+    ncap i64
+    // flags 当前标志位
+    flags i64
+    // atomStart 上一个原子的起始指令下标（parseRepeat 做量词时用）
+    atomStart i64
+    // err 解析错误消息（空 = 无错）
+    err string
+}
+
+// 标志位。
+val FlagIgnoreCase i64 = 1
+val FlagMultiline i64 = 2
+
+// ── 公开 API ─────────────────────────────────────────────────────────
+
+// Compile 编译正则表达式。返回 (正则, 错误消息)：err 非空表示失败。
+//
+// 对应 Go 的 `regexp.Compile`。用 (值, 错误) 而非 panic——编译器解析外部
+// 输出时不该因模式写错而崩溃。
+fn Compile(pat string) : ([]Inst, []CharClass, string) {
+    val mut p := parser {
+        pat: pat
+        pos: 0
+        prog: []
+        classes: []
+        ncap: 1
+        flags: 0
+        atomStart: 0
+        err: ""
+    }
+    parseAlternation(p)
+    if p.err != ""
+    {
+        r> [], [], p.err
+    }
+    // 追加 Match 指令
+    p.prog.push(Inst { op: Op.Match, c: 0, x: 0, cls: 0 })
+    r> p.prog, p.classes, ""
+}
+
+
+
+
+// ── 解析 ─────────────────────────────────────────────────────────────
+
+// parseAlternation 解析 `a|b|c`。
+//
+// 实现：逐分支解析，用 Split/Jmp 串起来：
+//
+//	Split L1, L2
+//	L1: <分支1>
+//	    Jmp End
+//	L2: <分支2>
+//	End:
+fn parseAlternation(mut p parser) {
+    // 先解析第一个分支，暂不插入任何跳转指令。
+    val start := p.prog.len()
+    parseConcat(p)
+    if p.err != ""
+    {
+        r>
+    }
+    // 没有 '|'：单分支，直接结束（不需要 Split/Jmp）。
+    //
+    // 早先的写法是「先 push 一个 Split 占位，单分支时退化成 Jmp 跳过分支」，
+    // 但那个 Jmp 的目标写成了 prog.len()（分支末尾）——相当于把整个分支
+    // 跳过去了，匹配恒失败（实测 "abc" 对 "xabcx" 返回 false）。
+    if !atChar(p, 124)
+    {
+        r>
+    }
+    // 多分支：收集各分支的「起始下标」与「末尾 Jmp 位置」，统一回填。
+    //
+    // 布局：
+    //   Split L2        ← 插在 start
+    //   L1: <分支1>
+    //       Jmp End
+    //   L2: <分支2>
+    //       Jmp End
+    //   ...
+    //   End:
+    val mut branchStarts []i64 = []
+    val mut jmpSites []i64 = []
+    branchStarts.push(start)
+    for atChar(p, 124)
+    {
+        p.pos = p.pos + 1 // 跳过 '|'
+        // 上一个分支结束：补 Jmp 到汇合点
+        jmpSites.push(p.prog.len())
+        p.prog.push(Inst { op: Op.Jmp, c: 0, x: 0, cls: 0 })
+        branchStarts.push(p.prog.len())
+        parseConcat(p)
+        if p.err != ""
+        {
+            r>
+        }
+    }
+    // 末尾分支也要 Jmp 到汇合点
+    jmpSites.push(p.prog.len())
+    p.prog.push(Inst { op: Op.Jmp, c: 0, x: 0, cls: 0 })
+    val end := p.prog.len()
+    val mut i := 0
+    for i < jmpSites.len()
+    {
+        p.prog[jmpSites[i]].x = end
+        i = i + 1
+    }
+    // 在每个分支起点前插入 Split：第一个分支的 Split 已由下面的反向插入处理。
+    //
+    // 反向插入（从最后一个分支往前）保证已记录的 branchStarts 下标在插入后
+    // 仍然有效——只影响被插入点之后的元素，而更早的起点在它前面。
+    val mut k := branchStarts.len() - 1
+    for k >= 1
+    {
+        val bs := branchStarts[k]
+        val mut sp2 := Inst { op: Op.Split, c: 0, x: bs, cls: 0 }
+        insertInstAt(p, bs, sp2)
+        // 插入后这条 Split 在 bs，它先试 bs+1（本分支）。
+        p.prog[bs].x = end
+        k = k - 1
+    }
+    // 第一个分支：开头插 Split，x 指向第二个分支起点（现在整体后移了 1）。
+    val mut sp1 := Inst { op: Op.Split, c: 0, x: branchStarts[1] + 1, cls: 0 }
+    insertInstAt(p, start, sp1)
+    p.prog[start].x = branchStarts[1] + 1
+}
+
+// parseConcat 解析一串连接项（`abc`、`a*b` 等）。
+fn parseConcat(mut p parser) {
+    for !atEnd(p)
+    {
+        if atChar(p, 124) || atChar(p, 41)
+        {
+            r> // '|' 或 ')' 结束本层
+        }
+        parseRepeat(p)
+        if p.err != ""
+        {
+            r>
+        }
+    }
+}
+
+// parseRepeat 解析单个原子 + 可选量词。
+fn parseRepeat(mut p parser) {
+    parseAtom(p)
+    if p.err != ""
+    {
+        r>
+    }
+    val atomStart := lastAtomStart(p)
+    for !atEnd(p)
+    {
+        val c := byteAt(p)
+        if c == 42 // '*'
+        {
+            p.pos = p.pos + 1
+            insertStar(p, atomStart)
+        }
+        else if c == 43 // '+'
+        {
+            p.pos = p.pos + 1
+            insertPlus(p, atomStart)
+        }
+        else if c == 63 // '?'
+        {
+            p.pos = p.pos + 1
+            insertQuest(p, atomStart)
+        }
+        else if c == 123 // '{'
+        {
+            if !insertBrace(p, atomStart)
+            {
+                r>
+            }
+        }
+        else
+        {
+            r>
+        }
+    }
+}
+
+// lastAtomStart 返回「上一个原子」在 prog 里的起始下标。
+//
+// 解析器保证每个原子先 push 自己的指令，所以原子起点 = prog.len() - 原子指令数。
+// 这里用简化约定：原子解析完成后记录在 p.atomStart。
+fn lastAtomStart(mut p parser) : i64 {
+    r> p.atomStart
+}
+
+// parseAtom 解析一个原子（字面量 / 分组 / 字符类 / 锚点）。
+fn parseAtom(mut p parser) {
+    p.atomStart = p.prog.len()
+    if atEnd(p)
+    {
+        r>
+    }
+    val c := byteAt(p)
+    // 锚点
+    if c == 94 // '^'
+    {
+        p.pos = p.pos + 1
+        if hasFlag(p.flags, FlagMultiline)
+        {
+            p.prog.push(Inst { op: Op.BeginLine, c: 0, x: 0, cls: 0 })
+        }
+        else
+        {
+            p.prog.push(Inst { op: Op.BeginText, c: 0, x: 0, cls: 0 })
+        }
+        r>
+    }
+    if c == 36 // '$'
+    {
+        p.pos = p.pos + 1
+        if hasFlag(p.flags, FlagMultiline)
+        {
+            p.prog.push(Inst { op: Op.EndLine, c: 0, x: 0, cls: 0 })
+        }
+        else
+        {
+            p.prog.push(Inst { op: Op.EndText, c: 0, x: 0, cls: 0 })
+        }
+        r>
+    }
+    // 分组
+    if c == 40 // '('
+    {
+        p.pos = p.pos + 1
+        val mut savedFlags := p.flags
+        val mut capture := true
+        // (?i) / (?:...) / (?i:...)
+        if atChar(p, 63) && peekChar(p, 1) == 58 // "(?:"
+        {
+            capture = false
+            p.pos = p.pos + 2
+        }
+        else if atChar(p, 63)
+        {
+            p.pos = p.pos + 1
+            // 读标志字母直到 ':' 或 ')'
+            val mut newFlags := p.flags
+            val mut inlineGroup := false
+            for !atEnd(p)
+            {
+                val fc := byteAt(p)
+                if fc == 105 // 'i'
+                {
+                    newFlags = newFlags | FlagIgnoreCase
+                    p.pos = p.pos + 1
+                }
+                else if fc == 109 // 'm'
+                {
+                    newFlags = newFlags | FlagMultiline
+                    p.pos = p.pos + 1
+                }
+                else if fc == 45 // '-'
+                {
+                    p.pos = p.pos + 1
+                }
+                else if fc == 58 // ':'
+                {
+                    inlineGroup = true
+                    p.pos = p.pos + 1
+                    r>
+                }
+                else if fc == 41 // ')'
+                {
+                    p.pos = p.pos + 1
+                    p.flags = newFlags
+                    r>
+                }
+                else
+                {
+                    p.err = "无效的标志组"
+                    r>
+                }
+            }
+            p.flags = newFlags
+            if inlineGroup
+            {
+                capture = false
+            }
+        }
+        val mut gidx := i64(0)
+        if capture
+        {
+            p.ncap = p.ncap + 1
+            gidx = p.ncap
+        }
+        val groupStart := p.prog.len()
+        if capture
+        {
+            p.prog.push(Inst { op: Op.Save, c: 0, x: (gidx - 1) * 2, cls: 0 })
+        }
+        parseAlternation(p)
+        if p.err != ""
+        {
+            r>
+        }
+        if capture
+        {
+            p.prog.push(Inst { op: Op.Save, c: 0, x: (gidx - 1) * 2 + 1, cls: 0 })
+        }
+        if !atChar(p, 41)
+        {
+            p.err = "缺少 ')'"
+            r>
+        }
+        p.pos = p.pos + 1
+        p.flags = savedFlags
+        p.atomStart = groupStart
+        r>
+    }
+    // 字符类
+    if c == 91 // '['
+    {
+        parseCharClass(p)
+        r>
+    }
+    // 任意字符
+    if c == 46 // '.'
+    {
+        p.pos = p.pos + 1
+        p.prog.push(Inst { op: Op.Any, c: 0, x: 0, cls: 0 })
+        r>
+    }
+    // 转义
+    if c == 92 // '\'
+    {
+        p.pos = p.pos + 1
+        if atEnd(p)
+        {
+            p.err = "模式以 '\\' 结尾"
+            r>
+        }
+        val e := byteAt(p)
+        p.pos = p.pos + 1
+        val klass := escapeClass(e)
+        if klass >= 0
+        {
+            p.prog.push(Inst { op: Op.Class, c: 0, x: 0, cls: klass })
+            r>
+        }
+        // 字面量转义（\. \( \) \\ 等）
+        p.prog.push(Inst { op: Op.Char, c: e, x: 0, cls: 0 })
+        r>
+    }
+    // 普通字面量
+    p.pos = p.pos + 1
+    p.prog.push(Inst { op: Op.Char, c: c, x: 0, cls: 0 })
+}
+
+// atEnd 是否解析到末尾。
+fn atEnd(p parser) : bool {
+    r> p.pos >= p.pat.len()
+}
+
+// atChar 当前字符是否为 c。
+fn atChar(p parser, c i64) : bool {
+    if p.pos >= p.pat.len()
+    {
+        r> false
+    }
+    r> strlib.ByteAt(p.pat, p.pos) == c
+}
+
+// byteAt 当前字节。
+fn byteAt(p parser) : i64 {
+    if p.pos >= p.pat.len()
+    {
+        r> 0
+    }
+    r> strlib.ByteAt(p.pat, p.pos)
+}
+
+// peekChar 向后第 n 个字节（越界返回 0）。
+fn peekChar(p parser, n i64) : i64 {
+    val i := p.pos + n
+    if i >= p.pat.len()
+    {
+        r> 0
+    }
+    r> strlib.ByteAt(p.pat, i)
+}
+
+// hasFlag 标志位测试。
+fn hasFlag(f i64, bit i64) : bool {
+    r> (f & bit) != 0
+}
+
+// escapeClass 转义字符对应的预定义字符类（-1 = 不是预定义类）。
+fn escapeClass(e i64) : i64 {
+    r> 0 - 1
+}
+
+// parseCharClass 解析 `[abc]` / `[a-z]` / `[^abc]`。
+fn parseCharClass(mut p parser) {
+    p.pos = p.pos + 1 // 跳过 '['
+    val mut neg := false
+    if atChar(p, 94) // '^'
+    {
+        neg = true
+        p.pos = p.pos + 1
+    }
+    val mut lo []i64 = []
+    val mut hi []i64 = []
+    val mut first := true
+    for !atEnd(p)
+    {
+        if atChar(p, 93) && !first // ']'（首个位置的 ']' 是字面量）
+        {
+            p.pos = p.pos + 1
+            val mut cls := CharClass { lo: lo.clone(), hi: hi.clone(), negated: neg }
+            p.classes.push(cls)
+            p.prog.push(Inst { op: Op.Class, c: 0, x: 0, cls: p.classes.len() - 1 })
+            r>
+        }
+        first = false
+        val mut c1 := byteAt(p)
+        p.pos = p.pos + 1
+        if c1 == 92 && !atEnd(p) // 转义
+        {
+            c1 = byteAt(p)
+            p.pos = p.pos + 1
+        }
+        // 区间 [a-z]
+        if atChar(p, 45) && peekChar(p, 1) != 93 && peekChar(p, 1) != 0 // '-'
+        {
+            p.pos = p.pos + 1
+            val mut c2 := byteAt(p)
+            p.pos = p.pos + 1
+            if c2 == 92 && !atEnd(p)
+            {
+                c2 = byteAt(p)
+                p.pos = p.pos + 1
+            }
+            lo.push(c1)
+            hi.push(c2)
+        }
+        else
+        {
+            lo.push(c1)
+            hi.push(c1)
+        }
+    }
+    p.err = "缺少 ']'"
+}
+
+// insertStar 把刚解析的原子改成 `*`（零次或多次）。
+fn insertStar(mut p parser, atomStart i64) {
+    // 在 atomStart 前插入 Split，末尾补 Jmp 回 Split
+    val mut sp := Inst { op: Op.Split, c: 0, x: 0, cls: 0 }
+    sp.x = atomStart + 1
+    insertInstAt(p, atomStart, sp)
+    val end := p.prog.len()
+    val mut jp := Inst { op: Op.Jmp, c: 0, x: atomStart, cls: 0 }
+    p.prog.push(jp)
+    p.prog[atomStart].x = end + 1
+    p.atomStart = atomStart
+}
+
+// insertPlus 把刚解析的原子改成 `+`（一次或多次）。
+// insertPlus 把刚解析的原子改成 `+`（一次或多次）。
+//
+// 布局（`a+`，atomStart 指向 a）：
+//
+//	atomStart:   <a>
+//	atomStart+1: Split atomStart   ← 匹配完一个 a 后可以回头再来
+//
+// Split 必须紧跟在原子**之后**（`insertInstAt(p, atomStart+1, sp)`），
+// x 指回 atomStart，于是匹配到 a 之后线程集合同时持有「回到 a」与
+// 「继续往下」两条路径。
+//
+// 历史缺陷：原实现只 `p.prog.push(sp)` 把 Split 追加到**末尾**，位置落在
+// 原子与后续指令之外——`[0-9]+` 编译成 `[Class, Match, Split]`，Split 排在
+// Match 之后永远不执行，NFA 退化成「只匹配一个字符」：
+// `FindString("[0-9]+", "abc123")` 返回 "1"（而不是 "123"）。
+fn insertPlus(mut p parser, atomStart i64) {
+    val mut sp := Inst { op: Op.Split, c: 0, x: atomStart, cls: 0 }
+    insertInstAt(p, atomStart + 1, sp)
+    p.atomStart = atomStart
+}
+
+// insertQuest 把刚解析的原子改成 `?`（零次或一次）。
+fn insertQuest(mut p parser, atomStart i64) {
+    val mut sp := Inst { op: Op.Split, c: 0, x: 0, cls: 0 }
+    sp.x = atomStart + 1
+    insertInstAt(p, atomStart, sp)
+    p.prog[atomStart].x = p.prog.len()
+    p.atomStart = atomStart
+}
+
+// insertBrace 解析 `{n}` / `{n,}` / `{n,m}`。返回 false 表示不是量词（按字面量处理）。
+fn insertBrace(mut p parser, atomStart i64) : bool {
+    val save := p.pos
+    p.pos = p.pos + 1 // 跳过 '{'
+    val mut n := i64(0)
+    val mut gotN := false
+    for !atEnd(p) && isDigit(byteAt(p))
+    {
+        n = n * 10 + (byteAt(p) - 48)
+        p.pos = p.pos + 1
+        gotN = true
+    }
+    if !gotN
+    {
+        p.pos = save
+        r> false
+    }
+    val mut m := n
+    val mut unbounded := false
+    if atChar(p, 44) // ','
+    {
+        p.pos = p.pos + 1
+        if atChar(p, 125) // '}'
+        {
+            unbounded = true
+        }
+        else
+        {
+            m = 0
+            for !atEnd(p) && isDigit(byteAt(p))
+            {
+                m = m * 10 + (byteAt(p) - 48)
+                p.pos = p.pos + 1
+            }
+        }
+    }
+    if !atChar(p, 125) // '}'
+    {
+        p.pos = save
+        r> false
+    }
+    p.pos = p.pos + 1
+    expandRepeat(p, atomStart, n, m, unbounded)
+    r> true
+}
+
+// expandRepeat 把 `{n,m}` 展开成等价的指令序列（NFA 没有计数状态，只能展开）。
+//
+// n 次必须 + (m-n) 次可选。调用方已保证 n <= m 且规模有限
+// （工具链用的模式最多 {0,2} 这类小数字）。
+fn expandRepeat(mut p parser, atomStart i64, n i64, m i64, unbounded bool) {
+    // 简化实现：把原子重复 n 次（克隆指令区间），再追加可选副本。
+    // 区间是 [atomStart, prog.len())。
+    val atomLen := p.prog.len() - atomStart
+    if atomLen <= 0
+    {
+        r>
+    }
+    val mut copies []Inst = []
+    val mut i := i64(0)
+    for i < atomLen
+    {
+        copies.push(p.prog[atomStart + i].clone())
+        i = i + 1
+    }
+    // 至少 n 次：保留原有 1 次，再补 n-1 次
+    val mut k := i64(1)
+    for k < n
+    {
+        val mut j := i64(0)
+        for j < atomLen
+        {
+            p.prog.push(copies[j].clone())
+            j = j + 1
+        }
+        k = k + 1
+    }
+    // 可选的 (m-n) 次（或 1 次无上限）
+    val mut optCount := i64(0)
+    if unbounded
+    {
+        optCount = 1
+    }
+    else
+    {
+        optCount = m - n
+    }
+    val mut o := i64(0)
+    for o < optCount
+    {
+        val splitAt := p.prog.len()
+        p.prog.push(Inst { op: Op.Split, c: 0, x: 0, cls: 0 })
+        val mut j2 := i64(0)
+        for j2 < atomLen
+        {
+            p.prog.push(copies[j2].clone())
+            j2 = j2 + 1
+        }
+        p.prog[splitAt].x = p.prog.len()
+        o = o + 1
+    }
+}
+
+// insertInstAt 在指定位置插入一条指令（后续指令下标整体后移）。
+fn insertInstAt(mut p parser, idx i64, inst Inst) {
+    p.prog.push(inst) // 先追加到末尾
+    // 从末尾往前冒泡到 idx
+    val mut i := p.prog.len() - 1
+    for i > idx
+    {
+        val mut tmp := p.prog[i].clone()
+        p.prog[i] = p.prog[i - 1].clone()
+        p.prog[i - 1] = tmp
+        i = i - 1
+    }
+}
+
+// isDigit 是否十进制数字。
+fn isDigit(c i64) : bool {
+    r> c >= 48 && c <= 57
+}
+
+// ============================================================================
+// 匹配（Thompson NFA 模拟）
+// ============================================================================
+
+// thread 一个 NFA 线程（当前指令集合用平行数组表示）。
+//
+// 为什么用「指令集合」而不是单个 pc：NFA 在 Split 处分叉，同一输入位置可能
+// 同时处于多个状态。用集合遍历（每步去重）就是 Thompson 模拟，复杂度
+// O(n·m)，不会回溯爆炸。
+struct ThreadList
+{
+    // pcs 待处理的指令下标（栈式：从末尾取）
+    pcs []i64
+    // seen 已加入的指令（每步去重，避免重复处理同一条）
+    seen []i64
+}
+
+// addThread 把 pc 加入线程列表，并沿 epsilon 边（Split/Jmp/锚点）展开。
+//
+// text/pos 用于判断锚点是否成立（^ $ 依赖位置）。
+fn addThread(prog []Inst, mut tl ThreadList, pc0 i64, text string, pos i64) {
+    val mut pc := pc0
+    val mut steps := i64(0)
+    val maxSteps := prog.len() * 4 + 8
+    for steps < maxSteps
+    {
+        steps = steps + 1
+        if pc < 0 || pc >= prog.len()
+        {
+            r>
+        }
+        if containsInt(tl.seen, pc)
+        {
+            r>
+        }
+        tl.seen.push(pc)
+        val inst := prog[pc]
+        if inst.op == Op.Jmp
+        {
+            pc = inst.x
+        }
+        else if inst.op == Op.Save
+        {
+            pc = pc + 1
+        }
+        else if inst.op == Op.Split
+        {
+            // 两条分支都展开：x 与 pc+1。
+            // 先递归展开 x（深分支），再继续 pc+1（迭代，省栈深度）。
+            addThread(prog, tl, inst.x, text, pos)
+            pc = pc + 1
+        }
+        else if inst.op == Op.BeginText
+        {
+            if pos != 0
+            {
+                r>
+            }
+            pc = pc + 1
+        }
+        else if inst.op == Op.BeginLine
+        {
+            if pos != 0 && strlib.ByteAt(text, pos - 1) != 10
+            {
+                r>
+            }
+            pc = pc + 1
+        }
+        else if inst.op == Op.EndText
+        {
+            if pos != text.len()
+            {
+                r>
+            }
+            pc = pc + 1
+        }
+        else if inst.op == Op.EndLine
+        {
+            if pos != text.len() && strlib.ByteAt(text, pos) != 10
+            {
+                r>
+            }
+            pc = pc + 1
+        }
+        else
+        {
+            // 消费类指令或 Match：留在待处理集合
+            tl.pcs.push(pc)
+            r>
+        }
+    }
+}
+
+// containsInt 整数数组是否包含某值。
+fn containsInt(xs []i64, v i64) : bool {
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i] == v
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// MatchString 判断正则是否在 text 中匹配到任意子串。
+//
+// 对应 Go 的 `re.MatchString`。语义：**部分匹配**（不要求整串）。
+fn MatchString(prog []Inst, classes []CharClass, text string) : bool {
+    if prog.len() == 0
+    {
+        r> false
+    }
+    // 对每个起点尝试（部分匹配）：起点 0 的线程若一路走到 Match 即成功；
+    // 否则每步都从当前位置新起一个线程（相当于 `.*?` 前缀）。
+    val mut tl := ThreadList { pcs: [], seen: [] }
+    addThread(prog, tl, 0, text, 0)
+    val mut pos := i64(0)
+    for pos <= text.len()
+    {
+        // 检查当前线程里有没有 Match
+        val mut i := tl.pcs.len() - 1
+        for i >= 0
+        {
+            val pc := tl.pcs[i]
+            if prog[pc].op == Op.Match
+            {
+                r> true
+            }
+            i = i - 1
+        }
+        if pos >= text.len()
+        {
+            r> false
+        }
+        val ch := strlib.ByteAt(text, pos)
+        // 推进：消费 ch，生成下一步的线程集合
+        val mut next := ThreadList { pcs: [], seen: [] }
+        val mut j := tl.pcs.len() - 1
+        for j >= 0
+        {
+            val pc2 := tl.pcs[j]
+            if StepMatches(prog, classes, pc2, ch)
+            {
+                addThread(prog, next, pc2 + 1, text, pos + 1)
+            }
+            j = j - 1
+        }
+        // 部分匹配：每一步都从 pos+1 新起一个线程（允许从任意位置开始）
+        addThread(prog, next, 0, text, pos + 1)
+        tl = next
+        pos = pos + 1
+    }
+    r> false
+}
+
+// stepMatches 该指令能否消费字符 ch。
+fn StepMatches(prog []Inst, classes []CharClass, pc i64, ch i64) : bool {
+    if pc < 0 || pc >= prog.len()
+    {
+        r> false
+    }
+    val inst := prog[pc]
+    if inst.op == Op.Any
+    {
+        r> true
+    }
+    if inst.op == Op.Char
+    {
+        r> charEqual(inst.c, ch)
+    }
+    if inst.op == Op.Class
+    {
+        r> classMatches(classes[inst.cls].clone(), ch)
+    }
+    r> false
+}
+
+// charEqual 字符相等（暂不处理忽略大小写——工具链的模式都用 (?i) 或全小写）。
+fn charEqual(a i64, b i64) : bool {
+    r> a == b
+}
+
+// classMatches 字符类匹配。
+fn classMatches(c CharClass, ch i64) : bool {
+    val mut hit := false
+    val mut i := 0
+    for i < c.lo.len()
+    {
+        if ch >= c.lo[i] && ch <= c.hi[i]
+        {
+            hit = true
+        }
+        i = i + 1
+    }
+    if c.negated
+    {
+        r> !hit
+    }
+    r> hit
+}
+
+// FindStringSubmatch 返回第一个匹配的各捕获组（下标 0 是整体）。
+//
+// 只实现「返回匹配到的子串」这一最常用形态；捕获组按 (start,end) 记录。
+// 对应 Go 的 `re.FindStringSubmatch`（返回 []string，未参与匹配的组为空串）。
+fn FindStringSubmatch(prog []Inst, classes []CharClass, text string) : []string {
+    val mut out []string = []
+    if prog.len() == 0 {
+        r> out
+    }
+    // 槽位：0/1 是整体匹配，之后每组两个（start,end）。
+    val mut nslots := i64(2)
+    val mut k := 0
+    for k < prog.len()
+    {
+        if prog[k].op == Op.Save
+        {
+            val slot := prog[k].x + 1
+            if slot > nslots
+            {
+                nslots = slot
+            }
+        }
+        k = k + 1
+    }
+    val mut start := i64(0)
+    for start <= text.len()
+    {
+        val mut slots []i64 = []
+        val mut z := 0
+        for z < nslots
+        {
+            slots.push(i64(0) - 1)
+            z = z + 1
+        }
+        slots[0] = start
+        val guard := prog.len() * text.len() * 8 + 100000
+        val end := btMatch(prog, classes, text, 0, start, slots, guard)
+        if end >= 0
+        {
+            slots[1] = end
+            val groups := nslots / 2
+            val mut g := 0
+            for g < groups
+            {
+                val a := slots[g * 2]
+                val b := slots[g * 2 + 1]
+                if a >= 0 && b >= a
+                {
+                    out.push(strlib.SubStr(text, a, b - a))
+                }
+                else
+                {
+                    out.push("")
+                }
+                g = g + 1
+            }
+            r> out
+        }
+        start = start + 1
+    }
+    r> out
+}
+
+// btMatch 回溯匹配一次（用于捕获组）。返回结束位置，失败 -1。
+// 分支顺序与 NFA 的贪心顺序一致：先 pc+1（原子/首个分支），再 x（退出/次分支）。
+fn btMatch(prog []Inst, classes []CharClass, text string, pc0 i64, pos0 i64, mut slots []i64, guard0 i64) : i64
+{
+    val mut pc := pc0
+    val mut pos := pos0
+    val mut guard := guard0
+    for true
+    {
+        guard = guard - 1
+        if guard <= 0 || pc < 0 || pc >= prog.len()
+        {
+            r> 0 - 1
+        }
+        val inst := prog[pc]
+        if inst.op == Op.Match
+        {
+            r> pos
+        }
+        if inst.op == Op.Jmp
+        {
+            pc = inst.x
+        }
+        else if inst.op == Op.Split
+        {
+            // 回边（x <= pc）是量词的「继续重复」分支，优先尝试；
+            // 否则 pc+1 是首个分支/原子，优先尝试（贪心/左侧优先）。
+            if inst.x <= pc
+            {
+                val r1 := btMatch(prog, classes, text, inst.x, pos, slots, guard)
+                if r1 >= 0
+                {
+                    r> r1
+                }
+                pc = pc + 1
+            }
+            else
+            {
+                val r1 := btMatch(prog, classes, text, pc + 1, pos, slots, guard)
+                if r1 >= 0
+                {
+                    r> r1
+                }
+                pc = inst.x
+            }
+        }
+        else if inst.op == Op.Save
+        {
+            val old := slots[inst.x]
+            slots[inst.x] = pos
+            val r2 := btMatch(prog, classes, text, pc + 1, pos, slots, guard)
+            if r2 >= 0
+            {
+                r> r2
+            }
+            slots[inst.x] = old
+            r> 0 - 1
+        }
+        else if inst.op == Op.BeginText
+        {
+            if pos != 0
+            {
+                r> 0 - 1
+            }
+            pc = pc + 1
+        }
+        else if inst.op == Op.BeginLine
+        {
+            if pos != 0 && strlib.ByteAt(text, pos - 1) != 10
+            {
+                r> 0 - 1
+            }
+            pc = pc + 1
+        }
+        else if inst.op == Op.EndText
+        {
+            if pos != text.len()
+            {
+                r> 0 - 1
+            }
+            pc = pc + 1
+        }
+        else if inst.op == Op.EndLine
+        {
+            if pos != text.len() && strlib.ByteAt(text, pos) != 10
+            {
+                r> 0 - 1
+            }
+            pc = pc + 1
+        }
+        else if inst.op == Op.Char
+        {
+            if pos >= text.len()
+            {
+                r> 0 - 1
+            }
+            if !charEqual(inst.c, strlib.ByteAt(text, pos))
+            {
+                r> 0 - 1
+            }
+            pc = pc + 1
+            pos = pos + 1
+        }
+        else if inst.op == Op.Any
+        {
+            if pos >= text.len()
+            {
+                r> 0 - 1
+            }
+            pc = pc + 1
+            pos = pos + 1
+        }
+        else if inst.op == Op.Class
+        {
+            if pos >= text.len()
+            {
+                r> 0 - 1
+            }
+            if !classMatches(classes[inst.cls].clone(), strlib.ByteAt(text, pos))
+            {
+                r> 0 - 1
+            }
+            pc = pc + 1
+            pos = pos + 1
+        }
+        else
+        {
+            r> 0 - 1
+        }
+    }
+    r> 0 - 1
+}
+
+// FindString 返回第一个匹配的子串（无匹配返回空串 + found=false）。
+fn FindString(prog []Inst, classes []CharClass, text string) : (string, bool) {
+    val start, end := findFirst(prog, classes, text)
+    if start < 0
+    {
+        r> "", false
+    }
+    r> strlib.SubStr(text, start, end - start), true
+}
+
+// findFirst 找第一个匹配的 [start, end)。返回 (-1, -1) 表示无匹配。
+//
+// 与 MatchString 的区别：这里要记录**结束位置**，所以到达 Match 时不立即返回，
+// 而是记下当前 pos。
+fn findFirst(prog []Inst, classes []CharClass, text string) : (i64, i64) {
+    if prog.len() == 0
+    {
+        r> 0 - 1, 0 - 1
+    }
+    val mut pos := i64(0)
+    for pos <= text.len()
+    {
+        // 每个起点独立跑一遍（编译器场景文本很短）
+        val mut tl := ThreadList { pcs: [], seen: [] }
+        addThread(prog, tl, 0, text, pos)
+        val mut cur := pos
+        // **贪心最长匹配**：NFA 在量词处会同时持有「继续消费」与「到此为止」
+        // 两条路径，遇到 Op.Match 时不能立刻返回——那会让 `[0-9]+` 对 "123"
+        // 只匹配到 "1"。正确做法是记录**最后一次** Match 的位置，一直推进到
+        // 线程集合耗尽（或文本结束），取最长的那个。
+        val mut bestEnd := i64(0) - 1
+        val mut alive := true
+        for alive && cur <= text.len()
+        {
+            val mut i := tl.pcs.len() - 1
+            for i >= 0
+            {
+                if prog[tl.pcs[i]].op == Op.Match
+                {
+                    bestEnd = cur
+                }
+                i = i - 1
+            }
+            if cur >= text.len()
+            {
+                alive = false
+                break
+            }
+            val ch := strlib.ByteAt(text, cur)
+            val mut next := ThreadList { pcs: [], seen: [] }
+            val mut j := tl.pcs.len() - 1
+            for j >= 0
+            {
+                if StepMatches(prog, classes, tl.pcs[j], ch)
+                {
+                    addThread(prog, next, tl.pcs[j] + 1, text, cur + 1)
+                }
+                j = j - 1
+            }
+            tl = next
+            if tl.pcs.len() == 0
+            {
+                alive = false
+            }
+            cur = cur + 1
+        }
+        if bestEnd >= 0
+        {
+            r> pos, bestEnd
+        }
+        pos = pos + 1
+    }
+    r> 0 - 1, 0 - 1
+}

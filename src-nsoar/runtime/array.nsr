@@ -1,0 +1,652 @@
+package runtime
+
+// ============================================================================
+// 数组与闭包操作（运行时自举 D233）
+//
+// 数组布局：[len:8][cap:8][elem0, elem1, ...]
+//            ↑ malloc 返回   ↑ 数组指针（len 在 arr-16，cap 在 arr-8）
+//
+// 闭包/函数值对象与数组共享 len/cap 前缀，使 nsoar_array_get/len/cap 可
+// 直接工作：
+//   [dropfn][rc][len][cap][slot0, ...]
+//     ↑ mem                ↑ obj（obj-32 = dropfn，obj-24 = rc）
+// 捕获槽归对象所有（创建时深克隆/retain 一份独立副本），因此捕获不依赖
+// 源变量的生命周期。引用计数归零时先 dropfn(obj) 释放捕获，再 free 本体。
+//
+// **性能注意**：array_get/set/push/len/cap 在 codegen 里已内联成
+// 「边界检查 + 直接 load/store」（D185/D186），运行时实现只是越界/慢路径
+// 的回退，此处正确性优先，无需再做额外优化。
+// ============================================================================
+
+extern fn nsoar_clone_desc(ptr0 ptr, desc ptr, table ptr) : ptr
+
+fn arrPanic(s string)
+{
+    unsafe
+    {
+        nsoar_panic(mem.dataOf(s))
+    }
+}
+
+fn nilArr() : ptr
+{
+    val p ptr
+    r> p
+}
+
+fn arrLenOf(arr ptr) : i64
+{
+    if arr.isNull()
+    {
+        r> 0
+    }
+    unsafe
+    {
+        r> arr.offset(-16).cast<i64>().load()
+    }
+}
+
+// arrayReserve 预分配容量（D374）：保证 cap >= n，不改变 len。
+//
+// 为什么需要：`[]T{}` + 逐次 push 增长时每次扩容要 realloc + 全量复制，
+// 且扩容瞬间新旧缓冲并存。已知最终规模时（如矩阵结果 C[N*N]）应当预分配
+// ——这正是 Go 的 `make([]T, n)` / Rust 的 `Vec::with_capacity(n)`。
+// 此前 Nsoar 没有等价能力，导致同类代码峰值内存高 1.5–2×
+// （`matmul` 实测 45.8MB vs Go 29.9MB / Rust 26.6MB）。
+//
+// 语义：只增不减（已足够大时是空操作）；空数组（nil）会新分配。
+//
+// **arena 数组走另一条路径**（`nsoar_array_reserve_arena`）：arena 内存
+// 不能 realloc（不是 malloc 来的），必须用 arena 自己的分配器。编译器
+// 按 `varRegion` 标记选入口。
+linkname("nsoar_array_reserve")
+fn arrayReserve(arr ptr, elemSize i64, n i64) : ptr
+{
+    if n <= 0
+    {
+        r> arr
+    }
+    val mut a := arr
+    if a.isNull()
+    {
+        r> arrayNew(elemSize, n)
+    }
+    unsafe
+    {
+        val cap := a.offset(-8).cast<i64>().load()
+        if cap >= n
+        {
+            r> a
+        }
+        val newMem := memRealloc(a.offset(-16), 16 + elemSize * n)
+        if newMem.isNull()
+        {
+            r> a
+        }
+        newMem.offset(8).cast<i64>().store(n)
+        r> newMem.offset(16)
+    }
+}
+
+// arrayReserveArena 预分配容量（arena 数组版，D374）。
+//
+// arena 内存不能 realloc，只能「在 arena 里新分配 + 拷贝旧内容 + 放弃旧块」。
+// 这与 arrayPushArena 的扩容路径同构，区别是不追加元素、只改容量。
+linkname("nsoar_array_reserve_arena")
+fn arrayReserveArena(arr ptr, elemSize i64, n i64) : ptr
+{
+    if n <= 0
+    {
+        r> arr
+    }
+    val mut a := arr
+    if a.isNull()
+    {
+        r> arrayArena(elemSize, n)
+    }
+    unsafe
+    {
+        val len := a.offset(-16).cast<i64>().load()
+        val cap := a.offset(-8).cast<i64>().load()
+        if cap >= n
+        {
+            r> a
+        }
+        // 尝试块尾原地扩展（与 push 扩容同一机制）
+        val grown := arenaTryGrowTail(a, cap, n, elemSize)
+        if !grown.isNull()
+        {
+            r> grown
+        }
+        // 非块尾：新分配一块 + 拷贝
+        val fresh := arrayArenaTailExclusive(elemSize, n)
+        storeI64(fresh.offset(0 - 16), len)
+        mem.copy(fresh, a, elemSize * len)
+        r> fresh
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 创建 / 长度 / 容量
+// ---------------------------------------------------------------------------
+
+linkname("nsoar_array_new")
+fn arrayNew(elemSize i64, count i64) : ptr
+{
+    val mut cap := count
+    if cap <= 0
+    {
+        cap = 4
+    }
+    unsafe
+    {
+        // 16 字节头 + 元素区，整体清零（与 calloc 语义一致：新数组元素是零值）
+        val hdr := mem.zeroed(16 + elemSize * cap)
+        if hdr.isNull()
+        {
+            r> hdr
+        }
+        hdr.cast<i64>().store(count)
+        hdr.offset(8).cast<i64>().store(cap)
+        r> hdr.offset(16)
+    }
+}
+
+linkname("nsoar_array_len")
+fn arrayLen(arr ptr) : i64
+{
+    r> arrLenOf(arr)
+}
+
+linkname("nsoar_array_cap")
+fn arrayCap(arr ptr) : i64
+{
+    if arr.isNull()
+    {
+        r> 0
+    }
+    unsafe
+    {
+        r> arr.offset(-8).cast<i64>().load()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 元素读写（越界 panic；成功路径由 codegen 内联，这里只处理回退）
+// ---------------------------------------------------------------------------
+
+linkname("nsoar_array_set")
+fn arraySet(arr ptr, index i64, v ptr, elemSize i64)
+{
+    if arr.isNull()
+    {
+        arrPanic("数组赋值失败: 数组为空")
+        r>
+    }
+    if v.isNull()
+    {
+        r>
+    }
+    val length := arrLenOf(arr)
+    if index < 0 || index >= length
+    {
+        arrPanic("数组赋值越界")
+        r>
+    }
+    unsafe
+    {
+        mem.copy(arr.offset(index * elemSize), v, elemSize)
+    }
+}
+
+linkname("nsoar_array_get")
+fn arrayGet(arr ptr, index i64, elemSize i64) : ptr
+{
+    if arr.isNull()
+    {
+        arrPanic("数组访问失败: 数组为空")
+        r> nilArr()
+    }
+    val length := arrLenOf(arr)
+    if index < 0 || index >= length
+    {
+        arrPanic("数组索引越界")
+        r> nilArr()
+    }
+    unsafe
+    {
+        r> arr.offset(index * elemSize)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// pop / push / remove
+// ---------------------------------------------------------------------------
+
+linkname("nsoar_array_pop")
+fn arrayPop(arr ptr, elemSize i64) : ptr
+{
+    if arr.isNull()
+    {
+        arrPanic("数组 pop 失败: 数组为空")
+        r> nilArr()
+    }
+    val length := arrLenOf(arr)
+    if length <= 0
+    {
+        arrPanic("数组 pop 失败: 数组为空")
+        r> nilArr()
+    }
+    unsafe
+    {
+        arr.offset(-16).cast<i64>().store(length - 1)
+        r> arr.offset((length - 1) * elemSize)
+    }
+}
+
+linkname("nsoar_array_push")
+fn arrayPush(arr ptr, v ptr, elemSize i64) : ptr
+{
+    val mut a := arr
+    if v.isNull()
+    {
+        r> a
+    }
+    // 零值数组（结构体字段未提供、或 `val mut xs []i64` 之类）是 nil。
+    // 语义上它们是「空数组」，push 必须先分配再写入——直接返回 nil 会让
+    // 元素静默丢失（codegen 快路径已把 nil 导到慢路径，这里必须接住）。
+    if a.isNull()
+    {
+        a = arrayNew(elemSize, 0)
+        if a.isNull()
+        {
+            r> a
+        }
+    }
+    unsafe
+    {
+        val length := a.offset(-16).cast<i64>().load()
+        val cap := a.offset(-8).cast<i64>().load()
+        if length >= cap
+        {
+            val newCap := cap * 2
+            val newMem := memRealloc(a.offset(-16), 16 + elemSize * newCap)
+            if newMem.isNull()
+            {
+                r> a
+            }
+            newMem.offset(8).cast<i64>().store(newCap)
+            a = newMem.offset(16)
+        }
+        mem.copy(a.offset(length * elemSize), v, elemSize)
+        a.offset(-16).cast<i64>().store(length + 1)
+    }
+    r> a
+}
+
+linkname("nsoar_array_remove")
+fn arrayRemove(arr ptr, index i64, elemSize i64) : ptr
+{
+    if arr.isNull()
+    {
+        arrPanic("数组删除失败: 数组为空")
+        r> arr
+    }
+    val length := arrLenOf(arr)
+    if index < 0 || index >= length
+    {
+        arrPanic("数组删除越界")
+        r> arr
+    }
+    unsafe
+    {
+        if index < length - 1
+        {
+            // memmove 语义：重叠区域向后搬
+            val dst := arr.offset(index * elemSize)
+            val srcp := arr.offset((index + 1) * elemSize)
+            val nb := (length - index - 1) * elemSize
+            mem.move(dst, srcp, nb)
+        }
+        arr.offset(-16).cast<i64>().store(length - 1)
+    }
+    r> arr
+}
+
+// ---------------------------------------------------------------------------
+// 切片（复制 [low, high) 为新数组；元素按 desc 深克隆）
+// ---------------------------------------------------------------------------
+
+linkname("nsoar_array_slice_desc")
+fn arraySliceDesc(src ptr, low i64, high i64, desc ptr, table ptr) : ptr
+{
+    val len := arrLenOf(src)
+    if src.isNull() || (low < 0) || (high < low) || (high > len)
+    {
+        arrPanic("数组切片越界")
+        r> nilArr()
+    }
+    val n := high - low
+    val fresh := arrayNew(8, n)
+    if !desc.isNull() && cByteAt(desc, 0) == 105
+    {
+        // 惰性元素：整块按位复制
+        unsafe
+        {
+            mem.copy(fresh, src.offset(low * 8), n * 8)
+        }
+        r> fresh
+    }
+    unsafe
+    {
+        val mut i := 0
+        for i < n
+        {
+            val elem := src.offset((low + i) * 8)
+            val srcVal := mem.loadPtr(elem)
+            val cv := nsoar_clone_desc(srcVal, desc, table)
+            mem.storePtr(fresh.offset(i * 8), cv)
+            i = i + 1
+        }
+        r> fresh
+    }
+}
+
+fn cByteAt(p ptr, i i64) : i64
+{
+    if p.isNull()
+    {
+        r> 0
+    }
+    unsafe
+    {
+        r> i64(p.offset(i).cast<u8>().load())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 闭包 / 函数值对象（ARC）
+// ---------------------------------------------------------------------------
+
+// ---- 闭包块池（D258） ----
+//
+// 每个闭包对象一次 malloc+free（实测约 23ns/对，1M 个空任务即 23ms）。
+// 绝大多数闭包只捕获 1~4 个标量，块大小可以统一成 64 字节，于是能池化：
+//
+//   两级：线程本地空闲链（无锁）+ 全局池（加锁，批量交换）。
+//   为什么必须两级：闭包常在 A 线程分配（spawn 方）、B 线程释放
+//   （任务的 taskFinish）。只有线程本地池的话，A 一直 malloc、B 一直
+//   攒着用不上。加一级全局池做中转，批量交换把锁成本摊到 1/64。
+//
+// 池里块的 offset(0) 存 next（此时 dropfn 已不需要——回收前已调用）。
+// 块大小固定 64 字节（cap<=4）。直接写字面量而不是包级常量：
+// 运行时的包级 val 初值不会执行（D247），`val 64 = 64`
+// 会停在 0。
+thread_local mut tCloFree ptr
+thread_local mut tCloFreeN i64
+
+val mut gCloFree ptr
+val mut gCloFreeN i64
+val mut gCloLock ptr
+val mut gCloInit i64
+
+extern fn nsoar_lock_new() : ptr
+extern fn nsoar_lock_lock(l ptr)
+extern fn nsoar_lock_unlock(l ptr)
+
+fn cloPoolInit()
+{
+    if gCloInit == 0
+    {
+        unsafe
+        {
+            gCloLock = nsoar_lock_new()
+        }
+        gCloInit = 1
+    }
+}
+
+// cloPoolTake 取一块 64 字节空闲块（已清零），无可用时返回 null。
+fn cloPoolTake() : ptr
+{
+    unsafe
+    {
+        if !tCloFree.isNull()
+        {
+            val b := tCloFree
+            tCloFree = mem.loadPtr(b)
+            tCloFreeN = tCloFreeN - 1
+            r> b
+        }
+        cloPoolInit()
+        nsoar_lock_lock(gCloLock)
+        // 从全局池批量取 32 块到本地（每次加锁摊到 32 个）
+        val mut got := 0
+        for got < 32 && !gCloFree.isNull()
+        {
+            val b := gCloFree
+            gCloFree = mem.loadPtr(b)
+            gCloFreeN = gCloFreeN - 1
+            mem.storePtr(b, tCloFree)
+            tCloFree = b
+            tCloFreeN = tCloFreeN + 1
+            got = got + 1
+        }
+        nsoar_lock_unlock(gCloLock)
+        if tCloFree.isNull()
+        {
+            r> nilPtrValue()
+        }
+        val b := tCloFree
+        tCloFree = mem.loadPtr(b)
+        tCloFreeN = tCloFreeN - 1
+        r> b
+    }
+}
+
+// cloPoolPut 归还一块 64 字节块。本地链满 64 时批量还给全局池。
+fn cloPoolPut(b ptr)
+{
+    unsafe
+    {
+        mem.storePtr(b, tCloFree)
+        tCloFree = b
+        tCloFreeN = tCloFreeN + 1
+        if tCloFreeN < 64
+        {
+            r>
+        }
+        // 本地满：把整条本地链还给全局池
+        cloPoolInit()
+        nsoar_lock_lock(gCloLock)
+        val mut cur := tCloFree
+        for !cur.isNull()
+        {
+            val nx := mem.loadPtr(cur)
+            mem.storePtr(cur, gCloFree)
+            gCloFree = cur
+            gCloFreeN = gCloFreeN + 1
+            cur = nx
+        }
+        nsoar_lock_unlock(gCloLock)
+        tCloFree = nilPtrValue()
+        tCloFreeN = 0
+    }
+}
+
+linkname("nsoar_closure_new")
+fn closureNew(count i64, dropfn ptr, slotSize i64) : ptr
+{
+    val mut cap := count
+    if cap <= 0
+    {
+        cap = 4
+    }
+    // slotSize 是每个捕获槽的字节数（D378）：普通闭包 8，含 128 位捕获时 16。
+    // slotSize==8 走既有的小闭包池（64 字节）与原分配公式，行为/性能与旧版
+    // 完全一致；slotSize>8 时池容不下，直接走大闭包分配。
+    unsafe
+    {
+        // 小闭包（cap<=4 且一字槽）统一 64 字节并走池
+        if cap <= 4 && slotSize == 8
+        {
+            val mut hdr := cloPoolTake()
+            if hdr.isNull()
+            {
+                hdr = mem.zeroed(64)
+                if hdr.isNull()
+                {
+                    r> hdr
+                }
+            }
+            else
+            {
+                mem.zero(hdr, 64)
+            }
+            mem.storePtr(hdr, dropfn)
+            hdr.offset(8).cast<i64>().store(1)
+            hdr.offset(16).cast<i64>().store(i64(count))
+            hdr.offset(24).cast<i64>().store(4)
+            r> hdr.offset(32)
+        }
+        // 大闭包 / 宽槽闭包：原路径（[dropfn][rc][len][cap][slots]，整体清零）
+        val hdr := mem.zeroed(32 + slotSize * cap)
+        if hdr.isNull()
+        {
+            r> hdr
+        }
+        mem.storePtr(hdr, dropfn)
+        hdr.offset(8).cast<i64>().store(1)
+        hdr.offset(16).cast<i64>().store(i64(count))
+        hdr.offset(24).cast<i64>().store(cap)
+        r> hdr.offset(32)
+    }
+}
+
+linkname("nsoar_closure_retain")
+fn closureRetain(obj ptr)
+{
+    if obj.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        // rc 在 obj-24（原子递增：函数值可跨线程共享）
+        val rc := obj.offset(-24)
+        seqCstAdd(rc, 1)
+    }
+}
+
+linkname("nsoar_closure_release")
+fn closureRelease(obj ptr)
+{
+    if obj.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        val rc := obj.offset(-24)
+        if seqCstSub(rc, 1) != 0
+        {
+            r>
+        }
+        // 归零：先深释放捕获槽位（dropfn 由编译器合成），再释放本体
+        val mem0 := obj.offset(-32)
+        val dfn := mem.loadPtr(mem0)
+        if !dfn.isNull()
+        {
+            callDropFn(dfn, obj)
+        }
+        // 小闭包（cap<=4，统一 64 字节）归还池，其余直接 free（D258）
+        val cap := mem0.offset(24).cast<i64>().load()
+        if cap == 4
+        {
+            cloPoolPut(mem0)
+        }
+        else
+        {
+            memFree(mem0)
+        }
+    }
+}
+
+// 裸函数指针调用（dropfn 是 codegen 传来的地址，不是闭包对象）：
+// 用 mem.call 原语（文档 01_语法/19_unsafe.md §5.6），不再需要 C 桩。
+fn callDropFn(fnptr ptr, arg ptr)
+{
+    unsafe
+    {
+        mem.call<void>(mem.ptrToInt(fnptr), arg)
+    }
+}
+
+// seqCstAdd / seqCstSub 原子加减，返回新值
+fn seqCstAdd(p ptr, v i64) : i64
+{
+    unsafe
+    {
+        r> mem.atomicAdd(p, v)
+    }
+}
+
+fn seqCstSub(p ptr, v i64) : i64
+{
+    unsafe
+    {
+        r> mem.atomicSub(p, v)
+    }
+}
+
+// ============================================================================
+// 容器本体的释放（D247）
+//
+// 原先在 C（rt_drop.inc）里用 `free(ptr - 16)` 释放数组——那是**本文件的
+// 布局知识**（len/cap 前缀），不该由 C 侧硬编码。搬到这里后，改布局只改
+// 一处，且不会出现「两侧对头部的理解不一致」。
+// ============================================================================
+
+// dropArray 释放数组本体：数据指针在 len/cap 前缀之后（arr - 16）。
+linkname("nsoar_drop_array")
+fn dropArray(arr ptr)
+{
+    if arr.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        mem.free(arr.offset(-16))
+    }
+}
+
+// dropStruct 释放结构体本体：整体分配，直接释放（字段指向的内层堆内存
+// 由编译期发射的逐字段 drop 负责，不在这里）。
+linkname("nsoar_drop_struct")
+fn dropStruct(p ptr)
+{
+    if p.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        mem.free(p)
+    }
+}
+
+// dropRaw 释放一块裸分配（编译器为不可变绑定发射的通用释放点）。
+// 语义：NULL 安全；只释放本体，不含字段级释放（那是 drop_desc 的职责）。
+linkname("nsoar_drop")
+fn dropRaw(p ptr)
+{
+    if p.isNull()
+    {
+        r>
+    }
+    unsafe
+    {
+        mem.free(p)
+    }
+}

@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §2
+// 设计要求: 条件循环条件为假时不执行循环体
+// 判定点: 直接执行后续语句
+
+package main
+import "fmt"
+
+fn main()
+{
+    for false
+    {
+        fmt.Println("never")
+    }
+    fmt.Println("after")
+}

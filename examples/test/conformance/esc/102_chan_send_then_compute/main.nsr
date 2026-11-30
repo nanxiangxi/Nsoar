@@ -1,0 +1,53 @@
+// 设计来源: docs/语言设计/并发/架构设计.md（挂起/唤醒协议）
+// 设计要求: 「发一条 → 干一段活 → 再等回复」必须能正常完成：
+//           发送后既没有下一条可发、也没有立刻挂起，推迟的唤醒检查
+//           必须在任务真正挂起（等回复）之前补出去
+// 判定点: 200 轮全部完成、校验和正确；漏补检查就会在 b.recv() 处死锁
+// 说明: D294 自适应批量屏障的第二个安全网——和 101 的严格 ping-pong
+//       互补：那里是「发完立刻等」，这里是「发完先算一段再等」
+
+package main
+import "fmt"
+
+fn peer(a Chan<i64>, b Chan<i64>, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        val m := a.recv()!
+        b.send(m.value * 2)!
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val a Chan<i64> = chan.new(1)
+    val b Chan<i64> = chan.new(1)
+    val mut total := 0
+    scope
+    {
+        spawn peer(a.clone(), b.clone(), 200)
+        val mut i := 0
+        for i < 200
+        {
+            a.send(i)!
+            // 发完之后先算一段（此时对端正挂着等这条消息）
+            val mut k := 0
+            val mut acc := 0
+            for k < 20000
+            {
+                acc = acc + ((k * 7) % 13)
+                k = k + 1
+            }
+            if acc == 123456789
+            {
+                total = total + 1000000
+            }
+            val m := b.recv()!
+            total = total + m.value
+            i = i + 1
+        }
+    }
+    fmt.Println(fmt.ToString(total))
+}

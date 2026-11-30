@@ -1,0 +1,29 @@
+package main
+import "fmt"
+enum Color
+{
+ Red
+ Green
+}
+struct Point
+{
+ x i64
+ y i64
+}
+fn main()
+{
+    val c := Color.Green
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 1000000
+    {
+        val p := match c
+        {
+            Color.Red => Point { x: 1, y: 2 }
+            _ => Point { x: 9, y: 9 }
+        }
+        total = total + p.x
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

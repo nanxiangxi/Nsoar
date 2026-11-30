@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §2
+// 设计要求: 键可以是字符串字面量或字符串表达式
+// 判定点: 变量键、拼接键、调用返回值键都正常工作
+
+package main
+import "fmt"
+
+fn key() : string
+{
+    r> "k" + "1"
+}
+
+fn main()
+{
+    val k := "a"
+    val m := {k: 1, "b" + "c": 2, key(): 3}
+    fmt.Println(fmt.ToString(m["a"]))
+    fmt.Println(fmt.ToString(m["bc"]))
+    fmt.Println(fmt.ToString(m["k1"]))
+    fmt.Println(fmt.ToString(m.len()))
+}

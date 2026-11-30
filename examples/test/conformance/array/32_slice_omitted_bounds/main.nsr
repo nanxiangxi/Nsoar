@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §6
+// 设计要求: 省略 low 视为 0，省略 high 视为 len
+// 判定点: a[1:] / a[:2] / a[:] 长度与内容正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := [10, 20, 30, 40]
+    val low := a[1:]
+    val high := a[:2]
+    val all := a[:]
+    fmt.Println(fmt.ToString(low.len()))
+    fmt.Println(fmt.ToString(low[0]))
+    fmt.Println(fmt.ToString(high.len()))
+    fmt.Println(fmt.ToString(all.len()))
+}

@@ -1,0 +1,28 @@
+// 判定点: 泛型结构体类型参数约束（struct Wrap<T: Display>）在实参实现接口时通过
+package main
+
+import "fmt"
+
+interface Display {
+    fn toString(self) : string
+}
+
+struct Item {
+    x i64
+}
+
+impl Item : Display {
+    fn self toString() : string {
+        r> "item"
+    }
+}
+
+struct Wrap<T: Display> {
+    v T
+}
+
+fn main() {
+    val i := Item { x: 1 }
+    val w := Wrap<Item> { v: i }
+    fmt.Println(w.v.toString())
+}

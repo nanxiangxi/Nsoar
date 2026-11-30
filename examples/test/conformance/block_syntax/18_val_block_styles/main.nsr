@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §5.4（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: val 块单行用逗号、多行用换行（用户文档 §6.3）
+// 判定点: val (...) 与 val mut (...) 两种布局均生效，输出 10
+package main
+import "fmt"
+
+fn main()
+{
+    val (a := 1, b := 2)
+    val mut (
+        c := 3
+        d := 4
+    )
+    c = c + d
+    fmt.Println(fmt.ToString(a + b + c))
+}

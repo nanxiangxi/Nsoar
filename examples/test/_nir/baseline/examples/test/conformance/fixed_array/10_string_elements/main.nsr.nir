@@ -1,0 +1,51 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 4
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new string
+    arr.set %v40, 0, @.str.0
+    arr.set %v40, 1, @.str.1
+    %s = val_decl mut [2]string, %v40
+    %v41 = val_ref %s
+    %t = val_decl mut [2]string, %v41
+    %v42 = val_ref %t
+    %v43 = arr.get %v42, 0
+    <nil> = call void @nsoar_drop_desc(%v43, c"s", c"")
+    arr.set %v42, 0, @.str.2
+    %v44 = val_ref %s
+    %v45 = arr.get %v44, 0
+    %v46 = call string @fmt.ToString_i64(%v45)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = val_ref %t
+    %v49 = arr.get %v48, 0
+    %v50 = call string @fmt.ToString_i64(%v49)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = val_ref %t
+    %v53 = arr.get %v52, 1
+    %v54 = call string @fmt.ToString_i64(%v53)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = val_ref %t
+    %u = val_decl mut [2]string, %v56
+    %v57 = val_ref %u
+    %v58 = arr.get %v57, 1
+    <nil> = call void @nsoar_drop_desc(%v58, c"s", c"")
+    arr.set %v57, 1, @.str.3
+    %v59 = val_ref %t
+    %v60 = arr.get %v59, 1
+    %v61 = call string @fmt.ToString_i64(%v60)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    %v63 = val_ref %u
+    %v64 = arr.get %v63, 1
+    %v65 = call string @fmt.ToString_i64(%v64)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    scope_end %fn_exit pops=1 vars=[s t u]
+    ret void
+}
+

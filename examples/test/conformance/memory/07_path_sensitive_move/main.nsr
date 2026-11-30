@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §1
+// 设计要求: 只会在退出分支中发生的移动不影响后续路径
+// 判定点: true/false 两条路径都输出 1
+package main
+import "fmt"
+
+struct Box
+{
+    v i64
+}
+
+fn pick(flag bool) : i64
+{
+    val a := Box{ v: 1 }
+    if flag {
+        val c := a
+        r> c.v
+    }
+    r> a.v
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(pick(true)))
+    fmt.Println(fmt.ToString(pick(false)))
+}

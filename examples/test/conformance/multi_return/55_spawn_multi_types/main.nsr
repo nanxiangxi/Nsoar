@@ -1,0 +1,36 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §4.1
+// 设计要求: spawn 多返回值可为混合类型（i64/string/bool/结构体）
+// 判定点: 三种混合类型任务解包正确
+
+package main
+import "fmt"
+
+struct Item
+{
+    id i64
+    name string
+}
+
+fn mix(x i64) : (i64, string, bool)
+{
+    r> x + 1, "val", x > 0
+}
+
+fn pair() : (Item, i64)
+{
+    r> Item { id: 7, name: "inner" }, 8
+}
+
+fn main()
+{
+    scope
+    {
+        val t1 := spawn mix(3)
+        val a, b, c := t1.wait()!
+        fmt.Println(fmt.ToString(a) + "," + b + "," + fmt.ToString(c))
+
+        val t2 := spawn pair()
+        val p, q := t2.wait()!
+        fmt.Println(fmt.ToString(p.id) + "," + p.name + "," + fmt.ToString(q))
+    }
+}

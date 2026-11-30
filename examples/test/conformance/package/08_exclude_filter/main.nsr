@@ -1,0 +1,9 @@
+// 判定点: [excludes] 列出的文件不参与编译（即使含语法错误）
+package main
+import "fmt"
+import "pkgdemo/util"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(util.Ok()))
+}

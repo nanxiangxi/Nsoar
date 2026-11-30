@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §3
+// 设计要求: 空块注释 /**/ 与 /***/ 都合法
+// 判定点: 空块注释等价于空白
+
+package main
+import "fmt"
+
+fn main()
+{
+    /**/ val x := 1 /* */
+    /***/ val y := 2
+    fmt.Println(fmt.ToString(x + y))
+}

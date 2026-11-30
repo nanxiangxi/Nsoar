@@ -1,0 +1,27 @@
+// 设计来源: docs/开发流程/内存管理/当前进度.md（闭包对象 ARC 回收）
+// 设计要求: 函数值存入数组/结构体字段，容器收尾按引用计数释放，读取别名 retain
+// 判定点: fs[0](10)=11；fs[1](10)=12；h.f(5)=15；g 与 h.f 各自独立可用
+package main
+import "fmt"
+
+fn makeAdder(n i64) : fn(i64) : i64
+{
+    r> fn(x i64) : i64 { r> x + n }
+}
+
+struct Holder
+{
+    f fn(i64) : i64
+}
+
+fn main()
+{
+    val fs := [makeAdder(1), makeAdder(2)]
+    fmt.Println(fmt.ToString(fs[0](10)))
+    fmt.Println(fmt.ToString(fs[1](10)))
+
+    val h := Holder { f: makeAdder(10) }
+    fmt.Println(fmt.ToString(h.f(5)))
+    val g := h.f
+    fmt.Println(fmt.ToString(g(6)))
+}

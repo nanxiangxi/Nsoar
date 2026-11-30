@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §8
+// 设计要求: /// 只是普通单行注释，没有文档注释语义
+// 判定点: /// 注释正常跳过，输出 ok
+
+package main
+import "fmt"
+
+/// doc-like comment
+fn main()
+{
+    /// inside
+    fmt.Println("ok")
+}

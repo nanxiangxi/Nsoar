@@ -1,0 +1,2192 @@
+// Package nir —— 翻译器入口与结构体
+//
+// 对应 src/nir/gen/translator.go：Gen（= Go 的 Translator）结构体与构造、
+// 声明收集（结构体布局 / 枚举 / 全局 / 函数签名）与 Translate 主流程。
+//
+// 尚未移植到自举的 Go 侧文件（translator_globals/option/unsafe、
+// fixed_array.go、safepoint_analysis.go）**不建空占位文件**——空文件即垃圾，
+// 移植实现时再建对应文件。
+package gen
+
+import (
+    "nsoar/nir"
+    "fmt"
+    "strlib"
+    "nsoar/parser"
+    "nsoar/semantic"
+)
+
+// Gen 翻译器状态（Go: type Translator）。
+//
+// 字段与 Go 的 Translator **一一对应、顺序相同**。三处不得已的形态适配：
+//
+//  1. 指针类型（`*nir.BasicBlock`）→ 下标 `i64`（-1 = nil）。Go 的块是可空
+//     指针，自举用与块的 ID 同值的下标（Module.Functions[i].Blocks[j]），-1 表空。
+//  2. Go 的回调字段（onSpecialize / isReadOnlyParam / isMutParam / isFuncInherited /
+//     structDropper / structCloner / pkgLoader）在自举里**改为语义层数据表**：
+//     Nsoar 没有把函数值存进结构体再回调的写法，且这些回调全部是「查语义层
+//     数据」，直接在 Gen 上存那份数据更简单，语义等价（详见各字段注释）。
+//  3. `ifResultStack []ifResultCtx` → 平行数组（ifResultName/ifResultType 已是
+//     单层形态，追加 ifResultStack 保留嵌套能力）。
+struct Gen
+{
+    // ── 基础 ──
+    module nir.Module
+    builder nir.Builder
+    // strings 已登记的字符串常量 → ID（Go: map[string]int）。自举由
+    // Module.AddString 去重，这里只保留 Go 的同名字段以对齐结构。
+    strings map[string]i64
+    // errors 翻译期收集的错误消息（Go: []string）。
+    errors []string
+
+    // ── 循环上下文栈（用于 break/continue）──
+    // loopExitStack break 目标块（循环 + switch 共用）
+    loopExitStack []i64
+    // breakFloorStack 与 loopExitStack 对齐：break 回填的 declScopes 下界
+    breakFloorStack []i64
+    // breakDeferFloorStack break 时要执行 defer 的最低（含）defer 作用域索引；
+    // 与 loopExitStack 对齐（循环=循环体层，switch=外层+1）。
+    breakDeferFloorStack []i64
+    // loopCondStack 循环条件块
+    loopCondStack []i64
+    // loopContinueStack continue 目标块（三段式 → update；for-in → 索引递增）
+    loopContinueStack []i64
+    // loopBodyVarsStack 每层循环体声明的变量名（break/continue 时释放）
+    loopBodyVarsStack [][]string
+    // deferStack 每层**词法块**的 defer 条目下标（指向 deferEntries 表）。
+    // Go 存 []parser.Expr（AST 节点，可复制）；自举的 AST 只读，改存平坦描述。
+    // 与 declScopes 同层进出。存表达式节点索引（Go: []parser.Expr）。
+    deferStack [][]i64
+    // deferDescStack 与 deferStack 平行：每层记录对应的 CancelDefer 描述
+    // （取消路径执行用，D255）。非调用形式的 defer 没有描述（记空位占位）。
+    deferDescStack [][]nir.CancelDefer
+    // deferEntries defer 条目的平坦描述表（DeferEntry），deferStack 存其下标。
+    deferEntries []DeferEntry
+    // ifResultStack if 表达式的结果槽（y> 写入；支持嵌套）。
+    // Go: []ifResultCtx{Name, Type, MultiBuf, MultiTypes}。自举用四个平行数组。
+    ifResultStack []i64
+    // ifResultCtxName / ifResultCtxType 与 ifResultStack 同长的名称/类型表。
+    ifResultCtxName []string
+    ifResultCtxType []string
+
+    // ── 全局 ──
+    // globalConstTypes 顶层常量的类型（值本身由全局变量承载，不再内联）
+    globalConstTypes map[string]string
+    // globals 全局常量/变量（语义层输出）。
+    // Go 是 *semantic.GlobalEnv；自举用语义层给的平行数组，见 constList/globalNames 等。
+    globals semantic.ConstList
+    // globalNIR 全局信息 → NIR 符号名（Go: map[*semantic.GlobalInfo]string）。
+    // 自举的 globalNIRNames 已完成同一职责，这里保留同名字段以对齐结构。
+    globalNIR map[string]string
+    // noCloneGlobal >0 时读取全局容器不深拷贝（用于直接修改全局本体）
+    noCloneGlobal i64
+    // currentFile 当前源文件名
+    currentFile string
+    // inGlobalInit 正在翻译合成的全局初始化函数
+    inGlobalInit bool
+    // initGlobals 全局初始化函数涉及的全局名集合
+    initGlobals map[string]bool
+    // constFns 编译期常量函数表（零参调用直接折成立即数；见 WithConstFns）。
+    constFns map[string]i64
+
+    // ── 类型/字段表 ──
+    // varTypes 变量类型追踪（变量名 → NIR 类型字符串）
+    varTypes map[string]string
+    // typeNames 类型名映射（类型名 → NIR 类型字符串，用于结构体等自定义类型）
+    typeNames map[string]string
+    // structFields 结构体字段类型（结构体名 → 字段名 → NIR 类型字符串）。
+    // 自举用 structs（结构体名 → []FieldLayout）；这里保留 Go 同名字段，
+    // 内容在 collectStructs 时同步填充，便于逐行对照 Go 的 t.structFields[...]。
+    structFields map[string]map[string]string
+    // structFieldIndices 结构体字段索引（结构体名 → 字段名 → 声明顺序索引）
+    structFieldIndices map[string]map[string]i64
+    // structKeyOrder structFields 的键顺序表（Nsoar 的 map 不能枚举键，
+    // Go 可以直接 `for k := range t.structFields`。登记时同步 push，去重靠 has）。
+    structKeyOrder []string
+    // enumPayloadSlots 带载荷枚举（D331）：枚举名 → 变体名 → 载荷槽名序列。
+    // 构造 `Shape.Circle(3)` 与 match 解构 `Shape.Circle(r)` 都按它取槽。
+    enumPayloadSlots map[string]map[string][]string
+    // enumVariantOrder 带载荷枚举：枚举名 → 变体名 → 变体序号（写 tag 用）
+    enumVariantOrder map[string]map[string]i64
+    // enumBodySlots 带载荷枚举：枚举名 → 本体槽数（1 + 最大变体字段数，D337）
+    enumBodySlots map[string]i64
+    // enumFieldOffsets 带载荷枚举：枚举名 → 槽名 → 字节偏移（D378）。
+    enumFieldOffsets map[string]map[string]i64
+    // enumDecls 带载荷枚举：枚举名 → 变体声明（变体名 + 字段源码类型列表，
+    // 生成 T 描述串用）。Go 是 []*parser.EnumVariantDecl；自举只用到变体名
+    // 与字段类型，故按 `变体名|字段类型串` 的平行形态存。
+    enumDecls map[string][]string
+    // ── 函数签名表 ──
+    // fnParamNames 已注册函数的形参名（NIR 函数名 → 按声明顺序的参数名）。
+    fnParamNames map[string][]string
+    // fnSourceNames NIR 函数名 → 源码函数名（泛型特化/重载后缀时不同）
+    fnSourceNames map[string]string
+    // fnParamSrcTypes NIR 函数名 → 源码形参类型名（按形参顺序，含 self）
+    fnParamSrcTypes map[string][]string
+    // closureOwnedParams 闭包函数的形参（NIR 闭包名 → 形参名集合）
+    closureOwnedParams map[string]map[string]bool
+    // structLitTypeNames 结构体字面量翻译后的实例类型名（节点 → 规范名）
+    structLitTypeNames map[string]string
+    // currentPkg 当前翻译的包名（用于解析标准库中的未限定函数调用）
+    currentPkg string
+    // safepointFuncs 循环 safepoint：仅有任务可达函数（含 spawn 的函数及其被调者）
+    safepointFuncs map[string]bool
+    // emitSafepoint 当前函数是否需要发射 safepoint
+    emitSafepoint bool
+
+    // ── 语义层注入的数据（替代 Go 的 7 个回调字段）──
+    //
+    // Go 用函数值回调（onSpecialize / isReadOnlyParam / isMutParam /
+    // isFuncInherited / structDropper / structCloner / pkgLoader）向语义层查询；
+    // Nsoar 不把函数值存进结构体再回调（没有这种写法），改为把**查询结果**存成
+    // 数据表，字段名保持 Go 的原名，调用方写 `self.isReadOnlyParam[key]`，
+    // 与 Go 的 `t.isReadOnlyParam(...)` 逐行对应。语义完全等价。
+    // markers 语义层输出的内存标记表（Go: *semantic.MemoryMarkers）。
+    //
+    // 自举语义层已实现 MemoryMarkers（semantic/markers.nsr），在 declareVar
+    // 等价位置（Checker.defineLocalAt）登记 AllocHeap/AllocRef/DropDesc 等。
+    // 与 Go 的差异：Go 按 `*parser.Identifier` 的 NodeID 查，自举的 arena 里
+    // ValStmt 的变量名只有字符串（无独立名字节点），故按 (变量名, 函数名) 查——
+    // 同一函数内变量名唯一（遮蔽已由语义层改写成唯一内部名），语义等价。
+    markers semantic.MemoryMarkers
+    // isFuncInherited 区域继承判定结果（Go 的 isFuncInherited(funcName) bool）。
+    // 查不到即 false，与 Go 的 nil 回调同义。
+    isFuncInherited map[string]bool
+    // structDropper 结构体 → 用户自定义析构名（Go: structDropper(structName) string）
+    structDropper map[string]string
+    // structCloner 结构体 → 用户克隆名（Go: structCloner(structName) string）
+    structCloner map[string]string
+    // inheritedReturnDescs 继承函数返回类型的 (dropDesc, 类型表)
+    inheritedReturnDescs map[string][]string
+    // isReadOnlyParam 「函数名|参数序号」→ true（Go: isReadOnlyParam(funcName, index) bool）。
+    // 集合只存 true，查询走 has()（避开 map[string]bool 读 false 出 true 的编译器缺陷，
+    // 见记忆 nsoar_bool_map_and_shadow_bugs）。
+    isReadOnlyParam map[string]bool
+    // isMutParam 「函数名|参数序号」→ true（Go: isMutParam(funcName, index) bool）
+    isMutParam map[string]bool
+
+    // ── arena / 所有权 ──
+    // pendingArena 下一个字面量分配进作用域 arena（由 val 初始化/return 设置）
+    pendingArena bool
+    // varRegion 本作用域栈上声明的 arena 数组变量（push 需用 arena 扩容路径）
+    varRegion map[string]bool
+    // varRegionOrder varRegion 的键顺序表（Nsoar map 不能枚举键，且无删除操作）
+    varRegionOrder []string
+    // mutParamNames 当前函数的 `mut` 数组形参名（晋升判定必须排除它们）
+    mutParamNames map[string]bool
+    // arenaDescs arena 值描述符表：变量名 → (DropDesc, DropTable)
+    arenaDescs map[string]ArenaDesc
+    // arenaValDepth arena 值分配作用域深度：变量名 → 声明时 declScopes 深度
+    arenaValDepth map[string]i64
+    // retArenaDepth 当前 return 值的 arena 分配深度：-1 非 arena / -2 未知 / >=0 深度
+    retArenaDepth i64
+
+    // ── 上下文提示（字面量窄化用）──
+    chanElemHint string
+    optionElemHint string
+    optionElemSrcHint string
+    chanAutoSpsc bool
+    chanRecvOnly bool
+    arrayElemHint string
+    enumInstanceHint string
+    mapValueHint string
+    mapKeyHint string
+
+    // ── 多返回值 ──
+    // pendingRetPtr 多值解包时预分配的 sret 缓冲 VR（-1 = 无）。
+    pendingRetPtr i64
+    // pendingMultiCall 多值解包的顶层调用表达式节点索引（-1 = 无）
+    pendingMultiCall i64
+    // scopeTokens 当前函数/闭包的隐式根 scope token 栈（仅含 spawn 的函数发射）
+    scopeTokens []string
+    // taskErrSlot 当前函数等待「带错误类型任务」的错误槽 VR（-1 = 未创建）
+    taskErrSlot i64
+    // objectFnParams 闭包对象参数：函数限定名 → 参数名集合
+    objectFnParams map[string]map[string]bool
+    // modName 当前模块名（来自 nsoar.mod）
+    modName string
+
+    // ── 包加载 ──
+    loadedPkgs map[string]bool
+    // loadedPkgOrder 已加载包的导入路径顺序表（Nsoar map 不能枚举键，
+    // Go 可直接 `for importPath := range t.loadedPkgs`）。
+    loadedPkgOrder []string
+    loadedPkgNames map[string]bool
+    // externFuncs extern 函数声明：源码名 → true（符号名就是声明名）
+    externFuncs map[string]bool
+    // pkgFileASTs 文件路径 → 语义分析阶段已解析的包 AST。
+    // 自举的包加载在 semantic 层完成（记忆 nsoar_nir_file_architecture 已注明该偏差），
+    // 这里保留同名表以对齐结构，由 collectFunctions 填「包名 → 根节点区间」。
+    pkgFileASTs map[string]i64
+    // pkgAliasTargets 可见包名（别名）→ 规范包名
+    pkgAliasTargets map[string]string
+    // pkgResolved 导入路径 → 解析结果（自举为包名集合）
+    pkgResolved map[string]bool
+    // pkgFiles 规范包名 → 已解析的包文件
+    pkgFiles map[string][]string
+
+    // ── 控制流插入点 ──
+    // switchMergeBlock 最近一个「产生汇合块」的构造（switch/match/if 表达式）
+    // 的汇合块下标，-1 表示无。
+    //
+    // **这是 Go 的控制流位置传递机制**（translator.go:218 switchMergeBlock
+    // + translator_control.go:85 consumeMergeBlock）：这类构造翻译完时，
+    // 后续指令必须落到它的汇合块，而不是原来的块——否则原块已有 terminator，
+    // 后续语句无处可写，`Terminated` 判定永远为真/假导致死循环。
+    // 消费方在写完后续语句后必须把它清回 -1。
+    switchMergeBlock i64
+    // forExitBlock for 循环出口块（for 之后的代码插入点），-1 = 无
+    forExitBlock i64
+
+    // ── 泛型 ──
+    genericFuncs map[string]i64      // 泛型函数定义（函数名 → AST 节点）
+    genericStructs map[string]i64    // 泛型结构体定义（结构体名 → AST 节点）
+    genericImpls map[string]i64      // 泛型 impl 块定义（结构体名 → 最后一块 AST）
+    genericImplBlocks map[string][]i64 // 泛型 impl 块列表
+    specializedFuncs map[string]bool // 已特化的函数（避免重复生成）
+    genericEnums map[string]i64      // 泛型枚举定义（枚举名 → AST，D380）
+    currentTypeParams map[string]string // 当前特化函数的类型参数映射（T → int）
+
+    // ── 错误处理 ──
+    errorTagIndex map[string]i64
+    // errorTagOrder errorTagIndex 的键顺序表（Nsoar map 不能枚举键）
+    errorTagOrder []string
+    nextErrorIndex i64            // 下一个可用的错误索引
+    usesErrorString bool          // 有 !> { ... } 处理器需要 error 字符串
+    errHandlerResult string       // 处理块的 r> 目标（空 = 不在处理块内）
+    errHandlerJoin i64            // 处理块的汇合块下标（-1 = 无）
+    errHandlerType string
+    errHandlerMultiBuf i64        // 多返回值处理块的 sret 缓冲 VR（-1 = 无）
+    errHandlerMultiTypes []string
+
+    // ── 接口 ──
+    interfaceDefs map[string][]parser.MethodSig // 接口名 → 方法签名列表
+    typeImplements map[string]map[string]bool   // 类型名 → 已实现的接口集合
+
+    // ── 闭包 ──
+    closureFuncs map[string]string   // 闭包变量名 → 函数名
+    closureCaptures map[string][]string // 闭包函数名 → 捕获的变量列表
+    lastClosureName string           // 最近生成的闭包函数名
+    closurePackResults map[string]string // 任务入口闭包的标量结果源码类型
+    closureWideResults map[string]bool   // 任务入口闭包的 128 位结果
+    slotWideClosures map[string]bool     // 闭包槽宽（16 字节槽）
+    pendingPackResult string             // 下一个闭包按此源码类型打包 i64 返回值
+    pendingWideResult bool               // 下一个闭包是否为 128 位结果
+    discardExprResult bool               // 当前表达式是否处于「结果被丢弃」位置
+    closureVarCaptures map[string]i64    // 闭包变量名 → 捕获变量数量
+    funcReturnCaptures map[string]i64    // 函数名 → 返回闭包的捕获数量
+    // capturePreload 闭包函数的捕获表：键是 `闭包名|捕获名`，值是 NIR 类型。
+    capturePreload map[string]string
+    // cloCapOrder 闭包名 → 捕获名列表（**按槽位顺序**）
+    cloCapOrder map[string][]string
+    // cloCapTypes 闭包名 → 捕获名对应的 NIR 类型（与 cloCapOrder 同序）
+    cloCapTypes map[string][]string
+
+    // ── 函数指针 ──
+    funcPtrMapping map[string]string  // 函数指针参数名 → 实际函数名（编译时内联）
+    funcPtrRetTypes map[string]string // 函数指针参数名 → 返回类型
+    delayedFuncDefs map[string]i64    // 延迟翻译的函数（高阶函数）
+    fnValueThunks map[string]string   // 具名函数 → 生成的转发 thunk 名
+
+    // ── 变量名解析 ──
+    varAliases map[string]string      // 变量名别名（原始名 → 唯一名）
+    varActualTypes map[string]string  // 变量实际类型
+    varEnumNames map[string]string    // 变量 → 枚举名
+    matchBindings map[string]bool
+    // matchSubjectVal 当前 match 的 subject 值（bindMatchCasePayload 从它取载荷槽）
+    matchSubjectVal nir.Value
+    // matchVariantIdx 当前 match 臂的变体序号（槽名 v<idx>f<field> 用）
+    matchVariantIdx i64
+    fnEnumReturns map[string]string   // 函数 NIR 名 → 源码枚举返回类型名（D332）
+    borrowedElemArr map[string]bool   // 元素借用型数组变量
+
+    // ── 词法作用域声明栈 ──
+    // declScopes 每层记录声明变量 + push 决策 + 待回填的提前退出点。
+    // 配对契约（纯编译期，运行时零簿记）：提前退出（break/continue/return）无法
+    // 在退出点预知路径上会经过几个已 push 的作用域（退出点可能位于声明之前）。
+    // 因此退出点先发 Pops=0 的 ScopeEnd 占位并注册到 [floor..栈顶] 的所有层；
+    // 每层作用域翻译完成、push 决策定型后，若 push 则给注册的退出点 Pops+1。
+    declScopes []DeclScope
+    // fnFloorStack 函数边界栈：fnFloor = return 注册下界
+    fnFloorStack []i64
+    // fnInheritedStack 与 fnFloorStack 对齐：true 时不注册（继承函数不发 fn push）
+    fnInheritedStack []bool
+    // loopBodyFloorStack 每层循环体在 declScopes 中的索引（break/continue 注册下界）
+    loopBodyFloorStack []i64
+    // scopeEnds 可回填的 ScopeEnd 记录表（对应 Go 的 []*ScopeEndInst 指针集合）。
+    // Go 的 declScope.pending 存指令指针，push 定型时直接改 Pops；自举的 Inst 是
+    // 值类型（改副本不回写），所以把待回填的退出点建成独立对象表，回填时按
+    // (fi, bi, instIdx) 改实体指令。这是**唯一为绕开值语义而加的辅助表**。
+    scopeEnds []ScopeEndRec
+
+    // ── 其它自举既有状态（Go 无对应字段，实现细节）──
+    // fnNames 已登记的函数名集合（用于调用点解析）
+    fnNames map[string]bool
+    // curFn 当前正在翻译的函数下标
+    curFn i64
+    // curEmitBlock 表达式求值后控制流实际所在的块（-1 = 不可达）
+    curEmitBlock i64
+    // curFnRetType 当前函数的声明返回类型（NIR 串）
+    curFnRetType string
+    // structs 结构体名 → 字段布局（collectStructs 填充）
+    structs map[string][]FieldLayout
+    // varStructs 局部变量名 → 结构体类型名（字段访问用）
+    varStructs map[string]string
+    // scopeNames 作用域栈：每层存放「源码名 → 内部唯一名」的映射
+    scopeNames []map[string]string
+    // shadowSeq 遮蔽改名用的自增序号
+    shadowSeq i64
+    // fnDeclNames 当前函数函数层作用域声明的变量名（按声明顺序）
+    fnDeclNames []string
+    // methodBodies impl 方法全名（`Type.m`）→ 方法声明节点索引
+    methodBodies map[string]i64
+    // globalNames 顶层 val 名 → NIR 类型串
+    globalNames map[string]string
+    // globalNIRNames 顶层 val 源码名 → NIR 全局符号名（`g_<sanitize>`）
+    globalNIRNames map[string]string
+    // globalSrcTypes 顶层 val 源码名 → **源码**类型文本
+    globalSrcTypes map[string]string
+    // globalInits 顶层 val 源码名 → 初始化表达式节点索引（-1 = 无）
+    globalInits map[string]i64
+    // globalIsMut 顶层可变 val 名集合
+    globalIsMut map[string]bool
+    // enumVariants 枚举名 → 变体列表（按声明顺序，序号即 tag 值）
+    enumVariants map[string][]VariantInfo
+    // enumTags 枚举名 → 「变体名 → tag 序号」，**含纯标签枚举**
+    enumTags map[string]map[string]i64
+    // typeArgBind 当前特化翻译的「类型参数名 → 类型实参」绑定
+    typeArgBind map[string]string
+    // arenaNeededStack SADA：每层词法作用域是否含 arena 分量
+    arenaNeededStack []bool
+    // arenaPopPending 每层已发 push 但尚未配对的 pop 计数
+    arenaPopPending []i64
+    // fnArenaNeeded 当前函数的 fn 层是否含 arena 分量
+    fnArenaNeeded bool
+    // ifResultName / ifResultType 当前 if/switch/match **表达式**的结果槽（单层快照）
+    ifResultName string
+    ifResultType string
+
+    // ── 后端开关 ──
+    // statesBackend ESC 无栈状态机后端（--backend=states）
+    statesBackend bool
+    // ── spawn 的平坦描述（替代 Go 的 AST 合成，见 gen/spawnexpr.nsr 头注释）──
+    pendingSpawnActive bool
+    pendingSpawnCallee string
+    pendingSpawnArgs []string
+    pendingSpawnArgTypes []string
+    pendingSpawnRet string
+    // spawnClosureNode 供 translateClosure 用的「空闭包字面量」节点索引。
+    // translateClosure 在 pendingSpawnActive 时不读 Body，只用它的形参/返回类型。
+    spawnClosureNode i64
+    // astNodes 当前编译单元的 arena 节点表（Translate 入口赋值）。
+    // Go 的 translator 直接持有 AST 指针（t.genericEnums[name] 是 *EnumStmt）；
+    // 自举的节点只在 Translate 的形参里，部分无 nodes 形参的方法
+    // （specializeEnum 等，签名与 Go 一致）需要从这里取。
+    astNodes []parser.AstNode
+}
+
+// DeclScope 一层词法作用域的声明记录（Go: type declScope，字段一一对应）。
+struct DeclScope
+{
+    // names 该层声明的变量名（作用域结束 drop 展开用）
+    names []string
+    // arenaNeeded SADA：该作用域是否含 arena 分量（决定是否发射 push）
+    arenaNeeded bool
+    // mustNotPush 继承函数中返回值本体生于该层区域：禁止 push
+    mustNotPush bool
+    // pending 注册于此层内的提前退出点（push 定型时回填 Pops+1）。
+    // Go 是 []*nir.ScopeEndInst 指针；自举是「作用域退出点」的下标列表，
+    // 指向 Gen.scopeEnds 表（每条 ScopeEnd 一条记录，可原地回填 Pops）。
+    pending []i64
+}
+
+// ScopeEndRec 一条可回填的 ScopeEnd 记录（对应 Go 的 *nir.ScopeEndInst）。
+//
+// Go 直接持有指令指针，push 定型时改 `inst.Pops += 1`；自举的指令是带载荷
+// 枚举（值类型，改副本不回写），因此把「待回填的退出点」单独建成对象表：
+// 记录 (fi, bi, instIdx)，回填时按这三元组改实体指令。
+struct ScopeEndRec
+{
+    fi i64
+    bi i64
+    instIdx i64
+    pops i64
+    label string
+    vars []string
+}
+struct FieldLayout
+{
+    Name string
+    Typ string
+    // srcTyp 字段的**源码**类型名（如 `Shape` / `[]i64`）。
+    // typ 是 NIR 串（`i8*` / `[]i64`），丢了「这是哪个枚举」的信息；
+    // 判断字段是不是带载荷枚举时需要源码名。
+    SrcTyp string
+    Index i64
+    Offset i64
+}
+
+// BuiltinCall 内建函数解析结果：映射到运行时符号 + 返回类型。
+struct BuiltinCall
+{
+    Found bool
+    Sym string
+    RetType string
+}
+
+// MethodResult 内建容器方法（.len()/.cap()）的翻译结果。
+// found=false 表示「不是内建方法」，调用方回退到普通函数调用。
+struct MethodResult
+{
+    Found bool
+    value nir.Value
+}
+
+// VariantInfo 枚举变体的收集信息（NIR 生成用）。
+struct VariantInfo
+{
+    // name 变体名（如 "Circle"）
+    Name string
+    // tag 变体序号（match 比对用，按声明顺序从 0 起）
+    Tag i64
+    // fieldNames / fieldTypes 载荷字段名与 NIR 类型（空 = 纯标签变体）
+    FieldNames []string
+    FieldTypes []string
+}
+
+// EnumCtorResult 枚举变体构造的翻译结果。
+// ok=false 表示「不是带载荷枚举构造」，调用方走普通调用路径。
+struct EnumCtorResult
+{
+    Ok bool
+    value nir.Value
+}
+
+// MatchGen 带值 match 的生成结果：汇聚块下标 + 结果值。
+struct MatchGen
+{
+    End i64
+    value nir.Value
+}
+
+// NewGen 创建翻译器（Go: Translate 里构造 &Translator{...}）。
+//
+// 与 Go 的对应关系：Go 在 Translate 入口一次性初始化全部 map/切片；
+// 这里做同样的事，字段顺序与 struct 声明一致，便于逐行对照。
+fn NewGen(moduleName string, file string) : Gen
+{
+    r> Gen {
+        module: nir.NewModule(moduleName)
+        builder: nir.NewBuilder()
+        strings: {}
+        errors: []
+
+        loopExitStack: []
+        breakFloorStack: []
+        breakDeferFloorStack: []
+        loopCondStack: []
+        loopContinueStack: []
+        loopBodyVarsStack: []
+        deferStack: []
+        deferDescStack: []
+        deferEntries: []
+        ifResultStack: []
+        ifResultCtxName: []
+        ifResultCtxType: []
+
+        globalConstTypes: {}
+        globals: semantic.ConstList { names: [], vals: [] }
+        globalNIR: {}
+        noCloneGlobal: 0
+        currentFile: file
+        inGlobalInit: false
+        initGlobals: {}
+        constFns: {}
+
+        varTypes: {}
+        typeNames: {}
+        structFields: {}
+        structFieldIndices: {}
+        structKeyOrder: []
+        enumPayloadSlots: {}
+        enumVariantOrder: {}
+        enumBodySlots: {}
+        enumFieldOffsets: {}
+        enumDecls: {}
+
+        fnParamNames: {}
+        fnSourceNames: {}
+        fnParamSrcTypes: {}
+        closureOwnedParams: {}
+        structLitTypeNames: {}
+        currentPkg: ""
+        safepointFuncs: {}
+        emitSafepoint: false
+
+        markers: semantic.NewMemoryMarkers()
+        isFuncInherited: {}
+        structDropper: {}
+        structCloner: {}
+        inheritedReturnDescs: {}
+        isReadOnlyParam: {}
+        isMutParam: {}
+
+        pendingArena: false
+        varRegion: {}
+        varRegionOrder: []
+        mutParamNames: {}
+        arenaDescs: {}
+        arenaValDepth: {}
+        retArenaDepth: -2
+
+        chanElemHint: ""
+        optionElemHint: ""
+        optionElemSrcHint: ""
+        chanAutoSpsc: false
+        chanRecvOnly: false
+        arrayElemHint: ""
+        enumInstanceHint: ""
+        mapValueHint: ""
+        mapKeyHint: ""
+
+        pendingRetPtr: -1
+        pendingMultiCall: -1
+        scopeTokens: []
+        taskErrSlot: -1
+        objectFnParams: {}
+        modName: ""
+
+        loadedPkgs: {}
+        loadedPkgOrder: []
+        loadedPkgNames: {}
+        externFuncs: {}
+        pkgFileASTs: {}
+        pkgAliasTargets: {}
+        pkgResolved: {}
+        pkgFiles: {}
+
+        switchMergeBlock: -1
+        forExitBlock: -1
+
+        genericFuncs: {}
+        genericStructs: {}
+        genericImpls: {}
+        genericImplBlocks: {}
+        specializedFuncs: {}
+        genericEnums: {}
+        currentTypeParams: {}
+
+        errorTagIndex: {}
+        errorTagOrder: []
+        nextErrorIndex: 1
+        usesErrorString: false
+        errHandlerResult: ""
+        errHandlerJoin: -1
+        errHandlerType: ""
+        errHandlerMultiBuf: -1
+        errHandlerMultiTypes: []
+
+        interfaceDefs: {}
+        typeImplements: {}
+
+        closureFuncs: {}
+        closureCaptures: {}
+        lastClosureName: ""
+        closurePackResults: {}
+        closureWideResults: {}
+        slotWideClosures: {}
+        pendingPackResult: ""
+        pendingWideResult: false
+        discardExprResult: false
+        closureVarCaptures: {}
+        funcReturnCaptures: {}
+        capturePreload: {}
+        cloCapOrder: {}
+        cloCapTypes: {}
+
+        funcPtrMapping: {}
+        funcPtrRetTypes: {}
+        delayedFuncDefs: {}
+        fnValueThunks: {}
+
+        varAliases: {}
+        varActualTypes: {}
+        varEnumNames: {}
+        matchBindings: {}
+        matchSubjectVal: nir.Value.VNone
+        matchVariantIdx: 0
+        fnEnumReturns: {}
+        borrowedElemArr: {}
+
+        declScopes: []
+        fnFloorStack: []
+        fnInheritedStack: []
+        loopBodyFloorStack: []
+        scopeEnds: []
+
+        fnNames: {}
+        curFn: 0
+        curEmitBlock: -1
+        curFnRetType: ""
+        structs: {}
+        varStructs: {}
+        scopeNames: []
+        shadowSeq: 0
+        fnDeclNames: []
+        methodBodies: {}
+        globalNames: {}
+        globalNIRNames: {}
+        globalSrcTypes: {}
+        globalInits: {}
+        globalIsMut: {}
+        enumVariants: {}
+        enumTags: {}
+        typeArgBind: {}
+        arenaNeededStack: []
+        arenaPopPending: []
+        fnArenaNeeded: false
+        ifResultName: ""
+        ifResultType: ""
+
+        statesBackend: false
+        pendingSpawnActive: false
+        pendingSpawnCallee: ""
+        pendingSpawnArgs: []
+        pendingSpawnArgTypes: []
+        pendingSpawnRet: ""
+        spawnClosureNode: -1
+        astNodes: []
+    }
+}
+
+impl Gen {
+    // ── 声明收集 ──
+
+    // collectStruct 登记一个结构体的字段布局（字节偏移按 SlotBytes 累加）。
+    fn self mut collectStruct(name string, fields []parser.Field)
+    {
+        val mut layouts []FieldLayout = []
+        val mut off := 0
+        // Go 的同名表：structFields（字段 → NIR 类型串）、structFieldIndices（字段 → 序号）。
+        // Go 在 Translate 第一遍直接填这两个表；自举额外还要 structs（布局，带字节偏移），
+        // 三者在这里一起填，保证口径一致。
+        val mut fm map[string]string = {}
+        val mut im map[string]i64 = {}
+        val mut i := 0
+        for i < fields.len()
+        {
+            val f := fields[i]
+            val ft := self.nirTypeOfSource(f.typ)
+            layouts.push(FieldLayout { Name: f.name, Typ: ft, SrcTyp: f.typ, Index: i, Offset: off })
+            fm[f.name] = ft
+            im[f.name] = i
+            off = off + nir.SlotBytes(ft)
+            i = i + 1
+        }
+        self.structs[name] = layouts
+        self.structFields[name] = fm
+        self.structFieldIndices[name] = im
+        if !self.structKeyOrderHas(name)
+        {
+            self.structKeyOrder.push(name)
+        }
+    }
+
+    // structKeyOrderHas structKeyOrder 里是否已登记该键。
+    fn self mut structKeyOrderHas(k string) : bool
+    {
+        val mut i := 0
+        for i < self.structKeyOrder.len()
+        {
+            if self.structKeyOrder[i] == k
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // declareStructName 只登记结构体名字（占位空布局）。
+    //
+    // 支持**前向引用**：`struct A { b B }` 里 B 可能声明在 A 之后。
+    // 必须先把所有结构体名登记完，再填字段类型——否则 `nirTypeOfSource("B")`
+    // 在收集 A 时查不到 B，静默退化 i64（实测 `store i64 %tmp.1, i64*` 把
+    // 结构体指针当整数存，IR 非法）。
+    fn self mut declareStructName(name string)
+    {
+        if !self.structs.has(name)
+        {
+            val mut empty []FieldLayout = []
+            self.structs[name] = empty
+        }
+    }
+
+    // findField 在结构体里按字段名查布局，返回 (是否找到, FieldLayout)。
+    fn self mut findField(structName string, field string) : (bool, FieldLayout)
+    {
+        if !self.structs.has(structName)
+        {
+            r> false, FieldLayout { Name: "", Typ: "i64", SrcTyp: "", Index: 0, Offset: 0 }
+        }
+        val layouts := self.structs[structName]
+        val mut i := 0
+        for i < layouts.len()
+        {
+            val fl := layouts[i]
+            if fl.Name == field
+            {
+                r> true, fl
+            }
+            i = i + 1
+        }
+        r> false, FieldLayout { Name: "", Typ: "i64", SrcTyp: "", Index: 0, Offset: 0 }
+    }
+
+}
+
+impl Gen {
+    // ── 语义层查询（等价 Go 的回调字段）──
+
+    // isReadOnlyParamOf 形参是否为只读（Go: t.isReadOnlyParam(funcName, index)）。
+    // 键是 "函数名|序号"。查不到 → false（与 Go 的 nil 回调同义：非只读 → 克隆）。
+    fn self mut isReadOnlyParamOf(funcName string, index i64) : bool
+    {
+        r> self.isReadOnlyParam.has(funcName + "|" + fmt.ToString(index))
+    }
+
+    // isMutParamOf 形参是否为 mut 可变借用（Go: t.isMutParam(funcName, index)）。
+    fn self mut isMutParamOf(funcName string, index i64) : bool
+    {
+        r> self.isMutParam.has(funcName + "|" + fmt.ToString(index))
+    }
+
+    // isFuncInheritedOf 函数是否为区域继承函数（Go: t.isFuncInherited(funcName)）。
+    fn self mut isFuncInheritedOf(funcName string) : bool
+    {
+        r> self.isFuncInherited.has(funcName)
+    }
+
+    // structDropperOf 取结构体的用户自定义析构名（Go: t.structDropper(structName)）。
+    fn self mut structDropperOf(structName string) : string
+    {
+        if !self.structDropper.has(structName)
+        {
+            r> ""
+        }
+        r> self.structDropper[structName]
+    }
+
+    // structClonerOf 取结构体的用户克隆名（Go: t.structCloner(structName)）。
+    fn self mut structClonerOf(structName string) : string
+    {
+        if !self.structCloner.has(structName)
+        {
+            r> ""
+        }
+        r> self.structCloner[structName]
+    }
+}
+
+impl Gen {
+    // collectStructsArena 收集结构体字段布局（arena 版）。
+    //
+    // **两遍**：先登记所有名字，再填字段类型。这样 `struct A { b B }`
+    // 里 B 即使声明在后，`nirTypeOfSource("B")` 也能命中 → i8*，不会退化成 i64。
+    fn self mut collectStructs(mut nodes []parser.AstNode, mut roots []i64) {
+        // 第 0 遍：把**带载荷枚举**名也占位进 structs。
+        // 结构体字段可能写成 `s Shape`（枚举），而 collectStruct 用
+        // nirTypeOfSource("Shape") 判断类型——不在 structs 里会塌成 i64，
+        // 生成 `load i64` 取枚举指针（非法 IR）。
+        val mut p9 := 0
+        for p9 < roots.len()
+        {
+            val mut s9 := roots[p9]
+            if parser.KindAt(nodes, s9) == parser.Kind.EnumStmt
+            {
+                val mut vs9 := parser.VariantsAt(nodes, s9)
+                val mut hp9 := false
+                val mut vk9 := 0
+                for vk9 < vs9.len()
+                {
+                    if vs9[vk9].fields.len() > 0
+                    {
+                        hp9 = true
+                    }
+                    vk9 = vk9 + 1
+                }
+                if hp9
+                {
+                    val mut en9 := parser.NameAt(nodes, s9)
+                    self.declareStructName(en9)
+                }
+            }
+            p9 = p9 + 1
+        }
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut stmt := roots[i]
+            if parser.KindAt(nodes, stmt) == parser.Kind.StructStmt
+            {
+                val name := parser.NameAt(nodes, stmt)
+                val mut nm0 := name.clone()
+                self.declareStructName(nm0)
+            }
+            i = i + 1
+        }
+        val mut j := 0
+        for j < roots.len()
+        {
+            val mut stmt2 := roots[j]
+            if parser.KindAt(nodes, stmt2) == parser.Kind.StructStmt
+            {
+                val name2 := parser.NameAt(nodes, stmt2)
+                val mut fields := parser.FieldsAt(nodes, stmt2)
+                self.collectStruct(name2, fields)
+            }
+            j = j + 1
+        }
+    }
+
+    // collectEnumsArena 收集枚举变体信息（arena 版）。
+    //
+    // 只登记**带载荷**的枚举：纯标签枚举在 NIR 里就是 i64，不需要结构。
+    // 带载荷的按 Go 的 D331 设计走「标签 + 载荷槽」堆结构，槽名 v<变体>f<字段>。
+    fn self mut collectEnums(mut nodes []parser.AstNode, mut roots []i64) {
+        // 第一遍：先把**带载荷**枚举名登记进 structs（占位空布局）。
+        // 递归枚举 `enum Tree { Node(l Tree, r Tree) }` 的载荷类型就是自己，
+        // 不先占位会让 nirTypeOfSource("Tree") 返回 i64（实际应是 i8*）。
+        // 纯标签枚举**不能**占位：它就是 i64，占位会让它被误判成堆指针。
+        val mut p0 := 0
+        for p0 < roots.len()
+        {
+            val mut s0 := roots[p0]
+            if parser.KindAt(nodes, s0) == parser.Kind.EnumStmt
+            {
+                val mut vs0 := parser.VariantsAt(nodes, s0)
+                val mut hp := false
+                val mut vk := 0
+                for vk < vs0.len()
+                {
+                    if vs0[vk].fields.len() > 0
+                    {
+                        hp = true
+                    }
+                    vk = vk + 1
+                }
+                if hp
+                {
+                    val mut en0p := parser.NameAt(nodes, s0)
+                    self.declareStructName(en0p)
+                }
+            }
+            p0 = p0 + 1
+        }
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut stmt := roots[i]
+            if parser.KindAt(nodes, stmt) == parser.Kind.EnumStmt
+            {
+                val ename := parser.NameAt(nodes, stmt)
+                val mut vs := parser.VariantsAt(nodes, stmt)
+                val mut infos []VariantInfo = []
+                val mut hasPayload := false
+                val mut tagMap map[string]i64 = {}
+                val mut vi0 := 0
+                for vi0 < vs.len()
+                {
+                    val mut vn0 := vs[vi0].name.clone()
+                    tagMap[vn0] = vi0
+                    vi0 = vi0 + 1
+                }
+                val mut en0 := ename.clone()
+                self.enumTags[en0] = tagMap
+                val mut vi := 0
+                for vi < vs.len()
+                {
+                    val mut vf := vs[vi].fields
+                    val mut fns []string = []
+                    val mut fts []string = []
+                    val mut fi := 0
+                    for fi < vf.len()
+                    {
+                        val mut fn0 := vf[fi].name.clone()
+                        val mut ft0 := vf[fi].typ.clone()
+                        fns.push(fn0)
+                        fts.push(self.nirTypeOfSource(ft0))
+                        fi = fi + 1
+                    }
+                    if fns.len() > 0
+                    {
+                        hasPayload = true
+                    }
+                    val mut vnm := vs[vi].name.clone()
+                    infos.push(VariantInfo { Name: vnm, Tag: vi, FieldNames: fns, FieldTypes: fts })
+                    vi = vi + 1
+                }
+                if hasPayload
+                {
+                    val mut en2 := ename.clone()
+                    self.enumVariants[en2] = infos
+                    // 同时登记结构布局：枚举本体是「tag + 全部载荷槽」的堆
+                    // 结构，字段访问/结构体指令都按这个布局算偏移。
+                    //
+                    // **每个变体的槽从 1 重新开始**（Go:
+                    // registerEnumPayloadLayoutAs —— nextSlot:=1 / byteOff:=8
+                    // 都在变体循环内重置）：各变体共用同一段本体空间（按最大
+                    // 变体分配），不同变体的第 0 个载荷都在槽 1。
+                    // 跨变体累加会让后一个变体的字段整体后移，本体越界写。
+                    val mut lay []FieldLayout = []
+                    val mut l0 := FieldLayout { Name: "tag", Typ: "i64", SrcTyp: "i64", Index: 0, Offset: 0 }
+                    lay.push(l0)
+                    val mut vj := 0
+                    for vj < vs.len()
+                    {
+                        val mut vf2 := vs[vj].fields
+                        val mut fj := 0
+                        for fj < vf2.len()
+                        {
+                            val mut snm := "v" + fmt.ToString(vj) + "f" + fmt.ToString(fj)
+                            val mut ftn := vf2[fj].typ.clone()
+                            val mut ftni := self.nirTypeOfSource(ftn)
+                            // 变体内偏移：第 fj 个字段 = 8 + 前序 fj 个字段槽宽和
+                            val mut boff := 8
+                            val mut pj := 0
+                            for pj < fj
+                            {
+                                val mut pft := self.nirTypeOfSource(vf2[pj].typ)
+                                boff = boff + nir.SlotBytes(pft)
+                                pj = pj + 1
+                            }
+                            val mut lf := FieldLayout { Name: snm, Typ: ftni, SrcTyp: ftn, Index: lay.len(), Offset: boff }
+                            lay.push(lf)
+                            fj = fj + 1
+                        }
+                        vj = vj + 1
+                    }
+                    val mut en3 := ename.clone()
+                    self.structs[en3] = lay
+                    // 同步填 Go 的同名表（registerEnumPayloadLayoutAs 的产物）：
+                    //   structFields / structFieldIndices —— 与 structs 同口径
+                    //   enumPayloadSlots   —— 变体名 → 载荷槽名序列
+                    //   enumVariantOrder   —— 变体名 → tag 序号
+                    //   enumBodySlots      —— 本体槽数（1 + 最大变体字段数）
+                    //   enumFieldOffsets   —— 槽名 → 字节偏移
+                    // 不填这些，isPayloadEnum / structFieldOffset / match 解构全部落空。
+                    val mut fmE map[string]string = {}
+                    val mut imE map[string]i64 = {}
+                    val mut ofE map[string]i64 = {}
+                    val mut psE map[string][]string = {}
+                    val mut voE map[string]i64 = {}
+                    fmE["tag"] = "i64"
+                    imE["tag"] = 0
+                    ofE["tag"] = 0
+                    self.structKeyOrderAppend(ename)
+                    val mut maxFields := 0
+                    val mut vk2 := 0
+                    for vk2 < vs.len()
+                    {
+                        val mut vname := vs[vk2].name.clone()
+                        voE[vname] = vk2
+                        val mut slots []string = []
+                        val mut vfA := vs[vk2].fields
+                        val mut fjA := 0
+                        for fjA < vfA.len()
+                        {
+                            val mut snmA := "v" + fmt.ToString(vk2) + "f" + fmt.ToString(fjA)
+                            val mut ftnA := self.nirTypeOfSource(vfA[fjA].typ)
+                            fmE[snmA] = ftnA
+                            imE[snmA] = 1 + fjA
+                            // 字节偏移：tag(8) + 变体内前序字段槽宽和
+                            val mut boffA := 8
+                            val mut pjA := 0
+                            for pjA < fjA
+                            {
+                                val mut pftA := self.nirTypeOfSource(vfA[pjA].typ)
+                                boffA = boffA + nir.SlotBytes(pftA)
+                                pjA = pjA + 1
+                            }
+                            ofE[snmA] = boffA
+                            slots.push(snmA)
+                            fjA = fjA + 1
+                        }
+                        if vfA.len() > 0
+                        {
+                            psE[vname] = slots
+                        }
+                        if vfA.len() > maxFields
+                        {
+                            maxFields = vfA.len()
+                        }
+                        vk2 = vk2 + 1
+                    }
+                    self.structFields[ename] = fmE
+                    self.structFieldIndices[ename] = imE
+                    self.enumFieldOffsets[ename] = ofE
+                    self.enumPayloadSlots[ename] = psE
+                    self.enumVariantOrder[ename] = voE
+                    self.enumBodySlots[ename] = 1 + maxFields
+                    // enumDecls：每个变体存成 "变体名\x1f字段类型1\x1f字段类型2"。
+                    // Go 存 []*EnumVariantDecl（可直接读 Fields[i].Type.Value）；
+                    // 自举的 arena 只读、无「变体声明」对象，改用编码串承载
+                    // enumDesc 需要的两项信息（变体名、字段源码类型）。
+                    val mut declsE []string = []
+                    val mut vd := 0
+                    for vd < vs.len()
+                    {
+                        val mut vnmD := vs[vd].name.clone()
+                        val mut enc := vnmD
+                        val mut vfD := vs[vd].fields
+                        val mut fd := 0
+                        for fd < vfD.len()
+                        {
+                            enc = enc + "\x1f" + vfD[fd].typ
+                            fd = fd + 1
+                        }
+                        declsE.push(enc)
+                        vd = vd + 1
+                    }
+                    self.enumDecls[ename] = declsE
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // collectGlobalsArena 登记顶层 `val` 为全局变量（arena 版）。
+    //
+    // 顶层 val 与局部 val 在 AST 上同形（Kind.ValStmt），区别只在于出现在
+    // roots 顶层而非函数体内。不登记会让 `genIdent` 查不到 → 生成
+    // `i64 %G` 这种未定义值（实测非法 IR）。
+    // 对应 Go 的 registerGlobals（translator_globals.go:15）。
+    fn self mut collectGlobals(mut nodes []parser.AstNode, mut roots []i64) {
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut stmt := roots[i]
+            if parser.KindAt(nodes, stmt) == parser.Kind.ValStmt
+            {
+                val mut names := parser.NamesAt(nodes, stmt)
+                val mut types := parser.Names2At(nodes, stmt)
+                val mut vals := parser.KidsAt(nodes, stmt)
+                val isExtern := parser.IsExternAt(nodes, stmt)
+                val mut ni := 0
+                for ni < names.len()
+                {
+                    val mut gname := names[ni].clone()
+                    if gname != ""
+                    {
+                    // 记初始化器与可变性（对应 Go 的 GlobalInfo.Init / IsMut）：
+                    // 初始化函数据此决定「常量先于变量」与是否跳过零值声明。
+                    val mut initIdx := -1
+                    if ni < vals.len()
+                    {
+                        initIdx = vals[ni]
+                    }
+                    self.globalInits[gname] = initIdx
+                    if parser.IsMutAt(nodes, stmt)
+                    {
+                        self.globalIsMut[gname] = true
+                    }
+                        val mut gtyp := "i64"
+                        // 源码类型文本（Go 的 gi.TypeSrc；Codegen 的 globalTypeString
+                        // 优先用它过 nirTypeOfSource）。无标注时取空串 → 用 NIR 串。
+                        val mut gtypSrc := ""
+                        if ni < types.len() && types[ni] != ""
+                        {
+                            val mut th := types[ni].clone()
+                            val mut th2 := th.clone()
+                            gtypSrc = th
+                            gtyp = self.nirTypeOfSource(th2)
+                        }
+                        else if ni < vals.len()
+                        {
+                            val mut vv := vals[ni]
+                            val mut vt := self.inferTypeFromExprWithContext(nodes, vv)
+                            if vt != ""
+                            {
+                                gtyp = vt
+                            }
+                        }
+                        // extern 全局只声明不定义（由 C 侧提供）
+                        if isExtern
+                        {
+                            self.module.DeclareExternalGlobal(gname, gtyp)
+                        }
+                        else
+                        {
+                            // 符号名含文件信息（Go globalNIRName），避免不同
+                            // 文件的同名全局链接成同一个符号。
+                            val mut nirName := globalNIRName("", self.currentFile, gname)
+                            self.module.AddGlobal(nirName, gtyp, nir.Value.VNone, false)
+                            self.globalNIRNames[gname] = nirName
+                        }
+                        self.globalNames[gname] = gtyp
+                        self.globalSrcTypes[gname] = gtypSrc
+                    }
+                    ni = ni + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // buildGlobalInit 生成全局初始化函数 `nsr_init_file_<pkg>_<file>`
+    // 与包聚合入口 `nsr_init_pkg_<pkg>` / `nsr_init_globals`。
+    //
+    // 逐条对应 Go 的 buildGlobalInitFunctions（translator_globals.go:449）：
+    //   1) 按 (pkg, file) 分组全局 → 一个 void 函数，**常量先于变量**；
+    //      主程序 Pkg = ""（globals.go:17），File 取裸文件名——实测 Go
+    //      产出 `nsr_init_file__main_nsr`；
+    //   2) 每条初始化走 storeGlobalValue 同款序列（先 global_load 旧值、
+    //      string/函数值释放旧值，再 global_store——translator_globals.go:343）；
+    //   3) 尾部生成包聚合 `nsr_init_pkg_<pkg>`（weak）与总入口
+    //      `nsr_init_globals`（weak）——Go:533-602，markFuncWeak。
+    //
+    // extern 全局由 C 定义，不发初始化（Go 同样 continue）。
+    //
+    // 与 Go 的差异（移植边界，后续补齐）：
+    //   - InitOrder：Go 按语义层依赖序排 mut 变量；自举语义层未导出
+    //     InitOrder，mut 按收集序（单文件场景与 Go 的 DeclOrder 一致）；
+    //   - 容器 DropDesc / chan / shared 句柄释放：自举暂无对应数据，跳过；
+    //   - 复合常量（数组/Map/结构体字面量）：Go materializeConst 构造容器，
+    //     自举 ConstEval 不构造值 → 回退 genExpr 运行时构造。
+    fn self mut buildGlobalInit(mut nodes []parser.AstNode, consts semantic.ConstList) {
+        if self.globalNIRNames.len() == 0
+        {
+            r>
+        }
+        // ── 1) 初始化函数骨架（Go: funcName = "nsr_init_file_" + sanitizeIdent(pkg+"_"+file)）──
+        val mut fnName := "nsr_init_file_" + sanitizeIdent("_" + self.currentFile)
+        val mut emptyB := parser.Node.Empty
+        val mut ps []parser.Param = []
+        self.module.AddFunction(self.makeFunction(fnName, ps, "void", false, emptyB))
+        val fi := self.module.GetFunction(fnName)
+        // Go 的 translateFunction 每个函数入口头插 scope_begin %fn
+        // （translator_fn.go:552）。
+        self.module.UnshiftInst(fi, 0, nir.Inst.ScopeBegin("fn", false))
+
+        // ── 2) 分组：常量（!mut）先，变量（mut）后（Go: ordered + InitOrder）──
+        val mut constNames []string = []
+        val mut varNames []string = []
+        for gname in self.globalNIRNames
+        {
+            if self.globalIsMut.has(gname)
+            {
+                varNames.push(gname)
+            }
+            else
+            {
+                constNames.push(gname)
+            }
+        }
+        val mut order := constNames
+        val mut oi := 0
+        for oi < varNames.len()
+        {
+            order.push(varNames[oi])
+            oi = oi + 1
+        }
+
+        // ── 3) 逐条初始化（storeGlobalValue 同款：load 旧值 → 释放 → store）──
+        // 内层循环变量用 g2——**不能与外层 for 的 gname 同名**：内层
+        // `val gname` 遮蔽外层迭代变量时，遮蔽改名与迭代变量（不走
+        // renameShadowed 的 `__gname_<vr>` 内部名）交互错乱，gname 恒读到
+        // 外层循环的残留值（实测 4 个全局全按最后一个初始化）。
+        // Go 侧同样是双层不同名（外层 g / 内层 gi）。
+        val mut gi2 := 0
+        for gi2 < order.len()
+        {
+            val mut g2 := order[gi2]
+            val initIdx := self.globalInits[g2]
+            if initIdx >= 0
+            {
+                val mut gtyp := self.globalTypeString(g2)
+                // 新值：常量物化优先（Go translateGlobalInitStmt 的 gi.Const
+                // → materializeConst）；mut 全局 / 复合常量回退表达式翻译。
+                // **先算新值、再进 storeGlobalValue**（Go 的顺序：translateExpr
+                // → storeGlobalValue，load/release/store 都在新值之后）。
+                val mut v := nir.Value.CInt(0, "")
+                val mut doneV := false
+                val mut srcN := initIdx
+                val mut hasC, c := findGlobalConst(consts.names, consts.vals, g2)
+                if hasC
+                {
+                    if c.isConst && !c.isComposite
+                    {
+                        if c.isInt
+                        {
+                            v = nir.Value.CInt(c.ival, "")
+                        }
+                        else
+                        {
+                            if c.isBool
+                            {
+                                v = nir.Value.CBool(c.bval)
+                            }
+                            else
+                            {
+                                if c.isStr
+                                {
+                                    v = self.genStrLit(c.sval)
+                                }
+                                else
+                                {
+                                    v = nir.Value.CFloat(c.fval)
+                                }
+                            }
+                        }
+                        doneV = true
+                        srcN = -1
+                    }
+                }
+                if !doneV
+                {
+                    val mut ii := initIdx
+                    v = self.genExpr(fi, 0, nodes, ii)
+                }
+                // storeGlobalValue：load 旧值 → 释放（initMode 不 retain 新值）→ store
+                self.storeGlobalValue(fi, 0, nodes, g2, gtyp, v, srcN, true)
+            }
+            gi2 = gi2 + 1
+        }
+        // 收尾：缺终结指令的块补 scope_end + ret（Go setFnReturn 同款）
+        if self.blockTerminatorNone(fi, 0)
+        {
+            val mut noVars []string = []
+            self.module.AddInst(fi, 0, nir.Inst.ScopeEnd("fn_exit", noVars, 0))
+            self.module.SetTerminator(fi, 0, nir.Inst.Return(nir.Value.VNone))
+        }
+
+        // ── 4) 包聚合（Go:533-602）：nsr_init_pkg_<pkg>（weak）→ nsr_init_globals（weak）──
+        // 主程序 Pkg = ""（globals.go:17）→ 聚合名按 "main"。
+        // Go 的 pkgOrder 含依赖包（PackageOrder）；自举单文件翻译只有一个
+        // group，直连即可（跨包 init 是预编译库的事）。
+        val mut pkg := self.module.Name.clone()
+        if pkg == ""
+        {
+            pkg = "main"
+        }
+        val mut pkgFnName := "nsr_init_pkg_" + sanitizeIdent(pkg)
+        // nsr_init_pkg_<pkg>：call nsr_init_file_*
+        val mut ps2 []parser.Param = []
+        self.module.AddFunction(self.makeFunction(pkgFnName, ps2, "void", false, emptyB))
+        val pfi := self.module.GetFunction(pkgFnName)
+        self.module.UnshiftInst(pfi, 0, nir.Inst.ScopeBegin("fn", false))
+        val mut ca1 []nir.Value = []
+        val mut av1 []string = []
+        val mut cd1 []nir.CancelDrop = []
+        val mut cf1 []nir.CancelDefer = []
+        val prid := self.builder.NewVR()
+        self.module.AddInst(pfi, 0, nir.Inst.Call(nir.Value.VReg(prid), fnName, ca1, "void", false, av1, cd1, cf1, false, false))
+        val mut pv1 []string = []
+        self.module.AddInst(pfi, 0, nir.Inst.ScopeEnd("fn_exit", pv1, 0))
+        self.module.SetTerminator(pfi, 0, nir.Inst.Return(nir.Value.VNone))
+        self.module.Functions[pfi].Weak = true
+        // nsr_init_globals：call nsr_init_pkg_<pkg>
+        val mut totalName := "nsr_init_globals"
+        val mut ps3 []parser.Param = []
+        self.module.AddFunction(self.makeFunction(totalName, ps3, "void", false, emptyB))
+        val tfi := self.module.GetFunction(totalName)
+        self.module.UnshiftInst(tfi, 0, nir.Inst.ScopeBegin("fn", false))
+        val mut ca2 []nir.Value = []
+        val mut av2 []string = []
+        val mut cd2 []nir.CancelDrop = []
+        val mut cf2 []nir.CancelDefer = []
+        val trid := self.builder.NewVR()
+        self.module.AddInst(tfi, 0, nir.Inst.Call(nir.Value.VReg(trid), pkgFnName, ca2, "void", false, av2, cd2, cf2, false, false))
+        val mut pv2 []string = []
+        self.module.AddInst(tfi, 0, nir.Inst.ScopeEnd("fn_exit", pv2, 0))
+        self.module.SetTerminator(tfi, 0, nir.Inst.Return(nir.Value.VNone))
+        self.module.Functions[tfi].Weak = true
+    }
+    // collectFunctionsArena 登记所有顶层函数签名（arena 版）。
+    fn self mut collectFunctions(mut nodes []parser.AstNode, mut roots []i64) {
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut stmt := roots[i]
+            if parser.KindAt(nodes, stmt) == parser.Kind.FnStmt
+            {
+                val fname := parser.NameAt(nodes, stmt)
+                val recvType := parser.Name2At(nodes, stmt)
+                val isIntrinsic := parser.IsIntrinsicAt(nodes, stmt)
+                val mut params := parser.ParamsAt(nodes, stmt)
+                val mut rets := parser.Names2At(nodes, stmt)
+                val mut body := parser.SlotAt(nodes, stmt, 1)
+                // 只登记无接收者的普通函数（方法与 intrinsic 跳过）
+                if fname != "" && recvType == "" && !isIntrinsic
+                {
+                    // 泛型函数（有 TypeParams）：先不建骨架，等调用点
+                    // 触发单态化时再按类型实参生成具体版本。
+                    val mut tps := parser.NamesAt(nodes, stmt)
+                    if tps.len() > 0
+                    {
+                        val mut fn1 := fname.clone()
+                        self.genericFuncs[fn1] = stmt
+                    }
+                    else
+                    {
+                        self.fnNames[fname] = true
+                        if rets.len() > 1
+                        {
+                            self.module.AddFunction(self.makeFunctionMulti(fname, params, rets))
+                        }
+                        else
+                        {
+                            val retType := self.retTypeOf(rets)
+                            val empty := parser.Node.Empty
+                            self.module.AddFunction(self.makeFunction(fname, params, retType, isIntrinsic, empty))
+                        }
+                    }
+                }
+            }
+            // `impl T { fn self mut m() }`：方法登记成 `T.m`（对应 Go 的
+            // analyzer.go:415 `fullName := StructName + "." + method.Name`）。
+            // self 作为首个形参（i8*，结构体按堆指针传递）。
+            if parser.KindAt(nodes, stmt) == parser.Kind.ImplStmt
+            {
+                val mut tname := parser.NameAt(nodes, stmt)
+                val mut methods := parser.KidsAt(nodes, stmt)
+                val mut mi := 0
+                for mi < methods.len()
+                {
+                    val mut m := methods[mi]
+                    if parser.KindAt(nodes, m) == parser.Kind.FnStmt
+                    {
+                        val mname := parser.NameAt(nodes, m)
+                        val mrecv := parser.Name2At(nodes, m)
+                        val isIntr := parser.IsIntrinsicAt(nodes, m)
+                        val mut mparams := parser.ParamsAt(nodes, m)
+                        val mut mrets := parser.Names2At(nodes, m)
+                        if mname != ""
+                        {
+                            val mut tn2 := tname.clone()
+                            val mut full := tn2 + "." + mname
+                            // 构造形参表：只有**实例方法**（`fn self`）才加 self。
+                            // 静态方法（`fn New()`，recvType 为空）没有 self——
+                            // 加了会让签名与调用点不匹配，且返回值被当首参吃掉。
+                            val mut allP []parser.Param = []
+                            if mrecv != ""
+                            {
+                                val mut selfT := tname.clone()
+                                allP.push(parser.Param { name: "self", typ: selfT, isMut: false })
+                            }
+                            val mut pi := 0
+                            for pi < mparams.len()
+                            {
+                                allP.push(mparams[pi])
+                                pi = pi + 1
+                            }
+                            self.fnNames[full] = true
+                            if mrets.len() > 1
+                            {
+                                self.module.AddFunction(self.makeFunctionMulti(full, allP, mrets))
+                            }
+                            else
+                            {
+                                val retType2 := self.retTypeOf(mrets)
+                                val empty2 := parser.Node.Empty
+                                self.module.AddFunction(self.makeFunction(full, allP, retType2, isIntr, empty2))
+                            }
+                            self.methodBodies[full] = m
+                        }
+                    }
+                    mi = mi + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // genFunctionsArena 逐函数翻译函数体（arena 版）。
+    fn self mut genFunctions(mut nodes []parser.AstNode, mut roots []i64) {
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut stmt := roots[i]
+            if parser.KindAt(nodes, stmt) == parser.Kind.FnStmt
+            {
+                val fname := parser.NameAt(nodes, stmt)
+                val recvType := parser.Name2At(nodes, stmt)
+                val isIntrinsic := parser.IsIntrinsicAt(nodes, stmt)
+                val mut params := parser.ParamsAt(nodes, stmt)
+                val mut body := parser.SlotAt(nodes, stmt, 1)
+                // 跳过方法 / intrinsic / 无名字
+                if fname != "" && recvType == "" && !isIntrinsic
+                {
+                    self.genFunction(fname, params, nodes, body)
+                }
+            }
+            // impl 块里的方法体：方法名按 `Type.m` 翻译，形参表补 self。
+            if parser.KindAt(nodes, stmt) == parser.Kind.ImplStmt
+            {
+                val mut tname2 := parser.NameAt(nodes, stmt)
+                val mut methods2 := parser.KidsAt(nodes, stmt)
+                val mut mi2 := 0
+                for mi2 < methods2.len()
+                {
+                    val mut m2 := methods2[mi2]
+                    if parser.KindAt(nodes, m2) == parser.Kind.FnStmt
+                    {
+                        val mname2 := parser.NameAt(nodes, m2)
+                        val mrecv2 := parser.Name2At(nodes, m2)
+                        val isIntr2 := parser.IsIntrinsicAt(nodes, m2)
+                        val mut mparams2 := parser.ParamsAt(nodes, m2)
+                        val mut mbody2 := parser.SlotAt(nodes, m2, 1)
+                        if mname2 != "" && !isIntr2
+                        {
+                            val mut tn3 := tname2.clone()
+                            val mut full2 := tn3 + "." + mname2
+                            val mut allP2 []parser.Param = []
+                            if mrecv2 != ""
+                            {
+                                val mut selfT2 := tname2.clone()
+                                allP2.push(parser.Param { name: "self", typ: selfT2, isMut: false })
+                            }
+                            val mut pi2 := 0
+                            for pi2 < mparams2.len()
+                            {
+                                allP2.push(mparams2[pi2])
+                                pi2 = pi2 + 1
+                            }
+                            self.genFunction(full2, allP2, nodes, mbody2)
+                        }
+                    }
+                    mi2 = mi2 + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+}
+
+// baseName 取路径最后一段（去掉目录）。对应 Go 用 filepath.Base 取
+// `gi.File`：全局符号名里的文件名必须是**裸文件名**，否则不同目录下同名
+// 文件的全局符号会带目录前缀（Go 实测符号为 `g__main_nsr_A`）。
+fn baseName(path string) : string
+{
+    val mut cut := -1
+    val mut i := path.len() - 1
+    for i >= 0
+    {
+        if cut < 0
+        {
+            val b := strlib.ByteAt(path, i)
+            if b == 47 || b == 92
+            {
+                cut = i
+            }
+        }
+        i = i - 1
+    }
+    if cut < 0
+    {
+        r> path
+    }
+    r> strlib.SubStr(path, cut + 1, path.len() - cut - 1)
+}
+
+// sanitizeIdent 把非 [A-Za-z0-9_] 的字符替换为 `_`。
+// 对应 Go 的 sanitizeIdent（translator_globals.go:631）。
+fn sanitizeIdent(s string) : string
+{
+    val mut out := ""
+    val mut i := 0
+    for i < s.len()
+    {
+        val b := strlib.ByteAt(s, i)
+        if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+        {
+            out = out + strlib.SubStr(s, i, 1)
+        }
+        else
+        {
+            out = out + "_"
+        }
+        i = i + 1
+    }
+    r> out
+}
+
+// globalNIRName 生成合法的 LLVM 全局符号名（唯一，含包/文件信息）。
+// 对应 Go 的 globalNIRName（translator_globals.go:39）：
+// `g_` + sanitize(Key)，Key = pkg + "\x00" + file + "\x00" + name。
+// Nsoar 字符串不便放 "\x00"，用 `_` 分隔——sanitize 后两者等价
+// （`\x00` 与 `_` 都映射为 `_`）。
+fn globalNIRName(pkg string, file string, name string) : string
+{
+    r> "g_" + sanitizeIdent(pkg + "_" + file + "_" + name)
+}
+
+// findGlobalConst 在常量表（平行数组）里按名查找。
+// 找不到返回 (false, 零值)。线性扫：全局数量小，且 map 跨模块传递
+// 有「函数返回的 map 一经使用即段错误」的语言层缺陷，平行数组是
+// 已证安全的通道（[]string / []Struct 下标读）。
+fn findGlobalConst(names []string, vals []semantic.ConstEval, gname string) : (bool, semantic.ConstEval)
+{
+    val mut i := 0
+    for i < names.len()
+    {
+        if names[i] == gname
+        {
+            r> true, vals[i]
+        }
+        i = i + 1
+    }
+    r> false, semantic.ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "" }
+}
+
+// Translate 把 arena AST 翻译成 NIR 模块。
+//
+// 流程对应 Go 的 Translate（translator.go:368）：注册内置 toString →
+// 收集结构体/枚举/全局/函数签名 → 逐函数翻译函数体 → 全局初始化函数。
+// filePath 用于全局符号名（`g__main_nsr_A`）与初始化函数名
+// （`nsr_init_file__main_nsr`）。
+// consts 是语义层的常量求值表（对应 Go 的 semantic.GlobalInfo.Const），
+// mk 是语义层的内存标记表（对应 Go 的 `markers *semantic.MemoryMarkers`）：
+// NIR 的 AllocRef / AllocKind / DropDesc 判定全部从它读。
+// 平行数组形态按值传入、只作 buildGlobalInit 的 materialize 数据源。
+fn Translate(ast parser.Ast, filePath string, consts semantic.ConstList, mk semantic.MemoryMarkers) : nir.Module {
+    val mut g := NewGen(ast.pkg, baseName(filePath))
+    g.markers = mk
+    val mut nodes := ast.nodes
+    val mut roots := ast.roots
+    // 与 Go 的 Translate 一致：safepoint 可达性分析（Go translator.go:368 的
+    // `safepointFuncs: safepointReachable(program)` 字段初始化）。
+    // 只有「含 spawn 的函数」及其被调者才需要在循环回边插 safepoint；
+    // 主线热点循环保持零额外开销。
+    val mut spNames := SafepointReachable(nodes, roots)
+    val mut spi := 0
+    for spi < spNames.len()
+    {
+        g.safepointFuncs[spNames[spi]] = true
+        spi = spi + 1
+    }
+    // 与 Go 的 Translate 一致：先注册内置类型的 toString 方法
+    // （translator.go:483 registerBuiltinToString）。这些方法会消耗 40 个
+    // VR——因此用户函数的 VR 从 %v40 起。漏掉会导致用户函数 VR 起点与
+    // Go 差 40，NIR 文本对不上。
+    g.registerBuiltinToString()
+    g.astNodes = nodes.clone()
+    g.collectStructs(nodes, roots)
+    g.collectEnums(nodes, roots)
+    g.collectGlobals(nodes, roots)
+    g.collectFunctions(nodes, roots)
+    g.genFunctions(nodes, roots)
+    // 全局初始化函数（对应 Go translator.go:719 buildGlobalInitFunctions）：
+    // 常量物化 + 初始化表达式写进全局槽。缺它则 `global_load` 读到零值
+    // （实测 val/97_global_val_block 的 A/B/C/D 全读成 0）。
+    g.buildGlobalInit(nodes, consts)
+    // 生成错误标签字符串映射函数（Go Translate 末尾：有错误标签或有 !> 处理器）。
+    if g.errorTagIndex.len() > 0 || g.usesErrorString
+    {
+        g.generateErrorToString()
+    }
+    r> g.module
+}
+
+impl Gen {
+    // ── 错误收集与函数值判定（Go translator.go / translator_closure.go）──
+
+    // addError 记录一条翻译期错误（Go: addError，translator_builtins.go）。
+    fn self mut addError(msg string)
+    {
+        self.errors.push(msg)
+    }
+
+    // isPayloadEnum 是否为带载荷枚举（Go: isPayloadEnum，translator_enum.go）。
+    fn self mut isPayloadEnum(enumName string) : bool
+    {
+        r> self.enumPayloadSlots.has(enumName)
+    }
+
+    // isPayloadEnumTagged NIR 类型串是否为带载荷枚举的标签结构体
+    // （Go: isPayloadEnumTagged）。
+    fn self mut isPayloadEnumTagged(nirType string) : bool
+    {
+        if !strlib.EndsWith(nirType, "_tagged")
+        {
+            r> false
+        }
+        r> self.isPayloadEnum(strlib.SubStr(nirType, 0, nirType.len() - 7))
+    }
+
+    // isPackageFunctionValue 名称是否为「包限定函数」（Go: isPackageFunctionValue）。
+    fn self mut isPackageFunctionValue(name string) : bool
+    {
+        val mut idx := strlib.Index(name, ".")
+        if idx <= 0
+        {
+            r> false
+        }
+        r> self.loadedPkgNames.has(strlib.SubStr(name, 0, idx))
+    }
+
+    // isStaticMethodValueName 名称是否为「静态方法值」Type.method
+    // （Go: isStaticMethodValueName，translator_closure.go）。
+    fn self mut isStaticMethodValueName(name string) : bool
+    {
+        val mut idx := LastDotIndex(name)
+        if idx <= 0
+        {
+            r> false
+        }
+        val mut prefix := strlib.SubStr(name, 0, idx)
+        val mut owner := prefix
+        val mut j := LastDotIndex(prefix)
+        if j >= 0
+        {
+            owner = strlib.SubStr(prefix, j + 1, prefix.len() - j - 1)
+        }
+        if self.varTypes.has(owner)
+        {
+            r> false
+        }
+        if self.typeNames.has(owner)
+        {
+            r> true
+        }
+        r> self.structFields.has(owner)
+    }
+
+    // namedFunctionValue 具名函数作为一等值时的 NIR 函数名
+    // （Go: namedFunctionValue，translator_closure.go）。
+    //
+    // 返回 (找到, 形参列表, 返回类型)。Go 返回 *nir.Function；自举取模块内
+    // 函数的下标，再把 Params/ReturnType 取出来（形参是值类型，返回副本无妨）。
+    fn self mut namedFunctionValue(name string) : (bool, []parser.Param, string)
+    {
+        val mut emptyP []parser.Param = []
+        if name == ""
+        {
+            r> false, emptyP, ""
+        }
+        // 局部变量/参数遮蔽同名函数时按变量处理
+        if self.varTypes.has(name)
+        {
+            r> false, emptyP, ""
+        }
+        val mut idx := self.module.GetFunction(name)
+        if idx >= 0
+        {
+            r> true, self.nirParamsAsSource(idx), self.module.Functions[idx].ReturnType
+        }
+        if self.currentPkg != ""
+        {
+            val mut cand := self.resolveQualifiedFunc(name)
+            val mut idx2 := self.module.GetFunction(cand)
+            if idx2 >= 0
+            {
+                r> true, self.nirParamsAsSource(idx2), self.module.Functions[idx2].ReturnType
+            }
+        }
+        r> false, emptyP, ""
+    }
+
+    // nirParamsAsSource 把模块内函数的 NIR 形参转成 parser.Param（供
+    // NirParamTypeNames 取类型名）。Go 侧直接用 *nir.Function 的 Params，
+    // 自举因 fnTypeName 的入参形态统一成 parser.Param（两者都只用到 Type）。
+    fn self mut nirParamsAsSource(fnIdx i64) : []parser.Param
+    {
+        val mut out []parser.Param = []
+        val mut i := 0
+        for i < self.module.Functions[fnIdx].Params.len()
+        {
+            val mut p := self.module.Functions[fnIdx].Params[i]
+            out.push(parser.Param { name: p.Name, typ: p.Type, isMut: p.IsMut })
+            i = i + 1
+        }
+        r> out
+    }
+
+    // methodValueTarget 方法值目标解析（Go: methodValueTarget，translator_closure.go）。
+    //
+    // 返回 (实际名, 形参列表, 是否绑定接收者, 是否成功)。
+    fn self mut methodValueTarget(mut nodes []parser.AstNode, e i64) : (bool, []parser.Param, bool, string)
+    {
+        val mut emptyP []parser.Param = []
+        if e < 0 || parser.KindAt(nodes, e) != parser.Kind.InfixExpr
+        {
+            r> false, emptyP, false, ""
+        }
+        if parser.OpAt(nodes, e) != "."
+        {
+            r> false, emptyP, false, ""
+        }
+        val mut rn := parser.SlotAt(nodes, e, 1)
+        if parser.KindAt(nodes, rn) != parser.Kind.Identifier
+        {
+            r> false, emptyP, false, ""
+        }
+        val mut rightName := parser.NameAt(nodes, rn)
+        val mut ln := parser.SlotAt(nodes, e, 0)
+        // 静态方法 Type.method：左侧类型名（不是局部变量）且该点链解析到函数。
+        if parser.KindAt(nodes, ln) == parser.Kind.Identifier
+        {
+            val mut leftID := parser.NameAt(nodes, ln)
+            if !self.varTypes.has(leftID)
+            {
+                if self.typeNames.has(leftID)
+                {
+                    val mut nfOK, nfP, nfR := self.namedFunctionValue(leftID + "." + rightName)
+                    if nfOK
+                    {
+                        r> true, nfP, false, nfR
+                    }
+                }
+            }
+        }
+        // 绑定接收者 obj.method。
+        val mut recvType := self.inferTypeFromExprWithContext(nodes, ln)
+        if strlib.StartsWith(recvType, "shared_")
+        {
+            recvType = strlib.SubStr(recvType, 7, recvType.len() - 7)
+        }
+        if recvType == ""
+        {
+            r> false, emptyP, false, ""
+        }
+        if self.structFields.has(recvType)
+        {
+            val mut fmS := self.structFields[recvType]
+            if fmS.has(rightName)
+            {
+                r> false, emptyP, false, "" // 字段优先
+            }
+        }
+        val mut actualName := self.resolveQualifiedFunc(recvType + "." + rightName)
+        val mut defIdx := self.module.GetFunction(actualName)
+        if defIdx < 0
+        {
+            r> false, emptyP, false, ""
+        }
+        if self.module.Functions[defIdx].Params.len() == 0
+        {
+            r> false, emptyP, false, ""
+        }
+        if self.module.Functions[defIdx].Params[0].Name != "self"
+        {
+            r> false, emptyP, false, ""
+        }
+        r> true, self.nirParamsAsSource(defIdx), true, self.module.Functions[defIdx].ReturnType
+    }
+
+    // genericCanonicalName 泛型实例的规范名（Go: genericCanonicalName）。
+    fn self mut genericCanonicalName(base string, args []string) : string
+    {
+        val mut norm []string = []
+        val mut i := 0
+        for i < args.len()
+        {
+            norm.push(self.genericSourceArg(args[i]))
+            i = i + 1
+        }
+        r> base + "<" + JoinComma(norm) + ">"
+    }
+
+    // resolveGenericEnumBase 把基础名归一到 genericEnums 的登记键
+    // （Go: resolveGenericEnumBase，translator_enum.go）。
+    fn self mut resolveGenericEnumBase(base string) : string
+    {
+        if self.genericEnums.has(base)
+        {
+            r> base
+        }
+        if self.typeNames.has(base)
+        {
+            val mut mapped := self.typeNames[base]
+            if self.genericEnums.has(mapped)
+            {
+                r> mapped
+            }
+        }
+        if self.currentPkg != ""
+        {
+            val mut q := self.currentPkg + "." + base
+            if self.genericEnums.has(q)
+            {
+                r> q
+            }
+        }
+        r> base
+    }
+}
+
+// ───────── 限定名解析（Go translator_fn.go / translator_builtins.go）─────────
+
+// packageNameFromPath 导入路径的可见包名（取最后一段）
+// （Go: packageNameFromPath，translator_package.go:259）。
+fn PackageNameFromPath(path string) : string
+{
+    val mut p := path
+    if strlib.EndsWith(p, "/")
+    {
+        p = strlib.SubStr(p, 0, p.len() - 1)
+    }
+    val mut i := LastDotIndex(p)
+    // 注：Go 用 strings.LastIndex(path, "/")；这里复用一个「最后 '/' 下标」helper
+    val mut j := LastSlashIndex(p)
+    if j >= 0
+    {
+        r> strlib.SubStr(p, j + 1, p.len() - j - 1)
+    }
+    r> p
+}
+
+// LastSlashIndex 最后一个 '/' 的下标（无则 -1）。
+fn LastSlashIndex(s string) : i64
+{
+    val mut i := s.len() - 1
+    for i >= 0
+    {
+        if strlib.ByteAt(s, i) == 47
+        {
+            r> i
+        }
+        i = i - 1
+    }
+    r> -1
+}
+
+impl Gen {
+    // qualifyTolerant 把类型名归一到登记表里的写法（Go: qualifyTolerant，
+    // translator_fn.go）。
+    //
+    // 容器类型必须先剥离前缀再限定元素类型：`[]token.Token` 若直接走
+    // 「取最后一个 . 之后」，会得到裸 `Token` —— 数组前缀丢失 →
+    // `p.ts.len()` 被当成结构体方法（`Token.len`）→ 引用未定义符号。
+    fn self mut qualifyTolerant(name string) : string
+    {
+        if name == ""
+        {
+            r> name
+        }
+        if strlib.Index(name, ".") < 0
+        {
+            r> name
+        }
+        if strlib.StartsWith(name, "[]")
+        {
+            r> "[]" + self.qualifyTolerant(strlib.SubStr(name, 2, name.len() - 2))
+        }
+        val mut fxN, fxElem, fxOK := core.ParseFixedArrayType(name)
+        if fxOK
+        {
+            r> FixedArrayNIRType(fxN, self.qualifyTolerant(fxElem))
+        }
+        if strlib.StartsWith(name, "map[")
+        {
+            val mut inner := strlib.SubStr(name, 4, name.len() - 4)
+            val mut idx := strlib.Index(inner, "]")
+            if idx >= 0
+            {
+                r> "map[" + strlib.SubStr(inner, 0, idx) + "]" + self.qualifyTolerant(strlib.SubStr(inner, idx + 1, inner.len() - idx - 1))
+            }
+        }
+        if strlib.StartsWith(name, "ptr<") && strlib.EndsWith(name, ">")
+        {
+            r> "ptr_" + self.qualifyTolerant(strlib.SubStr(name, 4, name.len() - 5))
+        }
+        if self.typeNames.has(name)
+        {
+            r> self.typeNames[name]
+        }
+        val mut di := LastDotIndex(name)
+        if di >= 0
+        {
+            val mut short := strlib.SubStr(name, di + 1, name.len() - di - 1)
+            if self.typeNames.has(short)
+            {
+                r> self.typeNames[short]
+            }
+        }
+        r> name
+    }
+
+    // mapPackageAlias 把别名限定的名称映射成规范包名
+    // （Go: mapPackageAlias，translator_builtins.go）。
+    fn self mut mapPackageAlias(name string) : string
+    {
+        val mut idx := strlib.Index(name, ".")
+        if idx <= 0
+        {
+            r> name
+        }
+        val mut head := strlib.SubStr(name, 0, idx)
+        if !self.pkgAliasTargets.has(head)
+        {
+            r> name
+        }
+        val mut target := self.pkgAliasTargets[head]
+        r> target + strlib.SubStr(name, idx, name.len() - idx)
+    }
+
+    // resolveQualifiedFunc 把调用名解析成模块里真实存在的函数符号
+    // （Go: resolveQualifiedFunc，translator_builtins.go）。
+    fn self mut resolveQualifiedFunc(name string) : string
+    {
+        if name == ""
+        {
+            r> ""
+        }
+        if self.module.GetFunction(name) >= 0
+        {
+            r> name
+        }
+        // 别名导入：alias.Fn / alias.Type.method → pkg.Fn / pkg.Type.method
+        val mut mapped := self.mapPackageAlias(name)
+        if mapped != name
+        {
+            if self.module.GetFunction(mapped) >= 0
+            {
+                r> mapped
+            }
+        }
+        if self.currentPkg != ""
+        {
+            // 本文件私有函数：同名不同文件各有内部唯一符号（05_naming.md §4）
+            if self.currentFile != ""
+            {
+                if core.IsFilePrivateName(name)
+                {
+                    val mut candF := core.FilePrivateQualifiedName(self.currentPkg, self.currentFile, name)
+                    if self.module.GetFunction(candF) >= 0
+                    {
+                        r> candF
+                    }
+                }
+            }
+            val mut cand := self.currentPkg + "." + name
+            if self.module.GetFunction(cand) >= 0
+            {
+                r> cand
+            }
+        }
+        // 遍历已加载包：包名 + "." + name
+        val mut keys := self.loadedPkgKeys()
+        val mut i := 0
+        for i < keys.len()
+        {
+            val mut pkg := PackageNameFromPath(keys[i])
+            val mut cand2 := pkg + "." + name
+            if self.module.GetFunction(cand2) >= 0
+            {
+                r> cand2
+            }
+            i = i + 1
+        }
+        r> name
+    }
+
+    // loadedPkgKeys loadedPkgs 的键列表（Nsoar map 不能枚举键）。
+    // Go 直接 `for importPath := range t.loadedPkgs`。
+    fn self mut loadedPkgKeys() : []string
+    {
+        val mut out []string = []
+        val mut i := 0
+        for i < self.loadedPkgOrder.len()
+        {
+            out.push(self.loadedPkgOrder[i])
+            i = i + 1
+        }
+        r> out
+    }
+}
+
+impl Gen {
+    // structKeyOrderAppend 往 structKeyOrder 追加一个键（已存在则跳过）。
+    fn self mut structKeyOrderAppend(k string)
+    {
+        if self.structKeyOrderHas(k)
+        {
+            r>
+        }
+        self.structKeyOrder.push(k)
+    }
+}
+
+impl Gen {
+    // markerOf 按变量名查内存标记（Go: `t.markers.Get(name.GetID())`）。
+    //
+    // 自举的 arena 里 ValStmt 的变量名只有字符串（无独立名字节点），
+    // 因此改按 (变量名, 当前函数名) 查——同一函数内变量名唯一
+    // （遮蔽已由语义层改写成唯一内部名）。语义等价。
+    fn self mut markerOf(varName string) : semantic.NodeMarker
+    {
+        r> self.markers.GetByName(varName, self.currentFnName())
+    }
+
+    // hasMarkerOf 该变量名是否已有内存标记（Go: `m != nil`）。
+    fn self mut hasMarkerOf(varName string) : bool
+    {
+        r> self.markers.HasByName(varName, self.currentFnName())
+    }
+
+    // allocKindOf 变量的分配类别（查不到按堆，与 Go 的 GetAllocKindByName 一致）。
+    fn self mut allocKindOf(varName string) : i64
+    {
+        r> self.markers.GetAllocKindByName(varName, self.currentFnName())
+    }
+}
+
+impl Gen {
+    // currentFnName 当前正在翻译的函数名（Go: t.currentFunc / st.CurrentFuncName()）。
+    fn self mut currentFnName() : string
+    {
+        if self.curFn < 0 || self.curFn >= self.module.Functions.len()
+        {
+            r> ""
+        }
+        r> self.module.Functions[self.curFn].Name
+    }
+}
+
+impl Gen {
+    // pkgPrefixes 候选包前缀（当前包 + 已加载包）（Go: pkgPrefixes，translator_fn.go）。
+    fn self mut pkgPrefixes() : []string
+    {
+        val mut out []string = []
+        if self.currentPkg != ""
+        {
+            out.push(self.currentPkg)
+        }
+        val mut keys := self.loadedPkgKeys()
+        val mut i := 0
+        for i < keys.len()
+        {
+            val mut pkg := keys[i]
+            val mut si := LastSlashIndex(pkg)
+            if si >= 0
+            {
+                pkg = strlib.SubStr(pkg, si + 1, pkg.len() - si - 1)
+            }
+            out.push(pkg)
+            i = i + 1
+        }
+        r> out
+    }
+
+    // userDropperOf 结构体的用户自定义析构名（Go: userDropperOf，translator_fn.go）。
+    //
+    // 返回 `pkg.Type.drop` / `Type.drop`；空串表示该类型没有用户析构。
+    fn self mut userDropperOf(nirType string) : string
+    {
+        if nirType == ""
+        {
+            r> ""
+        }
+        val mut short := ShortTypeName(nirType)
+        // 语义层的 structDropper 表（Go 的 structDropper 回调）
+        if self.structDropperOf(short) == ""
+        {
+            r> ""
+        }
+        val mut pkgs := self.pkgPrefixes()
+        val mut i := 0
+        for i < pkgs.len()
+        {
+            val mut cand := pkgs[i] + "." + short + ".drop"
+            if self.module.GetFunction(cand) >= 0
+            {
+                r> cand
+            }
+            i = i + 1
+        }
+        val mut cand2 := short + ".drop"
+        if self.module.GetFunction(cand2) >= 0
+        {
+            r> cand2
+        }
+        r> ""
+    }
+
+    // userCloneFn 结构体的用户克隆名（Go: userCloneFn，translator_fn.go）。
+    fn self mut userCloneFn(structName string) : string
+    {
+        if structName == ""
+        {
+            r> ""
+        }
+        val mut short := ShortTypeName(structName)
+        if self.structDropperOf(short) == ""
+        {
+            r> ""
+        }
+        val mut pkgs := self.pkgPrefixes()
+        val mut i := 0
+        for i < pkgs.len()
+        {
+            val mut cand := pkgs[i] + "." + short + ".clone"
+            if self.module.GetFunction(cand) >= 0
+            {
+                r> cand
+            }
+            i = i + 1
+        }
+        val mut cand2 := short + ".clone"
+        if self.module.GetFunction(cand2) >= 0
+        {
+            r> cand2
+        }
+        r> ""
+    }
+}
+
+// ShortTypeName 取类型名的最后一段（Go: shortName）。
+fn ShortTypeName(name string) : string
+{
+    val mut idx := LastDotIndex(name)
+    if idx >= 0
+    {
+        r> strlib.SubStr(name, idx + 1, name.len() - idx - 1)
+    }
+    r> name
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 blocks.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— 块操作原语的薄封装
+//
+// Go 的 BasicBlock.AddInst / SetTerminator / Function.NewBlock 是 nir 包内方法。
+// 自举把**实现**放在 nir 包（Module.AddInst / SetTerminator / NewBlockIn），
+// 这里只保留 Gen 侧的同名薄封装，让翻译层代码可以用 `self.module.AddInst(fi, bi, x)`
+// 的短形式（与 Go 的 `block.AddInst(x)` 一一对应，少写一个接收者）。
+//
+// 语义完全委托给 nir 包，此文件不含任何逻辑。
+
+
+impl Gen {
+    // pushInst 追加一条指令（对应 Go BasicBlock.AddInst）。
+    fn self mut pushInst(fi i64, bi i64, inst nir.Inst)
+    {
+        self.module.AddInst(fi, bi, inst)
+    }
+
+    // unshiftInst 把指令插到基本块**最前面**（ScopeBegin 必须先于体内指令）。
+    fn self mut unshiftInst(fi i64, bi i64, inst nir.Inst)
+    {
+        self.module.UnshiftInst(fi, bi, inst)
+    }
+
+    // setTerminator 设置终结指令（对应 Go BasicBlock.SetTerminator）。
+    fn self mut setTerminator(fi i64, bi i64, inst nir.Inst)
+    {
+        self.module.SetTerminator(fi, bi, inst)
+    }
+
+    // blockTerminatorNone 该块是否尚无终结指令。
+    fn self mut blockTerminatorNone(fi i64, bi i64) : bool
+    {
+        r> self.module.BlockTerminatorNone(fi, bi)
+    }
+
+    // newBlock 追加一个基本块，返回其下标（对应 Go Function.NewBlock）。
+    fn self mut newBlock(label string) : i64
+    {
+        r> self.module.NewBlockIn(self.curFn, label)
+    }
+}

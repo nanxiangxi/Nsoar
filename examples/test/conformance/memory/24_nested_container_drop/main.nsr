@@ -1,0 +1,29 @@
+// 设计来源: docs/开发流程/内存管理/设计-析构段.md（S2-C2 容器作为值）
+// 设计要求: 数组作为 Map 值 / 结构体字段 / 嵌套数组元素时，析构经生成的
+//           arrdrop 递归；不得进 desc 解释器
+// 判定点: 10 轮构造/释放三种嵌套容器，长度累加正确
+
+package main
+import "fmt"
+
+struct Bag
+{
+    items []string
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut r := 0
+    for r < 10
+    {
+        val m := { "k": [ "a" + fmt.ToString(r), "b" ] }
+        val b := Bag{ items: [ "x" + fmt.ToString(r) ] }
+        val mut outer [][]string = []
+        outer.push([ "p", "q" + fmt.ToString(r) ])
+        assume(outer.len() > 0)
+        total = total + m.len() + b.items.len() + outer[0].len()
+        r = r + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

@@ -1,0 +1,82 @@
+// Package semantic —— 带载荷枚举的构造与引用检查
+//
+// 对应 Go 版 src/semantic/enum_payload.go。
+package semantic
+
+impl Checker {
+    // checkEnumCtorArena 枚举变体构造 `Enum.Variant(args)`：载荷参数个数必须匹配。
+    fn self mut checkEnumCtorArena(mut nodes []parser.AstNode, callee i64, args []i64) {
+        if callee < 0 || parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+        {
+            r>
+        }
+        val mut lraw := parser.SlotAt(nodes, callee, 0)
+        val mut rraw := parser.SlotAt(nodes, callee, 1)
+        val lname := expNameOfA(nodes, lraw)
+        val vname := expNameOfA(nodes, rraw)
+        if lname == "" || vname == ""
+        {
+            r>
+        }
+        val found := self.st.lookup(lname)
+        if found.len() == 0 || found[0].typ.len() == 0 || found[0].typ[0].kind != core.Kind.Enum
+        {
+            r>
+        }
+        val v := found[0].typ[0].enumVariant(vname)
+        if v.len() == 0
+        {
+            self.addDiag(self.posOf(lname), "枚举 '" + lname + "' 没有变体 '" + vname + "'")
+            r>
+        }
+        val need := v[0].fields.len()
+        if need == 0
+        {
+            // 纯标签变体不应带括号参数
+            if args.len() > 0
+            {
+                self.addDiag(self.here(), "枚举选项 '" + lname + "." + vname + "' 需要 0 个载荷字段，构造时给了 " + intToString(args.len()) + " 个")
+            }
+            r>
+        }
+        if args.len() != need
+        {
+            self.addDiag(self.here(), "枚举选项 '" + lname + "." + vname + "' 需要 " + intToString(need) + " 个载荷字段，构造时给了 " + intToString(args.len()) + " 个")
+        }
+    }
+
+    // checkEnumVariantRefArena 校验 `Enum.Variant` 引用（arena 版）。
+    fn self mut checkEnumVariantRefArena(mut nodes []parser.AstNode, left i64, right i64) {
+        val lname := expNameOfA(nodes, left)
+        if lname == ""
+        {
+            r>
+        }
+        val found := self.st.lookup(lname)
+        if found.len() == 0 || found[0].kind != SymKind.Enum || found[0].typ.len() == 0
+        {
+            r>
+        }
+        if found[0].typ[0].kind != core.Kind.Enum
+        {
+            r>
+        }
+        val vname := expNameOfA(nodes, right)
+        if vname == "" || vname == "_"
+        {
+            r>
+        }
+        if found[0].typ[0].enumVariant(vname).len() == 0
+        {
+            self.addDiag(self.posOf(lname), "枚举 '" + lname + "' 没有变体 '" + vname + "'")
+            r>
+        }
+        // 带载荷变体裸引用（未调用）→ 必须写成 `Enum.Variant(值, ...)`。
+        val v := found[0].typ[0].enumVariant(vname)
+        if v.len() > 0 && v[0].hasPayload()
+        {
+            self.addDiag(self.here(), "枚举选项 '" + lname + "." + vname + "' 携带载荷，必须写成 '" + lname + "." + vname + "(值, ...)'")
+        }
+    }
+
+}

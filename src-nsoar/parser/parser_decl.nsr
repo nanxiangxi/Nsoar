@@ -1,0 +1,1067 @@
+// 顶层声明解析：import/val/fn/struct/enum/impl/interface/type alias/error/thread_local/linkname/intrinsic。
+package parser
+
+import (
+    "nsoar/lexer"
+)
+
+impl Parser {
+    // parseImportStmt import "path" / import alias "path" / import ( ... )
+    fn self mut parseImportStmt() : Node {
+        self.nextToken() // 跳过 import
+        if self.curIs(lexer.TokenType.LPAREN)
+        {
+            val openLine := self.cur.pos.line
+            self.nextToken()
+            // 批量 import 与其它括号块同一套布局规则：
+            // 多行 = 首项不在 `(` 行；此时项之间不能写逗号、`)` 独占一行。
+            val mut multi := false
+            if !self.curIs(lexer.TokenType.RPAREN)
+            {
+                multi = self.cur.pos.line != openLine
+            }
+            val mut prevImpLine := 0
+            val mut first := Node.Empty.clone()
+            for !self.curIs(lexer.TokenType.RPAREN) && !self.curIs(lexer.TokenType.EOF)
+            {
+                if self.curIs(lexer.TokenType.COMMA)
+                {
+                    if multi
+                    {
+                        self.errHere("多行导入列表的导入项之间不能用逗号分隔")
+                    }
+                    self.nextToken()
+                    continue
+                }
+                val impLine := self.cur.pos.line
+                if prevImpLine != 0 && multi && impLine == prevImpLine
+                {
+                    self.errHere("多行导入列表的导入项之间不能用逗号分隔")
+                }
+                prevImpLine = impLine
+                val imp := self.parseOneImport()
+                if KindOf(imp) != Kind.NONE
+                {
+                    self.pendingImports.push(imp)
+                }
+            }
+            if self.curIs(lexer.TokenType.RPAREN)
+            {
+                if multi && self.prev.pos.line == self.cur.pos.line
+                {
+                    self.errHere("多行导入列表的 ')' 必须独占一行")
+                }
+                self.nextToken()
+            }
+            if self.pendingImports.len() > 0
+            {
+                // clone 出独立副本返回：pendingImports[0] 之后还会被 parseProgram
+                // 再次 push 进 imports；直接别名返回会让同一 Node 被两处持有 →
+                // 双重释放/UAF。
+                val mut f := self.pendingImports[0].clone()
+                first = f
+            }
+            r> first
+        }
+        r> self.parseOneImport()
+    }
+    // parseOneImport 单条 import（可带别名）
+    fn self mut parseOneImport() : Node {
+        val mut alias := ""
+        if self.curIs(lexer.TokenType.IDENT)
+        {
+            alias = self.takeLit()
+            self.nextToken()
+        }
+        val mut path := ""
+        if self.curIs(lexer.TokenType.STRING_LIT)
+        {
+            path = self.takeLit()
+            self.nextToken()
+        }
+        else
+        {
+            self.errHere("import 期望字符串路径")
+        }
+        r> Node.Import(path, alias)
+    }
+    // parseValStmt val a := 1 / val mut a i64 = 1 / val a, b := f()
+    fn self mut parseValStmt() : Node {
+        self.nextToken() // 跳过 val
+        val mut isMut := false
+        if self.curIs(lexer.TokenType.MUT)
+        {
+            isMut = true
+            self.nextToken()
+        }
+        val mut names []string = []
+        val mut types []string = []
+        val mut hasType := false
+        val mut values []Node = []
+        for
+        {
+            if !self.curIs(lexer.TokenType.IDENT) && !self.curIs(lexer.TokenType.UNDERSCORE)
+            {
+                break
+            }
+            names.push(self.takeLit())
+            self.nextToken()
+            if self.curIs(lexer.TokenType.COMMA)
+            {
+                self.nextToken()
+                continue
+            }
+            break
+        }
+        // 类型标注：空格形式（合法）或冒号形式（语义层拒绝，但解析层
+        // 必须消费掉，否则后续 token 全部错位）。
+        if self.curIs(lexer.TokenType.COLON)
+        {
+            self.errHere("val 类型标注必须使用空格形式（如 'val a i64 = 1'），禁止冒号")
+            self.nextToken()
+            // Go 报错后消费类型但不放进 stmt.Types（只用 hasType 做后续检查）。
+            self.parseTypeName()
+            hasType = true
+        }
+        else if self.isTypeStart()
+        {
+            // 空格形式：一个类型标注作用于所有名字（多名称各自持独立节点）。
+            val typ := self.parseTypeName()
+            hasType = true
+            val mut ni := 0
+            for ni < names.len()
+            {
+                types.push(typ.clone())
+                ni = ni + 1
+            }
+        }
+        if self.curIs(lexer.TokenType.COLON_EQ) || self.curIs(lexer.TokenType.ASSIGN)
+        {
+            self.checkValInitStyle(hasType, self.cur.typ)
+            self.nextToken()
+            // 多目标解包：`val a, b := 1, 2` / `val x, ok := f()`
+            values.push(self.parseExpr(Lowest()))
+            for self.curIs(lexer.TokenType.COMMA)
+            {
+                self.nextToken()
+                values.push(self.parseExpr(Lowest()))
+            }
+        }
+        // 既没有类型标注也没有初始值 → 无法确定类型
+        if types.len() == 0 && values.len() == 0 && names.len() > 0
+        {
+            self.errHere("val 声明需要初始值或类型标注")
+        }
+        r> Node.Val(names, types, values, isMut, false, false, false, "")
+    }
+    // parseFnStmt fn name(params) : ret { body } / fn self name() { }
+    fn self mut parseFnStmt() : Node {
+        val declLn := self.cur.pos.line
+        val declCl := self.cur.pos.column
+        self.nextToken() // 跳过 fn
+        val mut recvType := ""
+        val mut recvMut := false
+        val mut name := ""
+        // 方法接收者：`fn self Name()` —— self 是普通标识符
+        if self.curIs(lexer.TokenType.IDENT) && self.takeLit() == "self" &&
+           self.peekIs(lexer.TokenType.MUT)
+        {
+            recvType = "self"
+            recvMut = true
+            self.nextToken() // 跳过 self
+            self.nextToken() // 跳过 mut
+            name = self.takeLit()
+            self.nextToken()
+        }
+        else if self.curIs(lexer.TokenType.IDENT) && self.takeLit() == "self" &&
+                self.peekIs(lexer.TokenType.IDENT)
+        {
+            recvType = "self"
+            self.nextToken() // 跳过 self
+            name = self.takeLit()
+            self.nextToken()
+        }
+        else if self.curIs(lexer.TokenType.IDENT) && self.takeLit() == "self" &&
+                self.peekIs(lexer.TokenType.DOT)
+        {
+            // `fn self.method()` —— 禁止写法。Go 报错后仍产出 Receiver
+            // （Name=self, TypeName=self），这里对齐。
+            self.errHere("方法接收者必须使用空格形式（如 'fn self Method()'），禁止点号写法")
+            recvType = "self"
+            self.nextToken() // 跳过 self
+            self.nextToken() // 跳过 .
+            name = self.takeLit()
+            self.nextToken()
+        }
+        else
+        {
+            name = self.takeLit()
+            self.nextToken()
+        }
+        val mut typeParams []string = []
+        if self.curIs(lexer.TokenType.LT)
+        {
+            typeParams = self.parseTypeParamNames()
+        }
+        // 缺少参数列表：`fn add : i64 { ... }`。
+        // 注意接收者写法 `fn self.method()` 在接收者解析阶段就会错位，
+        // 这里若 `cur` 是 `.` 说明接收者本身非法（由 parseDotAccess 之外
+        // 的路径兜底），不要叠报「缺少参数列表」。
+        if !self.curIs(lexer.TokenType.LPAREN) && !self.curIs(lexer.TokenType.DOT)
+        {
+            self.errHere("函数 '" + name + "' 缺少参数列表")
+        }
+        val params := self.parseParamList()
+        val rets := self.parseReturnTypes()
+        // 错误组：`: T !A` 单个，或联合类型 `: T !A !B`（03_错误处理 §4.4）。
+        // 多个错误类型包装成 UnionTypeExpr，与 Go AST 一致。
+        val mut errTypes []Node = []
+        for self.curIs(lexer.TokenType.NOT)
+        {
+            self.nextToken()
+            errTypes.push(self.parseErrorGroup())
+        }
+        val mut errType := Node.Empty
+        if errTypes.len() == 1
+        {
+            errType = errTypes[0].clone()
+        }
+        else if errTypes.len() > 1
+        {
+            errType = Node.UnionTypeExpr(errTypes)
+        }
+        val mut body := Node.Empty
+        val mut isIntrinsic := false
+        if self.curIs(lexer.TokenType.LBRACE)
+        {
+            body = self.parseBlock()
+        }
+        self.recordDeclPos(name, declLn, declCl)
+        r> Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, body, isIntrinsic, false, "")
+    }
+    // parseTypeParamNames 解析 <T, U: Constraint> 的类型参数名
+    fn self mut parseTypeParamNames() : []string {
+        val mut out []string = []
+        self.tpConstraints = []
+        self.nextToken() // 跳过 <
+        for !self.curIs(lexer.TokenType.GT) && !self.curIs(lexer.TokenType.RIGHT_SHIFT) &&
+            !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.COMMA)
+            {
+                self.nextToken()
+                continue
+            }
+            if self.curIs(lexer.TokenType.IDENT)
+            {
+                val tp := self.takeLit()
+                self.nextToken()
+                // 重复定义
+                val mut dup := false
+                val mut di := 0
+                for di < out.len()
+                {
+                    if out[di] == tp
+                    {
+                        dup = true
+                    }
+                    di = di + 1
+                }
+                if dup
+                {
+                    self.errHere("类型参数 '" + tp + "' 重复定义")
+                }
+                // Go 报错后仍保留在 AST 中（诊断交给语义层），这里同样保留。
+                out.push(tp)
+                self.tpConstraints.push("")
+                // 类型参数不能嵌套 `<T<U>>`（generics.md §8.3）。
+                // Go 报错后消耗掉内层 `<...>`，否则 U 会被当成另一个类型参数。
+                if self.curIs(lexer.TokenType.LT)
+                {
+                    self.errHere("类型参数不能嵌套")
+                    val mut depth := 0
+                    for !self.curIs(lexer.TokenType.EOF)
+                    {
+                        if self.curIs(lexer.TokenType.LT)
+                        {
+                            depth = depth + 1
+                        }
+                        else if self.curIs(lexer.TokenType.GT)
+                        {
+                            depth = depth - 1
+                            if depth == 0
+                            {
+                                self.nextToken()
+                                r> out
+                            }
+                        }
+                        else if self.curIs(lexer.TokenType.RIGHT_SHIFT)
+                        {
+                            // `T<U>>` 词法合并：一个 RIGHT_SHIFT 同时关闭内外层。
+                            self.nextToken()
+                            r> out
+                        }
+                        self.nextToken()
+                    }
+                }
+            }
+            else
+            {
+                self.nextToken()
+                continue
+            }
+            if self.curIs(lexer.TokenType.COLON)
+            {
+                self.nextToken()
+                // 约束名保留下来（对应 Go 的 TypeParam.Constraint）。
+                val mut cname := self.parseTypeName()
+                if out.len() > 0 && self.tpConstraints.len() == out.len()
+                {
+                    self.tpConstraints[out.len() - 1] = cname
+                }
+                // 多重约束 `T: A + B` 不支持（generics.md §8）
+                if self.curIs(lexer.TokenType.PLUS)
+                {
+                    self.errHere("不支持多重约束")
+                    self.nextToken()
+                    self.parseTypeName()
+                }
+            }
+        }
+        if self.curIs(lexer.TokenType.GT)
+        {
+            self.nextToken()
+        }
+        else if self.curIs(lexer.TokenType.RIGHT_SHIFT)
+        {
+            self.nextToken()
+            self.pendingGT = self.pendingGT + 1
+        }
+        r> out
+    }
+    // parseErrorGroup 解析错误组 E 或 (A | B)
+    fn self mut parseErrorGroup() : Node {
+        // 错误组：`E` 或 `(A | B)`。当前只解析成节点，不做联合类型合并
+        // （自举 parser 不消费该结构；完整实现留给后续）。
+        if self.curIs(lexer.TokenType.LPAREN)
+        {
+            self.nextToken()
+            val mut first := Node.Empty
+            val mut done := false
+            for !done && !self.curIs(lexer.TokenType.EOF)
+            {
+                if self.curIs(lexer.TokenType.RPAREN)
+                {
+                    self.nextToken()
+                    done = true
+                }
+                else if self.curIs(lexer.TokenType.IDENT)
+                {
+                    first = NewIdent(self.takeLit())
+                    self.nextToken()
+                }
+                else
+                {
+                    self.nextToken()
+                }
+            }
+            r> first
+        }
+        if self.curIs(lexer.TokenType.IDENT)
+        {
+            val n := NewIdent(self.takeLit())
+            self.nextToken()
+            r> n
+        }
+        r> Node.Empty
+    }
+    // parseStructStmt struct Name { f T ... } / struct Name<T> { ... }
+    fn self mut parseStructStmt() : Node {
+        val declLn := self.cur.pos.line
+        val declCl := self.cur.pos.column
+        if self.blockDepth > 0
+        {
+            self.errHere("struct 只能定义在包级作用域")
+        }
+        self.nextToken() // 跳过 struct
+        val name := self.takeLit()
+        self.nextToken()
+        val mut typeParams []string = []
+        if self.curIs(lexer.TokenType.LT)
+        {
+            typeParams = self.parseTypeParamNames()
+        }
+        val mut fields []Field = []
+        if self.curIs(lexer.TokenType.LBRACE)
+        {
+            val openLine := self.cur.pos.line
+            self.nextToken()
+            // struct 定义**强制多行**（12_block_syntax.md §2）：
+            // `{` 右侧不能有内容（空体 `{}` 同样不允许）、`}` 独占一行、
+            // 字段之间不能写逗号。
+            if self.cur.pos.line == openLine
+            {
+                self.errHere("struct 定义的 '{' 后必须换行")
+            }
+            val mut prevFieldLine := 0
+            for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+            {
+                if self.curIs(lexer.TokenType.COMMA)
+                {
+                    self.errHere("struct 定义的字段之间不能用逗号分隔")
+                    self.nextToken()
+                    continue
+                }
+                if !self.curIs(lexer.TokenType.IDENT)
+                {
+                    self.nextToken()
+                    continue
+                }
+                // 同一行出现第二个字段 → 报「字段之间不能用逗号」
+                // （字段必须每行一个）
+                if prevFieldLine != 0 && self.cur.pos.line == prevFieldLine
+                {
+                    self.errHere("struct 定义的字段之间不能用逗号分隔")
+                }
+                prevFieldLine = self.cur.pos.line
+                val fname := self.takeLit()
+                self.nextToken()
+                // 字段类型必须用空格形式；冒号写法报错后消费掉，仍解析类型。
+                if self.curIs(lexer.TokenType.COLON)
+                {
+                    self.errHere("结构体字段类型必须使用空格形式（如 'x int'），禁止冒号")
+                    self.nextToken()
+                }
+                // 字段重复（struct 定义）
+                val mut dupField := false
+                val mut fi := 0
+                for fi < fields.len()
+                {
+                    if fields[fi].name == fname
+                    {
+                        dupField = true
+                    }
+                    fi = fi + 1
+                }
+                if dupField
+                {
+                    self.errHere("字段 '" + fname + "' 重复")
+                }
+                val ftype := self.parseTypeName()
+                // struct 字段不能写初始值（只是类型声明）
+                if self.curIs(lexer.TokenType.ASSIGN) || self.curIs(lexer.TokenType.COLON_EQ)
+                {
+                    self.errHere("struct 字段不能写初始值")
+                    self.nextToken()
+                    self.parseExpr(Lowest())
+                }
+                fields.push(Field { name: fname, typ: ftype })
+            }
+            if self.curIs(lexer.TokenType.RBRACE)
+            {
+                // 空体 `{}` 已在上面报过「'{' 后必须换行」，不再叠报 '}'
+                if fields.len() > 0 && self.prev.pos.line == self.cur.pos.line
+                {
+                    self.errHere("struct 定义的 '}' 必须独占一行")
+                }
+                self.nextToken()
+            }
+        }
+        self.recordDeclPos(name, declLn, declCl)
+        r> Node.Struct(name, typeParams, fields)
+    }
+    // parseEnumStmt enum Name { V(f T) ... }
+    fn self mut parseEnumStmt() : Node {
+        val declLn := self.cur.pos.line
+        val declCl := self.cur.pos.column
+        if self.blockDepth > 0
+        {
+            self.errHere("enum 只能定义在包级作用域")
+        }
+        self.nextToken() // 跳过 enum
+        val mut name := ""
+        if self.curIs(lexer.TokenType.IDENT)
+        {
+            name = self.takeLit()
+            self.nextToken()
+        }
+        else
+        {
+            // 对齐 Go parseIdentifierName：报错、返回空名、不消费 token。
+            self.errHere("期望标识符, 得到 " + lexer.TokenTypeName(self.cur.typ))
+        }
+        // 泛型类型参数 <T, U>（泛型枚举，16_enum.md §2.2）
+        val mut typeParams []string = []
+        if self.curIs(lexer.TokenType.LT)
+        {
+            typeParams = self.parseTypeParamNames()
+        }
+        val mut variants []Variant = []
+        val mut seen []string = []
+        if self.curIs(lexer.TokenType.LBRACE)
+        {
+            val openLine := self.cur.pos.line
+            self.nextToken()
+            // 两遍模型（对齐 Go parseEnumStmt）：先收集每项（名字/行号/前是否有逗号）
+            // + 逗号位置，再按 singleLine(closeLine==openLine) 统一判定并报错。
+            val mut varNames []string = []
+            val mut varFields [][]Field = []
+            val mut varLines []i64 = []
+            val mut afterComma []bool = []
+            val mut commaLines []i64 = []
+            val mut pendingComma := false
+            for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+            {
+                if self.curIs(lexer.TokenType.IDENT)
+                {
+                    val vline := self.cur.pos.line
+                    val vname := self.takeLit()
+                    self.nextToken()
+                    val mut fs []Field = []
+                    if self.curIs(lexer.TokenType.LPAREN)
+                    {
+                        fs = self.parseFieldList()
+                    }
+                    varNames.push(vname)
+                    varFields.push(fs)
+                    varLines.push(vline)
+                    afterComma.push(pendingComma)
+                    pendingComma = false
+                }
+                else if self.curIs(lexer.TokenType.COMMA)
+                {
+                    commaLines.push(self.cur.pos.line)
+                    pendingComma = true
+                    self.nextToken()
+                }
+                else
+                {
+                    self.errHere("枚举选项必须是标识符")
+                    self.nextToken()
+                }
+            }
+            val closeLine := self.cur.pos.line
+            val singleLine := closeLine == openLine
+            if varNames.len() == 0
+            {
+                self.errHere("枚举至少需要 1 个选项")
+            }
+            // 选项重复（16_enum.md §2）
+            val mut ei := 0
+            for ei < varNames.len()
+            {
+                val mut dup := false
+                val mut di := 0
+                for di < seen.len()
+                {
+                    if seen[di] == varNames[ei]
+                    {
+                        dup = true
+                    }
+                    di = di + 1
+                }
+                if dup
+                {
+                    self.errHere("枚举选项 '" + varNames[ei] + "' 重复")
+                }
+                else
+                {
+                    seen.push(varNames[ei])
+                    variants.push(Variant { name: varNames[ei], fields: varFields[ei] })
+                }
+                ei = ei + 1
+            }
+            // 布局判定。
+            if singleLine
+            {
+                if varNames.len() > 0 && afterComma[0]
+                {
+                    self.errHere("枚举不能在第一个选项之前使用逗号")
+                }
+                val mut i := 1
+                for i < varNames.len()
+                {
+                    if !afterComma[i]
+                    {
+                        self.errHere("单行枚举的选项之间必须用 ',' 分隔")
+                    }
+                    i = i + 1
+                }
+                if pendingComma
+                {
+                    self.errHere("单行枚举不能使用尾随逗号")
+                }
+            }
+            else
+            {
+                val mut ci := 0
+                for ci < commaLines.len()
+                {
+                    self.errHere("多行枚举的选项之间不能用 ',' 分隔")
+                    ci = ci + 1
+                }
+                if varNames.len() > 0 && varLines[0] == openLine
+                {
+                    self.errHere("枚举定义的 '{' 后必须换行")
+                }
+                val mut i := 1
+                for i < varNames.len()
+                {
+                    if varLines[i] == varLines[i - 1]
+                    {
+                        self.errHere("多行枚举的每个选项必须独占一行")
+                    }
+                    i = i + 1
+                }
+                if varNames.len() > 0 && self.curIs(lexer.TokenType.RBRACE) && self.prev.pos.line == closeLine
+                {
+                    self.errHere("枚举定义的 '}' 必须独占一行")
+                }
+            }
+            if self.curIs(lexer.TokenType.RBRACE)
+            {
+                self.nextToken()
+            }
+        }
+        self.recordDeclPos(name, declLn, declCl)
+        r> Node.Enum(name, typeParams, variants)
+    }
+    // parseFieldList 解析 (f T, g U) 或空
+    fn self mut parseFieldList() : []Field {
+        val mut out []Field = []
+        self.nextToken() // 跳过 (
+        if self.curIs(lexer.TokenType.RPAREN)
+        {
+            self.nextToken()
+            r> out
+        }
+        for !self.curIs(lexer.TokenType.RPAREN) && !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.COMMA)
+            {
+                self.nextToken()
+                continue
+            }
+            if !self.curIs(lexer.TokenType.IDENT)
+            {
+                self.nextToken()
+                continue
+            }
+            val fname := self.takeLit()
+            self.nextToken()
+            val ftype := self.parseTypeName()
+            out.push(Field { name: fname, typ: ftype })
+        }
+        if self.curIs(lexer.TokenType.RPAREN)
+        {
+            self.nextToken()
+        }
+        r> out
+    }
+    // parseTypeAliasStmt type A = B
+    fn self mut parseTypeAliasStmt() : Node {
+        val declLn := self.cur.pos.line
+        val declCl := self.cur.pos.column
+        self.nextToken() // 跳过 type
+        val name := self.takeLit()
+        self.nextToken()
+        if self.curIs(lexer.TokenType.ASSIGN)
+        {
+            self.nextToken()
+        }
+        val target := self.parseTypeName()
+        // `type X struct { ... }` 形式：别名指向内联类型体时消费其类型体，
+        // 否则 `{ ... }` 会被当成 map 字面量报错。Go 对此报语法错误，但自举
+        // 选择宽容消费以保证错误恢复干净（畸形输入诊断计数与 Go 有粒度差）。
+        if self.curIs(lexer.TokenType.LBRACE)
+        {
+            self.nextToken()
+            for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+            {
+                self.nextToken()
+            }
+            if self.curIs(lexer.TokenType.RBRACE)
+            {
+                self.nextToken()
+            }
+        }
+        self.recordDeclPos(name, declLn, declCl)
+        r> Node.TypeAlias(name, target)
+    }
+    // parseInterfaceStmt interface Name { fn m(self) : T ... }
+    fn self mut parseInterfaceStmt() : Node {
+        val declLn := self.cur.pos.line
+        val declCl := self.cur.pos.column
+        self.nextToken() // 跳过 interface
+        val name := self.takeLit()
+        self.nextToken()
+        // 接口嵌入 `interface X : Y` —— V1 不支持，报错后跳到主体（对齐 Go）。
+        if self.curIs(lexer.TokenType.COLON)
+        {
+            self.errHere("V1 不支持接口嵌入（interface X : Y）")
+            for !self.curIs(lexer.TokenType.LBRACE) && !self.curIs(lexer.TokenType.EOF)
+            {
+                self.nextToken()
+            }
+        }
+        val mut methods []MethodSig = []
+        if self.curIs(lexer.TokenType.LBRACE)
+        {
+            self.nextToken()
+            for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+            {
+                if !self.curIs(lexer.TokenType.FN)
+                {
+                    self.errHere("接口成员只允许方法签名（fn 名称(...) [: 返回类型]）")
+                    self.nextToken()
+                    continue
+                }
+                self.nextToken() // 跳过 fn
+                if self.curIs(lexer.TokenType.IDENT) && self.takeLit() == "self"
+                {
+                    self.nextToken()
+                    if self.curIs(lexer.TokenType.MUT)
+                    {
+                        self.nextToken()
+                    }
+                }
+                val mname := self.takeLit()
+                self.nextToken()
+                val params := self.parseParamList()
+                val rets := self.parseReturnTypes()
+                val mut rt := ""
+                if rets.len() > 0
+                {
+                    rt = rets[0]
+                }
+                // 接口方法只允许签名；带函数体时报错并跳过整块（对齐 Go）。
+                if self.curIs(lexer.TokenType.LBRACE)
+                {
+                    self.errHere("接口方法只允许签名，不能有方法体")
+                    val mut depth := 0
+                    val mut done := false
+                    for !done && !self.curIs(lexer.TokenType.EOF)
+                    {
+                        if self.curIs(lexer.TokenType.LBRACE)
+                        {
+                            depth = depth + 1
+                        }
+                        else if self.curIs(lexer.TokenType.RBRACE)
+                        {
+                            depth = depth - 1
+                            if depth == 0
+                            {
+                                self.nextToken()
+                                done = true
+                            }
+                        }
+                        if !done
+                        {
+                            self.nextToken()
+                        }
+                    }
+                }
+                methods.push(MethodSig { name: mname, params: params, retType: rt })
+            }
+            if self.curIs(lexer.TokenType.RBRACE)
+            {
+                self.nextToken()
+            }
+        }
+        self.recordDeclPos(name, declLn, declCl)
+        r> Node.Interface(name, methods)
+    }
+    // parseImplStmt impl T { ... } / impl T : I { ... } / impl<T> T<T> { ... }
+    fn self mut parseImplStmt() : Node {
+        val declLn := self.cur.pos.line
+        val declCl := self.cur.pos.column
+        self.nextToken() // 跳过 impl
+        val mut typeParams []string = []
+        if self.curIs(lexer.TokenType.LT)
+        {
+            typeParams = self.parseTypeParamNames()
+        }
+        val typeName := self.parseTypeName()
+        // `impl T : A` / `impl T : A, B`（多接口，17_interface.md）
+        val mut iface := ""
+        if self.curIs(lexer.TokenType.COLON)
+        {
+            self.nextToken()
+            iface = self.parseTypeName()
+            if self.curIs(lexer.TokenType.COMMA)
+            {
+                // Go 报错后跳到 '{'，不把后续接口名拼进 iface。
+                self.errHere("V1 不支持一个类型实现多个接口（impl T : A, B）")
+                for !self.curIs(lexer.TokenType.LBRACE) && !self.curIs(lexer.TokenType.EOF)
+                {
+                    self.nextToken()
+                }
+            }
+        }
+        val mut methods []Node = []
+        if self.curIs(lexer.TokenType.LBRACE)
+        {
+            val openLine := self.cur.pos.line
+            self.nextToken()
+            // impl 定义**强制多行**（12_block_syntax.md §2），空体 `{}` 同样不允许
+            if self.cur.pos.line == openLine
+            {
+                self.errHere("impl 块的 '{' 后必须换行")
+            }
+            for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+            {
+                if !self.curIs(lexer.TokenType.FN)
+                {
+                    self.nextToken()
+                    continue
+                }
+                val m := self.parseFnStmt()
+                methods.push(m)
+            }
+            if self.curIs(lexer.TokenType.RBRACE)
+            {
+                if methods.len() > 0 && self.prev.pos.line == self.cur.pos.line
+                {
+                    self.errHere("impl 块的 '}' 必须独占一行")
+                }
+                self.nextToken()
+            }
+        }
+        self.recordDeclPos(typeName, declLn, declCl)
+        r> Node.Impl(typeName, iface, typeParams, methods)
+    }
+    // parseErrorStmt error Name { Tag ... }
+    fn self mut parseErrorStmt() : Node {
+        self.nextToken() // 跳过 error
+        val name := self.takeLit()
+        self.nextToken()
+        val mut tags []string = []
+        if self.curIs(lexer.TokenType.LBRACE)
+        {
+            self.nextToken()
+            for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+            {
+                if self.curIs(lexer.TokenType.COMMA)
+                {
+                    self.nextToken()
+                    continue
+                }
+                if self.curIs(lexer.TokenType.IDENT)
+                {
+                    tags.push(self.takeLit())
+                    self.nextToken()
+                }
+                else
+                {
+                    self.nextToken()
+                }
+            }
+            if self.curIs(lexer.TokenType.RBRACE)
+            {
+                self.nextToken()
+            }
+        }
+        r> Node.ErrorDecl(name, tags)
+    }
+    // parseExternStmt extern fn ... / extern val/mut 名称 类型（20_extern.md §2/§9）
+    fn self mut parseExternStmt() : Node {
+        self.nextToken() // 跳过 extern
+        // extern value / extern mut：外部全局变量声明（§9）
+        if self.curIs(lexer.TokenType.VAL) || self.curIs(lexer.TokenType.MUT)
+        {
+            r> self.parseExternVar()
+        }
+        if !self.curIs(lexer.TokenType.FN)
+        {
+            self.stuck("extern 后期望 'fn'")
+            r> Node.Empty
+        }
+        // 复用 fn 解析，但 extern 不允许函数体与错误类型（20_extern.md §2）
+        val mut fnNode := self.parseFnStmt()
+        if kindIsFn(fnNode)
+        {
+            if nodeHasBody(fnNode)
+            {
+                self.errHere("extern 声明不能有函数体")
+                fnNode = clearFnBody(fnNode)
+            }
+            if nodeHasErrorType(fnNode)
+            {
+                self.errHere("extern 声明不能声明错误类型")
+            }
+        }
+        // 标记 isExtern：语义层据它做 ABI 白名单与 unsafe 门禁
+        r> markFnExtern(fnNode)
+    }
+    // parseExternVar extern val/mut 名称 类型（§9）：外部全局变量，无初始化器。
+    fn self mut parseExternVar() : Node {
+        val mut isMut := false
+        if self.curIs(lexer.TokenType.MUT)
+        {
+            isMut = true
+        }
+        self.nextToken() // 跳过 value / mut
+        val mut names []string = []
+        names.push(self.takeLit())
+        self.nextToken()
+        // 外部变量只能有一个名字
+        for self.curIs(lexer.TokenType.COMMA)
+        {
+            self.errHere("extern 变量声明只能有一个名称")
+            self.nextToken()
+            names.push(self.takeLit())
+            self.nextToken()
+        }
+        val mut types []string = []
+        val mut hasType := false
+        // 类型标注：空格形式，必须写
+        if self.curIs(lexer.TokenType.COLON)
+        {
+            self.errHere("extern 变量类型标注必须使用空格形式（如 'extern val stdout ptr'），禁止冒号")
+            self.nextToken()
+            types.push(self.parseTypeName())
+        }
+        else if self.isTypeStart()
+        {
+            types.push(self.parseTypeName())
+        }
+        else
+        {
+            self.errHere("extern 变量声明必须写类型（如 'extern val stdout ptr'）")
+        }
+        // 无初始化器
+        val mut values []Node = []
+        if self.curIs(lexer.TokenType.ASSIGN) || self.curIs(lexer.TokenType.COLON_EQ)
+        {
+            self.errHere("extern 变量不能有初始化器（外部符号由 C 定义，Nsoar 只声明其存在）")
+            self.nextToken()
+            values.push(self.parseExpr(Lowest()))
+        }
+        r> Node.Val(names, types, values, isMut, true, false, false, "")
+    }
+    // parseLinknameStmt linkname("sym") fn name(...) : T { body }
+    //
+    // 把链接符号名固定为 sym（20_extern.md §6.1）。语义层据此限制：
+    // 只有标准库能用，否则用户可劫持运行时/编译器 ABI 符号。
+    fn self mut parseLinknameStmt() : Node {
+        self.nextToken() // 跳过 linkname
+        val mut sym := ""
+        if self.curIs(lexer.TokenType.LPAREN)
+        {
+            self.nextToken()
+            if self.curIs(lexer.TokenType.STRING_LIT)
+            {
+                sym = self.takeLit()
+                self.nextToken()
+            }
+            if self.curIs(lexer.TokenType.RPAREN)
+            {
+                self.nextToken()
+            }
+        }
+        // linkname 必须紧跟一个函数声明（它就是实现本身）
+        if !self.curIs(lexer.TokenType.FN)
+        {
+            self.stuck("linkname 之后必须是 fn 声明")
+            r> Node.Empty
+        }
+        val fnNode := self.parseFnStmt()
+        if !kindIsFn(fnNode)
+        {
+            r> fnNode
+        }
+        r> markFnLinkName(fnNode, sym)
+    }
+    // parseIntrinsicStmt intrinsic fn ...
+    //
+    // intrinsic 是「直接声明并调用运行时/libc 符号」的逃生声明，
+    // **只允许标准库**使用（19_unsafe.md §7）——否则用户可自写
+    // `intrinsic fn exit(...)` 绕开全部 unsafe 门禁。标记 isIntrinsic
+    // 让语义层能区分它与普通函数。
+    fn self mut parseIntrinsicStmt() : Node {
+        self.nextToken() // 跳过 intrinsic
+        if self.curIs(lexer.TokenType.FN)
+        {
+            val fnNode := self.parseFnStmt()
+            r> markFnIntrinsic(fnNode)
+        }
+        r> Node.Empty
+    }
+    // parseThreadLocalAsStmt thread_local_as("sym") [mut] name T = expr
+    fn self mut parseThreadLocalAsStmt() : Node {
+        self.nextToken() // 跳过 thread_local_as
+        if self.curIs(lexer.TokenType.LPAREN)
+        {
+            self.nextToken()
+            if self.curIs(lexer.TokenType.STRING_LIT)
+            {
+                self.nextToken()
+            }
+            if self.curIs(lexer.TokenType.RPAREN)
+            {
+                self.nextToken()
+            }
+        }
+        // 复用普通 thread_local 的剩余部分（mut / 名字 / 类型 / 初值）
+        r> self.parseThreadLocalStmtBody(true)
+    }
+    // parseThreadLocalStmt thread_local name T = expr
+    fn self mut parseThreadLocalStmt() : Node {
+        self.nextToken() // 跳过 thread_local
+        r> self.parseThreadLocalStmtBody(false)
+    }
+
+    // parseEmbedStmt embed("glob") val 名字 := 类型
+    //
+    // 编译期文件嵌入（21_embed.md）。语法与 linkname / thread_local_as 同属
+    // 「字符串参数 + 声明」的指令式声明：
+    //
+    //	embed("runtime/*.nsr")
+    //	val RuntimeFiles := []RuntimeFile
+    //
+    // 语义分析阶段读文件并把初始化器替换成文件内容（编译期常量）。
+    // parser 只负责把模式串与 val 声明绑定起来，不读文件（parser 不碰 I/O）。
+    fn self mut parseEmbedStmt() : Node {
+        val kwPos := self.cur.pos
+        self.nextToken() // 跳过 embed
+        if !self.curIs(lexer.TokenType.LPAREN)
+        {
+            self.errAt(kwPos, "embed 需要括号中的文件模式：embed(\"*.nsr\")")
+            self.synchronize()
+            r> Node.Empty
+        }
+        self.nextToken()
+        if !self.curIs(lexer.TokenType.STRING_LIT)
+        {
+            self.errAt(kwPos, "embed 的路径必须是字符串字面量")
+            for !self.curIs(lexer.TokenType.RPAREN) && !self.curIs(lexer.TokenType.EOF)
+            {
+                self.nextToken()
+            }
+            if self.curIs(lexer.TokenType.RPAREN)
+            {
+                self.nextToken()
+            }
+            self.synchronize()
+            r> Node.Empty
+        }
+        val pat := self.takeLit()
+        self.nextToken()
+        if !self.curIs(lexer.TokenType.RPAREN)
+        {
+            self.errAt(kwPos, "embed 缺少右括号")
+            self.synchronize()
+            r> Node.Empty
+        }
+        self.nextToken()
+        if !self.curIs(lexer.TokenType.VAL)
+        {
+            self.errAt(kwPos, "embed 之后必须是包级 val 声明")
+            self.synchronize()
+            r> Node.Empty
+        }
+        val decl := self.parseValStmt()
+        r> markNodeEmbed(decl, pat)
+    }
+}
+

@@ -1,0 +1,50 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 10
+
+define i64 @take(NodeK_tagged %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = arr.new string
+    %rs = val_decl mut []string, %v1561
+    %v1562 = val_ref %n
+    %v1563 = struct.get %v1562, tag
+    %v1564 = icmp eq %v1563, 0
+    br %v1564, label %bb2, label %bb3
+  bb1: [match.merge]
+    %v1570 = val_ref %rs
+    %v1571 = arr.len %v1570
+    drop %rs : array
+    ret %v1571
+  bb2: [match.case.0]
+    %v1565 = struct.get %v1562, v0f0
+    %__pat_1566 = val_decl []string, %v1565
+    %v1567 = val_ref %__pat_1566
+    %v1568 = call i64 @nsoar_clone_desc_h(%v1567, desc, c"")
+    %v1569 = val_ref %rs
+    <nil> = call void @nsoar_drop_desc_h(%v1569, desc, c"")
+    write %rs, %v1568
+    br label %bb1
+  bb3: [match.wildcard]
+    br label %bb1
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1572 = arr.new string
+    arr.set %v1572, 0, @.str.6
+    arr.set %v1572, 1, @.str.7
+    arr.set %v1572, 2, @.str.8
+    %v1573 = struct.new NodeK_tagged
+    struct.set %v1573, tag : i64, 0
+    struct.set %v1573, v0f0 : []string, %v1572
+    %a = val_decl NodeK_tagged, %v1573
+    %v1580 = val_ref %a
+    %v1581 = call i64 @take(%v1580)
+    %v1582 = call string @fmt.ToString_i64(%v1581)
+    %v1583 = call void @fmt.Println_string(%v1582)
+    <nil> = call void @nsoar_string_release(%v1582)
+    drop %a : struct
+    ret void
+}
+

@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §7
+// 设计要求: 返回 Map 转移所有权给调用方
+// 判定点: 返回的 Map 可正常读取
+
+package main
+import "fmt"
+
+fn build() : map[string]i64
+{
+    val m := {"a": 1}
+    r> m
+}
+
+fn main()
+{
+    val m := build()
+    fmt.Println(fmt.ToString(m["a"]))
+}

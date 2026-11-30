@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局通道变量用 chan.new 初始化
+// 判定点: 全局通道可收发
+
+package main
+import "fmt"
+
+val mut CH Chan<i64> = chan.new(2)
+
+fn main()
+{
+    CH.send(5)!
+    val m := CH.recv()!
+    if m.ok
+    {
+        fmt.Println(fmt.ToString(m.value))
+    }
+}

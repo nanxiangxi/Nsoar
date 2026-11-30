@@ -1,0 +1,50 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5（带载荷枚举）+ 05_内存管理 §3
+// 设计要求: 含带载荷枚举字段的结构体调用 `.clone()` 必须是**深拷贝**——
+//           clone 出来的容器字段与源完全独立，收尾各自释放一次。
+// 判定点: clone 后向副本 push 不影响源；两者长度各自正确；进程正常退出。
+// 回归点: 枚举描述串写成 `T<槽数>-<变体数><nF>...`（变体数与首个 nF 之间
+//         没有分隔符），解析端把两者连读成一个数（`T2-21i0` 读成 21 个
+//         变体）→ 跳过剩余变体的循环越界 → 结构体第二个字段的描述位置
+//         错乱 → 容器被按位浅拷贝 → ASan: attempting double-free。
+package main
+
+import "fmt"
+
+enum Shape
+{
+    Circle(radius i64)
+    Rect(w i64, h i64)
+    Empty
+}
+
+struct Drawing
+{
+    shape Shape
+    tags []string
+}
+
+fn main()
+{
+    val mut d := Drawing { shape: Shape.Rect(3, 4), tags: [] }
+    d.tags.push("a")
+    d.tags.push("b")
+
+    val mut copy := d.clone()
+    copy.tags.push("c")
+
+    fmt.Println(fmt.ToString(d.tags.len()))     // 2 —— 源不受影响
+    fmt.Println(fmt.ToString(copy.tags.len()))  // 3
+
+    // 载荷字段也独立：两边都能正常读取
+    match d.shape
+    {
+        Shape.Rect(w, h) =>
+        {
+            fmt.Println(fmt.ToString(w + h))
+        }
+        _ =>
+        {
+            fmt.Println("unexpected")
+        }
+    }
+}

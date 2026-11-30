@@ -1,0 +1,73 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 8
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %x = val_decl mut i64, 1
+    %v1563 = val_ref %x
+    %v1564 = call string @fmt.ToString_i64(%v1563)
+    %__defer_arg_1565 = val_decl string, %v1564
+    write %x, 2
+    %v1570 = call void @fmt.Println_string(@.str.7)
+    %v1571 = val_ref %__defer_arg_1565
+    %v1572 = call void @fmt.Println_string(%v1571)
+    ret void
+}
+
+define void @slotdrop_f60c4582(i8* %p) {
+  bb0: [entry]
+    %v1573 = val_ref %p
+    %v1574 = icmp ne %v1573, 0
+    br %v1574, label %bb1, label %bb2
+  bb1: [body]
+    %v1575 = elem_addr %v1573+0
+    %v1576 = load i8*, %v1575
+    <nil> = call void @nsoar_string_release(%v1576)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @arrdrop_5e25208d(i64 %h) {
+  bb0: [entry]
+    %v1577 = val_ref %h
+    %v1578 = call i8* @nsoar_array_data_h(%v1577)
+    %v1579 = call i64 @nsoar_array_len(%v1578)
+    %v1580 = alloca i64
+    store 0, %v1580
+    br label %bb1
+  bb1: [cond]
+    %v1581 = load i64, %v1580
+    %v1582 = icmp slt %v1581, %v1579
+    br %v1582, label %bb2, label %bb4
+  bb2: [body]
+    %v1583 = call i8* @nsoar_array_get(%v1578, %v1581, 8)
+    %v1584 = load i8*, %v1583
+    <nil> = call void @nsoar_string_release(%v1584)
+    br label %bb3
+  bb3: [next]
+    %v1585 = add %v1581, 1
+    store %v1585, %v1580
+    br label %bb1
+  bb4: [exit]
+    <nil> = call void @nsoar_array_free_storage(%v1577, 8)
+    ret void
+}
+
+define void @valdroph_392ec623(i64 %v) {
+  bb0: [entry]
+    %v1586 = val_ref %v
+    %v1587 = icmp ne %v1586, 0
+    br %v1587, label %bb1, label %bb2
+  bb1: [body]
+    %v1588 = alloca i8*
+    store %v1586, %v1588
+    %v1589 = elem_addr %v1588+0
+    %v1590 = load i64, %v1589
+    <nil> = call void @arrdrop_5e25208d(%v1590)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+

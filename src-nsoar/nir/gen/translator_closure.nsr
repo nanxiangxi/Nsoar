@@ -1,0 +1,1957 @@
+// Package nir —— 闭包捕获槽预载
+//
+// 对应 src/nir/gen/translator_closure.go。
+package gen
+
+import (
+    "nsoar/nir"
+    "strlib"
+)
+
+impl Gen {
+    // loadClosureCapturesArena 闭包函数入口：把 `__closure` 对象的捕获槽
+    // 读出来，写成同名局部变量（先 ValRef `__closure` 取对象，
+    // 再 ArrGet 槽 1+i，最后 ValDecl 到捕获名）。
+    fn self mut loadClosureCaptures(fnIdx i64, capPre string) {
+        val mut cnameOnly := strlib.SubStr(capPre, 0, capPre.len() - 1)
+        if !self.cloCapOrder.has(cnameOnly)
+        {
+            r>
+        }
+        val mut names := self.cloCapOrder[cnameOnly]
+        val mut types := self.cloCapTypes[cnameOnly]
+        if names.len() == 0
+        {
+            r>
+        }
+        // 取 __closure（形参，类型 ptr）
+        val mut objRid := self.builder.NewVR()
+        self.module.AddInst(fnIdx, 0, nir.Inst.ValRef(nir.Value.VReg(objRid), "__closure", "i8*"))
+        val mut i := 0
+        for i < names.len()
+        {
+            val mut cnm := names[i].clone()
+            val mut cty := "i64"
+            if i < types.len()
+            {
+                val mut tv := types[i].clone()
+                cty = tv
+            }
+            val mut slotRid := self.builder.NewVR()
+            val mut om := nir.Value.VReg(objRid)
+            self.module.AddInst(fnIdx, 0, nir.Inst.ArrGet(nir.Value.VReg(slotRid), om, nir.Value.CInt(i + 1, ""), "i64", true))
+            val mut lr := self.builder.NewVR()
+            self.module.AddInst(fnIdx, 0, nir.Inst.IntToPtr(nir.Value.VReg(lr), nir.Value.VReg(slotRid), "i64*"))
+            val mut lv := self.builder.NewVR()
+            self.module.AddInst(fnIdx, 0, nir.Inst.Load(nir.Value.VReg(lv), cty, nir.Value.VReg(lr)))
+            val mut cty2 := cty.clone()
+            self.varTypes[cnm] = cty2
+            self.module.AddInst(fnIdx, 0, nir.Inst.ValDecl(cnm, cty, nir.Value.VReg(lv), false, 0))
+            i = i + 1
+        }
+    }
+
+}
+
+impl Gen {
+    // scanClosureCapturesArena 静态扫描闭包体，收集被引用的外层变量名。
+    //
+    // 只需覆盖「标识符引用」这一个核心情况：凡出现且不在闭包本地集合里的
+    // 标识符，若外层 varTypes 里有，就是捕获。表达式/语句统一按 kids 递归，
+    // 不区分节点种类（arena 的 children 都在 kids/a..e 里，全扫一遍即可）。
+    // scanClosureCapturesArena 扫描闭包体，收集被引用的外层变量名。
+    //
+    // 用**显式栈迭代**而非递归：递归版每层都要 clone locals/outer/out 三个
+    // 集合，Nsoar 的所有权规则下极易踩「循环内转移外层变量」，且深 AST
+    // scanClosureCapturesArena 扫描闭包体，收集被引用的外层变量名。
+    //
+    // 递归遍历：每个子位都试（a..e + kids/kids2），遇到 Identifier 就判定。
+    // 用显式的 out/outTypes 累积器（不是返回值），避免每层深拷贝集合。
+    fn self mut scanClosureCaptures(mut nodes []parser.AstNode, node i64, locals []string, mut out []string, mut outTypes map[string]string) {
+        if node < 0
+        {
+            r>
+        }
+        val mut k := parser.KindAt(nodes, node)
+        if k == parser.Kind.Identifier
+        {
+            val mut nm := parser.NameAt(nodes, node)
+            val mut isLoc := false
+            val mut li := 0
+            for li < locals.len()
+            {
+                if locals[li] == nm
+                {
+                    isLoc = true
+                }
+                li = li + 1
+            }
+            val mut already := false
+            val mut oi := 0
+            for oi < out.len()
+            {
+                if out[oi] == nm
+                {
+                    already = true
+                }
+                oi = oi + 1
+            }
+            if nm != "" && !isLoc && self.varTypes.has(nm) && !already
+            {
+                val mut cn := nm.clone()
+                out.push(cn)
+                val mut otv := self.varTypes[nm]
+                outTypes[nm] = otv
+            }
+            r>
+        }
+        val mut q0 := parser.SlotAt(nodes, node, 0)
+        self.scanClosureCaptures(nodes, q0, locals, out, outTypes)
+        val mut q1 := parser.SlotAt(nodes, node, 1)
+        self.scanClosureCaptures(nodes, q1, locals, out, outTypes)
+        val mut q2 := parser.SlotAt(nodes, node, 2)
+        self.scanClosureCaptures(nodes, q2, locals, out, outTypes)
+        val mut q3 := parser.SlotAt(nodes, node, 3)
+        self.scanClosureCaptures(nodes, q3, locals, out, outTypes)
+        val mut q4 := parser.SlotAt(nodes, node, 4)
+        self.scanClosureCaptures(nodes, q4, locals, out, outTypes)
+        val mut kk := parser.KidsAt(nodes, node)
+        val mut ki := 0
+        for ki < kk.len()
+        {
+            val mut kk0 := kk[ki]
+            val mut lc2 := locals.clone()
+            self.scanClosureCaptures(nodes, kk0, lc2, out, outTypes)
+            ki = ki + 1
+        }
+        val mut kk2 := parser.Kids2At(nodes, node)
+        val mut kj := 0
+        for kj < kk2.len()
+        {
+            val mut kk1 := kk2[kj]
+            val mut lc3 := locals.clone()
+            self.scanClosureCaptures(nodes, kk1, lc3, out, outTypes)
+            kj = kj + 1
+        }
+    }
+
+    // translateClosure 闭包字面量翻译（Go: translateClosure，translator_closure.go:131）。
+    //
+    // 生成独立的闭包函数 `closure_N`，ABI 为 `fn(i8* __closure, <显式形参>)`：
+    // 捕获值不打进形参，而是从闭包对象 `[fnptr, cap0, cap1, ...]` 的槽里读——
+    // 这样任何调用点只需传「对象 + 显式实参」，捕获数量无需在调用点静态已知。
+    //
+    // 闭包体是**独立函数边界**：
+    //   - varAliases / deferStack / 循环栈全部隔离（保存 → 清空 → 恢复）
+    //   - 不发 fn push（体内 return 零 pop，泄漏安全）
+    //   - 外层处理块的 r> 目标不泄漏进来
+    fn self mut translateClosure(fi i64, bi i64, mut nodes []parser.AstNode, e i64) : nir.Value
+    {
+        // 生成唯一的闭包函数名（避免 __ 前缀，防止被映射为 nsoar_）
+        val mut closureName := "closure_" + fmt.ToString(self.builder.NewVR())
+        self.lastClosureName = closureName
+        // 任务入口闭包：结果槽是 i64，标量结果需要打包（见 translateSpawn）
+        if self.pendingPackResult != ""
+        {
+            self.closurePackResults[closureName] = self.pendingPackResult
+            self.pendingPackResult = ""
+        }
+        // 128 位结果：闭包体写任务对象结果槽并返回 0（D378）
+        if self.pendingWideResult
+        {
+            self.closureWideResults[closureName] = true
+            self.pendingWideResult = false
+        }
+        // 确定返回类型（多返回值闭包使用 sret ABI，函数本身返回 void）
+        val mut rets := parser.Names2At(nodes, e)
+        val mut params := parser.ParamsAt(nodes, e)
+        val mut multiRet := rets.len() > 1
+        val mut retType := "i64"
+        if multiRet
+        {
+            retType = "void"
+        }
+        else if rets.len() > 0
+        {
+            retType = rets[0]
+        }
+        // 分析闭包捕获的外部变量
+        val mut capturedVars := self.analyzeClosureCaptures(nodes, e)
+        // 创建闭包函数
+        val mut closureFn := nir.NewFunction(closureName, retType)
+        closureFn.Line = parser.LineAt(nodes, e)
+        closureFn.File = self.currentFile
+        // ABI：闭包函数第一个参数是闭包对象 [fnptr, cap1, cap2, ...]。
+        if multiRet
+        {
+            // sret 缓冲指针固定为首个参数（与具名多返回值函数的 ABI 一致）
+            val mut types []string = []
+            val mut ri := 0
+            for ri < rets.len()
+            {
+                types.push(self.nirTypeOfSource(rets[ri]))
+                ri = ri + 1
+            }
+            closureFn.MultiRetTypes = types
+            closureFn.Params.push(nir.ParamDecl { Name: "__retptr", Type: "i8*", IsMut: false })
+        }
+        closureFn.Params.push(nir.ParamDecl { Name: "__closure", Type: "i8*", IsMut: false })
+        val mut ownedParams map[string]bool = {}
+        val mut pi := 0
+        for pi < params.len()
+        {
+            val mut pn := params[pi].name
+            val mut pt := params[pi].typ
+            if pt == ""
+            {
+                pt = "i64"
+            }
+            closureFn.Params.push(nir.ParamDecl { Name: pn, Type: pt, IsMut: params[pi].isMut })
+            ownedParams[pn] = true
+            pi = pi + 1
+        }
+        // 闭包调用点按「非只读参数」传参（容器实参 move 进闭包）：
+        // 闭包形参拥有所有权，返回其字段容器时按搬移处理。
+        if ownedParams.len() > 0
+        {
+            self.closureOwnedParams[closureName] = ownedParams
+        }
+        self.module.AddFunction(closureFn)
+        val mut cfi := self.module.GetFunction(closureName)
+        // 记录闭包捕获信息（供调用时使用）
+        if capturedVars.len() > 0
+        {
+            self.closureCaptures[closureName] = capturedVars.clone()
+        }
+        // 闭包体作用域隔离：别名映射只在本闭包内有效（与函数级隔离同因）。
+        val mut savedAliases := self.varAliases
+        self.varAliases = {}
+        // 闭包体是独立函数边界：defer 作用域必须与外层隔离
+        val mut savedDefers := self.deferStack
+        val mut savedDesc := self.deferDescStack
+        val mut emptyDS []i64 = []
+        val mut emptyDD []nir.CancelDefer = []
+        self.deferStack = []
+        self.deferDescStack = []
+        // 独立函数不能继承外层循环目标或待消费的控制流续块。
+        val mut savedForExit := self.forExitBlock
+        val mut savedSwitchMerge := self.switchMergeBlock
+        val mut savedExit := self.loopExitStack
+        val mut savedCond := self.loopCondStack
+        val mut savedContinue := self.loopContinueStack
+        val mut savedBreakFloor := self.breakFloorStack
+        val mut savedBreakDefer := self.breakDeferFloorStack
+        val mut savedBodyFloor := self.loopBodyFloorStack
+        val mut savedBodyVars := self.loopBodyVarsStack
+        self.forExitBlock = -1
+        self.switchMergeBlock = -1
+        self.loopExitStack = []
+        self.loopCondStack = []
+        self.loopContinueStack = []
+        self.breakFloorStack = []
+        self.breakDeferFloorStack = []
+        self.loopBodyFloorStack = []
+        self.loopBodyVarsStack = []
+        // 保存外层函数上下文（curFn / varTypes 等）
+        val mut savedCurFn := self.curFn
+        val mut savedVarTypes := self.varTypes
+        val mut savedVarStructs := self.varStructs
+        val mut savedScopeNames := self.scopeNames
+        val mut savedShadowSeq := self.shadowSeq
+        val mut savedFnDeclNames := self.fnDeclNames.clone()
+        val mut savedRetType := self.curFnRetType
+        val mut savedDeclScopes := self.declScopes
+        val mut savedArenaNeeded := self.arenaNeededStack
+        val mut savedArenaPending := self.arenaPopPending
+        self.curFn = cfi
+        self.curFnRetType = retType
+        self.varTypes = {}
+        self.varStructs = {}
+        self.scopeNames = []
+        self.shadowSeq = 0
+        self.fnDeclNames = []
+        self.declScopes = []
+        self.arenaNeededStack = []
+        self.arenaPopPending = []
+        // 翻译闭包函数体
+        val mut body := parser.SlotAt(nodes, e, 4)
+        // ── spawn 任务入口：不读 Body 节点，按 pendingSpawn 描述直接发射函数体 ──
+        //
+        // 对应 Go translateSpawn 里合成的闭包（`{ r> callCopy }` / `{ callCopy; r> 0 }`）。
+        // 自举 AST 只读，故用平坦描述代替 AST 合成（见 gen/spawnexpr.nsr 头注释）。
+        if self.pendingSpawnActive
+        {
+            val mut entryS := self.newBlockInFn(cfi, "entry")
+            val mut curS := entryS
+            // 捕获 prologue：从 __closure 对象槽加载到局部变量
+            if capturedVars.len() > 0
+            {
+                val mut objSID := self.builder.NewVR()
+                self.module.AddInst(cfi, curS, nir.Inst.ValRef(nir.Value.VReg(objSID), "__closure", "i8*"))
+                val mut readSB := i64(8)
+                if self.slotWideClosures.has(closureName)
+                {
+                    readSB = 16
+                }
+                val mut cs := 0
+                for cs < capturedVars.len()
+                {
+                    val mut capS := capturedVars[cs]
+                    val mut capTS := "i64"
+                    if self.varTypes.has(capS)
+                    {
+                        capTS = self.varTypes[capS]
+                    }
+                    val mut capVRS := self.emitClosureSlotRead(cfi, curS, nir.Value.VReg(objSID), cs + 1, capTS, readSB)
+                    val mut locS := "__cap_" + capS + "_" + fmt.ToString(self.builder.NewVR())
+                    self.module.AddInst(cfi, curS, nir.Inst.ValDecl(locS, capTS, capVRS, false, 0))
+                    self.varTypes[locS] = capTS
+                    self.varAliases[capS] = locS
+                    cs = cs + 1
+                }
+            }
+            // 任务入口体：调被调函数（实参从捕获槽对应的局部变量读）
+            val mut callArgsS []nir.Value = []
+            val mut ka := 0
+            for ka < self.pendingSpawnArgs.len()
+            {
+                val mut slotName := self.pendingSpawnArgs[ka]
+                val mut atS := "i64"
+                if ka < self.pendingSpawnArgTypes.len()
+                {
+                    atS = self.pendingSpawnArgTypes[ka]
+                }
+                // 捕获 prologue 已把它绑成 __cap_<slot>_<vr>，这里按别名解析
+                val mut localName := slotName
+                if self.varAliases.has(slotName)
+                {
+                    localName = self.varAliases[slotName]
+                }
+                val mut avR := self.builder.NewVR()
+                self.module.AddInst(cfi, curS, nir.Inst.ValRef(nir.Value.VReg(avR), localName, atS))
+                callArgsS.push(nir.Value.VReg(avR))
+                ka = ka + 1
+            }
+            val mut retT := self.pendingSpawnRet
+            val mut emptyAv []string = []
+            val mut emptyCd []nir.CancelDrop = []
+            val mut emptyCf []nir.CancelDefer = []
+            if self.pendingSpawnRet == "i64"
+            {
+                // void 结果 → 调用后 r> 0
+                if retT == "i64"
+                {
+                    val mut callResS := self.builder.NewVR()
+                    self.module.AddInst(cfi, curS, nir.Inst.Call(nir.Value.VReg(callResS), self.pendingSpawnCallee, callArgsS.clone(), "void", false, emptyAv.clone(), emptyCd.clone(), emptyCf.clone(), false, false))
+                    self.module.SetTerminator(cfi, curS, nir.Inst.Return(nir.Value.CInt(0, "")))
+                }
+            }
+            if self.pendingSpawnRet != "i64"
+            {
+                val mut callResS2 := self.builder.NewVR()
+                self.module.AddInst(cfi, curS, nir.Inst.Call(nir.Value.VReg(callResS2), self.pendingSpawnCallee, callArgsS, self.pendingSpawnRet, false, emptyAv, emptyCd, emptyCf, false, false))
+                self.module.SetTerminator(cfi, curS, nir.Inst.Return(nir.Value.VReg(callResS2)))
+            }
+        }
+        else if body >= 0
+        {
+            val mut entry := self.newBlockInFn(cfi, "entry")
+            val mut currentBlock := entry
+            // 记录参数类型
+            val mut pj := 0
+            for pj < params.len()
+            {
+                val mut ptn := "i64"
+                if params[pj].typ != ""
+                {
+                    ptn = self.nirTypeOfSource(params[pj].typ)
+                }
+                self.varTypes[params[pj].name] = ptn
+                pj = pj + 1
+            }
+            // 捕获值 prologue：从 __closure 对象槽加载到本函数局部变量
+            if capturedVars.len() > 0
+            {
+                val mut objID := self.builder.NewVR()
+                self.module.AddInst(cfi, currentBlock, nir.Inst.ValRef(nir.Value.VReg(objID), "__closure", "i8*"))
+                val mut readSlotBytes := i64(8)
+                if self.slotWideClosures.has(closureName)
+                {
+                    readSlotBytes = 16
+                }
+                val mut ci2 := 0
+                for ci2 < capturedVars.len()
+                {
+                    val mut capture := capturedVars[ci2]
+                    val mut capType := "i64"
+                    if self.varTypes.has(capture)
+                    {
+                        capType = self.varTypes[capture]
+                    }
+                    val mut capVR := self.emitClosureSlotRead(cfi, currentBlock, nir.Value.VReg(objID), ci2 + 1, capType, readSlotBytes)
+                    val mut local := "__cap_" + capture + "_" + fmt.ToString(self.builder.NewVR())
+                    self.module.AddInst(cfi, currentBlock, nir.Inst.ValDecl(local, capType, capVR, false, 0))
+                    self.varTypes[local] = capType
+                    self.varAliases[capture] = local
+                    ci2 = ci2 + 1
+                }
+            }
+            // 闭包隐式根 scope（仅含 spawn 时发射），与函数根 scope 同构
+            val mut savedClosureScopeTokens := self.scopeTokens
+            self.scopeTokens = []
+            val mut savedClosureErrSlot := self.taskErrSlot
+            self.taskErrSlot = -1
+            // 闭包体是独立函数边界：外层处理块的 r> 目标不能泄漏进来
+            val mut savedHR := self.errHandlerResult
+            val mut savedHJ := self.errHandlerJoin
+            val mut savedHT := self.errHandlerType
+            self.errHandlerResult = ""
+            self.errHandlerJoin = -1
+            self.errHandlerType = ""
+            if self.blockContainsSpawn(nodes, body)
+            {
+                val mut tok := self.emitRootScopeBegin(cfi, entry)
+                self.scopeTokens.push(tok)
+            }
+            // 翻译函数体（独立词法作用域：闭包局部变量不混入外层函数的 drop 列表）
+            self.pushLexScope()
+            // 闭包边界：闭包不发 fn push（体内 return 零 pop，泄漏安全）；
+            // 注册下界 = 闭包体层，return 绝不触碰外层函数的 mark
+            self.fnFloorStack.push(self.declScopes.len() - 1)
+            self.fnInheritedStack.push(true)
+            val mut stmts := parser.KidsAt(nodes, body)
+            val mut si := 0
+            for si < stmts.len()
+            {
+                if self.blockTerminatorNone(cfi, currentBlock)
+                {
+                    currentBlock = self.genStmt(cfi, currentBlock, nodes, stmts[si])
+                    if self.switchMergeBlock >= 0
+                    {
+                        currentBlock = self.switchMergeBlock
+                        self.switchMergeBlock = -1
+                    }
+                    // for 的续块由 genStmt 留在 forExitBlock；后续语句必须
+                    // 写入该块，而非已被循环入口跳转终结的原插入块。
+                    if self.forExitBlock >= 0
+                    {
+                        currentBlock = self.forExitBlock
+                        self.forExitBlock = -1
+                    }
+                    si = si + 1
+                }
+                else
+                {
+                    si = stmts.len() // r> 之后是死代码
+                }
+            }
+            self.fnFloorStack.pop()
+            self.fnInheritedStack.pop()
+            self.popLexScope(cfi, currentBlock)
+            // 如果没有终结指令，添加默认返回（先收尾隐式根 scope）
+            if currentBlock >= 0 && self.blockTerminatorNone(cfi, currentBlock)
+            {
+                self.emitScopeEndTo(cfi, currentBlock)
+                if multiRet
+                {
+                    self.module.SetTerminator(cfi, currentBlock, nir.Inst.Return(nir.Value.VNone))
+                }
+                else
+                {
+                    self.module.SetTerminator(cfi, currentBlock, nir.Inst.Return(nir.Value.CInt(0, "")))
+                }
+            }
+            self.scopeTokens = savedClosureScopeTokens
+            self.taskErrSlot = savedClosureErrSlot
+            self.errHandlerResult = savedHR
+            self.errHandlerJoin = savedHJ
+            self.errHandlerType = savedHT
+        }
+        // 恢复外层上下文（闭包体内新增的整体丢弃）
+        self.curFn = savedCurFn
+        self.curFnRetType = savedRetType
+        self.varTypes = savedVarTypes
+        self.varStructs = savedVarStructs
+        self.scopeNames = savedScopeNames
+        self.shadowSeq = savedShadowSeq
+        self.fnDeclNames = savedFnDeclNames
+        self.declScopes = savedDeclScopes
+        self.arenaNeededStack = savedArenaNeeded
+        self.arenaPopPending = savedArenaPending
+        self.varAliases = savedAliases
+        self.deferStack = savedDefers
+        self.deferDescStack = savedDesc
+        self.forExitBlock = savedForExit
+        self.switchMergeBlock = savedSwitchMerge
+        self.loopExitStack = savedExit
+        self.loopCondStack = savedCond
+        self.loopContinueStack = savedContinue
+        self.breakFloorStack = savedBreakFloor
+        self.breakDeferFloorStack = savedBreakDefer
+        self.loopBodyFloorStack = savedBodyFloor
+        self.loopBodyVarsStack = savedBodyVars
+
+        // 构造闭包对象 [fnptr, capture1, ...]（堆对象，i64 槽）。
+        // 捕获槽归对象还是借用：
+        //   - 源值是 arena 值（区域继承函数的返回，本体在帧中）→ 捕获时深克隆
+        //     一份堆副本，归对象所有，需在 drop 函数里释放；
+        //   - 其余是借用（语义层禁 move/重新赋值/突变，源活到进程结束）→ 不释放。
+        val mut capTypes []string = []
+        val mut capOwned []bool = []
+        val mut ci3 := 0
+        for ci3 < capturedVars.len()
+        {
+            val mut ct := "i64"
+            if self.varTypes.has(capturedVars[ci3])
+            {
+                ct = self.varTypes[capturedVars[ci3]]
+            }
+            capTypes.push(ct)
+            if self.arenaDescs.has(capturedVars[ci3])
+            {
+                capOwned.push(true)
+            }
+            else
+            {
+                capOwned.push(false)
+            }
+            ci3 = ci3 + 1
+        }
+        val mut dropName := self.emitClosureObjDrop(capTypes, capOwned)
+        val mut dropPtr := nir.Value.CInt(0, "")
+        if dropName != ""
+        {
+            val mut dropVR := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.PtrToInt(nir.Value.VReg(dropVR), nir.Value.FnR(dropName), "i64"))
+            dropPtr = nir.Value.VReg(dropVR)
+        }
+        // 闭包槽宽（D378）：含 128 位捕获时整闭包统一按 16 字节槽，否则 8 字节
+        val mut isWide := CapturedVarsHaveWide(capTypes)
+        self.slotWideClosures[closureName] = isWide
+        val mut slotBytes := i64(8)
+        if isWide
+        {
+            slotBytes = 16
+        }
+        val mut objVRID := self.builder.NewVR()
+        val mut avC []string = []
+        val mut cdC []nir.CancelDrop = []
+        val mut cfC []nir.CancelDefer = []
+        val mut argsC []nir.Value = []
+        argsC.push(nir.Value.CInt(1 + capturedVars.len(), ""))
+        argsC.push(dropPtr)
+        argsC.push(nir.Value.CInt(slotBytes, ""))
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(objVRID), "nsoar_closure_new", argsC, "i8*", false, avC, cdC, cfC, false, false))
+        val mut fnRefVRID := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.PtrToInt(nir.Value.VReg(fnRefVRID), nir.Value.FnR(closureName), "i64"))
+        self.emitClosureSlotWrite(fi, bi, nir.Value.VReg(objVRID), 0, nir.Value.VReg(fnRefVRID), "i64", slotBytes)
+        val mut ck := 0
+        for ck < capturedVars.len()
+        {
+            val mut capType := capTypes[ck]
+            val mut capName := capturedVars[ck]
+            if self.varAliases.has(capturedVars[ck])
+            {
+                capName = self.varAliases[capturedVars[ck]]
+            }
+            val mut capVRID := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.ValRef(nir.Value.VReg(capVRID), capName, capType))
+            val mut capVR := nir.Value.VReg(capVRID)
+            // arena 值：深克隆堆副本（见上方 capOwned 注释）
+            if capOwned[ck]
+            {
+                val mut d := self.arenaDescs[capturedVars[ck]]
+                val mut vc := capVR.clone()
+                capVR = self.emitArenaClone(fi, bi, vc, d)
+            }
+            self.emitClosureSlotWrite(fi, bi, nir.Value.VReg(objVRID), ck + 1, capVR, capType, slotBytes)
+            ck = ck + 1
+        }
+        // 外层闭包最后写入（嵌套闭包在内层完成，不影响本次结果）
+        self.lastClosureName = closureName
+        r> nir.Value.VReg(objVRID)
+    }
+}
+impl Gen {
+
+}
+
+impl Gen {
+    // genClosureLit 闭包字面量（薄封装，委托 translateClosure）。
+    //
+    // 保留此名是为了让 genExpr 的调用点与旧代码一致；实现已换成 Go 的
+    // translateClosure（完整版：独立函数边界 / 捕获 prologue / 槽宽 8|16）。
+    fn self mut genClosureLit(fi i64, bi i64, mut nodes []parser.AstNode, e i64) : nir.Value
+    {
+        r> self.translateClosure(fi, bi, nodes, e)
+    }
+}
+
+impl Gen {
+    // analyzeClosureCaptures 分析闭包捕获的外部变量（Go: analyzeClosureCaptures）。
+    //
+    // 自举实现走 scanClosureCaptures（静态扫描 AST）：凡出现且不在闭包本地
+    // 参数/局部集合里、且外层 varTypes 里有的标识符就是捕获。
+    // 与 Go 的差异：Go 用「翻译期记录」，自举用「静态遍历」——两者结果等价
+    // （Go 的 findCapturedVars* 也是静态遍历，两者本就并存）。
+    fn self mut analyzeClosureCaptures(mut nodes []parser.AstNode, e i64) : []string
+    {
+        val mut out []string = []
+        val mut outTypes map[string]string = {}
+        // 本地名字集合 = 形参名 + 形参类型里的名字
+        val mut locals []string = []
+        val mut params := parser.ParamsAt(nodes, e)
+        val mut pi := 0
+        for pi < params.len()
+        {
+            locals.push(params[pi].name)
+            pi = pi + 1
+        }
+        val mut body := parser.SlotAt(nodes, e, 4)
+        if body >= 0
+        {
+            val mut lc := locals.clone()
+            self.scanCapturesScoped(nodes, body, lc, out, outTypes)
+        }
+        r> out
+    }
+}
+
+impl Gen
+{
+    // scanClosureCapturesScoped 带作用域语义的捕获扫描
+    // （Go: findCapturedVars / findCapturedVarsInStmt / findCapturedVarsInExpr）。
+    //
+    // 与 scanClosureCaptures 的区别：**ValStmt 的声明名要加入 locals**——
+    // 「初始化式先查外层，再引入声明」；且内层块（BlockStmt/For/If 体）的
+    // 绑定不泄漏到兄弟块（每层 clone locals）。
+    fn self mut scanCapturesScoped(mut nodes []parser.AstNode, node i64, mut locals []string, mut out []string, mut outTypes map[string]string)
+    {
+        if node < 0
+        {
+            r>
+        }
+        val mut k := parser.KindAt(nodes, node)
+        // 标识符：不在 locals 且在外层 varTypes → 捕获
+        if k == parser.Kind.Identifier
+        {
+            val mut nm := parser.NameAt(nodes, node)
+            val mut isLoc := false
+            val mut li := 0
+            for li < locals.len()
+            {
+                if locals[li] == nm
+                {
+                    isLoc = true
+                }
+                li = li + 1
+            }
+            val mut already := false
+            val mut oi := 0
+            for oi < out.len()
+            {
+                if out[oi] == nm
+                {
+                    already = true
+                }
+                oi = oi + 1
+            }
+            if nm != "" && !isLoc && self.varTypes.has(nm) && !already
+            {
+                val mut cn := nm.clone()
+                out.push(cn)
+                val mut otv := self.varTypes[nm]
+                outTypes[nm] = otv
+            }
+            r>
+        }
+        // ValStmt：先扫初始化式（外层 locals），再把声明名加入 locals
+        if k == parser.Kind.ValStmt
+        {
+            val mut vals := parser.KidsAt(nodes, node)
+            val mut vi := 0
+            for vi < vals.len()
+            {
+                val mut lc := locals.clone()
+                self.scanCapturesScoped(nodes, vals[vi], lc, out, outTypes)
+                vi = vi + 1
+            }
+            val mut names := parser.NamesAt(nodes, node)
+            val mut ni := 0
+            for ni < names.len()
+            {
+                val mut nn := names[ni]
+                if !containsStr(locals, nn)
+                {
+                    locals.push(nn)
+                }
+                ni = ni + 1
+            }
+            r>
+        }
+        // 独立作用域：FnStmt / ClosureExpr 不进入（它们有自己的捕获分析）
+        if k == parser.Kind.FnStmt || k == parser.Kind.ClosureExpr
+        {
+            r>
+        }
+        // BlockStmt：每层独立的 locals 副本（内层绑定不泄漏到兄弟块）
+        if k == parser.Kind.BlockStmt
+        {
+            val mut stmts := parser.KidsAt(nodes, node)
+            val mut lc2 := locals.clone()
+            val mut si := 0
+            for si < stmts.len()
+            {
+                self.scanCapturesScoped(nodes, stmts[si], lc2, out, outTypes)
+                si = si + 1
+            }
+            r>
+        }
+        // 通用递归（其它节点：所有 slot + kids 用同一个 locals 副本）
+        val mut q0 := parser.SlotAt(nodes, node, 0)
+        if q0 >= 0
+        {
+            val mut l0 := locals.clone()
+            self.scanCapturesScoped(nodes, q0, l0, out, outTypes)
+        }
+        val mut q1 := parser.SlotAt(nodes, node, 1)
+        if q1 >= 0
+        {
+            val mut l1 := locals.clone()
+            self.scanCapturesScoped(nodes, q1, l1, out, outTypes)
+        }
+        val mut q2 := parser.SlotAt(nodes, node, 2)
+        if q2 >= 0
+        {
+            val mut l2 := locals.clone()
+            self.scanCapturesScoped(nodes, q2, l2, out, outTypes)
+        }
+        val mut q3 := parser.SlotAt(nodes, node, 3)
+        if q3 >= 0
+        {
+            val mut l3 := locals.clone()
+            self.scanCapturesScoped(nodes, q3, l3, out, outTypes)
+        }
+        val mut q4 := parser.SlotAt(nodes, node, 4)
+        if q4 >= 0
+        {
+            val mut l4 := locals.clone()
+            self.scanCapturesScoped(nodes, q4, l4, out, outTypes)
+        }
+        val mut kk := parser.KidsAt(nodes, node)
+        val mut ki := 0
+        for ki < kk.len()
+        {
+            val mut lc3 := locals.clone()
+            self.scanCapturesScoped(nodes, kk[ki], lc3, out, outTypes)
+            ki = ki + 1
+        }
+        val mut kk2 := parser.Kids2At(nodes, node)
+        val mut kj := 0
+        for kj < kk2.len()
+        {
+            val mut lc4 := locals.clone()
+            self.scanCapturesScoped(nodes, kk2[kj], lc4, out, outTypes)
+            kj = kj + 1
+        }
+    }
+
+    // cloneCaptureBindings 复制绑定集合（Go: cloneCaptureBindings）。
+    fn self mut cloneCaptureBindings(names map[string]bool) : map[string]bool
+    {
+        val mut out map[string]bool = {}
+        val mut keys := names.keys()
+        val mut i := 0
+        for i < keys.len()
+        {
+            out[keys[i]] = names[keys[i]]
+            i = i + 1
+        }
+        r> out
+    }
+}
+
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 closure_emit.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— 闭包对象的捕获槽读写与释放
+//
+// 对应 src/nir/gen/translator_closure.go 的：
+//   emitCaptureSlotDrop / emitClosureObjDrop / emitSpawnDropClosure
+//   emitClosureSlotRead / emitClosureSlotWrite / coerceFromI64 / coerceToI128
+//   capturedVarsHaveWide / newCaptureList / analyzeClosureCaptures
+//
+// 闭包对象布局：`[fnptr, cap0, cap1, ...]`，每个捕获占 8 字节槽；
+// 含 128 位捕获时整组槽按 16 字节排布（D378）。
+
+
+// CaptureList 捕获变量收集器（Go: captureList）。
+struct CaptureList
+{
+    names []string
+    // seen 去重集合（只存 true，避开 map[string]bool 读 false 出 true 的缺陷）
+    seen map[string]bool
+}
+
+// NewCaptureList 建空捕获表（Go: newCaptureList）。
+fn NewCaptureList() : CaptureList
+{
+    r> CaptureList { names: [], seen: {} }
+}
+
+impl CaptureList
+{
+    // add 加入一个捕获名（去重）（Go: captureList.add）。
+    fn self mut add(name string)
+    {
+        if name == ""
+        {
+            r>
+        }
+        if self.seen.has(name)
+        {
+            r>
+        }
+        self.seen[name] = true
+        self.names.push(name)
+    }
+
+    // has 是否已收集。
+    fn self mut has(name string) : bool
+    {
+        r> self.seen.has(name)
+    }
+}
+
+// CapturedVarsHaveWide 捕获类型里是否含 128 位（决定槽宽 8 或 16）
+// （Go: capturedVarsHaveWide）。
+fn CapturedVarsHaveWide(capTypes []string) : bool
+{
+    val mut i := 0
+    for i < capTypes.len()
+    {
+        if nir.IsWideSlot(capTypes[i])
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+impl Gen {
+    // emitClosureSlotRead 读闭包对象第 idx 个捕获槽
+    // （Go: emitClosureSlotRead，translator_closure.go）。
+    //
+    // 槽按真实槽宽读取（D378）：宽槽闭包 16 字节，普通闭包 8 字节。
+    // 用字节偏移而非数组索引步长（128 位捕获占两字）。
+    fn self mut emitClosureSlotRead(fi i64, bi i64, obj nir.Value, idx i64, typ string, slotBytes i64) : nir.Value
+    {
+        val mut off := idx * slotBytes
+        val mut addr := self.emitPtrOffsetInline(fi, bi, obj, nir.Value.CInt(off, ""))
+        val mut llType := PtrElemLLVM(typ)
+        // 128 位槽读 i128；指针/容器读 i8*（一个机器字）。
+        if nir.IsWideSlot(typ)
+        {
+            llType = "i128"
+        }
+        else if nirTypeIsPointer(typ)
+        {
+            llType = "i8*"
+        }
+        val vr := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.Load(nir.Value.VReg(vr), llType, addr))
+        r> nir.Value.VReg(vr)
+    }
+
+    // emitClosureSlotWrite 写闭包对象第 idx 个捕获槽
+    // （Go: emitClosureSlotWrite）。
+    fn self mut emitClosureSlotWrite(fi i64, bi i64, obj nir.Value, idx i64, value nir.Value, typ string, slotBytes i64)
+    {
+        val mut off := idx * slotBytes
+        val mut addr := self.emitPtrOffsetInline(fi, bi, obj, nir.Value.CInt(off, ""))
+        val mut llType := PtrElemLLVM(typ)
+        if nir.IsWideSlot(typ)
+        {
+            llType = "i128"
+        }
+        else if nirTypeIsPointer(typ)
+        {
+            llType = "i8*"
+        }
+        self.module.AddInst(fi, bi, nir.Inst.Store(value, addr, llType))
+    }
+
+    // emitCaptureSlotDrop 释放闭包对象的一个捕获槽
+    // （Go: emitCaptureSlotDrop，translator_closure.go）。
+    fn self mut emitCaptureSlotDrop(fi i64, bi i64, objVR nir.Value, i i64, typ string, slotBytes i64)
+    {
+        val mut desc := self.nirTypeToDropDesc(typ)
+        val mut isChan := strlib.StartsWith(typ, "chan_") || strlib.StartsWith(typ, "Chan<")
+        val mut isShared := strlib.StartsWith(typ, "shared_") || strlib.StartsWith(typ, "Shared<")
+        val mut isString := typ == "string"
+        if (desc == "i" || desc == "w") && !isChan && !isShared && !isString
+        {
+            r> // 标量/128 位 POD/未知：无需释放（欠释放安全）
+        }
+        // 槽按真实槽宽读取（D378）：宽槽闭包 16 字节，普通闭包 8 字节。
+        val mut slot := self.emitClosureSlotRead(fi, bi, objVR, i + 1, typ, slotBytes)
+        // 带用户析构的捕获（sync.* 句柄包装，已晋升为堆本体）：
+        // 调用户析构释放句柄，再释放本体（析构不 free 本体）
+        val mut dropper := self.userDropperOf(typ)
+        if dropper != ""
+        {
+            val mut avD []string = []
+            val mut cdD []nir.CancelDrop = []
+            val mut cfD []nir.CancelDefer = []
+            val mut aD []nir.Value = []
+            aD.push(slot.clone())
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, dropper, aD, "void", false, avD.clone(), cdD.clone(), cfD.clone(), false, false))
+            val mut aD2 []nir.Value = []
+            aD2.push(slot.clone())
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_free_body", aD2, "void", false, avD.clone(), cdD.clone(), cfD.clone(), false, false))
+            r>
+        }
+        if isChan
+        {
+            val mut av []string = []
+            val mut cd []nir.CancelDrop = []
+            val mut cf []nir.CancelDefer = []
+            val mut a []nir.Value = []
+            a.push(slot)
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_chan_drop", a, "void", false, av, cd, cf, false, false))
+            r>
+        }
+        if isShared
+        {
+            // Shared/Chan/容器在闭包槽中已是 i8*，直接传递（inttoptr ptr→ptr 非法）
+            val mut av2 []string = []
+            val mut cd2 []nir.CancelDrop = []
+            val mut cf2 []nir.CancelDefer = []
+            val mut a2 []nir.Value = []
+            a2.push(slot)
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_shared_drop", a2, "void", false, av2, cd2, cf2, false, false))
+            r>
+        }
+        if isString
+        {
+            val mut av3 []string = []
+            val mut cd3 []nir.CancelDrop = []
+            val mut cf3 []nir.CancelDefer = []
+            val mut a3 []nir.Value = []
+            a3.push(slot)
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_string_release", a3, "void", false, av3, cd3, cf3, false, false))
+            r>
+        }
+        if isFnNIRType(typ)
+        {
+            val mut av4 []string = []
+            val mut cd4 []nir.CancelDrop = []
+            val mut cf4 []nir.CancelDefer = []
+            val mut a4 []nir.Value = []
+            a4.push(slot)
+            self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_closure_release", a4, "void", false, av4, cd4, cf4, false, false))
+            r>
+        }
+        // 容器/map/结构体捕获在闭包槽中为 i8* 指针，直接传递
+        val mut av5 []string = []
+        val mut cd5 []nir.CancelDrop = []
+        val mut cf5 []nir.CancelDefer = []
+        val mut a5 []nir.Value = []
+        a5.push(slot)
+        a5.push(nir.Value.CCStr(desc))
+        a5.push(nir.Value.CCStr(""))
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_drop_desc", a5, "void", false, av5, cd5, cf5, false, false))
+    }
+
+    // emitClosureObjDrop 合成普通闭包对象的捕获释放函数
+    // （Go: emitClosureObjDrop）。
+    //
+    //	void closure_drop_N(i8* obj)
+    //
+    // 只有**归对象所有**的捕获槽（captured 时为 arena 值、深克隆到堆的那份）
+    // 需要在此释放；其余捕获是借用，槽里存的是源指针，绝不能 free。
+    fn self mut emitClosureObjDrop(types []string, owned []bool) : string
+    {
+        val mut need := false
+        val mut i0 := 0
+        for i0 < owned.len()
+        {
+            if owned[i0]
+            {
+                need = true
+            }
+            i0 = i0 + 1
+        }
+        if !need
+        {
+            r> "" // 全部借用：无需释放函数，对象本体由 release 直接 free
+        }
+        val mut name := "closure_drop_" + fmt.ToString(self.builder.NewVR())
+        val mut dfn := nir.NewFunction(name, "void")
+        dfn.Params.push(nir.ParamDecl { Name: "__obj", Type: "i8*", IsMut: false })
+        self.module.AddFunction(dfn)
+        val mut dfi := self.module.GetFunction(name)
+        val mut entry := self.newBlockInFn(dfi, "entry")
+        val mut objVR := self.builder.NewVR()
+        self.module.AddInst(dfi, entry, nir.Inst.ValRef(nir.Value.VReg(objVR), "__obj", "i8*"))
+        val mut dropSlotBytes := i64(8)
+        if CapturedVarsHaveWide(types)
+        {
+            dropSlotBytes = 16
+        }
+        val mut i := 0
+        for i < types.len()
+        {
+            if i < owned.len() && owned[i]
+            {
+                self.emitCaptureSlotDrop(dfi, entry, nir.Value.VReg(objVR), i, types[i], dropSlotBytes)
+            }
+            i = i + 1
+        }
+        self.module.SetTerminator(dfi, entry, nir.Inst.Return(nir.Value.VNone))
+        r> name
+    }
+
+    // emitSpawnDropClosure 为 spawn 点合成闭包释放函数
+    // （Go: emitSpawnDropClosure）。
+    //
+    //	void spawn_drop_N(i8* obj)
+    //
+    // 任务结束时由运行时调用（正常完成或未启动即取消），按捕获类型释放
+    // move 进任务的实参，最后释放闭包对象本体。
+    //
+    // skip[i] 为 true 表示第 i 个捕获槽的所有权已交给被调函数（该形参不是
+    // 只读参数），这里必须跳过——否则句柄引用计数被减两次（D178）。
+    fn self mut emitSpawnDropClosure(names []string, types []string, skip []bool) : string
+    {
+        val mut name := "spawn_drop_" + fmt.ToString(self.builder.NewVR()) // 不能以 __ 开头：会被映射为运行时 nsoar_ 符号
+        val mut dfn := nir.NewFunction(name, "void")
+        dfn.Params.push(nir.ParamDecl { Name: "__obj", Type: "i8*", IsMut: false })
+        self.module.AddFunction(dfn)
+        val mut dfi := self.module.GetFunction(name)
+        val mut entry := self.newBlockInFn(dfi, "entry")
+        val mut spawnDropSlotBytes := i64(8)
+        if CapturedVarsHaveWide(types)
+        {
+            spawnDropSlotBytes = 16
+        }
+        val mut objID := self.builder.NewVR()
+        self.module.AddInst(dfi, entry, nir.Inst.ValRef(nir.Value.VReg(objID), "__obj", "i8*"))
+        val mut i := 0
+        for i < types.len()
+        {
+            val mut doSkip := i < skip.len() && skip[i]
+            if !doSkip
+            {
+                if isFnNIRType(types[i])
+                {
+                    // spawn 捕获的函数值保持旧行为（不释放）：任务闭包对象本体
+                    // 退出时统一 release，捕获为借用，避免双重释放。
+                    doSkip = true
+                }
+            }
+            if !doSkip
+            {
+                self.emitCaptureSlotDrop(dfi, entry, nir.Value.VReg(objID), i, types[i], spawnDropSlotBytes)
+            }
+            i = i + 1
+        }
+        // 释放闭包对象本体（ARC 引用计数递减；捕获已在上面逐个处理）
+        val mut avR []string = []
+        val mut cdR []nir.CancelDrop = []
+        val mut cfR []nir.CancelDefer = []
+        val mut aR []nir.Value = []
+        aR.push(nir.Value.VReg(objID))
+        self.module.AddInst(dfi, entry, nir.Inst.Call(nir.Value.VNone, "nsoar_closure_release", aR, "void", false, avR, cdR, cfR, false, false))
+        self.module.SetTerminator(dfi, entry, nir.Inst.Return(nir.Value.VNone))
+        r> name
+    }
+
+    // newBlockInFn 在指定函数里新建块，返回块下标。
+    //
+    // Gen.newBlock 依赖 curFn（当前正在翻译的函数）；合成闭包释放函数时
+    // 需要往**另一个**函数里加块，故单独提供。
+    fn self mut newBlockInFn(fi i64, label string) : i64
+    {
+        val id := self.module.Functions[fi].Blocks.len()
+        self.module.Functions[fi].Blocks.push(nir.NewBasicBlock(id, label))
+        r> id
+    }
+
+    // coerceFromI64 把 i64 值按类型还原（Go: coerceFromI64）。
+    fn self mut coerceFromI64(fi i64, bi i64, value nir.Value, typ string) : nir.Value
+    {
+        if typ == "" || typ == "i64" || typ == "u64"
+        {
+            r> value
+        }
+        if typ == "f64"
+        {
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Bitcast(nir.Value.VReg(vr), value, "i64", "f64"))
+            r> nir.Value.VReg(vr)
+        }
+        if typ == "f32"
+        {
+            val v32 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Trunc(nir.Value.VReg(v32), value, "i32"))
+            val vr2 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Bitcast(nir.Value.VReg(vr2), nir.Value.VReg(v32), "i32", "f32"))
+            r> nir.Value.VReg(vr2)
+        }
+        if typ == "i1" || typ == "bool"
+        {
+            val vr3 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Trunc(nir.Value.VReg(vr3), value, "i1"))
+            r> nir.Value.VReg(vr3)
+        }
+        if nirTypeIsPointer(typ)
+        {
+            val vr4 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.IntToPtr(nir.Value.VReg(vr4), value, typ))
+            r> nir.Value.VReg(vr4)
+        }
+        val mut kOK, k := parseNirNumeric(typ)
+        if kOK && !k.IsFloat && k.Bits < 64
+        {
+            val vr5 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Trunc(nir.Value.VReg(vr5), value, typ))
+            r> nir.Value.VReg(vr5)
+        }
+        r> value
+    }
+
+    // coerceToI128 把值提升到 i128（Go: coerceToI128）。
+    fn self mut coerceToI128(fi i64, bi i64, value nir.Value, typ string) : nir.Value
+    {
+        if typ == "i128" || typ == "u128"
+        {
+            r> value
+        }
+        val vr := self.builder.NewVR()
+        if typ == "i1" || typ == "bool" || typ == "i8" || typ == "i16" || typ == "i32" || typ == "i64" || typ == "u8" || typ == "u16" || typ == "u32" || typ == "u64"
+        {
+            self.module.AddInst(fi, bi, nir.Inst.SExt(nir.Value.VReg(vr), value, "i128"))
+            r> nir.Value.VReg(vr)
+        }
+        r> value
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 closval.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— 函数值（具名函数作一等值 + 绑定方法值 + thunk 合成）
+//
+// 对应 src/nir/gen/translator_closure.go 的：
+//   emitNamedFunctionValue / ensureFunctionValueThunk
+//   emitBoundMethodValue / ensureBoundMethodThunk
+//   ensureDynCallable
+//
+// 具名函数作一等值时，需要包成单槽闭包对象 `[fnptr]`；绑定方法值需要
+// 双槽 `[thunkPtr, receiver]`。thunk 使用闭包 ABI（首参 __closure），
+// 内部直接调用原函数——这样任何调用点只需「对象 + 显式实参」。
+
+
+impl Gen
+{
+    // emitNamedFunctionValue 具名函数作一等值：生成单槽闭包对象
+    // （Go: emitNamedFunctionValue，translator_closure.go:531）。
+    fn self mut emitNamedFunctionValue(fi i64, bi i64, srcName string) : nir.Value
+    {
+        val mut nfOK, nfParams, nfRet := self.namedFunctionValue(srcName)
+        if !nfOK
+        {
+            r> nir.Value.VNone
+        }
+        // ensureDynCallable：含函数指针形参的函数需要 _dyn 版本
+        val mut dynOK, dynName, dynIdx := self.ensureDynCallable(srcName)
+        val mut actual := srcName
+        if dynOK
+        {
+            actual = dynName
+        }
+        val mut thunkName := self.ensureFunctionValueThunk(actual)
+        val mut objID := self.builder.NewVR()
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut a34 []nir.Value = []
+        a34.push(nir.Value.CInt(1, ""))
+        a34.push(nir.Value.CInt(0, ""))
+        a34.push(nir.Value.CInt(8, ""))
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(objID), "nsoar_closure_new", a34, "i8*", false, av, cd, cf, false, false))
+        val mut fnRefID := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.PtrToInt(nir.Value.VReg(fnRefID), nir.Value.FnR(thunkName), "i64"))
+        self.module.AddInst(fi, bi, nir.Inst.ArrSet(nir.Value.VReg(objID), nir.Value.CInt(0, ""), nir.Value.VReg(fnRefID), "i64", false))
+        r> nir.Value.VReg(objID)
+    }
+
+    // ensureFunctionValueThunk 为具名函数合成转发 thunk
+    // （Go: ensureFunctionValueThunk，translator_closure.go:678）。
+    //
+    // thunk 使用闭包 ABI（首参 __closure），内部直接调用原函数。
+    fn self mut ensureFunctionValueThunk(actual string) : string
+    {
+        val mut key := actual
+        if self.fnValueThunks.has(key)
+        {
+            r> self.fnValueThunks[key]
+        }
+        val mut defIdx := self.module.GetFunction(actual)
+        if defIdx < 0
+        {
+            r> actual
+        }
+        val mut sanitized := SanitizeThunkName(actual)
+        val mut thunkName := "fnval_" + fmt.ToString(self.fnValueThunks.len() + 1) + "_" + sanitized
+        self.fnValueThunks[key] = thunkName
+        val mut retType := self.module.Functions[defIdx].ReturnType
+        val mut thunk := nir.NewFunction(thunkName, retType)
+        thunk.Params.push(nir.ParamDecl { Name: "__closure", Type: "i8*", IsMut: false })
+        val mut pi := 0
+        for pi < self.module.Functions[defIdx].Params.len()
+        {
+            val mut p := self.module.Functions[defIdx].Params[pi]
+            thunk.Params.push(p)
+            pi = pi + 1
+        }
+        self.module.AddFunction(thunk)
+        val mut thi := self.module.GetFunction(thunkName)
+        val mut entry := self.newBlockInFn(thi, "entry")
+        val mut a []nir.Value = []
+        val mut pj := 0
+        for pj < self.module.Functions[defIdx].Params.len()
+        {
+            val mut pp := self.module.Functions[defIdx].Params[pj]
+            val mut refID := self.builder.NewVR()
+            self.module.AddInst(thi, entry, nir.Inst.ValRef(nir.Value.VReg(refID), pp.Name, pp.Type))
+            a.push(nir.Value.VReg(refID))
+            pj = pj + 1
+        }
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        if retType == "void"
+        {
+            self.module.AddInst(thi, entry, nir.Inst.Call(nir.Value.VNone, actual, a, "void", false, av, cd, cf, false, false))
+            self.module.SetTerminator(thi, entry, nir.Inst.Return(nir.Value.VNone))
+        }
+        else
+        {
+            val mut vr := self.builder.NewVR()
+            self.module.AddInst(thi, entry, nir.Inst.Call(nir.Value.VReg(vr), actual, a, retType, false, av, cd, cf, false, false))
+            self.module.SetTerminator(thi, entry, nir.Inst.Return(nir.Value.VReg(vr)))
+        }
+        r> thunkName
+    }
+
+    // emitBoundMethodValue 绑定方法值 `obj.method`：生成双槽闭包对象
+    // （Go: emitBoundMethodValue，translator_closure.go:600）。
+    fn self mut emitBoundMethodValue(fi i64, bi i64, mut nodes []parser.AstNode, e i64) : (bool, nir.Value)
+    {
+        val mut mvOK, mvParams, mvBound, mvRet := self.methodValueTarget(nodes, e)
+        if !mvOK || !mvBound
+        {
+            r> false, nir.Value.VNone
+        }
+        // 接收者表达式：infix.Left
+        val mut callee := e
+        val mut recvNode := parser.SlotAt(nodes, callee, 0)
+        val mut recv := self.genExpr(fi, bi, nodes, recvNode)
+        val mut curBi := self.consumeMergeBlock(bi)
+        // 字符串接收者：对象持有独立引用（与容器字段的 ARC 规则一致）。
+        if mvParams.len() > 0
+        {
+            if mvParams[0].typ == "string"
+            {
+                val mut vc := recv.clone()
+                self.emitRetain(fi, curBi, vc)
+            }
+        }
+        val mut actual := resolveInfixName(nodes, callee)
+        val mut objID := self.builder.NewVR()
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        val mut a2 []nir.Value = []
+        a2.push(nir.Value.CInt(2, ""))
+        a2.push(nir.Value.CInt(0, ""))
+        a2.push(nir.Value.CInt(8, ""))
+        self.module.AddInst(fi, curBi, nir.Inst.Call(nir.Value.VReg(objID), "nsoar_closure_new", a2, "i8*", false, av, cd, cf, false, false))
+        val mut thunkName := self.ensureBoundMethodThunk(actual)
+        val mut fnRefID := self.builder.NewVR()
+        self.module.AddInst(fi, curBi, nir.Inst.PtrToInt(nir.Value.VReg(fnRefID), nir.Value.FnR(thunkName), "i64"))
+        self.module.AddInst(fi, curBi, nir.Inst.ArrSet(nir.Value.VReg(objID), nir.Value.CInt(0, ""), nir.Value.VReg(fnRefID), "i64", false))
+        self.module.AddInst(fi, curBi, nir.Inst.ArrSet(nir.Value.VReg(objID), nir.Value.CInt(1, ""), recv, "i8*", false))
+        r> true, nir.Value.VReg(objID)
+    }
+
+    // ensureBoundMethodThunk 为绑定方法合成 thunk
+    // （Go: ensureBoundMethodThunk，translator_closure.go:636）。
+    //
+    // thunk 从闭包对象槽 1 取接收者，再调原方法。
+    fn self mut ensureBoundMethodThunk(actual string) : string
+    {
+        val mut key := "bound:" + actual
+        if self.fnValueThunks.has(key)
+        {
+            r> self.fnValueThunks[key]
+        }
+        val mut defIdx := self.module.GetFunction(actual)
+        if defIdx < 0
+        {
+            r> actual
+        }
+        val mut sanitized := SanitizeThunkName(actual)
+        val mut thunkName := "mval_" + fmt.ToString(self.fnValueThunks.len() + 1) + "_" + sanitized
+        self.fnValueThunks[key] = thunkName
+        val mut retType := self.module.Functions[defIdx].ReturnType
+        val mut thunk := nir.NewFunction(thunkName, retType)
+        thunk.Params.push(nir.ParamDecl { Name: "__closure", Type: "i8*", IsMut: false })
+        // def.Params[1:]：跳过 self
+        val mut pi := 1
+        for pi < self.module.Functions[defIdx].Params.len()
+        {
+            val mut p := self.module.Functions[defIdx].Params[pi]
+            thunk.Params.push(p)
+            pi = pi + 1
+        }
+        self.module.AddFunction(thunk)
+        val mut thi := self.module.GetFunction(thunkName)
+        val mut entry := self.newBlockInFn(thi, "entry")
+        val mut closureRefID := self.builder.NewVR()
+        self.module.AddInst(thi, entry, nir.Inst.ValRef(nir.Value.VReg(closureRefID), "__closure", "i8*"))
+        val mut recvType := "i8*"
+        if self.module.Functions[defIdx].Params.len() > 0
+        {
+            recvType = self.module.Functions[defIdx].Params[0].Type
+        }
+        val mut recvID := self.builder.NewVR()
+        self.module.AddInst(thi, entry, nir.Inst.ArrGet(nir.Value.VReg(recvID), nir.Value.VReg(closureRefID), nir.Value.CInt(1, ""), recvType, false))
+        val mut a []nir.Value = []
+        a.push(nir.Value.VReg(recvID))
+        val mut pj := 1
+        for pj < self.module.Functions[defIdx].Params.len()
+        {
+            val mut pp := self.module.Functions[defIdx].Params[pj]
+            val mut refID := self.builder.NewVR()
+            self.module.AddInst(thi, entry, nir.Inst.ValRef(nir.Value.VReg(refID), pp.Name, pp.Type))
+            a.push(nir.Value.VReg(refID))
+            pj = pj + 1
+        }
+        val mut av []string = []
+        val mut cd []nir.CancelDrop = []
+        val mut cf []nir.CancelDefer = []
+        if retType == "void"
+        {
+            self.module.AddInst(thi, entry, nir.Inst.Call(nir.Value.VNone, actual, a, "void", false, av, cd, cf, false, false))
+            self.module.SetTerminator(thi, entry, nir.Inst.Return(nir.Value.VNone))
+        }
+        else
+        {
+            val mut vr := self.builder.NewVR()
+            self.module.AddInst(thi, entry, nir.Inst.Call(nir.Value.VReg(vr), actual, a, retType, false, av, cd, cf, false, false))
+            self.module.SetTerminator(thi, entry, nir.Inst.Return(nir.Value.VReg(vr)))
+        }
+        r> thunkName
+    }
+
+    // ensureDynCallable 含函数指针形参的函数需要合成的 _dyn 版本
+    // （Go: ensureDynCallable，translator_closure.go:478）。
+    //
+    // 返回 (是否可用, 实际函数名, 函数下标)。false 表示保持原名。
+    fn self mut ensureDynCallable(actual string) : (bool, string, i64)
+    {
+        val mut defIdx := self.module.GetFunction(actual)
+        if defIdx < 0
+        {
+            r> false, actual, -1
+        }
+        // 是否含 fn_ 形参
+        val mut hasFnParam := false
+        val mut pi := 0
+        for pi < self.module.Functions[defIdx].Params.len()
+        {
+            if strlib.StartsWith(self.module.Functions[defIdx].Params[pi].Type, "fn_")
+            {
+                hasFnParam = true
+            }
+            pi = pi + 1
+        }
+        if !hasFnParam
+        {
+            r> false, actual, defIdx
+        }
+        val mut dynName := actual + "_dyn"
+        val mut dynIdx := self.module.GetFunction(dynName)
+        if dynIdx >= 0
+        {
+            r> true, dynName, dynIdx
+        }
+        // 延迟表按短名登记：按后缀查一次
+        val mut origIdx := i64(-1)
+        if self.delayedFuncDefs.has(actual)
+        {
+            origIdx = self.delayedFuncDefs[actual]
+        }
+        else
+        {
+            val mut keys := self.delayedFuncDefs.keys()
+            val mut k := 0
+            for k < keys.len()
+            {
+                if strlib.EndsWith(actual, "." + keys[k])
+                {
+                    origIdx = self.delayedFuncDefs[keys[k]]
+                    k = keys.len()
+                }
+                else
+                {
+                    k = k + 1
+                }
+            }
+        }
+        if origIdx < 0
+        {
+            r> false, actual, defIdx
+        }
+        // 登记 objectFnParams 并翻译 _dyn 版本
+        val mut objParams map[string]bool = {}
+        val mut ps := parser.ParamsAt(self.astNodes, origIdx)
+        val mut pj := 0
+        for pj < ps.len()
+        {
+            if strlib.StartsWith(ps[pj].typ, "fn_")
+            {
+                objParams[ps[pj].name] = true
+                // 不得残留其他调用点建立的静态内联映射
+                self.funcPtrMapping[ps[pj].name] = ""
+            }
+            pj = pj + 1
+        }
+        self.objectFnParams[dynName] = objParams
+        // 翻译 _dyn 版本（用原体 + 新名）
+        val mut body := parser.SlotAt(self.astNodes, origIdx, 4)
+        self.genFunction(dynName, ps, self.astNodes, body)
+        val mut newIdx := self.module.GetFunction(dynName)
+        if newIdx < 0
+        {
+            r> false, actual, defIdx
+        }
+        r> true, dynName, newIdx
+    }
+}
+
+// SanitizeThunkName 把函数名清洗成合法符号片段
+// （Go: strings.NewReplacer(".", "_", "<", "_", ">", "", ",", "_")）。
+fn SanitizeThunkName(name string) : string
+{
+    val mut b := ""
+    val mut i := 0
+    for i < name.len()
+    {
+        val mut ch := strlib.ByteAt(name, i)
+        if ch == 46
+        {
+            b = b + "_"
+        }
+        else if ch == 60
+        {
+            b = b + "_"
+        }
+        else if ch == 62
+        {
+            // 去掉
+        }
+        else if ch == 44
+        {
+            b = b + "_"
+        }
+        else
+        {
+            b = b + strlib.SubStr(name, i, 1)
+        }
+        i = i + 1
+    }
+    r> b
+}
+
+impl Gen
+{
+    // genNamedFnValue 具名函数作一等值（薄封装，委托 emitNamedFunctionValue）。
+    //
+    // 保留此名是为了让 genExpr 的调用点与旧代码一致；实现已换成 Go 的
+    // emitNamedFunctionValue（含 ensureDynCallable + ensureFunctionValueThunk）。
+    fn self mut genNamedFnValue(fi i64, bi i64, fname string) : nir.Value
+    {
+        r> self.emitNamedFunctionValue(fi, bi, fname)
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 errorhandler.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— 错误处理表达式（`!` / `!>`）
+//
+// 对应 src/nir/gen/translator_closure.go 的：
+//   translateErrorHandler / translateMultiErrorHandler / unwrapCallWrappers
+// 与 translator_fn.go 的 unpackErrorTupleValue。
+//
+// 形态（与 Go 一致）：
+//
+//	callVal = <翻译可能失败的表达式>          // 返回元组 {value, error_tag}
+//	errTag  = struct.get callVal, "error"     // i16
+//	cmp     = icmp sgt errTag, 0
+//	val     = struct.get callVal, "value"     // 成功值（128 位时读 i128）
+//	__err_result = val_decl mut <成功类型>    // 结果槽
+//	if cmp → error.handle else error.continue
+//	continue: write result = <解包成功值> ; br join
+//	handle  : （可选）error_to_string → 绑定 error 变量 → 处理块（r> 写结果槽）
+//	join    : val_ref result
+
+
+impl Gen {
+    // unwrapCallWrappers 剥掉 `!` / `!>` 包装取内层（Go: unwrapCallWrappers）。
+    fn self mut unwrapCallWrappers(mut nodes []parser.AstNode, e i64) : i64
+    {
+        val mut cur := e
+        val mut going := true
+        for going
+        {
+            if cur < 0
+            {
+                going = false
+            }
+            else
+            {
+                val mut k := parser.KindAt(nodes, cur)
+                if k == parser.Kind.SuspendExpr
+                {
+                    cur = parser.SlotAt(nodes, cur, 0)
+                }
+                else if k == parser.Kind.ErrorHandlerExpr
+                {
+                    cur = parser.SlotAt(nodes, cur, 0)
+                }
+                else
+                {
+                    going = false
+                }
+            }
+        }
+        r> cur
+    }
+
+    // unpackErrorTupleValue 从元组的 value 槽取出成功值
+    // （Go: unpackErrorTupleValue，translator_fn.go）。
+    //
+    // 元组的 value 槽统一按机器字（i64）或 i128 存，取出时按成功类型还原：
+    // i1 → trunc / f64 → bitcast / 窄整数 → trunc / 指针 → inttoptr。
+    fn self mut unpackErrorTupleValue(fi i64, bi i64, value nir.Value, typ string) : nir.Value
+    {
+        if typ == "" || typ == "i64" || typ == "u64" || typ == "i128" || typ == "u128"
+        {
+            r> value // i128/u128：value 槽即 i128 本身，原样读（D378）
+        }
+        if typ == "void"
+        {
+            r> nir.Value.CInt(0, "")
+        }
+        if typ == "i1" || typ == "bool"
+        {
+            val vr := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Trunc(nir.Value.VReg(vr), value, "i1"))
+            r> nir.Value.VReg(vr)
+        }
+        if typ == "f64"
+        {
+            val vr2 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Bitcast(nir.Value.VReg(vr2), value, "i64", "f64"))
+            r> nir.Value.VReg(vr2)
+        }
+        if typ == "f32"
+        {
+            val v32 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Trunc(nir.Value.VReg(v32), value, "i32"))
+            val vr3 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Bitcast(nir.Value.VReg(vr3), nir.Value.VReg(v32), "i32", "f32"))
+            r> nir.Value.VReg(vr3)
+        }
+        val mut kOK, k := parseNirNumeric(typ)
+        if kOK && !k.IsFloat && k.Bits < 64
+        {
+            val vr4 := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.Trunc(nir.Value.VReg(vr4), value, typ))
+            r> nir.Value.VReg(vr4)
+        }
+        val vr5 := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.IntToPtr(nir.Value.VReg(vr5), value, typ))
+        r> nir.Value.VReg(vr5)
+    }
+
+    // translateErrorHandler 错误处理表达式翻译
+    // （Go: translateErrorHandler，translator_closure.go）。
+    fn self mut translateErrorHandler(fi i64, bi i64, mut nodes []parser.AstNode, e i64) : nir.Value
+    {
+        val mut innerExpr := parser.SlotAt(nodes, e, 0)
+        val mut handlerNode := parser.SlotAt(nodes, e, 1)
+        // 多返回值 + !E：sret 写值、返回 i16 错误索引，走专用路径。
+        // 对应 Go translateErrorHandler 的首个分支（translator_closure.go:962）。
+        val mut wrapCall := self.unwrapCallWrappers(nodes, innerExpr)
+        if wrapCall >= 0 && parser.KindAt(nodes, wrapCall) == parser.Kind.CallExpr
+        {
+            val mut mrets := parser.Names2At(nodes, wrapCall)
+            if mrets.len() > 0
+            {
+                r> self.translateMultiErrorHandler(fi, bi, nodes, e, wrapCall)
+            }
+        }
+
+        // 翻译可能失败的表达式（返回元组 {value, error_tag}）
+        val mut callVal := self.genExpr(fi, bi, nodes, innerExpr)
+
+        // !> 的结果类型 = 被调用函数的成功类型（纯失败函数为 void）
+        val mut successType := TupleValueTypeName(self.inferTypeFromExprWithContext(nodes, innerExpr))
+        if successType == ""
+        {
+            successType = "i64"
+        }
+        // 元组 value 槽的**存储类型**：默认 i64（非 128 位值都打包成 8 字节），
+        // 128 位成功类型用 i128（占两字，D378）。
+        val mut rawSlotType := "i64"
+        if nir.IsWideSlot(successType)
+        {
+            rawSlotType = "i128"
+        }
+        // 结果变量的**值类型** = 成功类型（指针/浮点/结构体各是各的）。
+        val mut resultTyp := successType
+        if resultTyp == "void"
+        {
+            resultTyp = "i64" // 纯失败函数没有成功值，结果变量仅占位
+        }
+
+        // tuple 结构体规范名（用于查真实字段偏移：value 若是 i128 占两字，
+        // error 字段偏移是 16 而非 8）。
+        val mut tupleTypeName := self.inferTypeFromExprWithContext(nodes, innerExpr)
+        val mut errOffset := self.structFieldOffset(tupleTypeName, "error")
+        // 提取错误标签（字段索引 1）
+        val errTagID := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.StructGet(nir.Value.VReg(errTagID), callVal.clone(), "error", "i16", 1, errOffset))
+
+        // 比较错误标签 > 0
+        val cmpID := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.ICmp(nir.Value.VReg(cmpID), "sgt", nir.Value.VReg(errTagID), nir.Value.CInt(0, ""), "i16"))
+
+        // 提取成功值（字段索引 0；槽类型 = 成功类型，i128 时读 i128）
+        val rawValID := self.builder.NewVR()
+        val mut valOffset := self.structFieldOffset(tupleTypeName, "value")
+        self.module.AddInst(fi, bi, nir.Inst.StructGet(nir.Value.VReg(rawValID), callVal, "value", rawSlotType, 0, valOffset))
+
+        // 创建继续块、错误处理块与汇合块。
+        // 结果槽在分支前声明：成功块与 handler 块分别写入，汇合块统一读取
+        // （此前成功值写在 continue 块顶部，handler 跳回时会把结果覆盖成成功值）。
+        val mut resultVarName := "__err_result_" + fmt.ToString(self.builder.NewVR())
+        // 指针/浮点类型的零值需要专用常量（`store i8* 0` 非法）
+        val mut resultInit := nir.Value.CInt(0, "")
+        if resultTyp != "i64"
+        {
+            resultInit = self.zeroNIRValue(fi, bi, resultTyp)
+            if nir.IsNone(resultInit)
+            {
+                resultInit = nir.Value.CInt(0, "")
+            }
+        }
+        self.module.AddInst(fi, bi, nir.Inst.ValDecl(resultVarName, resultTyp, resultInit, true, 0))
+        val continueBlock := self.newBlock("error.continue")
+        val errorBlock := self.newBlock("error.handle")
+        val joinBlock := self.newBlock("error.join")
+
+        // 条件分支：如果有错误，跳转到错误处理块；否则跳转到继续块
+        self.module.SetTerminator(fi, bi, nir.Inst.CondBranch(nir.Value.VReg(cmpID), errorBlock, continueBlock))
+        // 成功路径：写入调用结果后汇合
+        val mut successVal := nir.Value.VReg(rawValID)
+        if successType != "void"
+        {
+            successVal = self.unpackErrorTupleValue(fi, continueBlock, nir.Value.VReg(rawValID), successType)
+        }
+        self.module.AddInst(fi, continueBlock, nir.Inst.Write(resultVarName, successVal))
+        self.module.SetTerminator(fi, continueBlock, nir.Inst.Branch(joinBlock))
+
+        // 统一处理：`!` 和 `!> { ... }` 使用相同代码路径
+        // （`!` 编译器自动补全为 `!> { r> error }`）
+        val mut errEnd := errorBlock
+        if handlerNode >= 0
+        {
+            // 用户提供了处理逻辑 `!> { ... }`
+            // 将错误索引转换为可读字符串
+            self.usesErrorString = true
+            val mut errStrID := self.builder.NewVR()
+            val mut avE []string = []
+            val mut cdE []nir.CancelDrop = []
+            val mut cfE []nir.CancelDefer = []
+            val mut argsE []nir.Value = []
+            argsE.push(nir.Value.VReg(errTagID))
+            self.module.AddInst(fi, errorBlock, nir.Inst.Call(nir.Value.VReg(errStrID), "error_to_string", argsE, "string", false, avE, cdE, cfE, false, false))
+            // 注入 error 变量（可读字符串）——使用唯一名称避免冲突
+            val mut errorVarName := "__error_" + fmt.ToString(self.builder.NewVR())
+            self.module.AddInst(fi, errorBlock, nir.Inst.ValDecl(errorVarName, "string", nir.Value.VReg(errStrID), false, 0))
+            // 保存旧映射，翻译完后恢复
+            val mut hadOld := self.varTypes.has("error")
+            val mut oldType := ""
+            if hadOld
+            {
+                oldType = self.varTypes["error"]
+            }
+            val mut hadOldActual := self.varActualTypes.has("error")
+            val mut oldActual := ""
+            if hadOldActual
+            {
+                oldActual = self.varActualTypes["error"]
+            }
+            self.varTypes["error"] = errorVarName
+            self.varActualTypes["error"] = "string"
+
+            // 处理块的 r>（含 if/for 等嵌套分支）统一写入结果槽并跳到汇合块，
+            // 由 genReturn 的 errHandler 分支处理。这样 handler 内的 r>
+            // 不会被误翻成外层函数的 return。
+            val mut savedHR := self.errHandlerResult
+            val mut savedHJ := self.errHandlerJoin
+            val mut savedHT := self.errHandlerType
+            self.errHandlerResult = resultVarName
+            self.errHandlerJoin = joinBlock
+            self.errHandlerType = resultTyp
+            // 处理块内的泛型枚举构造（`r> Box.Wrap(-1)`）靠 resultTyp 推断实例类型
+            // （D381）：否则 `Box.Wrap` 被当普通函数调用，生成 `call void @Box_Wrap`。
+            val mut savedHInt := self.enumInstanceHint
+            if strlib.Index(resultTyp, "<") >= 0
+            {
+                val mut hb := resultTyp
+                val mut li := strlib.Index(hb, "<")
+                if li >= 0
+                {
+                    hb = strlib.SubStr(hb, 0, li)
+                }
+                if self.genericEnums.has(hb)
+                {
+                    self.enumInstanceHint = resultTyp
+                }
+            }
+            // handler 是 BlockExpr → 逐语句翻译；否则按表达式翻译
+            if parser.KindAt(nodes, handlerNode) == parser.Kind.BlockExpr
+            {
+                val mut hbody := parser.SlotAt(nodes, handlerNode, 0)
+                if hbody >= 0
+                {
+                    val mut hstmts := parser.KidsAt(nodes, hbody)
+                    val mut hi := 0
+                    for hi < hstmts.len()
+                    {
+                        if !self.blockTerminatorNone(fi, errEnd)
+                        {
+                            hi = hstmts.len()
+                        }
+                        else
+                        {
+                            errEnd = self.genStmt(fi, errEnd, nodes, hstmts[hi])
+                            if self.switchMergeBlock >= 0
+                            {
+                                errEnd = self.switchMergeBlock
+                                self.switchMergeBlock = -1
+                            }
+                            if self.forExitBlock >= 0
+                            {
+                                errEnd = self.forExitBlock
+                                self.forExitBlock = -1
+                            }
+                            hi = hi + 1
+                        }
+                    }
+                }
+            }
+            else
+            {
+                val mut handlerVal := self.genExpr(fi, errEnd, nodes, handlerNode)
+                if successType != "void"
+                {
+                    val mut srcType := self.inferTypeFromExprWithContext(nodes, handlerNode)
+                    handlerVal = self.coerceNumeric(fi, errEnd, handlerVal, srcType, resultTyp)
+                    self.module.AddInst(fi, errEnd, nir.Inst.Write(resultVarName, handlerVal))
+                }
+            }
+            self.errHandlerResult = savedHR
+            self.errHandlerJoin = savedHJ
+            self.errHandlerType = savedHT
+            self.enumInstanceHint = savedHInt
+
+            // 恢复 varTypes / varActualTypes
+            if hadOld
+            {
+                self.varTypes["error"] = oldType
+            }
+            if hadOldActual
+            {
+                self.varActualTypes["error"] = oldActual
+            }
+        }
+        else
+        {
+            // `!` 形式（无处理块）：错误直接向上传播 → 外层函数返回该错误标签。
+            // Go 的等价形态是 `!> { r> error }` 的简写。
+            self.usesErrorString = true
+        }
+        if self.blockTerminatorNone(fi, errEnd)
+        {
+            self.module.SetTerminator(fi, errEnd, nir.Inst.Branch(joinBlock))
+        }
+
+        // 汇合块读出结果
+        val outID := self.builder.NewVR()
+        self.module.AddInst(fi, joinBlock, nir.Inst.ValRef(nir.Value.VReg(outID), resultVarName, resultTyp))
+        self.curEmitBlock = joinBlock
+        r> nir.Value.VReg(outID)
+    }
+}
+
+impl Gen
+{
+    // translateMultiErrorHandler 多返回值 + `!E` 的处理块
+    // （Go: translateMultiErrorHandler，translator_closure.go:1177）。
+    //
+    // 与单返回值路径的差别：
+    //   - 被调方把成功值写进 sret 缓冲 buf，返回 i16 错误索引
+    //   - 成功路径直接 br join（buf 已由被调方填好）
+    //   - 处理块内的 `r>` 逐个 TupleSet 到 buf 再 br join
+    fn self mut translateMultiErrorHandler(fi i64, bi i64, mut nodes []parser.AstNode, e i64, call i64) : nir.Value
+    {
+        val mut mrets := parser.Names2At(nodes, call)
+        val mut n := mrets.len()
+        // 缓冲：优先用调用方已备的 pendingRetPtr
+        val mut buf := self.pendingRetPtr
+        if buf < 0
+        {
+            val mut tmp := self.builder.NewVR()
+            self.module.AddInst(fi, bi, nir.Inst.StackAlloc(nir.Value.VReg(tmp), 8 * n))
+            buf = tmp
+        }
+        val mut innerExpr := parser.SlotAt(nodes, e, 0)
+        val mut handlerNode := parser.SlotAt(nodes, e, 1)
+        val mut savedPtr := self.pendingRetPtr
+        val mut savedCall := self.pendingMultiCall
+        self.pendingRetPtr = buf
+        self.pendingMultiCall = call
+        val mut errVal := self.genExpr(fi, bi, nodes, innerExpr)
+        self.pendingRetPtr = savedPtr
+        self.pendingMultiCall = savedCall
+        if nir.IsNone(errVal)
+        {
+            errVal = nir.Value.CInt(0, "")
+        }
+        val mut errTag := self.builder.NewVR()
+        self.module.AddInst(fi, bi, nir.Inst.ICmp(nir.Value.VReg(errTag), "ne", errVal.clone(), nir.Value.CInt(0, ""), "i16"))
+        val continueBlock := self.newBlock("error.multi.continue")
+        val errorBlock := self.newBlock("error.multi.handle")
+        val joinBlock := self.newBlock("error.multi.join")
+        self.module.SetTerminator(fi, bi, nir.Inst.CondBranch(nir.Value.VReg(errTag), errorBlock, continueBlock))
+        // 成功路径：各返回值已由被调方写入 buf。
+        self.module.SetTerminator(fi, continueBlock, nir.Inst.Branch(joinBlock))
+        val mut errEnd := errorBlock
+        if handlerNode >= 0
+        {
+            val mut types []string = []
+            val mut ti := 0
+            for ti < mrets.len()
+            {
+                types.push(self.nirTypeOfSource(mrets[ti]))
+                ti = ti + 1
+            }
+            // 处理块中的 `error` 可读字符串（与单返回值处理形态一致）。
+            self.usesErrorString = true
+            val mut errStrID := self.builder.NewVR()
+            val mut avE []string = []
+            val mut cdE []nir.CancelDrop = []
+            val mut cfE []nir.CancelDefer = []
+            val mut argsE []nir.Value = []
+            argsE.push(errVal)
+            self.module.AddInst(fi, errorBlock, nir.Inst.Call(nir.Value.VReg(errStrID), "error_to_string", argsE, "string", false, avE, cdE, cfE, false, false))
+            val mut errorVarName := "__error_" + fmt.ToString(self.builder.NewVR())
+            self.module.AddInst(fi, errorBlock, nir.Inst.ValDecl(errorVarName, "string", nir.Value.VReg(errStrID), false, 0))
+            val mut hadOld := self.varTypes.has("error")
+            val mut oldVar := ""
+            if hadOld
+            {
+                oldVar = self.varTypes["error"]
+            }
+            val mut hadOldA := self.varActualTypes.has("error")
+            val mut oldA := ""
+            if hadOldA
+            {
+                oldA = self.varActualTypes["error"]
+            }
+            self.varTypes["error"] = errorVarName
+            self.varActualTypes["error"] = "string"
+            val mut savedBuf := self.errHandlerMultiBuf
+            val mut savedTypes := self.errHandlerMultiTypes
+            val mut savedJoin := self.errHandlerJoin
+            val mut savedResult := self.errHandlerResult
+            self.errHandlerMultiBuf = buf
+            self.errHandlerMultiTypes = types
+            self.errHandlerJoin = joinBlock
+            self.errHandlerResult = ""
+            if parser.KindAt(nodes, handlerNode) == parser.Kind.BlockExpr
+            {
+                val mut hbody := parser.SlotAt(nodes, handlerNode, 0)
+                if hbody >= 0
+                {
+                    val mut hstmts := parser.KidsAt(nodes, hbody)
+                    val mut hi := 0
+                    for hi < hstmts.len()
+                    {
+                        if self.blockTerminatorNone(fi, errEnd)
+                        {
+                            errEnd = self.genStmt(fi, errEnd, nodes, hstmts[hi])
+                            if self.switchMergeBlock >= 0
+                            {
+                                errEnd = self.switchMergeBlock
+                                self.switchMergeBlock = -1
+                            }
+                            hi = hi + 1
+                        }
+                        else
+                        {
+                            hi = hstmts.len()
+                        }
+                    }
+                }
+            }
+            else
+            {
+                self.genExpr(fi, errEnd, nodes, handlerNode)
+            }
+            self.errHandlerMultiBuf = savedBuf
+            self.errHandlerMultiTypes = savedTypes
+            self.errHandlerJoin = savedJoin
+            self.errHandlerResult = savedResult
+            // 恢复 error 映射
+            if hadOld
+            {
+                self.varTypes["error"] = oldVar
+            }
+            if hadOldA
+            {
+                self.varActualTypes["error"] = oldA
+            }
+        }
+        if self.blockTerminatorNone(fi, errEnd)
+        {
+            self.module.SetTerminator(fi, errEnd, nir.Inst.Branch(joinBlock))
+        }
+        // 汇合块：从 buf 逐个 TupleGet 出各返回值（多返回值调用方会在此解包）
+        val mut outID := self.builder.NewVR()
+        self.module.AddInst(fi, joinBlock, nir.Inst.TupleGet(nir.Value.VReg(outID), nir.Value.VReg(buf), 0, "i64"))
+        self.curEmitBlock = joinBlock
+        r> nir.Value.VReg(outID)
+    }
+}

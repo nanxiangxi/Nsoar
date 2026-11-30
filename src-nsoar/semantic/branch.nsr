@@ -1,0 +1,117 @@
+// Package semantic —— 借用检查的分支状态合并
+//
+// 对应 Go 版 src/semantic/branch.go。
+//
+// if / switch / match / select 的每个分支都要单独分析，再把这些分支的
+// 所有权终态合并回基线：只要**任一可达分支**转移了变量，合流后该变量即
+// 视为已转移（后续再读就是 use-after-move）。
+//
+// 已退出（总 r> / break / continue）的分支不参与合并——它们之后的代码
+// 不会执行；但它们做过的 move 仍必须记入 EverMoved（D339），否则变量会被
+// 误判成栈本体，而它的地址可能已经写进返回的结构体，函数返回即悬垂。
+package semantic
+
+// BranchResult 单个分支分析后的终态。
+//
+// 对应 Go 的 branchResult。字段含义：
+//   - snap  分支终态的所有权快照
+//   - exits 该分支是否总是退出（return/break/continue/panic）
+//   - line  收尾位置行号（FinalizeBranchLocals 用）
+//   - column 收尾位置列号
+struct BranchResult
+{
+    snap []VarState
+    exits bool
+    line i64
+    column i64
+}
+
+impl Checker {
+    // analyzeBranchBegin 进入分支：压作用域并记下基线。
+    //
+    // Go 的 `analyzeBranch(base, pos, exits, body func())` 用闭包参数把
+    // 「分析分支体」包进去；Nsoar 没有闭包值/lambda，无法照搬。这里拆成
+    // Begin / End 两个方法，调用方写：
+    //
+    //   val base := self.bc.snapshot()
+    //   val mut results []BranchResult = []
+    //   // 分支 1
+    //   self.analyzeBranchBegin()
+    //   <分析分支体>
+    //   results.push(self.analyzeBranchEnd(base, line, column, exits))
+    //   self.bc.restore(base)
+    //   // ... 其余分支
+    //   self.finishBranches(base, results)
+    //
+    // 语义与 Go 完全一致：进入前 bc 处于基线、本方法负责压作用域、
+    // End 负责弹作用域并产出该分支终态快照。
+    fn self mut analyzeBranchBegin() {
+        // 必须走 Checker.enterScope：它同时推进**符号表**作用域与**所有权**
+        // 作用域。只调 self.bc.enterScope() 会让两者错位——分支内声明的
+        // 局部变量登记进符号表却不在对应的所有权层，退出时状态定型错乱。
+        self.enterScope("")
+    }
+
+    // analyzeBranchEnd 结束分支：弹作用域并返回该分支终态。
+    fn self mut analyzeBranchEnd(base []VarState, line i64, column i64, exits bool) : BranchResult {
+        // 同理，走 Checker.exitScope 保证符号表与所有权两层同步退出。
+        // drop 位置（line/column）要传给 bc：分支内的局部变量在本层出栈时
+        // 定型为「已释放」，诊断要能指出位置。
+        self.bc.exitScope(line, column)
+        self.st.exit()
+        val mut snap := self.bc.snapshot()
+        r> BranchResult { snap: snap, exits: exits, line: line, column: column }
+    }
+
+    // finishBranches 把所有分支的终态合并回基线，并处理「已退出分支里的 move」。
+    //
+    // 必须在所有分支分析完之后调用一次（self.bc 当前处于最后一个分支的终态，
+    // 本函数会先 restore 回基线再 merge）。
+    fn self mut finishBranches(base []VarState, results []BranchResult) {
+        self.finishBranchesWithBase(base, results, false)
+    }
+
+    // finishBranchesWithBase 同 finishBranches，但可指定基线路径是否参与合并。
+    //
+    // baseReachable 用于「没有 default 的 switch」：可能一个分支都不命中，
+    // 那条路径的状态就是基线本身，也要参与合并。
+    fn self mut finishBranchesWithBase(base []VarState, results []BranchResult, baseReachable bool) {
+        val mut reachable [][]VarState = []
+        if baseReachable
+        {
+            val mut b := base.clone()
+            reachable.push(b)
+        }
+        val mut i := 0
+        for i < results.len()
+        {
+            if !results[i].exits
+            {
+                val mut s := results[i].snap.clone()
+                reachable.push(s)
+            }
+            i = i + 1
+        }
+        self.bc.restore(base)
+        if reachable.len() > 0
+        {
+            self.bc.merge(base, reachable)
+        }
+        // 已退出分支里发生的 move 也必须计入逃逸判定（D339）：
+        // `if x { r> Box { f: local } }` 之后 local 已被返回体持有，
+        // 不能再判成栈本体。必须在 merge 之后（merge 会重置未 move 分支的
+        // everMoved，先置位会被覆盖）。
+        val mut snaps [][]VarState = []
+        val mut k := 0
+        for k < results.len()
+        {
+            val mut s2 := results[k].snap.clone()
+            snaps.push(s2)
+            k = k + 1
+        }
+        if snaps.len() > 0
+        {
+            self.bc.propagateEverMoved(snaps)
+        }
+    }
+}

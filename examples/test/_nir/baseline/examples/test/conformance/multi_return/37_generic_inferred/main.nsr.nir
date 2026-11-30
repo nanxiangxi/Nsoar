@@ -1,0 +1,44 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v41 = call i64 @pair_i64(1, 2)
+    %x = val_decl i64, %v41
+    %y = val_decl i64
+    %v42 = val_ref %x
+    %v43 = val_ref %y
+    %v44 = add %v42, %v43
+    %v45 = call string @fmt.ToString_i64(%v44)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    %v48 = call string @pair_string(@.str.0, @.str.1)
+    %s = val_decl i64, %v48
+    %t = val_decl i64
+    %v49 = val_ref %s
+    %v50 = val_ref %t
+    %v51 = add %v49, %v50
+    %v52 = call string @fmt.ToString_i64(%v51)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    scope_end %fn_exit pops=0 vars=[x y s t]
+    ret void
+}
+
+define i64 @pair_i64(i64 %a, i64 %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %a
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v40
+}
+
+define string @pair_string(string %a, string %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v47 = val_ref %a
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v47
+}
+

@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 顶层常量接受带符号的数值字面量（-1 / +2 / -1.5）
+// 判定点: 推断、显式 i64、显式 f64 三种带符号常量都可引用
+
+package main
+import "fmt"
+
+val Neg := -1
+val Pos := +2
+val F f64 = -1.5
+val I i64 = -2
+
+fn main()
+{
+    fmt.Println(fmt.ToString(Neg))
+    fmt.Println(fmt.ToString(Pos))
+    fmt.Println(fmt.ToString(i64(F)))
+    fmt.Println(fmt.ToString(I))
+}

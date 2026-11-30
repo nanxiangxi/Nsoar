@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1 + 02_类型系统 §7
+// 设计要求: 零值声明覆盖复合类型（切片/Map/结构体）
+// 判定点: 切片与 Map 长度为 0、结构体字段为零
+
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+fn main() {
+    val xs []i64
+    val m map[string]i64
+    val p Point
+    fmt.Println(fmt.ToString(xs.len()))
+    fmt.Println(fmt.ToString(m.len()))
+    fmt.Println(fmt.ToString(m.has("k")))
+    fmt.Println(fmt.ToString(p.x + p.y))
+}

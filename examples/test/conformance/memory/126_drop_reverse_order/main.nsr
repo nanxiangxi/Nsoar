@@ -1,0 +1,31 @@
+// 设计来源: docs/开发流程/内存管理/架构设计-内存抽象层MAL.md §5.3/§9.7
+// 设计要求: 析构段按对象注册逆序执行（后声明先析构），跨嵌套作用域同样
+//           先析构内层、再析构外层。
+// 判定点: 内层 c 先于 b；外层 d 先于 a。
+
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn main()
+{
+    val a := Res { name: "a" }
+    scope
+    {
+        val b := Res { name: "b" }
+        val c := Res { name: "c" }
+    }
+    val d := Res { name: "d" }
+}

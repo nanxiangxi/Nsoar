@@ -1,0 +1,57 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %acc = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v40 = val_ref %i
+    %v41 = icmp slt %v40, 200
+    br %v41, label %bb2, label %bb4
+  bb2: [for.body]
+    %v42 = arr.new i64
+    %a = val_decl mut []i64, %v42
+    %j = val_decl mut i64, 0
+    br label %bb5
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v62 = val_ref %acc
+    %v63 = call void @fmt.Sprintf(@.str.0, %v62)
+    %v64 = call string @fmt.ToString_i64(<nil>)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    scope_end %fn_exit pops=1 vars=[acc i a j]
+    ret void
+  bb5: [for.cond]
+    %v43 = val_ref %j
+    %v44 = icmp slt %v43, 128
+    br %v44, label %bb6, label %bb8
+  bb6: [for.body]
+    %v45 = val_ref %a
+    %v46 = val_ref %j
+    %v47 = arr.push %v45, %v46
+    %v48 = val_ref %j
+    %v49 = add %v48, 1
+    write %j, %v49
+    br label %bb7
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %v51 = val_ref %acc
+    %v52 = val_ref %a
+    %v53 = arr.get %v52, 0
+    %v54 = add %v51, %v53
+    %v55 = val_ref %a
+    %v56 = arr.get %v55, 127
+    %v57 = add %v54, %v56
+    write %acc, %v57
+    %v59 = val_ref %i
+    %v60 = add %v59, 1
+    write %i, %v60
+    br label %bb3
+}
+

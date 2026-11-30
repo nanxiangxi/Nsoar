@@ -1,0 +1,40 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: switch 命中分支结束时释放该分支局部变量
+// 判定点: after switch 之前出现 drop b，且不出现 drop c
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn pick() : i64
+{
+    r> 1
+}
+
+fn main()
+{
+    val k := pick()
+    switch k
+    {
+        case 1:
+        {
+            val b := Res{ name: "b" }
+        }
+        default:
+        {
+            val c := Res{ name: "c" }
+        }
+    }
+    fmt.Println("after switch")
+}

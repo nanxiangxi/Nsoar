@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §7
+// 设计要求: §9.1 方案 A —— Map 同键被借用期间 set 是破坏性改写；
+//           需要旧值快照时先 .clone() 得到独立副本。
+// 判定点: clone 快照读到原数组 1，Map 读到新数组 9
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m := {"nums": [1, 2, 3]}
+    // §9.1 A：m.set 会替换被借用键 → 先 .clone() 得到独立快照
+    val ns := m["nums"].clone()
+    m.set("nums", [9, 9])
+    assume(ns.len() > 0)
+    fmt.Println(fmt.ToString(ns[0]))
+    // S5：新值数组非空由 set 的字面量确定。
+    assume(m["nums"].len() > 0)
+    fmt.Println(fmt.ToString(m["nums"][0]))
+}

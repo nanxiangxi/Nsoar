@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md（所有权规则）
+// 设计要求: 循环内禁止转移循环外声明的移动类型变量（第二轮迭代会读已释放值）
+// 判定点: 编译期必须报错，并提示把声明移入循环体
+package main
+import "fmt"
+
+fn main()
+{
+    val mut x := [1, 2, 3]
+    val mut i := 0
+    for i < 2
+    {
+        val y := x
+        fmt.Println(fmt.ToString(y.len()))
+        i = i + 1
+    }
+}

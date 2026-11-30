@@ -1,0 +1,37 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 7
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1573 = struct.new Circle
+    struct.set %v1573, r : i64, 2
+    %v1574 = call Box<lib.Circle> @lib.MakeBox_lib_D_Circle(%v1573)
+    %b = val_decl Box<lib.Circle>, %v1574
+    %v1581 = val_ref %b
+    %v1582 = val_ref %item
+    %v1583 = struct.get %v1581, item
+    %v1584 = call i64 @lib.Circle.area(%v1583)
+    %v1585 = call string @fmt.ToString_i64(%v1584)
+    %v1586 = call void @fmt.Println_string(%v1585)
+    <nil> = call void @nsoar_string_release(%v1585)
+    %v1587 = val_ref %b
+    %v1588 = val_ref %item
+    %v1589 = struct.get %v1587, item
+    %a = val_decl Circle, %v1589
+    %v1590 = val_ref %a
+    %v1591 = call i64 @lib.Circle.area(%v1590)
+    %v1592 = call string @fmt.ToString_i64(%v1591)
+    %v1593 = call void @fmt.Println_string(%v1592)
+    <nil> = call void @nsoar_string_release(%v1592)
+    %v1594 = val_ref %b
+    %v1595 = val_ref %item
+    %v1596 = struct.get %v1594, item
+    %v1597 = val_ref %r
+    %v1598 = struct.get %v1596, r
+    %v1599 = call string @fmt.ToString_i64(%v1598)
+    %v1600 = call void @fmt.Println_string(%v1599)
+    <nil> = call void @nsoar_string_release(%v1599)
+    ret void
+}
+

@@ -1,0 +1,64 @@
+// 设计来源: docs/语言文档/09_编译器/06_编译期优化.md（BCE / 长度缓存 / 尾调用）
+// 设计要求: 编译器必须自己承担优化，不能全甩给 LLVM。
+//           ① 循环归纳变量已证明在界内时，边界检查必须消除（BCE）；
+//           ② 循环条件里的 xs.len() 必须提到循环外算一次（长度缓存）；
+//           ③ 尾位置的自调用必须发 `tail`，保证不增长栈帧。
+// 判定点:
+//   1. `for i < xs.len() { xs[i] }` 结果正确；
+//   2. 越界仍必须 panic（证明不得过宽）；
+//   3. 循环内 push 改变长度时，长度缓存必须自动放弃（否则读到旧长度）。
+package main
+import "fmt"
+
+// ① BCE + ② 长度缓存：标准遍历形态
+fn sumAll(xs []i64) : i64
+{
+    val mut i := 0
+    val mut s := 0
+    for i < xs.len()
+    {
+        s = s + xs[i]
+        i = i + 1
+    }
+    r> s
+}
+
+// ③ 尾递归：必须能跑到远超栈深度的层数
+fn countDown(n i64, acc i64) : i64
+{
+    if n == 0
+    {
+        r> acc
+    }
+    r> countDown(n - 1, acc + n)
+}
+
+// ② 反例：循环内 push 会改变长度 → 长度缓存必须放弃，结果必须正确
+fn growAndSum(n i64) : i64
+{
+    val mut a []i64 = []
+    val mut i := 0
+    for i < n
+    {
+        a.push(i)
+        i = i + 1
+    }
+    val mut k := 0
+    val mut s := 0
+    for k < a.len()
+    {
+        s = s + a[k]
+        k = k + 1
+    }
+    r> s
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(sumAll([1, 2, 3, 4, 5])))
+    // 尾递归 100 万层：无 tail 时 -O0 会爆栈
+    fmt.Println(fmt.ToString(countDown(1000000, 0)))
+    fmt.Println(fmt.ToString(growAndSum(100)))
+    // 越界必须仍然 panic（不在这里跑，由负例覆盖）
+    fmt.Println("done")
+}

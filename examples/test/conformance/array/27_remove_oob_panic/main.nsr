@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §5
+// 设计要求: remove 越界是运行时 panic
+// 判定点: remove(5) 运行时 panic
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a := [1, 2]
+    a.remove(5)
+    fmt.Println(fmt.ToString(a.len()))
+}

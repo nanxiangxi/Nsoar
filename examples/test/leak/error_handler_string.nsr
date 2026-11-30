@@ -1,0 +1,33 @@
+// S8 字符串 L1 回归：`!> { ... }` 处理块注入的 `error` 可读字符串。
+//
+// error_to_string 在运行时新建一份拥有字符串；旧翻译器既没有把调用标记为
+// StringFresh（S8 看不见），也没有在处理块出口释放它 → 每个处理过的错误
+// 泄漏一份字符串。现在所有处理块出口先经清理块 release，move 路径除外。
+package main
+import "fmt"
+
+fn mayFail(ok bool) : i64 !AppError
+{
+    if !ok
+    {
+        r> AppError::Bad
+    }
+    r> 1
+}
+
+fn main()
+{
+    val mut acc := i64(0)
+    val mut i := i64(0)
+    for i < 1000000
+    {
+        val v := mayFail(false) !>
+        {
+            val s := "x" + error
+            r> s.len()
+        }
+        acc = acc + v
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(acc))
+}

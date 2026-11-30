@@ -1,0 +1,983 @@
+// Pratt 解析器核心：Token 导航、前缀/中缀分派、程序入口。
+package parser
+
+import (
+    "strlib"
+    "nsoar/lexer"
+)
+
+// ============================================================================
+// 诊断收集
+// ============================================================================
+
+// DeclPos 声明名 → 源码位置（parser 在解析时记录的旁路表项）。
+//
+// 为什么需要它：AST 的 Node 枚举各变体只存语义字段，不携带行列信息。
+// 给 48 个变体各加 Pos 字段会牵动所有构造点；用旁路表更省，
+// 语义层按名字查位置即可满足诊断需求。
+struct DeclPos
+{
+    // name 声明名（短名，不含包前缀）
+    name string
+    // line 声明行号（1 起）
+    line i64
+    // column 声明列号（1 起）
+    column i64
+    // tpConstraints 该声明的类型参数约束（与类型参数同序，无约束处空串）。
+    // 对应 Go 的 TypeParam.Constraint：语义层判定「实参是否实现约束
+    // 接口」必须拿到它。非泛型声明为空数组。
+    tpConstraints []string
+}
+
+// Diag 一条解析诊断。
+//
+// parser 阶段只报**语法**错误（结构不合法、布局违规）；
+// 类型/所有权这类语义错误留给 semantic 层。错误消息面向用户，
+// 要说清「哪里错了」和「应该怎么写」。
+struct Diag
+{
+    // line 出错行号（1 起）
+    line i64
+    // column 出错列号（1 起，按码点计）
+    column i64
+    // msg 人类可读的错误说明
+    msg string
+}
+
+// Diags 诊断集合。
+struct Diags {
+    // items 全部诊断（按产生顺序）
+    items []Diag
+    // count 诊断条数（与 items.len() 同步维护，避免每次取长度）
+    count i64
+}
+
+impl Diags {
+    // Add 追加一条诊断。
+    //
+    // 不做去重、不做排序：诊断顺序即解析顺序，用户按此定位问题。
+    fn self mut add(line i64, column i64, msg string) {
+        val d := Diag {
+            line: line
+            column: column
+            msg: msg
+        }
+        self.items.push(d)
+        self.count = self.count + 1
+    }
+
+    // Len 诊断条数。
+    // 解析器用它做「错误超过 100 条就停」的雪崩保护。
+    fn self len() : i64 {
+        r> self.count
+    }
+}
+
+fn NewDiags() : Diags {
+    val empty []Diag = []
+    r> Diags {
+        items: empty
+        count: 0
+    }
+}
+
+// ============================================================================
+// Parser 状态
+//
+// 前缀/中缀解析用**按 token 类型 match 分派**：Map 键只能是 string
+// （09_map.md §1），且函数值表在自举里不易管理所有权。
+// ============================================================================
+
+// Parser Pratt 解析器状态。
+//
+// Token 窗口是三个槽位（不是两槽）：`prev` 供布局校验回溯「上一个 token
+// 在哪一行」，`cur` / `peek` 供语法决策。三个 token 都是**值拷贝**，
+// 各自持有自己的 literal 字符串（ARC）——这是必要的，因为布局校验要在
+// 前进之后回看 prev 的列号。
+struct Parser {
+    // tokens 全部 token（末尾含 EOF）。Parser 拥有这个数组的所有权。
+    tokens []lexer.Token
+
+    // pos 下一个要装入 peek 的 tokens 下标。
+    // 恒有：cur 是 tokens[pos-3]，peek 是 tokens[pos-2]（初始阶段除外）。
+    pos i64
+
+    // cur 当前 token（语法决策的起点）。
+    cur lexer.Token
+
+    // peek 下一个 token（一眼前瞻，用于判断 `x := ` / `x {` 这类歧义）。
+    peek lexer.Token
+
+    // prev 上一个已消费的 token。布局校验（行号对比）与
+    // 「刚才是不是逗号」这类判断都要用它。
+    prev lexer.Token
+
+    // diags 已收集的解析诊断。到 100 条时停止解析（防错误雪崩）。
+    diags Diags
+
+    // filePath 当前源文件路径，用于填新构造节点的位置。
+    filePath string
+
+    // pendingImports `import ( ... )` 里的额外导入项。
+    // 语法上 import 是单条语句，但块形式会产生多个导入；
+    // 这里先攒着，等 parseProgram 把它们并入 imports 列表。
+    pendingImports []Node
+    // noStructLit 禁止把 `{` 当结构体字面量的标志。
+    //
+    // 用于 for-in / switch / if 的主体前：`for x in xs {` 里的 `{` 是循环体，
+    // 不是 `xs { ... }` 结构体字面量。置 true 期间 parseExpr 的中缀循环
+    // 遇到 `{` 就停。
+    noStructLit bool
+    // matchShorthand 正在解析 `模式 => 表达式` 无块简写形式。
+    //
+    // 简写时 `=>` 右侧是**表达式**而不是块；这个标志让 parseExpr 知道
+    // 当前处于简写上下文（影响 `{` 与运算符的边界判断）。
+    matchShorthand bool
+    // blockDepth 代码块嵌套深度。
+    // 用于「enum/struct 只能定义在包级」的校验：> 0 表示在函数体内。
+    blockDepth i64
+    // pendingGT 嵌套泛型 `>>` 的欠账计数。
+    //
+    // `Box<Box<i64>>` 里词法把 `>>` 合并成一个 RIGHT_SHIFT token，
+    // 但语法上它是**两层**泛型的闭合。内层消费掉 `>>` 后记账 +1，
+    // 外层看到 pendingGT > 0 就知道自己那层已经被关掉了，不再找 `>`。
+    pendingGT i64
+    // tpConstraints 最近一次 parseTypeParamNames 的约束列表（与名字同序，
+    // 无约束处为空串）。对应 Go 的 TypeParam.Constraint：语义层判定
+    // 「实参是否实现约束接口」时必须拿到它。
+    tpConstraints []string
+    // steps 已前进的 token 数（防死循环预算）。
+    steps i64
+    // stepBudget 步数上限 = tokens.len()*4 + 64。
+    //
+    // 解析器里 20+ 个循环，任何一处漏判「未推进」都会变成**无界 push 吃光内存**
+    // （本项目已因此崩溃两次）。超预算时 nextToken 强制置 EOF，让所有循环
+    // 都能自然退出。正常解析每个 token 只看常数次，4 倍余量足够。
+    stepBudget i64
+    // 最近一次列表解析的三处行号（供 parseArrayLit 做「单行写法不能换行」校验）：
+    //   lastListOpenLine      开括号 `[` 所在行
+    //   lastListCloseLine     闭括号 `]` 所在行
+    //   lastListFirstElemLine 首个元素所在行
+    // 单行写法成立的条件：首元素与 `[` 同行，且 `]` 也回到同一行。
+    lastListCloseLine i64
+    lastListOpenLine i64
+    lastListFirstElemLine i64
+    // lastListMode 最近一次 parseExprList 判定的模式（0未定 1单行 2多行）。
+    lastListMode i64
+    // lastListPrevLine 闭括号前一个 token 的行（多行闭合独占行判定）。
+    lastListPrevLine i64
+    // firstCaseLine switch 首个 case 所在行。
+    // 与 `{` 行对比：同行说明是单行写法，不同行是多行写法（要求 `}` 独占行）。
+    // 0 表示尚未遇到分支。
+    firstCaseLine i64
+    // declPositions 声明名 → 源码位置。
+    //
+    // Node 枚举各变体不携带行列信息（只有语义字段），但诊断必须能定位。
+    // 与其给 48 个变体各加一个 Pos 字段（并改所有构造点），不如在解析时
+    // 顺手记一张旁路表：语义层按名字查位置即可。
+    //
+    // 键是「去包前缀的短名」，与语义层查符号用同一套名字。
+    declPositions []DeclPos
+    // newlineStops 「换行即元素边界」的嵌套深度。
+    //
+    // 多行列表的元素之间没有分隔符，靠换行断句。> 0 时 parseExpr 的
+    // 中缀循环遇到跨行 token 就停——否则第二个元素会被当成第一个元素的
+    // 下标/调用续接（`[1,2]` 换行 `[3,4]` 的第二个 `[` 会变下标）。
+    //
+    // 进入多行 parseExprList 时 +1、退出时 -1（支持嵌套列表）。
+    newlineStops i64
+}
+fn NewParser(tokens []lexer.Token, filePath string) : Parser {
+    // 先算预算：结构体字面量里 tokens 已被 move，之后不能再读
+    val budget := tokens.len() * 4 + 64
+    val mut p := Parser {
+        tokens: tokens
+        pos: 0
+        cur: lexer.New(lexer.TokenType.EOF, "", lexer.Pos { file: filePath, line: 0, column: 0 }, false)
+        peek: lexer.New(lexer.TokenType.EOF, "", lexer.Pos { file: filePath, line: 0, column: 0 }, false)
+        prev: lexer.New(lexer.TokenType.EOF, "", lexer.Pos { file: filePath, line: 0, column: 0 }, false)
+        diags: NewDiags()
+        filePath: filePath
+        noStructLit: false
+        matchShorthand: false
+        blockDepth: 0
+        pendingGT: 0
+        tpConstraints: []
+        steps: 0
+        stepBudget: budget
+        newlineStops: 0
+        declPositions: []
+        firstCaseLine: 0
+        lastListCloseLine: 0
+        lastListOpenLine: 0
+        lastListFirstElemLine: 0
+        lastListMode: 0
+        lastListPrevLine: 0
+    }
+    val emptyImp []Node = []
+    p.pendingImports = emptyImp
+    p.nextToken()
+    p.nextToken()
+    r> p
+}
+impl Parser {
+    // nextToken 前进一个 token
+    //
+    // **步数预算**：每次前进计一次，超过 tokens.len()*4 就直接把 cur 置成
+    // EOF。这是解析器的**最后一道**防死循环闸——任何一处循环漏判
+    // 「未推进」时，后果不是解析错误而是**无界 push 吃光内存**
+    // （实测已因这类漏洞崩溃两次）。正常解析每个 token 最多被看常数次，
+    // 4 倍余量足够所有回溯式写法。
+    fn self mut nextToken() {
+        self.steps = self.steps + 1
+        if self.steps > self.stepBudget {
+            // 预算耗尽：把游标推到末尾。pos 先取到局部变量——
+            // 直接写 `self.peek = self.cur` 会让 peek 与 cur 共享同一份
+            // literal/pos 字符串，覆盖旧 peek 时释放的是 **arena 内存**
+            // （ASan: attempting free on address which was not malloc()-ed）。
+            val p1 := self.cur.pos
+            val p2 := self.cur.pos
+            self.pos = self.tokens.len()
+            self.peek = lexer.New(lexer.TokenType.EOF, "", p1, false)
+            self.cur = lexer.New(lexer.TokenType.EOF, "", p2, false)
+            r>
+        }
+        self.prev = self.cur
+        self.cur = self.peek
+        if self.pos < self.tokens.len() {
+            self.peek = self.tokens[self.pos]
+            self.pos = self.pos + 1
+        } else {
+            self.peek = lexer.New(lexer.TokenType.EOF, "", self.cur.pos, false)
+        }
+    }
+    // recordDeclPos 记录声明位置（同名后出现的覆盖先出现的）。
+    fn self mut recordDeclPos(name string, ln i64, cl i64) {
+        // 顺带记下本声明的类型参数约束（parseTypeParamNames 刚填的）。
+        val mut tpc := self.tpConstraints.clone()
+        val mut i := 0
+        for i < self.declPositions.len()
+        {
+            if self.declPositions[i].name == name
+            {
+                self.declPositions[i].line = ln
+                self.declPositions[i].column = cl
+                val mut tpc2 := tpc.clone()
+                self.declPositions[i].tpConstraints = tpc2
+                r>
+            }
+            i = i + 1
+        }
+        self.declPositions.push(DeclPos { name: name, line: ln, column: cl, tpConstraints: tpc })
+    }
+    // declPosOf 查声明位置；没有记录时返回 0。
+    fn self declPosOf(name string) : DeclPos {
+        val mut i := 0
+        for i < self.declPositions.len()
+        {
+            if self.declPositions[i].name == name
+            {
+                r> self.declPositions[i]
+            }
+            i = i + 1
+        }
+        r> DeclPos { name: name, line: 0, column: 0 }
+    }
+    // curIs 当前 token 是否是指定类型
+    fn self curIs(t lexer.TokenType) : bool {
+        r> self.cur.typ == t
+    }
+    // peekIs 下一个 token 是否是指定类型
+    fn self peekIs(t lexer.TokenType) : bool {
+        r> self.peek.typ == t
+    }
+    // peek2Is cur 之后第二个 token（原始下标）
+    fn self peek2Is(t lexer.TokenType) : bool {
+        if self.pos < self.tokens.len() {
+            r> self.tokens[self.pos].typ == t
+        }
+        r> false
+    }
+    // errAt 记一条诊断
+    fn self mut errAt(pos lexer.Pos, msg string) {
+        self.diags.add(pos.line, pos.column, msg)
+    }
+    // errHere 在当前 token 位置记一条诊断
+    fn self mut errHere(msg string) {
+        self.diags.add(self.cur.pos.line, self.cur.pos.column, msg)
+    }
+    // reportListErrs 把列表布局判定返回的诊断列表逐条登记。
+    fn self mut reportListErrs(errs []ListErr) {
+        val mut i := 0
+        for i < errs.len()
+        {
+            self.diags.add(errs[i].line, errs[i].col, errs[i].msg)
+            i = i + 1
+        }
+    }
+    // expect 期望下一个 token 是指定类型，是则消费
+    fn self mut expect(t lexer.TokenType) : bool {
+        if self.peekIs(t) {
+            self.nextToken()
+            r> true
+        }
+        self.errAt(self.peek.pos, "期望 " + lexer.TokenTypeName(t) + "，得到 " + lexer.TokenTypeName(self.peek.typ))
+        r> false
+    }
+    // takeLit 取当前 token 的字面量并**复制**成独立字符串。
+    //
+    // 必须复制：`self.cur` 在下一次 nextToken 时被覆盖，其 literal 随之
+    // 释放；任何长期持有该字符串的 AST 节点都会悬垂
+    // （ASan: attempting free on address which was not malloc()-ed）。
+    fn self takeLit() : string {
+        val lit := self.cur.literal
+        r> strlib.SubStr(lit, 0, lit.len())
+    }
+    // rejectSemicolon 拒绝分号（Nsoar 以换行分隔语句）
+    fn self mut rejectSemicolon() {
+        self.errHere("Nsoar 语句以换行分隔，不能使用分号 ';'")
+        self.nextToken()
+    }
+}
+// isKeywordToken 判断 token 类型是否是关键字（允许关键字用作包名等）
+// 字段访问取值会丢枚举类型信息，经显式类型参数中转再调方法。
+fn isTypeKw(t lexer.TokenType) : bool {
+    r> t.IsTypeKeyword()
+}
+
+fn isKeywordToken(t lexer.TokenType) : bool {
+    r> t.IsTypeKeyword() || isLangKeyword(t)
+}
+// isLangKeyword 语言关键字（非类型关键字）
+fn isLangKeyword(t lexer.TokenType) : bool {
+    r> t == lexer.TokenType.PACKAGE || t == lexer.TokenType.IMPORT ||
+        t == lexer.TokenType.TYPE || t == lexer.TokenType.STRUCT ||
+        t == lexer.TokenType.ENUM || t == lexer.TokenType.INTERFACE ||
+        t == lexer.TokenType.IMPL || t == lexer.TokenType.FN ||
+        t == lexer.TokenType.INTRINSIC || t == lexer.TokenType.EXTERN ||
+        t == lexer.TokenType.VAL || t == lexer.TokenType.IF ||
+        t == lexer.TokenType.SWITCH || t == lexer.TokenType.FOR ||
+        t == lexer.TokenType.BREAK || t == lexer.TokenType.CONTINUE ||
+        t == lexer.TokenType.RETURN || t == lexer.TokenType.YIELD ||
+        t == lexer.TokenType.KW_BOOL || t == lexer.TokenType.KW_STRING ||
+        t == lexer.TokenType.KW_NIL || t == lexer.TokenType.KW_TRUE ||
+        t == lexer.TokenType.KW_FALSE
+}
+fn Lowest() : i64 { r> 1 }
+fn AssignPrec() : i64 { r> 2 }
+fn OrPrec() : i64 { r> 3 }
+fn AndPrec() : i64 { r> 4 }
+fn Equals() : i64 { r> 5 }
+fn LessGreater() : i64 { r> 6 }
+fn Bitwise() : i64 { r> 7 }
+fn Sum() : i64 { r> 8 }
+fn Product() : i64 { r> 9 }
+fn Prefix() : i64 { r> 10 }
+fn precCall() : i64 { r> 11 }
+fn precIndex() : i64 { r> 12 }
+fn precDot() : i64 { r> 13 }
+fn precBang() : i64 { r> 14 }
+// precedenceOf 中缀运算符的优先级（对齐 Go parser_expr.go precedence）
+fn precedenceOf(t lexer.TokenType) : i64 {
+    r> match t
+    {
+        lexer.TokenType.COLON_EQ => AssignPrec()
+        lexer.TokenType.ASSIGN => AssignPrec()
+        lexer.TokenType.OR => OrPrec()
+        lexer.TokenType.AND => AndPrec()
+        lexer.TokenType.EQ => Equals()
+        lexer.TokenType.NOT_EQ => Equals()
+        lexer.TokenType.LT => LessGreater()
+        lexer.TokenType.GT => LessGreater()
+        lexer.TokenType.LTE => LessGreater()
+        lexer.TokenType.GTE => LessGreater()
+        lexer.TokenType.BIT_AND => Bitwise()
+        lexer.TokenType.BIT_OR => Bitwise()
+        lexer.TokenType.BIT_XOR => Bitwise()
+        lexer.TokenType.BIT_CLEAR => Bitwise()
+        lexer.TokenType.LEFT_SHIFT => Bitwise()
+        lexer.TokenType.RIGHT_SHIFT => Bitwise()
+        lexer.TokenType.PLUS => Sum()
+        lexer.TokenType.MINUS => Sum()
+        lexer.TokenType.STAR => Product()
+        lexer.TokenType.SLASH => Product()
+        lexer.TokenType.MOD => Product()
+        lexer.TokenType.LPAREN => precCall()
+        lexer.TokenType.LBRACKET => precIndex()
+        lexer.TokenType.DOT => precDot()
+        lexer.TokenType.BANG_ARROW => precBang()
+        lexer.TokenType.LBRACE => precCall()
+        _ => Lowest()
+    }
+}
+// isInfixToken 判断当前 token 是否可作为中缀运算符
+fn isInfixToken(t lexer.TokenType) : bool {
+    r> match t
+    {
+        lexer.TokenType.PLUS => true
+        lexer.TokenType.MINUS => true
+        lexer.TokenType.STAR => true
+        lexer.TokenType.SLASH => true
+        lexer.TokenType.MOD => true
+        lexer.TokenType.EQ => true
+        lexer.TokenType.NOT_EQ => true
+        lexer.TokenType.LT => true
+        lexer.TokenType.GT => true
+        lexer.TokenType.LTE => true
+        lexer.TokenType.GTE => true
+        lexer.TokenType.AND => true
+        lexer.TokenType.OR => true
+        lexer.TokenType.BIT_AND => true
+        lexer.TokenType.BIT_OR => true
+        lexer.TokenType.BIT_XOR => true
+        lexer.TokenType.BIT_CLEAR => true
+        lexer.TokenType.LEFT_SHIFT => true
+        lexer.TokenType.RIGHT_SHIFT => true
+        lexer.TokenType.DOT => true
+        lexer.TokenType.BANG_ARROW => true
+        lexer.TokenType.LPAREN => true
+        lexer.TokenType.LBRACKET => true
+        lexer.TokenType.LBRACE => true
+        lexer.TokenType.ASSIGN => true
+        lexer.TokenType.COLON_EQ => true
+        _ => false
+    }
+}
+// Parse 将 Token 序列解析为 AST 根节点。
+//
+// 返回 (根节点, 诊断集合)。根节点是 Node.Program 变体；
+// 诊断非空时应先报错再使用 AST。
+fn Parse(tokens []lexer.Token, filePath string) : (Node, Diags) {
+    val prog, diags, decls := ParseWithDecls(tokens, filePath)
+    r> prog, diags
+}
+// ParseWithDecls 同 Parse，额外返回**声明位置表**。
+//
+// 语义层的诊断需要精确行列，而 AST 的 Node 变体不携带位置信息；
+// 这张表按声明名索引，正好补上这个缺口。
+fn ParseWithDecls(tokens []lexer.Token, filePath string) : (Node, Diags, []DeclPos) {
+    val mut p := NewParser(tokens, filePath)
+    val prog := p.parseProgram()
+    r> prog, p.diags, p.declPositions
+}
+// ParseFull 解析并**一次性**取出顶层语句与 import 列表（各自独立副本）。
+//
+// 给「需要 stmts + imports 同时使用」的调用方（如 semdiff）：prog 是移动
+// 类型，若先 StmtsOf(prog) 再 ImportsOf(prog)，第二次是对已消费 prog 的读取
+// （use-after-move → 悬垂 UAF）。这里只在内部 match prog 一次。
+fn ParseFull(tokens []lexer.Token, filePath string) : ([]Node, []Node, Diags, []DeclPos) {
+    val mut p := NewParser(tokens, filePath)
+    val prog := p.parseProgram()
+    val mut stmtsOut []Node = []
+    val mut importsOut []Node = []
+    match prog
+    {
+        Node.Program(pkg, imports, stmts) =>
+        {
+            val mut i := 0
+            for i < stmts.len()
+            {
+                val mut nd := stmts[i].clone()
+                stmtsOut.push(nd)
+                i = i + 1
+            }
+            val mut j := 0
+            for j < imports.len()
+            {
+                val mut im := imports[j].clone()
+                importsOut.push(im)
+                j = j + 1
+            }
+        }
+        _ =>
+        {
+        }
+    }
+    r> stmtsOut, importsOut, p.diags, p.declPositions
+}
+impl Parser {
+    // parseProgram 解析整个程序
+    fn self mut parseProgram() : Node {
+        val mut pkg := ""
+        val mut imports []Node = []
+        val mut stmts []Node = []
+
+        // 包声明
+        if self.curIs(lexer.TokenType.PACKAGE)
+        {
+            self.nextToken() // 跳过 package
+            if self.curIs(lexer.TokenType.IDENT) || isKeywordToken(self.cur.typ)
+            {
+                pkg = self.takeLit()
+                self.nextToken()
+            }
+            else
+            {
+                self.errHere("期望包名")
+            }
+        }
+        else
+        {
+            self.errHere("每个源文件必须包含 package 声明")
+        }
+
+        // 顶层语句
+        for !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.diags.len() >= 100
+            {
+                self.errHere("错误过多，停止解析")
+                break
+            }
+            if self.curIs(lexer.TokenType.SEMICOLON)
+            {
+                self.rejectSemicolon()
+                continue
+            }
+            // 顶层 val 块：`val (A := 1 ...)` 展开成多条声明（规格 §5.4）
+            if self.curIsValBlock()
+            {
+                val decls := self.parseValBlock()
+                val mut vi := 0
+                for vi < decls.len()
+                {
+                    stmts.push(decls[vi])
+                    vi = vi + 1
+                }
+                continue
+            }
+            val before := self.pos
+            val beforeTok := self.cur.typ
+            val s := self.parseStmt()
+            val k := KindOf(s)
+            if k == Kind.NONE
+            {
+                self.synchronize()
+                continue
+            }
+            // 防死循环：语句解析未推进说明当前 token 无法启动任何语句。
+            // 不设这道闸时循环会无界 push（实测内存爆掉）。
+            if self.pos == before && self.cur.typ == beforeTok
+            {
+                self.errHere("无法解析语句: " + lexer.TokenTypeName(self.cur.typ))
+                self.nextToken()
+            }
+            // 导入单独收集；批量导入的待处理项一并取出
+            if k == Kind.ImportStmt
+            {
+                if self.pendingImports.len() > 0
+                {
+                    // 批量 import：全部从 pendingImports 取（s 只是占位/首项副本，
+                    // 不再单独 push，避免与 pendingImports[0] 重复）。
+                    val mut i := 0
+                    for i < self.pendingImports.len()
+                    {
+                        imports.push(self.pendingImports[i])
+                        i = i + 1
+                    }
+                    val empty []Node = []
+                    self.pendingImports = empty
+                }
+                else
+                {
+                    // 单条 import：s 就是该导入声明。
+                    imports.push(s)
+                }
+            }
+            else
+            {
+                stmts.push(s)
+            }
+        }
+        r> Node.Program(pkg, imports, stmts)
+    }
+}
+// IsProgram 供测试：节点是否为 Program
+fn IsProgram(n Node) : bool
+{
+    r> match n
+    {
+        Node.Program => true
+        _ => false
+    }
+}
+// kindIsFn 节点是否为 Fn 声明。
+fn kindIsFn(n Node) : bool
+{
+    r> KindOf(n) == Kind.FnStmt
+}
+// markFnIntrinsic 把 Fn 节点标记为 intrinsic 声明（直接绑定运行时符号）。
+fn markFnIntrinsic(n Node) : Node
+{
+    val mut out := Node.Empty
+    val nn := n.clone()
+    match nn
+    {
+        Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, body, isIntrinsic, isExtern, linkName) =>
+        {
+            out = Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, body, true, isExtern, linkName)
+        }
+        _ =>
+        {
+        }
+    }
+    if KindOf(out) == Kind.NONE
+    {
+        r> n
+    }
+    r> out
+}
+// clearFnBody 清空 Fn 节点的函数体（Go 对带体的 extern fn 报错后 Body=nil）。
+fn clearFnBody(n Node) : Node
+{
+    val mut out := Node.Empty
+    val nn := n.clone()
+    match nn
+    {
+        Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, body, isIntrinsic, isExtern, linkName) =>
+        {
+            out = Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, Node.Empty, isIntrinsic, isExtern, linkName)
+        }
+        _ =>
+        {
+        }
+    }
+    if KindOf(out) == Kind.NONE
+    {
+        r> n
+    }
+    r> out
+}
+
+// markFnExtern 把 Fn 节点标记为 extern 声明（无函数体的外部符号）。
+fn markFnExtern(n Node) : Node
+{
+    val mut out := Node.Empty
+    val nn := n.clone()
+    match nn
+    {
+        Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, body, isIntrinsic, isExtern, linkName) =>
+        {
+            out = Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, body, isIntrinsic, true, linkName)
+        }
+        _ =>
+        {
+        }
+    }
+    if KindOf(out) == Kind.NONE
+    {
+        r> n
+    }
+    r> out
+}
+// markFnLinkName 给 Fn 节点挂上 linkname 符号名。
+fn markFnLinkName(n Node, sym string) : Node
+{
+    val mut out := Node.Empty
+    val nn := n.clone()
+    match nn
+    {
+        Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, body, isIntrinsic, isExtern, linkName) =>
+        {
+            out = Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, body, isIntrinsic, isExtern, sym)
+        }
+        _ =>
+        {
+        }
+    }
+    if KindOf(out) == Kind.NONE
+    {
+        r> n
+    }
+    r> out
+}
+// nodeHasBody 该 Fn 节点是否带函数体（供 extern 校验）
+fn nodeHasBody(n Node) : bool
+{
+    val mut has := false
+    match n
+    {
+        Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, body, isIntrinsic, isExtern, linkName) =>
+        {
+            if KindOf(body) != Kind.NONE
+            {
+                has = true
+            }
+        }
+        _ =>
+        {
+        }
+    }
+    r> has
+}
+// nodeHasErrorType 该 Fn 节点是否声明了错误组
+fn nodeHasErrorType(n Node) : bool
+{
+    val mut has := false
+    match n
+    {
+        Node.Fn(name, recvType, recvMut, typeParams, params, rets, errType, body, isIntrinsic, isExtern, linkName) =>
+        {
+            if KindOf(errType) != Kind.NONE
+            {
+                has = true
+            }
+        }
+        _ =>
+        {
+        }
+    }
+    r> has
+}
+// isStmtStart 该 token 能否开启一条新语句（错误恢复的同步点）。
+fn isStmtStart(t lexer.TokenType) : bool
+{
+    r> match t
+    {
+        lexer.TokenType.PACKAGE => true
+        lexer.TokenType.IMPORT => true
+        lexer.TokenType.FN => true
+        lexer.TokenType.STRUCT => true
+        lexer.TokenType.TYPE => true
+        lexer.TokenType.INTERFACE => true
+        lexer.TokenType.IMPL => true
+        lexer.TokenType.VAL => true
+        lexer.TokenType.RETURN => true
+        lexer.TokenType.IF => true
+        lexer.TokenType.SWITCH => true
+        lexer.TokenType.MATCH => true
+        lexer.TokenType.FOR => true
+        lexer.TokenType.BREAK => true
+        lexer.TokenType.CONTINUE => true
+        lexer.TokenType.DEFER => true
+        lexer.TokenType.ENUM => true
+        lexer.TokenType.UNSAFE => true
+        _ => false
+    }
+}
+impl Parser {
+    // synchronize 错误恢复：跳到下一个语句边界
+    fn self mut synchronize() {
+        for !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.SEMICOLON) || self.curIs(lexer.TokenType.RBRACE)
+            {
+                self.nextToken()
+                r>
+            }
+            // 语句起始 token：遇到就停下，交给外层重新解析
+            if isStmtStart(self.cur.typ)
+            {
+                r>
+            }
+            self.nextToken()
+        }
+    }
+    // parseValBlock 解析 `val (a := 1, b := 2)` 与多行换行版本，
+    // 展开成**多条 Val 语句**（规格 §5.4：等价于逐个 val 声明）。
+    fn self mut parseValBlock() : []Node {
+        val mut out []Node = []
+        self.nextToken() // 跳过 val
+        val mut isMut := false
+        if self.curIs(lexer.TokenType.MUT)
+        {
+            isMut = true
+            self.nextToken()
+        }
+        if !self.curIs(lexer.TokenType.LPAREN)
+        {
+            r> out
+        }
+        val openPos := self.cur.pos
+        val openLine := self.cur.pos.line
+        self.nextToken() // 跳过 (
+        // 布局（12_block_syntax §1，对齐 Go parseValBlock 的流式模型）：
+        // 首条目行决定单行/多行；单行跨行时改判多行并报「'(' 后必须换行」，
+        // 避免后续再报「混用」（这是块声明与调用实参/数组不同的措辞）。
+        val mut mode := 0 // 0未定 1单行 2多行
+        val mut prevStartLine := 0
+        val mut firstEntry := true
+        val mut firstEntryPos := openPos
+        val mut sawComma := false
+        for !self.curIs(lexer.TokenType.RPAREN) && !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.COMMA)
+            {
+                sawComma = true
+                self.nextToken()
+            }
+            if self.curIs(lexer.TokenType.RPAREN) || self.curIs(lexer.TokenType.EOF)
+            {
+                if sawComma && mode == 2
+                {
+                    self.errHere("多行块声明的条目之间不能用逗号分隔")
+                }
+                else if sawComma && mode == 1
+                {
+                    self.errHere("单行块声明不能使用尾随逗号")
+                }
+                break
+            }
+            if firstEntry && sawComma
+            {
+                self.errHere("块声明不能在第一个条目之前使用逗号")
+            }
+            val startLine := self.cur.pos.line
+            val startPos := self.cur.pos
+            if self.curIs(lexer.TokenType.MUT)
+            {
+                self.errHere("块声明的 mut 必须写在 val 之后（如 'val mut ( ... )'），不能写在括号内")
+                self.nextToken()
+            }
+            val mut names []string = []
+            val mut types []string = []
+            val mut values []Node = []
+            names.push(self.takeLit())
+            self.nextToken()
+            if self.curIs(lexer.TokenType.COLON)
+            {
+                self.errHere("val 类型标注必须使用空格形式（如 'val x int = 1'），禁止冒号")
+                self.nextToken()
+                types.push(self.parseTypeName())
+            }
+            else if self.isTypeStart()
+            {
+                types.push(self.parseTypeName())
+            }
+            if self.curIs(lexer.TokenType.COLON_EQ) || self.curIs(lexer.TokenType.ASSIGN)
+            {
+                self.checkValInitStyle(types.len() > 0, self.cur.typ)
+                self.nextToken()
+                values.push(self.parseExpr(Lowest()))
+            }
+            out.push(Node.Val(names, types, values, isMut, false, false, false, ""))
+            // 布局判定。
+            if firstEntry
+            {
+                firstEntryPos = startPos
+                if startLine == openLine
+                {
+                    mode = 1
+                }
+                else
+                {
+                    mode = 2
+                }
+                firstEntry = false
+            }
+            else if mode == 1
+            {
+                if startLine != openLine
+                {
+                    self.errHere("多行块声明的 '(' 后必须换行（单行块声明必须写在一行内）")
+                    mode = 2
+                }
+                else if !sawComma
+                {
+                    self.errHere("单行块声明的条目之间必须用逗号分隔")
+                }
+            }
+            else
+            {
+                val sameLine := startLine == prevStartLine
+                if sameLine
+                {
+                    self.errHere("多行块声明的每个条目必须独占一行")
+                }
+                if sawComma
+                {
+                    self.errHere("多行块声明的条目之间不能用逗号分隔")
+                }
+            }
+            prevStartLine = startLine
+            sawComma = false
+        }
+        if !self.curIs(lexer.TokenType.RPAREN)
+        {
+            r> out
+        }
+        if out.len() < 2
+        {
+            self.errHere("块声明至少需要 2 个条目（单个值请直接使用 'val 名称 := 值'）")
+        }
+        val closeLine := self.cur.pos.line
+        val lastEndLine := self.prev.pos.line
+        if mode == 2
+        {
+            if lastEndLine >= closeLine
+            {
+                self.errHere("多行块声明的 ')' 必须独占一行")
+            }
+        }
+        else if mode == 1 && closeLine != openLine
+        {
+            self.errHere("单行块声明必须写在一行内（')' 不能换行）")
+        }
+        self.nextToken() // 跳过 )
+        r> out
+    }
+    // parseStmt 解析一条语句
+    fn self mut parseStmt() : Node {
+        self.pendingGT = 0
+        r> match self.cur.typ
+        {
+            lexer.TokenType.IMPORT => self.parseImportStmt()
+            lexer.TokenType.FN => self.parseFnStmt()
+            lexer.TokenType.STRUCT => self.parseStructStmt()
+            lexer.TokenType.ENUM => self.parseEnumStmt()
+            lexer.TokenType.TYPE => self.parseTypeAliasStmt()
+            lexer.TokenType.INTERFACE => self.parseInterfaceStmt()
+            lexer.TokenType.IMPL => self.parseImplStmt()
+            lexer.TokenType.VAL => self.parseValStmt()
+            lexer.TokenType.RETURN => self.parseReturnStmt()
+            lexer.TokenType.IF => self.parseIfCommon()
+            lexer.TokenType.SWITCH => self.parseSwitchCommon()
+            lexer.TokenType.MATCH => self.parseMatchCommon()
+            lexer.TokenType.FOR => self.parseForStmt()
+            lexer.TokenType.BREAK => self.parseBreakStmt()
+            lexer.TokenType.CONTINUE => self.parseContinueStmt()
+            lexer.TokenType.DEFER => self.parseDeferStmt()
+            lexer.TokenType.UNSAFE => self.parseUnsafeStmt()
+            lexer.TokenType.SELECT => self.parseSelectStmt()
+            // extern fn 声明（20_extern.md）：语法与 fn 相同但无函数体，
+            // 由链接器提供实现。自举 parser 只保证语法正确。
+            lexer.TokenType.EXTERN => self.parseExternStmt()
+            // thread_local 全局变量声明（D238 平台层用法）
+            lexer.TokenType.THREAD_LOCAL => self.parseThreadLocalStmt()
+            // linkname("sym") 绑定外部符号（20_extern.md §3）
+            lexer.TokenType.LINKNAME => self.parseLinknameStmt()
+            // thread_local_as("sym") mut x T（D238 平台层）
+            lexer.TokenType.THREAD_LOCAL_AS => self.parseThreadLocalAsStmt()
+            // embed("glob") 编译期文件嵌入（21_embed.md）
+            lexer.TokenType.EMBED => self.parseEmbedStmt()
+            // intrinsic fn ...（仅标准库可用）
+            lexer.TokenType.INTRINSIC => self.parseIntrinsicStmt()
+            _ => self.parseExprStmt()
+        }
+    }
+}
+
+// markNodeEmbed 给 Val 节点挂上 embed 模式串（21_embed.md）。
+//
+// 与 markFnLinkName 同一手法：Val 是带载荷枚举，不能直接改字段，
+// 只能解构后重建。pat 为空表示不是 embed 声明。
+fn markNodeEmbed(n Node, pat string) : Node
+{
+    val mut out := Node.Empty
+    val nn := n.clone()
+    match nn
+    {
+        Node.Val(names, types, values, isMut, isExtern, isTL, isTLAs, embedPat) =>
+        {
+            out = Node.Val(names, types, values, isMut, isExtern, isTL, isTLAs, pat)
+        }
+        _ =>
+        {
+        }
+    }
+    if KindOf(out) == Kind.NONE
+    {
+        r> n
+    }
+    r> out
+}

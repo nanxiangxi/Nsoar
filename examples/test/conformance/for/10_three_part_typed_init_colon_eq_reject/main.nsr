@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §4
+// 设计要求: 显式类型初始化必须使用 '='，不能与 ':=' 混用
+// 判定点: for val mut index i64 := 0, ... 必须编译失败
+package main
+
+fn main() {
+    for val mut index i64 := 0, index < 3, index = index + 1
+    {
+    }
+}

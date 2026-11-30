@@ -1,0 +1,33 @@
+package geo
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+impl Point
+{
+    fn New(x i64, y i64) : Point
+    {
+        r> Point { x: x, y: y }
+    }
+
+    fn self sum() : i64
+    {
+        r> self.x + self.y
+    }
+}
+
+enum Color
+{
+    Red
+    Green
+}
+
+fn IsGreen(c Color) : bool
+{
+    r> c == Color.Green
+}
+
+val MAX_POINTS := 100

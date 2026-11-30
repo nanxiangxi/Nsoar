@@ -1,0 +1,33 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4
+// 设计要求: 方法（fn self）的形参与普通函数形参**同一套效果规则**——
+//           函数体只读取的形参是只读借用，调用后实参仍可用。
+// 判定点: 同一个结构体变量连续传给方法两次，都必须编译通过。
+// 回归点: 实参效果按「接收者变量名.方法名」查表（如 `m.eq`），而效果表按
+//         「类型.方法」（`Point.eq`）登记 → 查不到 → 只读形参被当成移动，
+//         第二次使用误报「所有权已经被转移」。
+package main
+
+import "fmt"
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+impl Point {
+    fn self sameAs(other Point) : bool
+    {
+        r> self.x == other.x && self.y == other.y
+    }
+}
+
+fn main()
+{
+    val a := Point { x: 1, y: 2 }
+    val b := Point { x: 1, y: 2 }
+    // 同一个变量传两次（每次都是只读借用）
+    fmt.Println(fmt.ToString(a.sameAs(b)))
+    fmt.Println(fmt.ToString(b.sameAs(a)))
+    fmt.Println(fmt.ToString(a.sameAs(a)))
+}

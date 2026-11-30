@@ -1,0 +1,20 @@
+// 设计来源: docs/开发流程/内存管理/设计-借用视图句柄语义.md §2（§9.1 A/V4b）
+// 设计要求: `for x in arr` 遍历区域所有者元素时，x 是借用视图（不复制）。
+// 判定点: 每个元素的字段可读，输出 1 / 2。
+package main
+import "fmt"
+
+struct Inner
+{
+    xs []i64
+}
+
+fn main()
+{
+    val a []Inner = [Inner { xs: [1] }, Inner { xs: [2] }]
+    for x in a
+    {
+        assume(x.xs.len() > 0)
+        fmt.Println(fmt.ToString(x.xs[0]))
+    }
+}

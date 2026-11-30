@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（D309）
+// 设计要求: `mut` 实测可以是**数组元素**：被调方的修改落回数组槽位。
+// 判定点: 元素被加两次、第二个元素独立；不改动其它元素。
+// 回归点: 元素实参曾退化成「传值」→ 段错误。
+package main
+
+import "fmt"
+
+fn bump(mut n i64, k i64)
+{
+    n = n + k
+}
+
+fn main()
+{
+    val mut xs := []i64{1, 2, 3}
+    bump(xs[0], 10)
+    fmt.Println(fmt.ToString(xs[0]))   // 11
+    bump(xs[0], 5)
+    fmt.Println(fmt.ToString(xs[0]))   // 16
+    bump(xs[2], 100)
+    fmt.Println(fmt.ToString(xs[0]) + " " + fmt.ToString(xs[1]) + " " + fmt.ToString(xs[2]))   // 16 2 103
+}

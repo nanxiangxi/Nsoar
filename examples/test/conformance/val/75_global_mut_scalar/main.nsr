@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局可变标量可在函数中读写
+// 判定点: 跨函数修改后读到新值
+
+package main
+import "fmt"
+
+val mut Count := 1
+
+fn bump()
+{
+    Count = Count + 1
+}
+
+fn main()
+{
+    bump()
+    fmt.Println(fmt.ToString(Count))
+}

@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/06_标准库/README.md（os 路径函数）
+// 设计要求: `PathJoin` / `JoinPath` 拼接结果里**不会出现连续分隔符**，
+//           同时保留 b 自己带的分隔符风格（`a` + `\b` 仍是 `a\b`）
+// 判定点: 两侧都带分隔符时只保留一个；只有 b 带分隔符时原样保留
+// 说明: D307 之前只要任一侧碰到分隔符就裸拼，`PathJoin("a/", "/b")` 得到
+//       `a//b`；而 `PathJoin("a", "\b")` 保持 `a\b` 是对的，不能被一并改掉。
+
+package main
+import "fmt"
+import "os"
+
+fn main()
+{
+    fmt.Println(os.PathJoin("a/", "/b"))
+    fmt.Println(os.PathJoin("a", "/b"))
+    fmt.Println(os.PathJoin("a/", "b"))
+    fmt.Println(os.PathJoin("a", "b"))
+    fmt.Println(os.PathJoin("a", "\b"))
+    fmt.Println(os.JoinPath("a/", "/b"))
+    fmt.Println(os.JoinPath("a/", "b"))
+    fmt.Println(os.JoinPath("a", "b"))
+}

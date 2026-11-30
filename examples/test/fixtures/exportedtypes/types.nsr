@@ -1,0 +1,40 @@
+package exportedtypes
+
+enum Color
+{
+    Red
+    Green
+}
+
+enum hidden
+{
+    Secret
+}
+
+type ExportedID i64
+
+type hidden_id i64
+
+fn GetColor() : Color
+{
+    r> Color.Green
+}
+
+fn GetID() : ExportedID
+{
+    r> 7
+}
+
+fn NextID(id ExportedID) : ExportedID
+{
+    r> id + 1
+}
+
+fn Name(c Color) : string
+{
+    match c
+    {
+        Color.Red => { r> "red" }
+        Color.Green => { r> "green" }
+    }
+}

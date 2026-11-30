@@ -1,0 +1,37 @@
+// 设计来源: 05_内存管理 §2.1（结构体值语义/返回所有权）
+// 判定点: 返回含容器/字符串字段的结构体时不再对新建字面量做重复深克隆，
+//         源的静态容器随 region 移交/由调用方 drop 回收（反复调用不增长）。
+package main
+import "fmt"
+
+struct P
+{
+    xs []i64
+    s string
+}
+
+fn makeP(i i64) : P
+{
+    val mut a []i64 = []
+    val mut k := i64(0)
+    for k < 100
+    {
+        a.push(k)
+        k = k + 1
+    }
+    r> P { xs: a, s: "p" + fmt.ToString(i) }
+}
+
+fn main()
+{
+    val mut total := i64(0)
+    val mut j := i64(0)
+    for j < 2000
+    {
+        val p := makeP(j)
+        total = total + p.xs.len()
+        if p.s.len() == 0 { total = total + 1 }
+        j = j + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

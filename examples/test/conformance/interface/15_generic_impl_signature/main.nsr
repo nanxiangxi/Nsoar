@@ -1,0 +1,20 @@
+// 判定点: 泛型 impl 按签名实现接口（impl<T> Box<T> : Display），打印可用
+package main
+
+import "fmt"
+
+struct Box<T> {
+    value T
+}
+
+impl<T> Box<T> : Display {
+    fn self toString() : string {
+        r> "Box"
+    }
+}
+
+fn main() {
+    val b := Box<i64> { value: 7 }
+    fmt.Println(b)
+    fmt.Println(fmt.ToString(b))
+}

@@ -1,0 +1,30 @@
+package lib
+
+interface Shape
+{
+    fn area(self) : i64
+}
+
+struct Circle
+{
+    r i64
+}
+
+impl Circle : Shape
+{
+    fn self area() : i64
+    {
+        r> self.r * self.r * 3
+    }
+}
+
+// 跨包泛型结构体，类型参数带约束。
+struct Box<T: Shape>
+{
+    item T
+}
+
+fn MakeBox<T: Shape>(x T) : Box<T>
+{
+    r> Box<T> { item: x }
+}

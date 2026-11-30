@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §3
+// 设计要求: 缺键返回值类型零值（bool/f64/堆类型）
+// 判定点: false / 0 / 空引用 len 0
+
+package main
+import "fmt"
+
+fn main()
+{
+    val b := {"x": true}
+    val f := {"x": 1.5}
+    val a := {"x": [1, 2]}
+    fmt.Println(fmt.ToString(b["y"]))
+    fmt.Println(fmt.ToString(f["y"]))
+    fmt.Println(fmt.ToString(a["y"].len()))
+}

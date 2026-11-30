@@ -1,0 +1,130 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（只读参数借用，D381）
+// 设计要求: 方法形参效果表含 self 于下标 0，而调用实参/形参列表不含 self。
+//           调用点与翻译点查效果时必须 +1（self 偏移），否则第 i 个形参查错参数：
+//           `fn self f(pn, body)` 的 body 查到 pn 的效果 → 只读形参 body 被误判
+//           非只读 → 建 __mut_param 槽并在函数尾「释放」——而 body 是从递归枚举
+//           match 解构出的**借用视图**（归 subject 所有），误释放后主体被破坏，
+//           下次访问 → 堆 use-after-free / double-free。
+// 判定点: 三层方法递归（run→scanOne→scanFn→effectOfParam）遍历递归枚举，
+//         只读的 body 不被释放，多轮求值正确、原数据完好、ASan 无报错
+package main
+import "fmt"
+
+struct Param
+{
+    name string
+}
+
+enum Node
+{
+    Fn(name string, params []Param, body Node)
+    Block(stmts []Node)
+    Leaf(v i64)
+}
+
+struct Analyzer
+{
+    stmts []Node
+}
+
+impl Analyzer
+{
+    // effectOfParam：body 是只读形参（不使用/不存储）。修复前 #1 body 会
+    // 查到 #1 pn 的效果而被误判非只读 → 函数尾释放借用视图。
+    fn self effectOfParam(pn string, body Node) : i64
+    {
+        r> pn.len() - pn.len()
+    }
+
+    fn self mut scanFn(params []Param, body Node) : i64
+    {
+        val mut p := 0
+        val mut acc := 0
+        for p < params.len()
+        {
+            acc = acc + self.effectOfParam(params[p].name, body)
+            p = p + 1
+        }
+        r> acc
+    }
+
+    fn self mut scanOne(n Node) : i64
+    {
+        r> match n
+        {
+            Node.Fn(name, params, body) => self.scanFn(params, body)
+            Node.Block(stmts) =>
+            {
+                val mut s := 0
+                val mut i := 0
+                for i < stmts.len()
+                {
+                    s = s + self.scanOne(stmts[i])
+                    i = i + 1
+                }
+                y> s
+            }
+            Node.Leaf(v) => v
+        }
+    }
+
+    fn self mut scanAll() : i64
+    {
+        val mut i := 0
+        val mut s := 0
+        for i < self.stmts.len()
+        {
+            s = s + self.scanOne(self.stmts[i])
+            i = i + 1
+        }
+        r> s
+    }
+}
+
+fn mkps() : []Param
+{
+    val mut ps []Param = []
+    ps.push(Param { name: "a" })
+    ps.push(Param { name: "b" })
+    r> ps
+}
+
+// S5：match 的扫描值需要证明 stmts 非空（契约由调用方保证）。
+fn headStmt(stmts []Node) : Node
+{
+    assume(stmts.len() > 0)
+    r> stmts[0]
+}
+
+fn main()
+{
+    val mut a Analyzer = Analyzer { stmts: [Node.Fn("grow", mkps().clone(), Node.Block([Node.Leaf(7)]))] }
+    // 多轮遍历：body 借用视图反复下传，误释放会在第二轮暴露
+    val mut total := 0
+    val mut i := 0
+    for i < 3
+    {
+        total = total + a.scanAll()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+    // 原数据仍完好：再次解构取叶子值
+    assume(a.stmts.len() > 0)
+    val x := match a.stmts[0]
+    {
+        Node.Fn(name, params, body) => match body
+        {
+            Node.Block(stmts) => match headStmt(stmts)
+            {
+                Node.Leaf(v) => v
+                Node.Block(s2) => s2.len()
+                Node.Fn(n2, p2, b2) => 0
+            }
+            Node.Leaf(v) => v
+            Node.Fn(n2, p2, b2) => 0
+        }
+        Node.Block(stmts) => stmts.len()
+        Node.Leaf(v) => v
+    }
+    fmt.Println(fmt.ToString(x))
+}

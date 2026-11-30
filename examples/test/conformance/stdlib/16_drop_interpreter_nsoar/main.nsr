@@ -1,0 +1,69 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §10.19
+// 设计要求: drop 描述串解释器（nsoar_drop_desc / nsoar_clone_desc / 登记表）
+//           整体由 Nsoar 实现，语义与旧 C 版逐项等价。
+// 判定点: 覆盖全部 desc token —— 'i' 惰性、's' 字符串、'a' 数组、'm' Map、
+//         'S' 结构体、'D' 用户析构、'@' 递归类型；自定义 drop 在容器
+//         （数组/Map/结构体字段）释放时被调用；clone 生成独立副本。
+//         历史缺陷：登记调用与全局初始化顺序颠倒 → 登记表被清空 →
+//         所有自定义 drop 静默不调用。
+
+package main
+import "fmt"
+
+struct Leaf
+{
+    tag string
+}
+
+impl Leaf
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop leaf " + self.tag)
+    }
+}
+
+// 递归类型（desc 里出现 @N 引用）
+struct Chain
+{
+    name string
+    next []Chain
+}
+
+impl Chain
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop chain " + self.name)
+    }
+}
+
+fn buildChain(depth i64) : []Chain
+{
+    if depth <= 0
+    {
+        r> []Chain{}
+    }
+    r> [Chain { name: "c" + fmt.ToString(depth), next: buildChain(depth - 1).clone() }]
+}
+
+fn main()
+{
+    // 数组元素（'a' + 'D'）
+    val leaves := [Leaf { tag: "a" }, Leaf { tag: "b" }]
+    fmt.Println(fmt.ToString(leaves.len()))
+
+    // Map 值（'m' + 'D'），键为字符串（'s'）
+    val mut m := {"k1": Leaf { tag: "x" }, "k2": Leaf { tag: "y" }}
+    fmt.Println(fmt.ToString(m.len()))
+
+    // 结构体字段（'S'），字段含数组（'a' + 'i' 惰性元素）
+    val holder := Chain { name: "top", next: buildChain(2).clone() }
+    fmt.Println(holder.name + " " + fmt.ToString(holder.next.len()))
+
+    // 显式替换 Map 值：旧值按 valDesc 深释放（覆盖路径）
+    m.set("k1", Leaf { tag: "z" })
+    fmt.Println(fmt.ToString(m.len()))
+
+    fmt.Println("end")
+}

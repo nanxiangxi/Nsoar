@@ -1,0 +1,1212 @@
+// Package semantic —— 挂起点与错误传播检查
+//
+// 对应 Go 版 src/semantic/analyzer_effect.go。
+//
+// 职责：判断调用/语句/表达式是否**可能挂起**（跨包用 depSuspendNames 注入），
+// 并在挂起点处校验持锁状态、错误传播声明、返回值形态。
+package semantic
+
+impl Checker {
+    // checkSuspendExprArena 分析 `expr!`（arena 版）：必须挂在可能挂起的调用上。
+    fn self mut checkSuspendExprArena(mut nodes []parser.AstNode, value i64) {
+        if value < 0 || parser.KindAt(nodes, value) != parser.Kind.CallExpr
+        {
+            self.addDiag(self.here(), "挂起标记 '!' 只能用于调用表达式")
+            r>
+        }
+        val mut callee := parser.SlotAt(nodes, value, 0)
+        val mut args := parser.KidsAt(nodes, value)
+        // 该调用必须可能挂起
+        val mut cProbe := callee
+        if !self.callMaySuspendOfArena(nodes, cProbe)
+        {
+            self.addDiag(self.here(), "调用不会挂起，不能使用挂起标记 '!'")
+        }
+        // 递归检查调用（实参/目标）；被标记的这一层不再报「可能挂起」。
+        val mut cc2 := callee
+        val mut ca := cloneIdxList(args)
+        val mut emptyTA []string = []
+        self.checkCallArena(nodes, cc2, ca, emptyTA)
+    }
+
+    // checkSuspendCallUseArena 未被 `!` 标记的调用：可能挂起就必须报错（arena 版）。
+    fn self mut checkSuspendCallUseArena(mut nodes []parser.AstNode, callee i64) {
+        val mut c := callee
+        if self.callMaySuspendOfArena(nodes, c)
+        {
+            self.addDiag(self.here(), "调用可能挂起，请添加挂起标记 '!'")
+        }
+    }
+
+    // fnMaySuspendOfCalleeArena callee 指向的函数是否可能挂起（arena 版）。
+    //
+    // 命中规则与 enum 版一致：按名字查挂起缓存（含 `类型.方法` 与
+    // 限定名后缀匹配）。完整递归判定（stmtHasSuspend/exprHasSuspend）
+    // 随 check_conc_call 迁移时补齐。
+    fn self mut fnMaySuspendOfCalleeArena(mut nodes []parser.AstNode, callee i64) : bool {
+        if callee < 0
+        {
+            r> false
+        }
+        val mut nm := expNameOfA(nodes, callee)
+        if nm != ""
+        {
+            r> self.fnMaySuspend(nm)
+        }
+        // 方法调用 `recv.method`：拼「类型.方法」再查。
+        if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+        {
+            val mut cop := parser.OpAt(nodes, callee)
+            if cop == "."
+            {
+                val mut recv := parser.SlotAt(nodes, callee, 0)
+                val recvName := rootIdentOfA(nodes, recv)
+                val mut mname := ""
+                val mut mn := parser.SlotAt(nodes, callee, 1)
+                if parser.KindAt(nodes, mn) == parser.Kind.Identifier
+                {
+                    mname = parser.NameAt(nodes, mn)
+                }
+                if recvName != ""
+                {
+                    val rf := self.st.lookup(recvName)
+                    if rf.len() > 0 && rf[0].typ.len() > 0 && rf[0].typ[0].name != ""
+                    {
+                        val mut full := rf[0].typ[0].name + "." + mname
+                        r> self.fnMaySuspend(full)
+                    }
+                    // 未知接收者（如包名）：按 `recv.method` 查
+                    val mut full2 := recvName + "." + mname
+                    r> self.fnMaySuspend(full2)
+                }
+            }
+        }
+        r> false
+    }
+
+    // callMaySuspendOfArena 调用是否可能挂起（arena 版）。
+    //
+    // 与 callMaySuspendOf 逐分支对应：
+    //   - 点号调用按接收者类型判（Task.wait / Chan.send|recv / 方法名查缓存）；
+    //   - 裸调用查运行时挂起内建表 + 挂起缓存。
+    fn self mut callMaySuspendOfArena(mut nodes []parser.AstNode, callee i64) : bool {
+        if callee < 0
+        {
+            r> false
+        }
+        val mut out := false
+        val mut handled := false
+        if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+        {
+            val mut cop := parser.OpAt(nodes, callee)
+            if cop == "."
+            {
+                val mut name := ""
+                val mut right := parser.SlotAt(nodes, callee, 1)
+                if parser.KindAt(nodes, right) == parser.Kind.Identifier
+                {
+                    name = parser.NameAt(nodes, right)
+                }
+                if name == ""
+                {
+                    handled = true
+                }
+                else
+                {
+                    val mut left := parser.SlotAt(nodes, callee, 0)
+                    val recvType := self.inf.inferExprArena(self.st, nodes, left)
+                    val mut resolved := false
+                    if recvType.len() > 0
+                    {
+                        val mut rt := recvType[0].clone()
+                        if rt.kind == core.Kind.Task
+                        {
+                            out = name == "wait"
+                            resolved = true
+                        }
+                        else if rt.kind == core.Kind.Chan
+                        {
+                            out = name == "send" || name == "recv"
+                            resolved = true
+                        }
+                        else if rt.kind == core.Kind.Struct && rt.name != ""
+                        {
+                            // 跨包类型按 `包名.类型.方法` 登记，本地按 `类型.方法`。
+                            val mut pkgName := rt.pkg
+                            if pkgName != ""
+                            {
+                                out = self.fnMaySuspend(pkgName + "." + rt.name + "." + name)
+                            }
+                            if !out
+                            {
+                                out = self.fnMaySuspend(rt.name + "." + name)
+                            }
+                            // 最后按方法短名兜底。
+                            if !out
+                            {
+                                out = self.fnMaySuspend(name)
+                            }
+                            resolved = true
+                        }
+                    }
+                    if !resolved
+                    {
+                        // 接收者类型未知：按 `pkg.Func` 形式查
+                        val mut lc2 := parser.SlotAt(nodes, callee, 0)
+                        val lname := expNameOfA(nodes, lc2)
+                        if lname != ""
+                        {
+                            out = self.fnMaySuspend(lname + "." + name)
+                        }
+                    }
+                    handled = true
+                }
+            }
+        }
+        if handled
+        {
+            r> out
+        }
+        // 裸标识符形式：f()
+        val calleeName := expNameOfA(nodes, callee)
+        if calleeName == ""
+        {
+            r> false
+        }
+        // 运行时挂起点内建（与 Go 列表完全一致）
+        if calleeName == "__sleep_ms" || calleeName == "__park_wait" ||
+           calleeName == "__net_accept" || calleeName == "__net_read" ||
+           calleeName == "__net_write" || calleeName == "__net_connect"
+        {
+            r> true
+        }
+        r> self.fnMaySuspend(calleeName)
+    }
+
+    // blockHasSuspendArena 块内是否含挂起调用（arena 版）。
+    fn self mut blockHasSuspendArena(mut nodes []parser.AstNode, block i64) : bool {
+        if self.suspendDepth > 40
+        {
+            r> false
+        }
+        self.suspendDepth = self.suspendDepth + 1
+        val mut out := false
+        if block >= 0 && parser.KindAt(nodes, block) == parser.Kind.BlockStmt
+        {
+            val mut stmts := parser.KidsAt(nodes, block)
+            val mut i := 0
+            for i < stmts.len()
+            {
+                if !out
+                {
+                    val mut one := stmts[i]
+                    if self.stmtHasSuspendArena(nodes, one)
+                    {
+                        out = true
+                    }
+                }
+                i = i + 1
+            }
+        }
+        self.suspendDepth = self.suspendDepth - 1
+        r> out
+    }
+
+    // stmtHasSuspendArena 单条语句是否含挂起调用（arena 版）。
+    fn self mut stmtHasSuspendArena(mut nodes []parser.AstNode, stmt i64) : bool {
+        if self.suspendDepth > 40
+        {
+            r> false
+        }
+        if stmt < 0
+        {
+            r> false
+        }
+        self.suspendDepth = self.suspendDepth + 1
+        val mut out := false
+        val k := parser.KindAt(nodes, stmt)
+        if k == parser.Kind.ValStmt || k == parser.Kind.ReturnStmt
+        {
+            val mut vs := parser.KidsAt(nodes, stmt)
+            val mut i := 0
+            for i < vs.len()
+            {
+                if !out
+                {
+                    val mut v := vs[i]
+                    if self.exprHasSuspendArena(nodes, v)
+                    {
+                        out = true
+                    }
+                }
+                i = i + 1
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.ExprStmt || k == parser.Kind.DeferStmt
+        {
+            val mut e := parser.SlotAt(nodes, stmt, 0)
+            out = self.exprHasSuspendArena(nodes, e)
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.IfStmt
+        {
+            val mut cond := parser.SlotAt(nodes, stmt, 0)
+            val mut body := parser.SlotAt(nodes, stmt, 1)
+            val mut alt := parser.SlotAt(nodes, stmt, 2)
+            if self.exprHasSuspendArena(nodes, cond)
+            {
+                out = true
+            }
+            if !out
+            {
+                val mut b := body
+                if self.blockHasSuspendArena(nodes, b)
+                {
+                    out = true
+                }
+            }
+            if !out && alt >= 0
+            {
+                val mut a := alt
+                out = self.stmtHasSuspendArena(nodes, a)
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.ForStmt
+        {
+            // 槽位：a=init b=cond c=update d=iterExpr e=body
+            val mut init := parser.SlotAt(nodes, stmt, 0)
+            val mut cond := parser.SlotAt(nodes, stmt, 1)
+            val mut update := parser.SlotAt(nodes, stmt, 2)
+            val mut iterExpr := parser.SlotAt(nodes, stmt, 3)
+            val mut body := parser.SlotAt(nodes, stmt, 4)
+            if init >= 0
+            {
+                val mut i0 := init
+                if self.stmtHasSuspendArena(nodes, i0)
+                {
+                    out = true
+                }
+            }
+            if !out
+            {
+                val mut c := cond
+                if self.exprHasSuspendArena(nodes, c)
+                {
+                    out = true
+                }
+            }
+            if !out
+            {
+                val mut ie := iterExpr
+                if self.exprHasSuspendArena(nodes, ie)
+                {
+                    out = true
+                }
+            }
+            if !out && update >= 0
+            {
+                val mut u := update
+                if self.stmtHasSuspendArena(nodes, u)
+                {
+                    out = true
+                }
+            }
+            if !out
+            {
+                val mut b := body
+                out = self.blockHasSuspendArena(nodes, b)
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.SwitchStmt
+        {
+            val mut subj := parser.SlotAt(nodes, stmt, 0)
+            val mut dflt := parser.SlotAt(nodes, stmt, 2)
+            if self.exprHasSuspendArena(nodes, subj)
+            {
+                out = true
+            }
+            val mut cases := parser.SwitchCasesAt(nodes, stmt)
+            val mut i := 0
+            for i < cases.len()
+            {
+                if !out
+                {
+                    val mut nv := cases[i].values.len()
+                    val mut vi := 0
+                    for vi < nv
+                    {
+                        if !out
+                        {
+                            val mut v := cases[i].values[vi]
+                            if self.exprHasSuspendArena(nodes, v)
+                            {
+                                out = true
+                            }
+                        }
+                        vi = vi + 1
+                    }
+                    if !out
+                    {
+                        val mut cb := cases[i].body
+                        if self.blockHasSuspendArena(nodes, cb)
+                        {
+                            out = true
+                        }
+                    }
+                }
+                i = i + 1
+            }
+            if !out
+            {
+                val mut d := dflt
+                out = self.blockHasSuspendArena(nodes, d)
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.SelectStmt
+        {
+            // 带 default 的 select 不会挂起（只扫分支体）；无 default 是真挂起点。
+            val mut dflt := parser.SlotAt(nodes, stmt, 2)
+            if dflt >= 0
+            {
+                val mut arms := parser.SelectArmsAt(nodes, stmt)
+                val mut i := 0
+                for i < arms.len()
+                {
+                    if !out
+                    {
+                        val mut ab := arms[i].body
+                        if self.blockHasSuspendArena(nodes, ab)
+                        {
+                            out = true
+                        }
+                    }
+                    i = i + 1
+                }
+            }
+            else
+            {
+                out = true
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.MatchStmt
+        {
+            val mut subj := parser.SlotAt(nodes, stmt, 0)
+            val mut wildcard := parser.SlotAt(nodes, stmt, 2)
+            if self.exprHasSuspendArena(nodes, subj)
+            {
+                out = true
+            }
+            val mut cases := parser.CasesAt(nodes, stmt)
+            val mut i := 0
+            for i < cases.len()
+            {
+                if !out
+                {
+                    val mut p := cases[i].pattern
+                    if self.exprHasSuspendArena(nodes, p)
+                    {
+                        out = true
+                    }
+                    if !out
+                    {
+                        val mut cb := cases[i].body
+                        if self.blockHasSuspendArena(nodes, cb)
+                        {
+                            out = true
+                        }
+                    }
+                }
+                i = i + 1
+            }
+            if !out
+            {
+                val mut w := wildcard
+                out = self.blockHasSuspendArena(nodes, w)
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.BlockStmt
+        {
+            out = self.blockHasSuspendArena(nodes, stmt)
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.UnsafeStmt
+        {
+            // unsafe 是词法块：块内 `!` 调用同样让函数可能挂起。
+            val mut b := parser.SlotAt(nodes, stmt, 0)
+            out = self.blockHasSuspendArena(nodes, b)
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        self.suspendDepth = self.suspendDepth - 1
+        r> out
+    }
+
+    // exprHasSuspendArena 单个表达式是否含挂起调用（arena 版）。
+    fn self mut exprHasSuspendArena(mut nodes []parser.AstNode, expr i64) : bool {
+        if self.suspendDepth > 40
+        {
+            r> false
+        }
+        if expr < 0
+        {
+            r> false
+        }
+        self.suspendDepth = self.suspendDepth + 1
+        val mut out := false
+        val k := parser.KindAt(nodes, expr)
+        if k == parser.Kind.CallExpr
+        {
+            // 被调方本身可能挂起（`pkg.f()`），实参里也可能嵌挂起点。
+            val mut callee := parser.SlotAt(nodes, expr, 0)
+            if self.callMaySuspendOfArena(nodes, callee)
+            {
+                out = true
+            }
+            if !out
+            {
+                val mut c1 := parser.SlotAt(nodes, expr, 0)
+                if self.exprHasSuspendArena(nodes, c1)
+                {
+                    out = true
+                }
+            }
+            val mut args := parser.KidsAt(nodes, expr)
+            val mut i := 0
+            for i < args.len()
+            {
+                if !out
+                {
+                    val mut a := args[i]
+                    if self.exprHasSuspendArena(nodes, a)
+                    {
+                        out = true
+                    }
+                }
+                i = i + 1
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            val mut l := parser.SlotAt(nodes, expr, 0)
+            if self.exprHasSuspendArena(nodes, l)
+            {
+                out = true
+            }
+            if !out
+            {
+                val mut r0 := parser.SlotAt(nodes, expr, 1)
+                out = self.exprHasSuspendArena(nodes, r0)
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut r := parser.SlotAt(nodes, expr, 0)
+            out = self.exprHasSuspendArena(nodes, r)
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.IndexExpr
+        {
+            val mut l := parser.SlotAt(nodes, expr, 0)
+            if self.exprHasSuspendArena(nodes, l)
+            {
+                out = true
+            }
+            if !out
+            {
+                val mut i2 := parser.SlotAt(nodes, expr, 1)
+                out = self.exprHasSuspendArena(nodes, i2)
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.SliceExpr
+        {
+            val mut l := parser.SlotAt(nodes, expr, 0)
+            if self.exprHasSuspendArena(nodes, l)
+            {
+                out = true
+            }
+            if !out
+            {
+                val mut lo := parser.SlotAt(nodes, expr, 1)
+                if self.exprHasSuspendArena(nodes, lo)
+                {
+                    out = true
+                }
+            }
+            if !out
+            {
+                val mut hi := parser.SlotAt(nodes, expr, 2)
+                out = self.exprHasSuspendArena(nodes, hi)
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.ArrayLit
+        {
+            val mut elems := parser.KidsAt(nodes, expr)
+            val mut i := 0
+            for i < elems.len()
+            {
+                if !out
+                {
+                    val mut e := elems[i]
+                    if self.exprHasSuspendArena(nodes, e)
+                    {
+                        out = true
+                    }
+                }
+                i = i + 1
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.MapLit
+        {
+            val mut keys := parser.KidsAt(nodes, expr)
+            val mut vals := parser.Kids2At(nodes, expr)
+            val mut i := 0
+            for i < keys.len()
+            {
+                if !out
+                {
+                    val mut kk := keys[i]
+                    if self.exprHasSuspendArena(nodes, kk)
+                    {
+                        out = true
+                    }
+                }
+                if !out && i < vals.len()
+                {
+                    val mut vv := vals[i]
+                    if self.exprHasSuspendArena(nodes, vv)
+                    {
+                        out = true
+                    }
+                }
+                i = i + 1
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.StructLit
+        {
+            val mut fvals := parser.KidsAt(nodes, expr)
+            val mut i := 0
+            for i < fvals.len()
+            {
+                if !out
+                {
+                    val mut v := fvals[i]
+                    if self.exprHasSuspendArena(nodes, v)
+                    {
+                        out = true
+                    }
+                }
+                i = i + 1
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.YieldExpr || k == parser.Kind.AssignExpr
+        {
+            val mut v := parser.SlotAt(nodes, expr, 0)
+            if k == parser.Kind.AssignExpr
+            {
+                val mut r := parser.SlotAt(nodes, expr, 1)
+                v = r
+            }
+            out = self.exprHasSuspendArena(nodes, v)
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.MatchStmt
+        {
+            val mut subj := parser.SlotAt(nodes, expr, 0)
+            val mut wildcard := parser.SlotAt(nodes, expr, 2)
+            if self.exprHasSuspendArena(nodes, subj)
+            {
+                out = true
+            }
+            val mut cases := parser.CasesAt(nodes, expr)
+            val mut i := 0
+            for i < cases.len()
+            {
+                if !out
+                {
+                    val mut p := cases[i].pattern
+                    if self.exprHasSuspendArena(nodes, p)
+                    {
+                        out = true
+                    }
+                    if !out
+                    {
+                        val mut cb := cases[i].body
+                        if self.blockHasSuspendArena(nodes, cb)
+                        {
+                            out = true
+                        }
+                    }
+                }
+                i = i + 1
+            }
+            if !out
+            {
+                val mut w := wildcard
+                out = self.blockHasSuspendArena(nodes, w)
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.ErrorHandlerExpr
+        {
+            val mut i1 := parser.SlotAt(nodes, expr, 0)
+            if self.exprHasSuspendArena(nodes, i1)
+            {
+                out = true
+            }
+            if !out
+            {
+                val mut h := parser.SlotAt(nodes, expr, 1)
+                out = self.exprHasSuspendArena(nodes, h)
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.SuspendExpr
+        {
+            out = true
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.ClosureExpr || k == parser.Kind.ScopeExpr
+        {
+            // 保守：闭包体 / scope 块体里的挂起调用视为可能挂起。
+            val mut b := parser.SlotAt(nodes, expr, 0)
+            out = self.blockHasSuspendArena(nodes, b)
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        if k == parser.Kind.SpawnExpr
+        {
+            // spawn 的调用在子任务执行，不阻塞当前任务；但实参在当前任务求值。
+            val mut cp := parser.SlotAt(nodes, expr, 0)
+            if cp >= 0 && parser.KindAt(nodes, cp) == parser.Kind.CallExpr
+            {
+                val mut args := parser.KidsAt(nodes, cp)
+                val mut i := 0
+                for i < args.len()
+                {
+                    if !out
+                    {
+                        val mut a := args[i]
+                        if self.exprHasSuspendArena(nodes, a)
+                        {
+                            out = true
+                        }
+                    }
+                    i = i + 1
+                }
+                if !out
+                {
+                    val mut cc := parser.SlotAt(nodes, cp, 0)
+                    out = self.exprHasSuspendArena(nodes, cc)
+                }
+            }
+            self.suspendDepth = self.suspendDepth - 1
+            r> out
+        }
+        self.suspendDepth = self.suspendDepth - 1
+        r> out
+    }
+
+    // hasSuspendFlag 记忆化表里是否已有该名字。
+    fn self hasSuspendFlag(name string) : bool {
+        val mut i := 0
+        for i < self.maySuspendCache.len()
+        {
+            if self.maySuspendCache[i].name == name
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // cacheSuspend 把「函数名 → 是否可能挂起」写进记忆化表（已存在则跳过）。
+    fn self mut cacheSuspend(name string, mayS bool) {
+        if name == ""
+        {
+            r>
+        }
+        if self.hasSuspendFlag(name)
+        {
+            r>
+        }
+        self.maySuspendCache.push(SuspendFlag { name: name, maySuspend: mayS })
+    }
+
+    // fnMaySuspend 函数是否可能挂起。
+    //
+    // 只查记忆化表：collectFnAsts 在任何分析之前就把主程序所有函数的
+    // 挂起效果算好写进缓存（依赖包的名字由 setDepSuspendNames 预置）。
+    // **不保存也不遍历函数体 AST**——body 的生命周期与调用方 stmts 绑定，
+    // 检查期再取出来遍历会读到已释放内容（ASan access-violation）。
+    fn self mut fnMaySuspend(name string) : bool {
+        if name == ""
+        {
+            r> false
+        }
+        val mut mi := 0
+        for mi < self.maySuspendCache.len()
+        {
+            if self.maySuspendCache[mi].name == name
+            {
+                r> self.maySuspendCache[mi].maySuspend
+            }
+            mi = mi + 1
+        }
+        // 后缀匹配：`Type.method` 查不到时按 `.method` 找（跨包类型名
+        // 可能带不同限定前缀）。
+        val mut si := 0
+        for si < self.maySuspendCache.len()
+        {
+            if endsWithDot(name, self.maySuspendCache[si].name)
+            {
+                r> self.maySuspendCache[si].maySuspend
+            }
+            si = si + 1
+        }
+        r> false
+    }
+
+    // checkErrorGroupUseArena 错误组使用检查（arena 版）。
+    fn self mut checkErrorGroupUseArena(mut nodes []parser.AstNode, e i64) {
+        if e < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.ErrorHandlerExpr
+        {
+            val mut inner := parser.SlotAt(nodes, e, 0)
+            val mut handler := parser.SlotAt(nodes, e, 1)
+            val gn := self.callErrorGroupArena(nodes, inner)
+            val consumed := handler >= 0
+            if gn != "" && !consumed
+            {
+                // 传播形态：签名必须声明（main 作为错误传播顶层边界豁免）
+                if !self.declaresErrGroup(gn) && self.fnShortName() != "main"
+                {
+                    val fname := self.fnShortName()
+                    self.addDiag(self.here(), "函数 '" + fname + "' 使用 '!>' 传播错误 '!" + gn + "'，但函数签名未声明该错误类型；请在签名中补充 '!" + gn + "' 或改用 '!> { ... }' 在本函数内处理")
+                }
+            }
+            // 递归检查内层（跳过内层调用本身的「未消费」判定）与处理块
+            val mut in2 := inner
+            self.checkErrorGroupUseNestedArena(nodes, in2)
+            if consumed
+            {
+                val mut hn := handler
+                self.checkErrorGroupUseArena(nodes, hn)
+            }
+            r>
+        }
+        if k == parser.Kind.CallExpr || k == parser.Kind.InfixExpr
+        {
+            val mut en := e
+            self.reportUnconsumedIfNeededArena(nodes, en)
+            val mut en2 := e
+            self.checkErrorGroupUseNestedArena(nodes, en2)
+            r>
+        }
+    }
+
+    // checkErrorTagReturnFullArena 从 ErrorTag 节点取组名+标签名走返回规则（arena 版）。
+    fn self mut checkErrorTagReturnFullArena(mut nodes []parser.AstNode, group string, node i64) {
+        if group == ""
+        {
+            r>
+        }
+        val mut tag := ""
+        if node >= 0 && parser.KindAt(nodes, node) == parser.Kind.ErrorTagExpr
+        {
+            tag = parser.Name2At(nodes, node)
+        }
+        val full := group + "::" + tag
+        val fname := self.fnShortName()
+        if self.errorGroup == ""
+        {
+            self.addDiag(self.here(), "错误值 '" + full + "' 不能在这里返回：函数 '" + fname + "' 的签名未声明错误组 '!" + group + "'")
+            r>
+        }
+        if !self.declaresErrGroup(group)
+        {
+            self.addDiag(self.here(), "错误值 '" + full + "' 与函数 '" + fname + "' 声明的错误组不匹配（已声明 '!" + self.errorGroup + "'）")
+        }
+    }
+
+    // checkErrorTagValuePositionArena 错误值出现在普通表达式位置 → 报错（arena 版）。
+    fn self mut checkErrorTagValuePositionArena(group string, tag string) {
+        if group == ""
+        {
+            r>
+        }
+        self.addDiag(self.here(), "错误值 '" + group + "::" + tag + "' 不能作为普通表达式使用；只能由声明了 '!" + group + "' 的函数用 'r>' 返回")
+    }
+
+    // checkHandlerFallbackArena 处理形态回退值规则（arena 版）。
+    fn self mut checkHandlerFallbackArena(mut nodes []parser.AstNode, inner i64, handler i64, used bool) {
+        if !used || handler < 0
+        {
+            r>
+        }
+        val mut ic := inner
+        val mut succs := self.multiReturnTypesArena(nodes, ic)
+        val mut ic2 := inner
+        val single := self.inf.inferExprArena(self.st, nodes, ic2)
+        // 多返回值：数量 + 逐位类型
+        if succs.len() > 1
+        {
+            val mut rvals := self.handlerReturnValuesArena(nodes, handler)
+            if rvals.len() == 0
+            {
+                self.addDiag(self.here(), "处理形态 '!> { ... }' 的结果被使用，但处理块没有用 'r>' 提供 " + intToString(succs.len()) + " 个回退值")
+                r>
+            }
+            if rvals.len() != succs.len()
+            {
+                self.addDiag(self.here(), "处理块的 r> 需要返回 " + intToString(succs.len()) + " 个回退值，但提供了 " + intToString(rvals.len()) + " 个")
+                r>
+            }
+            val mut i := 0
+            for i < rvals.len()
+            {
+                val mut rv := rvals[i]
+                val t := self.inf.inferExprArena(self.st, nodes, rv)
+                if t.len() > 0 && !t[0].equals(succs[i])
+                {
+                    self.addDiag(self.here(), "处理块的回退值 " + intToString(i + 1) + " 类型不匹配: 期望 '" + succs[i].toString() + "', 得到 '" + t[0].toString() + "'")
+                }
+                i = i + 1
+            }
+            r>
+        }
+        if single.len() == 0 || single[0].kind == core.Kind.Void
+        {
+            r>
+        }
+        val mut rvals := self.handlerReturnValuesArena(nodes, handler)
+        if rvals.len() == 0
+        {
+            self.addDiag(self.here(), "处理形态 '!> { ... }' 的结果被使用，但处理块没有用 'r>' 提供回退值")
+            r>
+        }
+        val mut rv0 := rvals[0]
+        val t := self.inf.inferExprArena(self.st, nodes, rv0)
+        if t.len() > 0 && !t[0].equals(single[0]) && !assignableByKind(kindCode(single[0].kind), kindCode(t[0].kind))
+        {
+            self.addDiag(self.here(), "处理块的 r> 回退值类型不匹配: 期望 '" + single[0].toString() + "', 得到 '" + t[0].toString() + "'")
+        }
+    }
+
+    // multiReturnTypesArena 表达式的多返回类型列表（arena 版）。
+    //
+    // 与 Go 的 `multiReturnTypes` 同构：
+    //   ① 泛型声明（模板 retTypes 多于 1 个）→ 按实参单态化后逐项解析；
+    //   ② 普通函数 → 符号表里函数类型的 multiReturns。
+    fn self mut multiReturnTypesArena(mut nodes []parser.AstNode, e i64) : []core.DataType {
+        val mut out []core.DataType = []
+        if e < 0
+        {
+            r> out
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.ErrorHandlerExpr
+        {
+            // `f()!` / `f()!> ...`：取内层调用的多返回。
+            val mut inner := parser.SlotAt(nodes, e, 0)
+            r> self.multiReturnTypesArena(nodes, inner)
+        }
+        if k != parser.Kind.CallExpr
+        {
+            r> out
+        }
+        val mut callee := parser.SlotAt(nodes, e, 0)
+        val mut args := parser.KidsAt(nodes, e)
+        // ① 泛型函数：模板签名里的 `(T, T)` 只有代换实参才有意义，
+        // 符号表里折叠成了 void 占位，必须按模板重算（Go 的
+        // `genericMultiReturnTypes`）。推不出就落到 ②，不报错。
+        val mut g := self.inf.inferGenericCallMultiReturnsArena(self.st, nodes, callee, args)
+        if g.len() > 0
+        {
+            r> g
+        }
+        // ② 普通函数：符号表里函数类型的 multiReturns。
+        val mut ft := self.calleeFnTypeArena(nodes, callee)
+        if ft.len() > 0 && ft[0].kind == core.Kind.Func && ft[0].multiReturns.len() > 0
+        {
+            val mut mr := ft[0].multiReturns.clone()
+            val mut k2 := 0
+            for k2 < mr.len()
+            {
+                val mut one := mr[k2].clone()
+                out.push(one)
+                k2 = k2 + 1
+            }
+        }
+        r> out
+    }
+    // callErrorGroupArena 被调方声明的错误组名（arena 版）。
+    fn self callErrorGroupArena(mut nodes []parser.AstNode, e i64) : string {
+        if e < 0 || parser.KindAt(nodes, e) != parser.Kind.CallExpr
+        {
+            r> ""
+        }
+        val mut callee := parser.SlotAt(nodes, e, 0)
+        val nm := expNameOfA(nodes, callee)
+        if nm == ""
+        {
+            r> ""
+        }
+        val found := self.st.lookup(typeBaseNameInferStr(nm))
+        if found.len() > 0 && found[0].kind == SymKind.Function
+        {
+            r> found[0].errorGroup
+        }
+        r> ""
+    }
+
+    // checkErrorGroupDup 函数签名的错误组里重复声明同一组（`!A !A`）→ 报错（21）。
+    fn self mut checkErrorGroupDup(eg string) {
+        if eg == ""
+        {
+            r>
+        }
+        val mut seen []string = []
+        val mut start := 0
+        val mut i := 0
+        for i <= eg.len()
+        {
+            val mut atSep := i == eg.len()
+            if !atSep
+            {
+                atSep = strlib.ByteAt(eg, i) == 124
+            }
+            if atSep
+            {
+                if i > start
+                {
+                    val one := strlib.SubStr(eg, start, i - start)
+                    if containsStr(seen, one)
+                    {
+                        self.addDiag(self.here(), "重复声明错误组 '!" + one + "'")
+                    }
+                    else
+                    {
+                        seen.push(one)
+                    }
+                }
+                start = i + 1
+            }
+            i = i + 1
+        }
+    }
+
+    // calleeFnTypeArena 被调方的函数类型（arena 版）。
+    fn self calleeFnTypeArena(mut nodes []parser.AstNode, callee i64) : []core.DataType {
+        val mut out []core.DataType = []
+        if callee < 0
+        {
+            r> out
+        }
+        val nm := expNameOfA(nodes, callee)
+        if nm != ""
+        {
+            val found := self.st.lookup(nm)
+            if found.len() > 0 && found[0].typ.len() > 0
+            {
+                val mut one := found[0].typ.clone()
+                r> one
+            }
+            r> out
+        }
+        // 方法调用：`recv.method` → 用接收者根变量的类型名拼「类型.方法」
+        if parser.KindAt(nodes, callee) == parser.Kind.InfixExpr
+        {
+            val mut opv := parser.OpAt(nodes, callee)
+            if opv == "."
+            {
+                val mut recv := parser.SlotAt(nodes, callee, 0)
+                val recvName := rootIdentOfA(nodes, recv)
+                if recvName != ""
+                {
+                    val rf := self.st.lookup(recvName)
+                    if rf.len() > 0 && rf[0].typ.len() > 0 && rf[0].typ[0].name != ""
+                    {
+                        val mut mname := ""
+                        val mut mn := parser.SlotAt(nodes, callee, 1)
+                        if parser.KindAt(nodes, mn) == parser.Kind.Identifier
+                        {
+                            mname = parser.NameAt(nodes, mn)
+                        }
+                        val mut full := rf[0].typ[0].name + "." + mname
+                        val mf := self.st.lookup(full)
+                        if mf.len() > 0 && mf[0].typ.len() > 0
+                        {
+                            val mut two := mf[0].typ.clone()
+                            r> two
+                        }
+                    }
+                }
+            }
+        }
+        r> out
+    }
+
+    // checkErrorGroupUseNestedArena 只递归内层表达式里的 `!>` 结构（arena 版）。
+    fn self mut checkErrorGroupUseNestedArena(mut nodes []parser.AstNode, e i64) {
+        if e < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.ErrorHandlerExpr
+        {
+            val mut inner := parser.SlotAt(nodes, e, 0)
+            val mut handler := parser.SlotAt(nodes, e, 1)
+            val gn := self.callErrorGroupArena(nodes, inner)
+            val consumed := handler >= 0
+            if gn != "" && !consumed && !self.declaresErrGroup(gn) && self.fnShortName() != "main"
+            {
+                val fname := self.fnShortName()
+                self.addDiag(self.here(), "函数 '" + fname + "' 使用 '!>' 传播错误 '!" + gn + "'，但函数签名未声明该错误类型；请在签名中补充 '!" + gn + "' 或改用 '!> { ... }' 在本函数内处理")
+            }
+            val mut in2 := inner
+            self.checkErrorGroupUseNestedArena(nodes, in2)
+            if consumed
+            {
+                val mut hn := handler
+                self.checkErrorGroupUseArena(nodes, hn)
+            }
+            r>
+        }
+        if k == parser.Kind.CallExpr
+        {
+            val mut args := parser.KidsAt(nodes, e)
+            val mut i := 0
+            for i < args.len()
+            {
+                val mut a := args[i]
+                self.checkErrorGroupUseArena(nodes, a)
+                i = i + 1
+            }
+            r>
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut r := parser.SlotAt(nodes, e, 1)
+            self.checkErrorGroupUseNestedArena(nodes, l)
+            val mut opv := parser.OpAt(nodes, e)
+            if opv != "."
+            {
+                self.checkErrorGroupUseNestedArena(nodes, r)
+            }
+            r>
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut r := parser.SlotAt(nodes, e, 0)
+            self.checkErrorGroupUseNestedArena(nodes, r)
+            r>
+        }
+    }
+
+    // declaresErrGroup 当前函数签名是否声明了错误组 g。
+    fn self declaresErrGroup(g string) : bool {
+        r> self.errorGroup != "" && strlib.Contains(self.errorGroup, g)
+    }
+
+    // handlerReturnValuesArena 取处理块末尾 `r>` 的回退值索引列表（arena 版）。
+    //
+    // 处理块 AST 是 BlockExpr2(Block(stmts))；只取块**末尾**的 `r>`——
+    // 中间的 `r>` 是提前返回。
+    fn self handlerReturnValuesArena(mut nodes []parser.AstNode, handler i64) : []i64 {
+        val mut out []i64 = []
+        if handler < 0
+        {
+            r> out
+        }
+        val mut blk := -1
+        val hk := parser.KindAt(nodes, handler)
+        if hk == parser.Kind.BlockExpr
+        {
+            blk = parser.SlotAt(nodes, handler, 0)
+        }
+        else if hk == parser.Kind.BlockStmt
+        {
+            blk = handler
+        }
+        if blk < 0
+        {
+            r> out
+        }
+        val mut stmts := parser.KidsAt(nodes, blk)
+        val mut i := stmts.len()
+        for i > 0
+        {
+            val mut s := stmts[i - 1]
+            if parser.KindAt(nodes, s) == parser.Kind.ReturnStmt
+            {
+                r> parser.KidsAt(nodes, s)
+            }
+            i = i - 1
+        }
+        r> out
+    }
+
+    // reportUnconsumedIfNeededArena 未写 `!>` 的返回 `!E` 调用 → 报错（arena 版）。
+    fn self mut reportUnconsumedIfNeededArena(mut nodes []parser.AstNode, e i64) {
+        val mut en := e
+        val gn := self.callErrorGroupArena(nodes, en)
+        if gn == ""
+        {
+            r>
+        }
+        val fname := self.fnShortName()
+        if self.errorGroup == gn
+        {
+            self.addDiag(self.here(), "调用返回 '!" + gn + "' 的函数必须使用 '!>' 消费或传播错误；函数签名声明了 '!" + gn + "' 不能替代显式处理")
+        }
+        else if self.errorGroup != ""
+        {
+            self.addDiag(self.here(), "函数 '" + fname + "' 体内调用了返回 '!" + gn + "' 的函数，但函数签名只声明了 '!" + self.errorGroup + "'；请补充 '!" + gn + "' 或使用 '!>' 消费错误")
+        }
+        else
+        {
+            self.addDiag(self.here(), "函数 '" + fname + "' 体内调用了返回 '!" + gn + "' 的函数，但函数签名未声明错误类型；请在签名中添加 '!" + gn + "' 或使用 '!>' 消费错误")
+        }
+    }
+
+}

@@ -1,0 +1,812 @@
+// Package nir —— match 翻译
+//
+// 对应 src/nir/gen/translator_match_select.go。
+package gen
+
+import (
+    "nsoar/nir"
+    "fmt"
+    "strlib"
+    "nsoar/parser"
+)
+
+impl Gen {
+    // genMatchArena match 语句（arena 版）。
+    //
+    // 带载荷枚举的本体是「tag + 载荷槽」堆结构（见 collectEnumsArena）。
+    // 每臂比较 tag == 变体序号，命中则把载荷槽读出来绑定到 binding 名，
+    // 再翻译臂体。对应 Go 的 translateMatchPattern（translator_match_select.go:360）。
+    //
+    // wantValue=true 表示这是**表达式位置**的 match（`r> match s {...}`）：
+    // 每臂的臂体是一个表达式，其值经 phi 汇聚到 join 块返回。
+    fn self mut genMatch(fi i64, bi2 i64, mut nodes []parser.AstNode, subject i64, cases []parser.AstCase, wildcard i64) : i64 {
+        val mut r := self.genMatchCore(fi, bi2, nodes, subject, cases, wildcard, false)
+        r> r.End
+    }
+
+    // MatchGen 带值 match 的生成结果：汇聚块 + 结果 VR。
+    fn self mut genMatchValue(fi i64, bi2 i64, mut nodes []parser.AstNode, subject i64, cases []parser.AstCase, wildcard i64) : MatchGen {
+        r> self.genMatchCore(fi, bi2, nodes, subject, cases, wildcard, true)
+    }
+
+    // matchResultTypeArena 从各臂体（含 wildcard 臂）推出值类型。
+    // 臂体是 `{ y> expr }` 时取 yield 的类型；否则取臂表达式本身的类型。
+    fn self mut matchResultType(mut nodes []parser.AstNode, armBodies []i64, wildcard i64) : string {
+        val mut ci := 0
+        for ci < armBodies.len()
+        {
+            val mut b0 := armBodies[ci]
+            val mut bt := self.armType(nodes, b0)
+            if bt != ""
+            {
+                r> bt
+            }
+            ci = ci + 1
+        }
+        if wildcard >= 0
+        {
+            val mut wt := self.armType(nodes, wildcard)
+            if wt != ""
+            {
+                r> wt
+            }
+        }
+        r> ""
+    }
+
+    // armTypeArena 单个 match 臂体的值类型。
+    fn self mut armType(mut nodes []parser.AstNode, b i64) : string {
+        if b < 0
+        {
+            r> ""
+        }
+        // 臂体直接是 `y> expr`
+        if parser.KindAt(nodes, b) == parser.Kind.YieldExpr
+        {
+            val mut yvD := parser.SlotAt(nodes, b, 0)
+            r> self.inferTypeFromExprWithContext(nodes, yvD)
+        }
+        if parser.KindAt(nodes, b) == parser.Kind.BlockStmt
+        {
+            val mut bs := parser.KidsAt(nodes, b)
+            val mut sj := 0
+            for sj < bs.len()
+            {
+                val mut st0 := bs[sj]
+                if st0 >= 0 && parser.KindAt(nodes, st0) == parser.Kind.YieldExpr
+                {
+                    val mut yv0 := parser.SlotAt(nodes, st0, 0)
+                    r> self.inferTypeFromExprWithContext(nodes, yv0)
+                }
+                sj = sj + 1
+            }
+            r> ""
+        }
+        r> self.inferTypeFromExprWithContext(nodes, b)
+    }
+
+    // genMatchCoreArena match 语句/表达式（arena 版）。
+    // 逐行对照 Go 的 translateMatch（translator_match_select.go:436）。
+    fn self mut genMatchCore(fi i64, bi2 i64, mut nodes []parser.AstNode, subject i64, cases []parser.AstCase, wildcard i64, wantValue bool) : MatchGen {
+        // 1. 先建汇合块（Go: mergeBlock := fn.NewBlock("match.merge")）
+        val mut joinB := self.newBlock("match.merge")
+        // 表达式位置的结果槽必须在**求值 subject 之前**声明
+        // （Go translateMatchExpr 在 translateMatch 之前 AddInst ValDecl）。
+        val mut resName := ""
+        val mut resTyp := "i64"
+        val mut savedIfName := self.ifResultName.clone()
+        val mut savedIfType := self.ifResultType.clone()
+        if wantValue
+        {
+            val mut armBodies []i64 = []
+            val mut abI := 0
+            for abI < cases.len()
+            {
+                val mut ac := cases[abI]
+                armBodies.push(ac.body)
+                abI = abI + 1
+            }
+            val mut mgType := self.matchResultType(nodes, armBodies, wildcard)
+            if mgType != "" && mgType != "void"
+            {
+                resTyp = mgType
+            }
+            else if self.curFnRetType != "" && self.curFnRetType != "void"
+            {
+                resTyp = self.curFnRetType
+            }
+            resName = "__match_result_" + fmt.ToString(self.builder.NewVR())
+            self.varTypes[resName] = resTyp
+            val mut initV := nir.Value.CInt(0, "")
+            if IsFloatType(resTyp)
+            {
+                initV = nir.Value.CFloat(0.0)
+            }
+            else
+            {
+                if resTyp == "i1"
+                {
+                    initV = nir.Value.CBool(false)
+                }
+                else
+                {
+                    if nirTypeIsPointer(resTyp)
+                    {
+                        initV = nir.Value.VNone
+                    }
+                }
+            }
+            self.module.AddInst(fi, bi2, nir.Inst.ValDecl(resName, resTyp, initV, true, 0))
+            self.ifResultName = resName
+            self.ifResultType = resTyp
+        }
+        // 2. 求值 subject
+        val mut sn := subject
+        val subj := self.genExpr(fi, bi2, nodes, sn)
+        // Go: block = t.consumeMergeBlock(block)
+        val mut blk := bi2
+        if self.switchMergeBlock >= 0
+        {
+            blk = self.switchMergeBlock
+            self.switchMergeBlock = -1
+        }
+        // 3. 带载荷枚举：比较对象是 tag 槽
+        val mut payloadEnum := ""
+        if subject >= 0 && parser.KindAt(nodes, subject) == parser.Kind.Identifier
+        {
+            val mut snm := parser.NameAt(nodes, subject)
+            if self.varStructs.has(snm)
+            {
+                val mut stn := self.varStructs[snm]
+                if self.enumVariants.has(stn)
+                {
+                    payloadEnum = stn
+                }
+            }
+            if payloadEnum == "" && self.varTypes.has(snm)
+            {
+                val mut vts := self.varTypes[snm]
+                if self.enumVariants.has(vts)
+                {
+                    payloadEnum = vts
+                }
+                else
+                {
+                    val mut ltE := strlib.Index(vts, "<")
+                    if ltE > 0
+                    {
+                        val mut vtsBase := strlib.SubStr(vts, 0, ltE)
+                        if self.enumVariants.has(vtsBase)
+                        {
+                            payloadEnum = vtsBase
+                        }
+                    }
+                }
+            }
+        }
+        if payloadEnum == "" && subject >= 0 && parser.KindAt(nodes, subject) == parser.Kind.InfixExpr
+        {
+            val mut pop0 := parser.OpAt(nodes, subject)
+            if pop0 == "."
+            {
+                val mut pl0 := parser.SlotAt(nodes, subject, 0)
+                val mut pr0 := parser.SlotAt(nodes, subject, 1)
+                if parser.KindAt(nodes, pl0) == parser.Kind.Identifier &&
+                   parser.KindAt(nodes, pr0) == parser.Kind.Identifier
+                {
+                    val mut pb0 := parser.NameAt(nodes, pl0)
+                    val mut pf0 := parser.NameAt(nodes, pr0)
+                    if self.varStructs.has(pb0)
+                    {
+                        val mut pst0 := self.varStructs[pb0]
+                        val mut ff0, fl0 := self.findField(pst0, pf0)
+                        if ff0
+                        {
+                            val mut fsrc := fl0.SrcTyp.clone()
+                            if self.enumVariants.has(fsrc)
+                            {
+                                payloadEnum = fsrc
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val mut tagVal := subj.clone()
+        if payloadEnum != ""
+        {
+            val mut subjT := subj.clone()
+            val mut tagSid := self.builder.NewVR()
+            self.module.AddInst(fi, blk, nir.Inst.StructGet(nir.Value.VReg(tagSid), subjT, "tag", "i64", 0, 0))
+            tagVal = nir.Value.VReg(tagSid)
+        }
+        // 5. 预建 case 块（Go: caseBlocks[i] 全部预建）
+        val mut caseBs []i64 = []
+        val mut ci0 := 0
+        for ci0 < cases.len()
+        {
+            val mut nb := self.newBlock("match.case." + fmt.ToString(ci0))
+            caseBs.push(nb)
+            ci0 = ci0 + 1
+        }
+        val mut wildB := joinB
+        if wildcard >= 0
+        {
+            wildB = self.newBlock("match.wildcard")
+        }
+        // 6. 入口块比较链：每 case 一条 ICmp
+        val mut cur := blk
+        val mut ci := 0
+        for ci < cases.len()
+        {
+            val mut c := cases[ci]
+            val mut penum := ""
+            val mut pvar := ""
+            val mut pn := c.pattern
+            if pn >= 0 && parser.KindAt(nodes, pn) == parser.Kind.InfixExpr
+            {
+                val mut pe2 := parser.SlotAt(nodes, pn, 0)
+                val mut pv2 := parser.SlotAt(nodes, pn, 1)
+                if parser.KindAt(nodes, pe2) == parser.Kind.Identifier
+                {
+                    penum = parser.NameAt(nodes, pe2)
+                }
+                if parser.KindAt(nodes, pv2) == parser.Kind.Identifier
+                {
+                    pvar = parser.NameAt(nodes, pv2)
+                }
+            }
+            val mut wantTag := -1 - ci
+            if penum != "" && pvar != "" && self.enumTags.has(penum)
+            {
+                val mut tm := self.enumTags[penum]
+                if tm.has(pvar)
+                {
+                    wantTag = tm[pvar]
+                }
+            }
+            val mut nextB := wildB
+            if ci + 1 < cases.len()
+            {
+                nextB = self.newBlock("match.cmp." + fmt.ToString(ci + 1))
+            }
+            if wantTag >= 0
+            {
+                val mut cmpid := self.builder.NewVR()
+                val mut tv1 := tagVal.clone()
+                self.module.AddInst(fi, cur, nir.Inst.ICmp(nir.Value.VReg(cmpid), "eq", tv1, nir.Value.CInt(wantTag, ""), "i64"))
+                self.module.SetTerminator(fi, cur, nir.Inst.CondBranch(nir.Value.VReg(cmpid), caseBs[ci], nextB))
+            }
+            else
+            {
+                self.module.SetTerminator(fi, cur, nir.Inst.Branch(caseBs[ci]))
+            }
+            cur = nextB
+            ci = ci + 1
+        }
+        // 7. 入口块终结（Go: block.SetTerminator(Branch(caseBlocks[0] / merge))）
+        if self.blockTerminatorNone(fi, blk)
+        {
+            if cases.len() > 0
+            {
+                self.module.SetTerminator(fi, blk, nir.Inst.Branch(caseBs[0]))
+            }
+            else
+            {
+                self.module.SetTerminator(fi, blk, nir.Inst.Branch(wildB))
+            }
+        }
+        // 8. 翻译各 case 体（块已存在，独立词法作用域）
+        val mut bj := 0
+        for bj < cases.len()
+        {
+            val mut c2 := cases[bj]
+            val mut caseBlock := caseBs[bj]
+            self.pushNameScope()
+            if payloadEnum != ""
+            {
+                val mut pbinds := c2.bindings.clone()
+                if pbinds.len() > 0
+                {
+                    val mut variantName := ""
+                    val mut pn2 := c2.pattern
+                    if pn2 >= 0 && parser.KindAt(nodes, pn2) == parser.Kind.InfixExpr
+                    {
+                        val mut pv3 := parser.SlotAt(nodes, pn2, 1)
+                        if parser.KindAt(nodes, pv3) == parser.Kind.Identifier
+                        {
+                            variantName = parser.NameAt(nodes, pv3)
+                        }
+                    }
+                    val mut slotNames []string = []
+                    val mut slotTypes []string = []
+                    if variantName != "" && self.enumVariants.has(payloadEnum)
+                    {
+                        val mut vis := self.enumVariants[payloadEnum]
+                        val mut vi := 0
+                        for vi < vis.len()
+                        {
+                            val mut v0 := vis[vi]
+                            if v0.Name == variantName
+                            {
+                                val mut sf := v0.FieldNames.clone()
+                                slotNames = sf
+                                val mut st1 := v0.FieldTypes.clone()
+                                slotTypes = st1
+                            }
+                            vi = vi + 1
+                        }
+                    }
+                    val mut bi3 := 0
+                    for bi3 < pbinds.len() && bi3 < slotNames.len()
+                    {
+                        val mut bsrc := pbinds[bi3].clone()
+                        if bsrc != "_"
+                        {
+                            // 变体内偏移：第 bi3 个载荷 = 8（tag 一槽）+
+                            // 前序 bi3 个字段槽宽和（与布局登记/构造侧一致）
+                            val mut so := 8
+                            val mut si2 := 0
+                            for si2 < bi3
+                            {
+                                so = so + nir.SlotBytes(slotTypes[si2])
+                                si2 = si2 + 1
+                            }
+                            val mut segRid := self.builder.NewVR()
+                            val mut snm2 := slotNames[bi3].clone()
+                            val mut stv := slotTypes[bi3].clone()
+                            val mut subjB := subj.clone()
+                            self.module.AddInst(fi, caseBlock, nir.Inst.StructGet(nir.Value.VReg(segRid), subjB, snm2, stv, 0, so))
+                            self.shadowSeq = self.shadowSeq + 1
+                            val mut localName := "__pat_" + fmt.ToString(self.shadowSeq)
+                            self.varTypes[localName] = stv
+                            self.module.AddInst(fi, caseBlock, nir.Inst.ValDecl(localName, stv, nir.Value.VReg(segRid), false, 0))
+                            if self.scopeNames.len() > 0
+                            {
+                                val mut bnKeep := bsrc.clone()
+                                self.scopeNames[self.scopeNames.len() - 1][bnKeep] = localName
+                            }
+                            val mut stv2 := stv.clone()
+                            self.varTypes[bsrc] = stv2
+                        }
+                        bi3 = bi3 + 1
+                    }
+                }
+            }
+            val mut cbody := c2.body
+            if cbody >= 0
+            {
+                val mut ck := parser.KindAt(nodes, cbody)
+                if ck == parser.Kind.BlockStmt
+                {
+                    val mut stmts := parser.KidsAt(nodes, cbody)
+                    val mut si := 0
+                    for si < stmts.len()
+                    {
+                        if self.switchMergeBlock >= 0
+                        {
+                            caseBlock = self.switchMergeBlock
+                            self.switchMergeBlock = -1
+                        }
+                        if !self.blockTerminatorNone(fi, caseBlock)
+                        {
+                            si = stmts.len()
+                        }
+                        else
+                        {
+                            val mut one := stmts[si]
+                            val mut nb2 := self.genStmt(fi, caseBlock, nodes, one)
+                            caseBlock = nb2
+                            si = si + 1
+                        }
+                    }
+                }
+                else
+                {
+                    if wantValue
+                    {
+                        val mut bev := self.genExpr(fi, caseBlock, nodes, cbody)
+                        val mut wname := resName.clone()
+                        self.module.AddInst(fi, caseBlock, nir.Inst.Write(wname, bev))
+                    }
+                    else
+                    {
+                        val mut ev0 := self.genExpr(fi, caseBlock, nodes, cbody)
+                    }
+                }
+            }
+            self.popNameScope()
+            if self.blockTerminatorNone(fi, caseBlock)
+            {
+                self.module.SetTerminator(fi, caseBlock, nir.Inst.Branch(joinB))
+            }
+            bj = bj + 1
+        }
+        // 9. 通配分支
+        if wildcard >= 0 && wildB != joinB
+        {
+            self.pushNameScope()
+            val mut wb := wildcard
+            val mut wblk := wildB
+            val mut wk := parser.KindAt(nodes, wb)
+            if wk == parser.Kind.BlockStmt
+            {
+                val mut wstmts := parser.KidsAt(nodes, wb)
+                val mut wi := 0
+                for wi < wstmts.len()
+                {
+                    if self.switchMergeBlock >= 0
+                    {
+                        wblk = self.switchMergeBlock
+                        self.switchMergeBlock = -1
+                    }
+                    if !self.blockTerminatorNone(fi, wblk)
+                    {
+                        wi = wstmts.len()
+                    }
+                    else
+                    {
+                        val mut one := wstmts[wi]
+                        val mut nb3 := self.genStmt(fi, wblk, nodes, one)
+                        wblk = nb3
+                        wi = wi + 1
+                    }
+                }
+            }
+            else
+            {
+                if wantValue
+                {
+                    val mut wev := self.genExpr(fi, wblk, nodes, wb)
+                    val mut wname2 := resName.clone()
+                    self.module.AddInst(fi, wblk, nir.Inst.Write(wname2, wev))
+                }
+                else
+                {
+                    val mut ev1 := self.genExpr(fi, wblk, nodes, wb)
+                }
+            }
+            self.popNameScope()
+            if self.blockTerminatorNone(fi, wblk)
+            {
+                self.module.SetTerminator(fi, wblk, nir.Inst.Branch(joinB))
+            }
+        }
+        // 10. 收尾：结果在汇合块读出，汇合块交给调用方
+        // 结果槽上下文恢复（表达式嵌套时外层还有自己的槽）
+        self.ifResultName = savedIfName
+        self.ifResultType = savedIfType
+        if wantValue
+        {
+            val mut outRid := self.builder.NewVR()
+            val mut rn := resName.clone()
+            val mut rt := resTyp.clone()
+            self.module.AddInst(fi, joinB, nir.Inst.ValRef(nir.Value.VReg(outRid), rn, rt))
+            self.switchMergeBlock = joinB
+            r> MatchGen { End: joinB, value: nir.Value.VReg(outRid) }
+        }
+        self.switchMergeBlock = joinB
+        r> MatchGen { End: joinB, value: nir.Value.VNone }
+    }
+
+}
+
+// inferMatchExprValueType match 表达式的值类型（Go: inferMatchExprValueType，
+// translator_match_select.go）。
+impl Gen {
+fn self mut inferMatchExprValueType(mut nodes []parser.AstNode, e i64) : string
+{
+    // Go: stmt.ValueType != nil → nirTypeOfCore(...)。自举的 ValueType 存源码串。
+    val mut vtSrc := parser.ValueTypeAt(nodes, e)
+    if vtSrc != ""
+    {
+        r> self.nirTypeOfSource(vtSrc)
+    }
+    val mut cases := parser.CasesAt(nodes, e)
+    val mut i := 0
+    for i < cases.len()
+    {
+        val mut cb := cases[i].body
+        val mut t := self.yieldTypeInBlock(nodes, cb)
+        if t != ""
+        {
+            r> t
+        }
+        i = i + 1
+    }
+    val mut wild := parser.SlotAt(nodes, e, 2)
+    val mut tw := self.yieldTypeInBlock(nodes, wild)
+    if tw != ""
+    {
+        r> tw
+    }
+    r> "i64"
+}
+}
+
+// ════════════════════════════════════════════════════════════════════
+// 以下由 select.nsr 合并（按 Go 文件归属重组）
+// ════════════════════════════════════════════════════════════════════
+// Package nirgen —— select 语句翻译
+//
+// 对应 src/nir/gen/translator_match_select.go 的 translateSelect。
+//
+// select 的 NIR 形态（与 Go 一致）：
+//
+//	sel   = select_new(n)
+//	       select_add(sel, ch)          // recv 分支
+//	       select_add_send(sel, ch)     // send 分支（可写即就绪）
+//	idx   = select_wait(sel, hasDefault)
+//	       if idx == 0 → arm.0 ; else if idx == 1 → arm.1 ; ... ; else default
+//	arm.i: select_take(sel) / select_free(sel) → 绑定 Option<T> → 分支体 → merge
+
+
+impl Gen {
+    // genSelect 翻译 select 语句（Go: translateSelect）。
+    fn self mut genSelect(fi i64, bi i64, mut nodes []parser.AstNode, stmt i64) : i64
+    {
+        val mergeBlock := self.newBlock("select.merge")
+        val mut arms := parser.SelectArmsAt(nodes, stmt)
+        val mut defaultBody := parser.SlotAt(nodes, stmt, 2)
+        val n := arms.len()
+        if n == 0
+        {
+            // 语义层已报错；防御性处理：只翻译 default
+            if defaultBody >= 0
+            {
+                val mut bodyEnd := self.genBlock(fi, bi, nodes, defaultBody)
+                if bodyEnd >= 0 && self.blockTerminatorNone(fi, bodyEnd)
+                {
+                    self.module.SetTerminator(fi, bodyEnd, nir.Inst.Branch(mergeBlock))
+                }
+            }
+            if self.blockTerminatorNone(fi, bi)
+            {
+                self.module.SetTerminator(fi, bi, nir.Inst.Branch(mergeBlock))
+            }
+            self.switchMergeBlock = mergeBlock
+            r> mergeBlock
+        }
+
+        // break 目标：select 可被 break（同 switch）
+        self.loopExitStack.push(mergeBlock)
+        self.breakFloorStack.push(self.declScopes.len() - 1)
+
+        // sel = nsoar_select_new(n)
+        val selID := self.builder.NewVR()
+        val mut avS []string = []
+        val mut cdS []nir.CancelDrop = []
+        val mut cfS []nir.CancelDefer = []
+        val mut argsS []nir.Value = []
+        argsS.push(nir.Value.CInt(n, ""))
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(selID), "nsoar_select_new", argsS, "i8*", false, avS, cdS, cfS, false, false))
+
+        // nsoar_select_add(sel, ch)：通道表达式在挂起前求值一次。
+        // send 分支用 add_send（可写即就绪）；句柄存入隐藏变量供选中后发送。
+        val mut selChans []string = []
+        val mut selChanTypes []string = []
+        val mut i := 0
+        for i < n
+        {
+            val mut armChan := arms[i].chanExpr
+            val mut handle := self.genExpr(fi, bi, nodes, armChan)
+            if arms[i].sendValue >= 0
+            {
+                val mut hidden := "__sel_ch_" + fmt.ToString(self.builder.NewVR())
+                val mut chanTyp := self.inferTypeFromExprWithContext(nodes, armChan)
+                self.module.AddInst(fi, bi, nir.Inst.ValDecl(hidden, chanTyp, handle, false, 0))
+                self.varTypes[hidden] = chanTyp
+                selChans.push(hidden)
+                selChanTypes.push(chanTyp)
+                val mut hv := self.builder.NewVR()
+                self.module.AddInst(fi, bi, nir.Inst.ValRef(nir.Value.VReg(hv), hidden, chanTyp))
+                val mut avA []string = []
+                val mut cdA []nir.CancelDrop = []
+                val mut cfA []nir.CancelDefer = []
+                val mut argsA []nir.Value = []
+                argsA.push(nir.Value.VReg(selID))
+                argsA.push(nir.Value.VReg(hv))
+                self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_select_add_send", argsA, "void", false, avA, cdA, cfA, false, false))
+            }
+            else
+            {
+                val mut avB []string = []
+                val mut cdB []nir.CancelDrop = []
+                val mut cfB []nir.CancelDefer = []
+                val mut argsB []nir.Value = []
+                argsB.push(nir.Value.VReg(selID))
+                argsB.push(handle)
+                self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VNone, "nsoar_select_add", argsB, "void", false, avB, cdB, cfB, false, false))
+                selChans.push("")
+                selChanTypes.push("")
+            }
+            i = i + 1
+        }
+
+        // idx = nsoar_select_wait(sel, hasDefault)：有 default 时非阻塞（-1 → default）
+        val mut hasDefault := i64(0)
+        if defaultBody >= 0
+        {
+            hasDefault = 1
+        }
+        val idxID := self.builder.NewVR()
+        val mut avW []string = []
+        val mut cdW []nir.CancelDrop = []
+        val mut cfW []nir.CancelDefer = []
+        val mut argsW []nir.Value = []
+        argsW.push(nir.Value.VReg(selID))
+        argsW.push(nir.Value.CInt(hasDefault, ""))
+        self.module.AddInst(fi, bi, nir.Inst.Call(nir.Value.VReg(idxID), "nsoar_select_wait", argsW, "i64", false, avW, cdW, cfW, false, false))
+        self.stampLastCall(fi, bi)
+
+        // 各 arm 块
+        val mut armBlocks []i64 = []
+        val mut ai2 := 0
+        for ai2 < n
+        {
+            armBlocks.push(self.newBlock("select.arm." + fmt.ToString(ai2)))
+            ai2 = ai2 + 1
+        }
+        val mut defaultBlock := mergeBlock
+        if defaultBody >= 0
+        {
+            defaultBlock = self.newBlock("select.default")
+        }
+
+        // idx == i 分支链
+        val mut currentBlock := bi
+        val mut ci := 0
+        for ci < n
+        {
+            val cmpID := self.builder.NewVR()
+            self.module.AddInst(fi, currentBlock, nir.Inst.ICmp(nir.Value.VReg(cmpID), "eq", nir.Value.VReg(idxID), nir.Value.CInt(ci, ""), "i64"))
+            val mut nextBlock := defaultBlock
+            if ci + 1 < n
+            {
+                nextBlock = self.newBlock("select.cmp." + fmt.ToString(ci + 1))
+            }
+            self.module.SetTerminator(fi, currentBlock, nir.Inst.CondBranch(nir.Value.VReg(cmpID), armBlocks[ci], nextBlock))
+            currentBlock = nextBlock
+            ci = ci + 1
+        }
+
+        // 翻译各 arm：take → free → 绑定 Option<T> 变量 → 分支体（独立词法作用域）
+        val mut ri := 0
+        for ri < n
+        {
+            val mut armBlock := armBlocks[ri]
+            val mut armBody := arms[ri].body
+            if arms[ri].sendValue >= 0
+            {
+                // send 分支：select 已判定可写；懒求值后走普通发送
+                // （正常情况下不会阻塞；若期间被填满则按普通发送等待）。
+                val mut avF []string = []
+                val mut cdF []nir.CancelDrop = []
+                val mut cfF []nir.CancelDefer = []
+                val mut argsF []nir.Value = []
+                argsF.push(nir.Value.VReg(selID))
+                self.module.AddInst(fi, armBlock, nir.Inst.Call(nir.Value.VNone, "nsoar_select_free", argsF, "void", false, avF, cdF, cfF, false, false))
+                val mut hv2 := self.builder.NewVR()
+                self.module.AddInst(fi, armBlock, nir.Inst.ValRef(nir.Value.VReg(hv2), selChans[ri], selChanTypes[ri]))
+                val mut sv := arms[ri].sendValue
+                val mut value := self.retainExprValue(fi, armBlock, nodes, sv)
+                val mut desc := self.nirTypeToDropDesc(self.chanElemOf(nodes, arms[ri].chanExpr))
+                val mut avG []string = []
+                val mut cdG []nir.CancelDrop = []
+                val mut cfG []nir.CancelDefer = []
+                val mut argsG []nir.Value = []
+                argsG.push(nir.Value.VReg(hv2))
+                argsG.push(value)
+                argsG.push(nir.Value.CCStr(desc))
+                argsG.push(nir.Value.CCStr(""))
+                self.module.AddInst(fi, armBlock, nir.Inst.Call(nir.Value.VNone, "nsoar_chan_send", argsG, "void", false, avG, cdG, cfG, false, false))
+                self.stampLastCall(fi, armBlock)
+                self.pushLexScope()
+                val mut armBlock2 := armBlock
+                if armBody >= 0
+                {
+                    armBlock2 = self.genBlock(fi, armBlock, nodes, armBody)
+                }
+                armBlock = self.closeArmScope(fi, armBlock2, mergeBlock, "select_exit")
+                ri = ri + 1
+                continue
+            }
+            val mut optTyp := self.ensureOptionType(self.chanElemOf(nodes, arms[ri].chanExpr))
+            // take 在 free 之前：free 会释放尚未取出的 result
+            val takeID := self.builder.NewVR()
+            val mut avT []string = []
+            val mut cdT []nir.CancelDrop = []
+            val mut cfT []nir.CancelDefer = []
+            val mut argsT []nir.Value = []
+            argsT.push(nir.Value.VReg(selID))
+            self.module.AddInst(fi, armBlock, nir.Inst.Call(nir.Value.VReg(takeID), "nsoar_select_take", argsT, "i8*", false, avT, cdT, cfT, false, false))
+            val mut avF2 []string = []
+            val mut cdF2 []nir.CancelDrop = []
+            val mut cfF2 []nir.CancelDefer = []
+            val mut argsF2 []nir.Value = []
+            argsF2.push(nir.Value.VReg(selID))
+            self.module.AddInst(fi, armBlock, nir.Inst.Call(nir.Value.VNone, "nsoar_select_free", argsF2, "void", false, avF2, cdF2, cfF2, false, false))
+            self.pushLexScope()
+            val mut vname := arms[ri].varName
+            if vname != ""
+            {
+                self.varTypes[vname] = optTyp
+                self.recordDecl(vname)
+                self.module.AddInst(fi, armBlock, nir.Inst.ValDecl(vname, optTyp, nir.Value.VReg(takeID), false, 0))
+            }
+            val mut armBlock3 := armBlock
+            if armBody >= 0
+            {
+                armBlock3 = self.genBlock(fi, armBlock, nodes, armBody)
+            }
+            armBlock = self.closeArmScope(fi, armBlock3, mergeBlock, "select_exit")
+            ri = ri + 1
+        }
+
+        // default 路径：free 后执行分支体
+        if defaultBody >= 0 && defaultBlock != mergeBlock
+        {
+            val mut avD []string = []
+            val mut cdD []nir.CancelDrop = []
+            val mut cfD []nir.CancelDefer = []
+            val mut argsD []nir.Value = []
+            argsD.push(nir.Value.VReg(selID))
+            self.module.AddInst(fi, defaultBlock, nir.Inst.Call(nir.Value.VNone, "nsoar_select_free", argsD, "void", false, avD, cdD, cfD, false, false))
+            self.pushLexScope()
+            val mut defEnd := self.genBlock(fi, defaultBlock, nodes, defaultBody)
+            val mut defBlk := self.closeArmScope(fi, defEnd, mergeBlock, "select_exit")
+            defaultBlock = defBlk
+        }
+
+        // 入口块终结（防御：正常路径已被分支链终结）
+        if self.blockTerminatorNone(fi, bi)
+        {
+            self.module.SetTerminator(fi, bi, nir.Inst.Branch(mergeBlock))
+        }
+
+        self.loopExitStack.pop()
+        if self.breakFloorStack.len() > 0
+        {
+            self.breakFloorStack.pop()
+        }
+        self.switchMergeBlock = mergeBlock
+        r> mergeBlock
+    }
+
+    // closeArmScope 关闭一个 arm 的词法作用域：配对 pop，发 ScopeEnd，补 br merge
+    // （对应 Go translateSelect 里每个 arm 结尾的
+    //  `topScopeArenaNeeded / closeScopePush / popLexScope / emitScopeBeginHead`）。
+    fn self mut closeArmScope(fi i64, bodyEnd i64, mergeBlock i64, label string) : i64
+    {
+        val mut cur := bodyEnd
+        val mut armPushed := self.topScopeArenaNeeded()
+        self.closeScopePush(armPushed)
+        val mut armNames := self.popLexScope(fi, cur)
+        self.emitScopeBeginHead(fi, cur, label, armPushed)
+        if cur >= 0 && self.blockTerminatorNone(fi, cur)
+        {
+            if armNames.len() > 0 || armPushed
+            {
+                val mut armPops := i64(0)
+                if armPushed
+                {
+                    armPops = 1
+                }
+                self.module.AddInst(fi, cur, nir.Inst.ScopeEnd(label, armNames, armPops))
+            }
+            self.module.SetTerminator(fi, cur, nir.Inst.Branch(mergeBlock))
+        }
+        r> cur
+    }
+
+    // chanElemOf 通道表达式的元素类型（Go: chanElemOf，translator_match_select.go）。
+    fn self mut chanElemOf(mut nodes []parser.AstNode, chanExpr i64) : string
+    {
+        val mut t := self.inferTypeFromExprWithContext(nodes, chanExpr)
+        if strlib.StartsWith(t, "chan_")
+        {
+            r> strlib.SubStr(t, 5, t.len() - 5)
+        }
+        r> "i64"
+    }
+}

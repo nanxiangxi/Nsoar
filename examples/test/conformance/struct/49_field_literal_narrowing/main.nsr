@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §3/§4
+// 设计要求: 结构体字段的整数字面量按字段类型窄化（字面量与可变字段赋值均适用）
+// 判定点: Rec { n: 100, id: 7 }；m.n = -100、m.id = 4000000000 均按字段类型解释
+package main
+import "fmt"
+
+struct Rec {
+    n i8
+    id u32
+}
+
+fn main()
+{
+    val r Rec = Rec { n: 100, id: 7 }
+    fmt.Println(fmt.ToString(i64(r.n)) + " " + fmt.ToString(i64(r.id)))
+
+    val mut m Rec = Rec { n: 1, id: 2 }
+    m.n = -100
+    m.id = 4000000000
+    fmt.Println(fmt.ToString(i64(m.n)) + " " + fmt.ToString(i64(m.id)))
+}

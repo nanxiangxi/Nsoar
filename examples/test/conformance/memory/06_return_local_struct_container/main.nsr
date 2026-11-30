@@ -1,0 +1,37 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §5
+// 设计要求: 结构体携带容器字段返回时，字段所有权随结构体转交调用方
+// 判定点: 调用方读到 items 长度 3 和 label
+package main
+import "fmt"
+
+fn build(n i64) : []i64
+{
+    val mut arr := []i64{}
+    val mut i := 0
+    for i < n
+    {
+        arr.push(i)
+        i = i + 1
+    }
+    r> arr
+}
+
+struct Bundle
+{
+    items []i64
+    label string
+}
+
+fn make_bundle(n i64) : Bundle
+{
+    r> Bundle{ items: build(n), label: "bundle" }
+}
+
+fn main()
+{
+    val b := make_bundle(3)
+    fmt.Println(fmt.ToString(b.items.len()))
+    fmt.Println(b.label)
+    assume(b.items.len() > 2)
+    fmt.Println(fmt.ToString(b.items[2]))
+}

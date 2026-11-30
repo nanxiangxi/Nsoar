@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/21_embed.md §5
+// 设计要求: embed 产物是编译期常量，可用于长度/条件等编译期位置。
+// 判定点: len 能在编译期求值并正确
+package main
+import "fmt"
+
+embed("*.txt")
+val Files []Item = []
+
+struct Item
+{
+    name string
+    source string
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(Files.len()))
+}

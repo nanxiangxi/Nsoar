@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/06_switch.md §1
+// 设计要求: subject 仅支持 i64/f64/string/bool
+// 判定点: 数组 subject 必须编译失败
+
+package main
+
+fn main()
+{
+    val xs := [1, 2]
+    switch xs
+    {
+        case 1:
+        {
+        }
+    }
+}

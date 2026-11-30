@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §8
+// 设计要求: 数组赋值转移所有权
+// 判定点: 移动后的新绑定可正常使用
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := [1, 2]
+    val mut b := a
+    b[0] = 5
+    fmt.Println(fmt.ToString(b[0]))
+    fmt.Println(fmt.ToString(b.len()))
+}

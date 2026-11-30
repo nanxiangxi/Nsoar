@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 字符串常量在引用处按字面量重新求值，所有权与普通字符串字面量一致
+// 判定点: 赋值/返回/结构体字段/数组元素/拼接都能正常使用且互不影响
+
+package main
+import "fmt"
+
+val Name string = "hero"
+
+fn get() : string
+{
+    r> Name
+}
+
+struct Box
+{
+    s string
+}
+
+fn main()
+{
+    val mut s := Name
+    s = Name
+    fmt.Println(s)
+    fmt.Println(get())
+    val b Box = Box{ s: Name }
+    fmt.Println(b.s)
+    val arr []string = [Name, Name]
+    fmt.Println(arr[0] + arr[1])
+    fmt.Println(Name + Name)
+}

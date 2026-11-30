@@ -1,0 +1,50 @@
+package main
+
+import "fmt"
+import "nsoar/core"
+import "nsoar/semantic"
+
+fn checkStr(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got '" + got + "' want '" + want + "'")
+    r> 1
+}
+
+fn checkBool(name string, got bool, want bool) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name)
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+    fails = fails + checkStr("drop_array", semantic.DropKindOfType(core.Prim(core.Kind.Array)), "array")
+    fails = fails + checkStr("drop_i64", semantic.DropKindOfType(core.Prim(core.Kind.I64)), "")
+    fails = fails + checkStr("drop_string", semantic.DropKindOfType(core.Prim(core.Kind.String)), "string")
+    fails = fails + checkStr("mapkey_int", semantic.MapKeyKindDigit(core.Prim(core.Kind.I64)), "i")
+    fails = fails + checkStr("mapkey_str", semantic.MapKeyKindDigit(core.Prim(core.Kind.String)), "s")
+    fails = fails + checkStr("mapkey_f64", semantic.MapKeyKindDigit(core.Prim(core.Kind.F64)), "f")
+    fails = fails + checkBool("key_int_ok", semantic.IsMapKeyType(core.Prim(core.Kind.I64)), true)
+    fails = fails + checkBool("key_i128_no", semantic.IsMapKeyType(core.Prim(core.Kind.I128)), false)
+    fails = fails + checkBool("key_struct_no", semantic.IsMapKeyType(core.Prim(core.Kind.Struct)), false)
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

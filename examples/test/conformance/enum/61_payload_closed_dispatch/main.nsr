@@ -1,0 +1,60 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1（D331/D333）
+// 设计要求: 用带载荷枚举表达「封闭的异构集合」——编译器诊断这类场景：
+//           变体种类固定、各带不同数据、需要统一处理且能穷尽分派
+// 判定点: 枚举存入容器、从容器取出后调用 impl 方法、分支内字符串拼接、
+//         返回位置（r> match）的类型推断
+
+package main
+
+import "fmt"
+
+enum Diag
+{
+    Syntax(file string, line i64, msg string)
+    TypeMismatch(expect string, got string)
+    Note(msg string)
+}
+
+impl Diag
+{
+    fn self render() : string
+    {
+        r> match self
+        {
+            Diag.Syntax(f, l, m) => f + ":" + fmt.ToString(l) + ": " + m
+            Diag.TypeMismatch(e, g) => "期望 " + e + "，得到 " + g
+            Diag.Note(m) => "提示: " + m
+        }
+    }
+    fn self isError() : bool
+    {
+        r> match self
+        {
+            Diag.Syntax(f, l, m) => true
+            Diag.TypeMismatch(e, g) => true
+            Diag.Note(m) => false
+        }
+    }
+}
+
+fn main()
+{
+    val mut ds []Diag = []
+    ds.push(Diag.Syntax("a.nsr", 12, "缺少 '}'"))
+    ds.push(Diag.TypeMismatch("int", "string"))
+    ds.push(Diag.Note("检查包名"))
+
+    val mut errs := 0
+    val mut i := 0
+    for i < ds.len()
+    {
+        val d := ds[i]
+        if d.isError()
+        {
+            errs = errs + 1
+        }
+        fmt.Println(d.render())
+        i = i + 1
+    }
+    fmt.Println("错误数 " + fmt.ToString(errs))
+}

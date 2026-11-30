@@ -1,0 +1,50 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.2
+// 设计要求: Task<T> 的结果可为 string、数组、Map、结构体，wait()! 取回所有权
+// 判定点: 四种结果的值在等待方正确可读：hello / 3 / 4 / msg
+
+package main
+import "fmt"
+
+struct Msg
+{
+    text string
+}
+
+fn textWork() : string
+{
+    r> "hello"
+}
+
+fn arrayWork() : []i64
+{
+    r> []i64{1, 2, 3}
+}
+
+fn mapWork() : map[string]i64
+{
+    r> {"a": 4}
+}
+
+fn structWork() : Msg
+{
+    r> Msg{ text: "msg" }
+}
+
+fn main()
+{
+    scope {
+        val t1 := spawn textWork()
+        val t2 := spawn arrayWork()
+        val t3 := spawn mapWork()
+        val t4 := spawn structWork()
+        val s := t1.wait()!
+        val a := t2.wait()!
+        val m := t3.wait()!
+        val r := t4.wait()!
+        fmt.Println(s)
+        assume(a.len() > 2)
+        fmt.Println(fmt.ToString(a[2]))
+        fmt.Println(fmt.ToString(m["a"]))
+        fmt.Println(r.text)
+    }
+}

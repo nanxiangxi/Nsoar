@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §1、§2
+// 设计要求: r> 结束函数并返回；else if 链按顺序匹配
+// 判定点: 三个分支各自返回不同字符串
+package main
+import "fmt"
+
+fn classify(code i64) : string {
+    if code == 404
+    {
+        r> "Not Found"
+    }
+    else if code == 500
+    {
+        r> "Server Error"
+    }
+    else
+    {
+        r> "Unknown"
+    }
+}
+
+fn main() {
+    fmt.Println(classify(404))
+    fmt.Println(classify(500))
+    fmt.Println(classify(418))
+}

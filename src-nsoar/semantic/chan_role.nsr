@@ -1,0 +1,541 @@
+// Package semantic —— 并发检查（**arena 版**）
+//
+// 与 check_conc.nsr 的检查入口部分逐条对应，只换数据访问层。
+// 覆盖：spawn（作用域/单值/结果槽/跨边界修饰符/所有权转移）、
+// suspend `!`（只能标记会挂起的调用）、scope/try_scope（作用域深度）、
+// 挂起判定递归（blockHasSuspend / stmtHasSuspend / exprHasSuspend）。
+package semantic
+
+import (
+    "nsoar/core"
+    "nsoar/parser"
+)
+
+
+// ============================================================================
+// 合并自 check_conc_arena.nsr
+// ============================================================================
+
+impl Checker {
+    // checkSpawnExprArena spawn 表达式检查（arena 版）。
+    fn self mut checkSpawnExprArena(mut nodes []parser.AstNode, callNode i64) {
+        // 必须在结构化作用域内
+        if self.scopeDepth == 0
+        {
+            self.addDiag(self.here(), "spawn 必须位于某个 scope 内")
+        }
+        // 操作数必须是调用表达式
+        if callNode < 0 || parser.KindAt(nodes, callNode) != parser.Kind.CallExpr
+        {
+            self.addDiag(self.here(), "spawn 的操作数必须是函数调用")
+            r>
+        }
+        val mut callee := parser.SlotAt(nodes, callNode, 0)
+        val mut args := parser.KidsAt(nodes, callNode)
+        // 不支持多返回值
+        val mut arityProbe := callee
+        if self.multiReturnArityArena(nodes, arityProbe) > 1
+        {
+            self.addDiag(self.here(), "spawn 暂不支持多返回值函数（请改为单返回值或用共享容器）")
+        }
+        // 结果类型必须能放进结果槽
+        val mut ftProbe := callee
+        val ft := self.calleeFnTypeArena(nodes, ftProbe)
+        if ft.len() > 0 && ft[0].kind == core.Kind.Func && ft[0].ret.len() > 0
+        {
+            val mut rt := ft[0].ret[0].clone()
+            if !taskResultSupported(rt)
+            {
+                self.addDiag(self.here(), "spawn 暂不支持 '" + ft[0].ret[0].toString() + "' 类型的返回值（支持 int/float/bool/窄整数/void/string/数组/Map/结构体/错误元组）")
+            }
+        }
+        // 常规调用分析（spawn 实参是合法的跨界位置）
+        self.crossModifierAllowed = self.crossModifierAllowed + 1
+        val mut cc2 := callee
+        val mut ca := cloneIdxList(args)
+        val mut emptyTA []string = []
+        self.checkCallArena(nodes, cc2, ca, emptyTA)
+        self.crossModifierAllowed = self.crossModifierAllowed - 1
+        // 逐实参：跨边界必须显式选择所有权策略，然后转移所有权
+        val mut i := 0
+        for i < args.len()
+        {
+            // 实参可能是裸标识符（`w(arr)`），也可能是跨界修饰形式
+            // （`w(arr.move())` / `w(cfg.share())`）——两种都要取到源变量名。
+            // `.clone()` **不转移**源变量所有权，只有 `.move()` / `.share()` 才转移。
+            val mut argId := expNameOfA(nodes, args[i])
+            val mut movesSource := argId != ""
+            if argId == ""
+            {
+                argId = crossModifierSourceArena(nodes, args[i])
+                movesSource = crossModifierWhenMovesArena(nodes, args[i])
+            }
+            if argId != ""
+            {
+                val sym := self.st.lookup(argId)
+                if sym.len() > 0 && sym[0].typ.len() > 0
+                {
+                    val mut t := sym[0].typ[0].clone()
+                    // 跨任务边界的移动类型必须显式 .move()/.clone()/.share()
+                    if isCrossValueType(t)
+                    {
+                        val mut cmProbe := args[i]
+                        if crossModifierOfArena(nodes, cmProbe) == ""
+                        {
+                            self.addDiag(self.here(), "值 '" + argId + "' 跨任务边界，请使用 .move() / .clone() / .share()")
+                        }
+                    }
+                    // 移动类型：转移所有权给任务（`.clone()` 不转移）。
+                    if t.isMoveType() && movesSource
+                    {
+                        self.revokeMovedName(argId)
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+
+
+
+    // checkScopeExprArena 分析 `scope { ... }` / `try_scope { ... }`（arena 版）。
+    fn self mut checkScopeExprArena(mut nodes []parser.AstNode, body i64, isTry bool) {
+        self.enterScope("")
+        self.scopeDepth = self.scopeDepth + 1
+        if body >= 0 && parser.KindAt(nodes, body) == parser.Kind.BlockStmt
+        {
+            val mut stmts := parser.KidsAt(nodes, body)
+            val mut i := 0
+            for i < stmts.len()
+            {
+                val mut one := stmts[i]
+                self.checkStmtArena(nodes, one)
+                i = i + 1
+            }
+        }
+        self.scopeDepth = self.scopeDepth - 1
+        self.exitScope()
+    }
+
+}
+
+// crossModifierOfArena 取跨边界修饰符（`.move()` / `.clone()` / `.share()`）。
+fn crossModifierOfArena(mut nodes []parser.AstNode, arg i64) : string {
+    if arg < 0 || parser.KindAt(nodes, arg) != parser.Kind.CallExpr
+    {
+        r> ""
+    }
+    val mut args := parser.KidsAt(nodes, arg)
+    if args.len() != 0
+    {
+        r> ""
+    }
+    val mut callee := parser.SlotAt(nodes, arg, 0)
+    if parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+    {
+        r> ""
+    }
+    val mut cop := parser.OpAt(nodes, callee)
+    if cop != "."
+    {
+        r> ""
+    }
+    val mut right := parser.SlotAt(nodes, callee, 1)
+    if parser.KindAt(nodes, right) != parser.Kind.Identifier
+    {
+        r> ""
+    }
+    val mut nm := parser.NameAt(nodes, right)
+    if nm == "move" || nm == "clone" || nm == "share"
+    {
+        r> nm
+    }
+    r> ""
+}
+
+impl Checker {
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 挂起判定递归（对应 analyzer_effect.go:74/85/186）
+//
+// 与 check_conc.nsr 的 blockHasSuspend / stmtHasSuspend / exprHasSuspend
+// 逐条对应。arena 版不需要任何 clone：索引是 Copy 类型，同一子树可重复遍历。
+// 三条函数共用 `suspendDepth` 深度计数器（跨函数递归，链很深会耗尽栈）。
+// ══════════════════════════════════════════════════════════════════════════
+
+impl Checker {
+
+
+}
+
+// crossModifierSourceArena 取跨界修饰形式的**源变量名**。
+//
+// `arr.move()` / `cfg.share()` / `x.clone()` → "arr" / "cfg" / "x"。
+// 非修饰形式返回空。
+fn crossModifierSourceArena(mut nodes []parser.AstNode, arg i64) : string {
+    if arg < 0 || parser.KindAt(nodes, arg) != parser.Kind.CallExpr
+    {
+        r> ""
+    }
+    val mut args := parser.KidsAt(nodes, arg)
+    if args.len() != 0
+    {
+        r> ""
+    }
+    val mut callee := parser.SlotAt(nodes, arg, 0)
+    if parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+    {
+        r> ""
+    }
+    if parser.OpAt(nodes, callee) != "."
+    {
+        r> ""
+    }
+    val mut right := parser.SlotAt(nodes, callee, 1)
+    if parser.KindAt(nodes, right) != parser.Kind.Identifier
+    {
+        r> ""
+    }
+    val mut nm := parser.NameAt(nodes, right)
+    if nm != "move" && nm != "clone" && nm != "share"
+    {
+        r> ""
+    }
+    val mut recv := parser.SlotAt(nodes, callee, 0)
+    r> rootIdentOfA(nodes, recv)
+}
+
+// crossModifierWhenMovesArena 该跨界修饰形式是否**转移**源变量所有权。
+//
+// `.move()` / `.share()` 转移；`.clone()` 只深拷贝、源仍可用。
+fn crossModifierWhenMovesArena(mut nodes []parser.AstNode, arg i64) : bool {
+    if arg < 0 || parser.KindAt(nodes, arg) != parser.Kind.CallExpr
+    {
+        r> true
+    }
+    val mut args := parser.KidsAt(nodes, arg)
+    if args.len() != 0
+    {
+        r> true
+    }
+    val mut callee := parser.SlotAt(nodes, arg, 0)
+    if parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+    {
+        r> true
+    }
+    if parser.OpAt(nodes, callee) != "."
+    {
+        r> true
+    }
+    val mut right := parser.SlotAt(nodes, callee, 1)
+    if parser.KindAt(nodes, right) != parser.Kind.Identifier
+    {
+        r> true
+    }
+    r> parser.NameAt(nodes, right) != "clone"
+
+
+
+}
+
+// ============================================================================
+// 合并自 check_conc_call_arena.nsr
+// ============================================================================
+
+impl Checker {
+    // enterFuncScopeForTest 测试钩子：进入函数作用域但**不退出**。
+    //
+    // 真实的 checkFn 先 enterScope 再检查整个函数体；单测直接对裸 val 跑
+    // checkValArena 时 level 还是 0，局部变量不会进符号表，后续对它的
+    // 接收者类型推断就会落空。测试里先调这个把作用域撑起来，
+    // 再对同一函数体内的多条语句连续检查。
+    fn self mut enterFuncScopeForTest() {
+        self.enterScope("")
+    }
+
+    // checkConcCallArena 并发句柄的调用级规则（arena 版）。
+    // 由 checkCallArena / checkArenaTree 调用。
+    fn self mut checkConcCallArena(mut nodes []parser.AstNode, callee i64, args []i64) {
+        if callee < 0 || parser.KindAt(nodes, callee) != parser.Kind.InfixExpr
+        {
+            r>
+        }
+        if parser.OpAt(nodes, callee) != "."
+        {
+            r>
+        }
+        val mut right := parser.SlotAt(nodes, callee, 1)
+        val mut method := ""
+        if parser.KindAt(nodes, right) == parser.Kind.Identifier
+        {
+            method = parser.NameAt(nodes, right)
+        }
+        if method == ""
+        {
+            r>
+        }
+        val mut recv := parser.SlotAt(nodes, callee, 0)
+        // chan.new / new_spsc / new_unbounded：容量必须 > 0（并发规范 §2.5）
+        if expNameOfA(nodes, recv) == "chan" && self.st.lookup("chan").len() == 0
+        {
+            if method == "new" || method == "new_spsc" || method == "new_unbounded"
+            {
+                if args.len() != 1
+                {
+                    self.addDiag(self.here(), "chan." + method + " 需要 1 个容量参数")
+                    r>
+                }
+                val mut lit := args[0]
+                if parser.KindAt(nodes, lit) == parser.Kind.IntLit
+                {
+                    if parser.IvalAt(nodes, lit) <= 0
+                    {
+                        self.addDiag(self.here(), "通道容量必须大于 0（有界通道）")
+                    }
+                }
+            }
+            r>
+        }
+        // 接收者类型：Task / Chan / Shared
+        val mut rc := recv
+        val rt := self.inf.inferExprArena(self.st, nodes, rc)
+        if rt.len() == 0
+        {
+            r>
+        }
+        // Task 句柄 move-only
+        if rt[0].kind == core.Kind.Task
+        {
+            if method == "clone"
+            {
+                self.addDiag(self.here(), "Task 句柄是 move-only，不能 clone")
+                r>
+            }
+            if args.len() == 0 && method == "wait"
+            {
+                // 只有 wait() 消费句柄；cancel() 只设取消标志、幂等不消耗。
+                // 先分析接收者、**再**标记 move（顺序反了会把本次消耗误报成已移动）。
+                val mut id := expNameOfA(nodes, recv)
+                if id != ""
+                {
+                    self.pendingRevoke = id
+                }
+            }
+        }
+        // Chan 句柄不能 share（用 clone）
+        if rt[0].kind == core.Kind.Chan
+        {
+            if method == "share"
+            {
+                self.addDiag(self.here(), "Chan 句柄不能 share（请使用 clone）")
+            }
+            // 元素类型推断与比对（send 定类型、recv/clone 要求已定）
+            val mut rc2 := recv
+            val mut ac := cloneIdxList(args)
+            self.checkChanElemUseArena(nodes, rc2, method, ac)
+        }
+        // Shared 负载按单字存取，128 位装不下。判**接收者**类型
+        // （`.share()` 的结果才是 Shared<T>）。
+        if method == "share" && args.len() == 0
+        {
+            if rt[0].kind == core.Kind.I128 || rt[0].kind == core.Kind.U128
+            {
+                self.addDiag(self.here(), "Shared元素类型不能是 128 位整数（Shared 负载按单字存取，装不下 128 位）")
+            }
+        }
+        // Shared<T>.get()：只支持标量读取。
+        if rt[0].kind == core.Kind.Shared && method == "get" && args.len() == 0
+        {
+            val mut et := rt[0].elem.clone()
+            if et.len() > 0 && !isSharedScalarType(et[0])
+            {
+                self.addDiag(self.here(), "Shared<" + et[0].toString() + "> 不能使用 .get()（只支持标量读取；结构体字段可直接访问）")
+            }
+        }
+    }
+
+    // checkChanElemUseArena 通道 send/recv/clone 的元素类型规则（arena 版）。
+    fn self mut checkChanElemUseArena(mut nodes []parser.AstNode, recv i64, method string, args []i64) {
+        val name := expNameOfA(nodes, recv)
+        if name == ""
+        {
+            r>
+        }
+        val idx := self.pendingChanIdx(name)
+        if method == "send"
+        {
+            if args.len() != 1
+            {
+                r>
+            }
+            val mut a0 := args[0]
+            // 跨通道边界：裸变量若持有移动类型的所有权，必须显式
+            // .move()/.clone()/.share()（Go 的 needsCrossModifier 同款判定；
+            // 字面量/新建值本身没有别的持有者，无需修饰）。
+            val mut srcName := expNameOfA(nodes, a0)
+            if srcName != ""
+            {
+                val mut cmProbe := a0
+                if crossModifierOfArena(nodes, cmProbe) == ""
+                {
+                    val mut srcT := self.inf.inferExprArena(self.st, nodes, a0)
+                    if srcT.len() > 0 && isCrossValueType(srcT[0])
+                    {
+                        self.addDiag(self.here(), "值 '" + srcName + "' 跨通道边界，请使用 .move() / .clone() / .share()")
+                    }
+                }
+            }
+            val mut at := self.inf.inferExprArena(self.st, nodes, a0)
+            if at.len() == 0 || at[0].kind == core.Kind.Void
+            {
+                r>
+            }
+            if idx >= 0
+            {
+                if self.chanElemTypes[idx].elem.len() == 0
+                {
+                    // 元素类型待定：本次 send 决定它，并写回符号表
+                    // （后续 recv 的 Option<T> 等都要用）。
+                    val mut at2 := at.clone()
+                    self.resolveChanElem(idx, at2)
+                    val mut at3 := at.clone()
+                    self.setChanSymElem(name, at3)
+                    r>
+                }
+            }
+            // 元素类型已定：比对。优先用 chanElemTypes 里推断出的类型
+            // （`chan.new` 无注解时符号表里只有 Chan<i64> 占位，不可用）。
+            val mut et []core.DataType = []
+            if idx >= 0
+            {
+                val mut e := self.chanElemTypes[idx].elem.clone()
+                et = e
+            }
+            if et.len() == 0
+            {
+                if parser.KindAt(nodes, recv) != parser.Kind.Identifier
+                {
+                    r>
+                }
+                val rn := parser.NameAt(nodes, recv)
+                if rn == ""
+                {
+                    r>
+                }
+                val sym := self.st.lookup(rn)
+                if sym.len() == 0 || sym[0].typ.len() == 0 || sym[0].typ[0].kind != core.Kind.Chan
+                {
+                    r>
+                }
+                val mut e2 := sym[0].typ[0].elem.clone()
+                et = e2
+            }
+            if et.len() == 0
+            {
+                r>
+            }
+            if !et[0].equals(at[0])
+            {
+                // 未定型字面量按元素类型窄化（与数组 push / Map set 一致）。
+                val mut litOK := false
+                val mut la := args[0]
+                if isConstLiteralNode2A(nodes, la)
+                {
+                    val mut lf := args[0]
+                    litOK = literalFitsKindA(nodes, lf, kindCode(et[0].kind))
+                }
+                if !litOK
+                {
+                    self.addDiag(self.here(), "通道元素类型不匹配: 期望 '" + et[0].toString() + "', 得到 '" + at[0].toString() + "'")
+                }
+            }
+            r>
+        }
+        // recv / clone 需要元素类型：无注解且尚未由 send 推断出来时，
+        // 明确要求写 Chan<T>。
+        if method == "recv" || method == "clone"
+        {
+            if idx >= 0 && self.chanElemTypes[idx].elem.len() == 0
+            {
+                self.addDiag(self.here(), "无法推断通道元素类型，请在声明处写 'Chan<T>' 注解（或先 send 一个已确定类型的值）")
+            }
+        }
+    }
+    // registerPendingChan 登记「元素类型待推断」的通道变量。
+    fn self mut registerPendingChan(name string) {
+        if name == "" || name == "_"
+        {
+            r>
+        }
+        val mut i := 0
+        for i < self.chanElemTypes.len()
+        {
+            if self.chanElemTypes[i].name == name
+            {
+                r>
+            }
+            i = i + 1
+        }
+        self.chanElemTypes.push(ChanElemEntry { name: name, elem: [] })
+    }
+
+    // pendingChanElem 该名字是否为「元素类型待推断」的通道；返回其记录下标（-1 = 否）。
+    fn self pendingChanIdx(name string) : i64 {
+        val mut i := 0
+        for i < self.chanElemTypes.len()
+        {
+            if self.chanElemTypes[i].name == name
+            {
+                r> i
+            }
+            i = i + 1
+        }
+        r> -1
+    }
+
+    // resolveChanElem 用首个 send 的实参类型确定通道元素类型。
+    // 对应 Go analyzer_expr.go:1414-1435 的 resolveChanElem。
+    fn self mut resolveChanElem(idx i64, elem []core.DataType) {
+        if idx < 0 || idx >= self.chanElemTypes.len()
+        {
+            r>
+        }
+        // 元素类型是 128 位：通道消息槽装不下（8 字节），编译期拒绝
+        // （与注解路径一致，避免无注解时静默产出垃圾）。
+        if elem.len() > 0 && (elem[0].kind == core.Kind.I128 || elem[0].kind == core.Kind.U128)
+        {
+            self.addDiag(self.here(), "通道元素类型不能是 128 位整数（通道消息槽固定 8 字节，无法无损搬运；用 Task<T> 或改传其它类型）")
+        }
+        val mut copy []core.DataType = []
+        val mut i := 0
+        for i < elem.len()
+        {
+            val mut one := elem[i].clone()
+            copy.push(one)
+            i = i + 1
+        }
+        self.chanElemTypes[idx].elem = copy
+    }
+
+    // setChanSymElem 把推断出的元素类型写回符号表里的通道变量。
+    //
+    // `val ch := chan.new(4)` 无注解时，符号表里存的是 `Chan<i64>` 占位；
+    // 首次 send 推断出真实元素类型后必须回填，否则 `ch.recv()` 的
+    // `Option<T>` 推断、跨任务传递的类型检查都会用错的 T。
+    // 对应 Go resolveChanElem 里的 `sym.Type = core.NewChanType(elem)`。
+    fn self mut setChanSymElem(name string, elem []core.DataType) {
+        if name == "" || elem.len() == 0
+        {
+            r>
+        }
+        val mut ct := core.NewChan(core.Prim(core.Kind.I64))
+        val mut ec := elem[0].clone()
+        ct.elem = []
+        ct.elem.push(ec)
+        val mut t []core.DataType = []
+        t.push(ct)
+        self.st.setType(name, t)
+    }
+
+}

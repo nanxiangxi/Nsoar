@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §11
+// 设计要求: 定长数组可作 Map 值；写入/读取都按值复制
+// 判定点: Map 持有独立副本，源变量后续修改不影响 Map，反之亦然
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[string][2]i64 = {"k": [1, 2]}
+    val mut a [2]i64 = [5, 6]
+    m["k"] = a
+    a[0] = 50
+    fmt.Println(fmt.ToString(m["k"][0]))
+
+    val mut v [2]i64 = m["k"]
+    v[1] = 99
+    fmt.Println(fmt.ToString(m["k"][1]))
+    fmt.Println(fmt.ToString(v[1]))
+}

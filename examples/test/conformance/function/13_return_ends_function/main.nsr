@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §2
+// 设计要求: r> 立即结束整个函数，其后的语句不执行
+// 判定点: early() 返回 1，不打印 unreachable、不返回 2
+
+package main
+import "fmt"
+
+fn early() : i64
+{
+    r> 1
+    fmt.Println("unreachable")
+    r> 2
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(early()))
+}

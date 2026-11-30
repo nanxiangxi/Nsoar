@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/06_标准库/README.md（sync.Atomic）
+// 设计要求: 原先需要 mem.atomicLoad/Store/Add/Sub/Cas/Fence 才能做的原子操作，
+//           现在由标准库 sync.Atomic 提供安全 API（内部仍是同一条原子指令）
+// 判定点: Load/Store/FetchAdd/Cas/Swap 语义正确
+package main
+import "fmt"
+import "sync"
+
+fn main()
+{
+    val c := sync.Atomic.New(10)
+    fmt.Println(fmt.ToString(c.Load()))
+    c.Store(20)
+    fmt.Println(fmt.ToString(c.Load()))
+    fmt.Println(fmt.ToString(c.FetchAdd(5)))
+    fmt.Println(fmt.ToString(c.Load()))
+    if c.Cas(25, 100)
+    {
+        fmt.Println("cas-ok")
+    }
+    fmt.Println(fmt.ToString(c.Load()))
+}

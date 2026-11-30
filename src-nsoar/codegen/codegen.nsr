@@ -1,0 +1,1949 @@
+// Package codegen —— LLVM IR 文本发射（自举）
+//
+// 对应 src/codegen/codegen.go 的核心：读 NIR（只读），发 LLVM IR 文本。
+// 这一层不做可变图改写（opt/lower 留在别处），只做「指令 → 文本」映射，
+// 因此与自举的值语义 NIR 模型天然契合。
+//
+// 本文件先落地 CG 状态（寄存器命名、常量解析、类型表）+ 算术/比较/逻辑/
+// 内存/转换指令的发射。字符串常量池、函数/模块发射随后补。
+package codegen
+
+import (
+    "fmt"
+    "nsoar/nir"
+    "strlib"
+)
+
+
+// ============================================================================
+
+// CG 发射期状态。
+struct CG
+{
+    out string
+    vrCount i64
+    tmpCount i64
+    // vrMap VR id → LLVM 值名（%tmp.N）
+    vrMap map[i64]string
+    // vrTypes VR id → LLVM 类型
+    vrTypes map[i64]string
+    // strings 字符串常量池（值 → id）
+    strings map[string]i64
+    strIdents []string
+    // params 形参名 → LLVM 类型（ValRef 直接映射，不 load）
+    params map[string]string
+    // vars 局部变量名 → LLVM 类型（ValRef 从 alloca load）
+    vars map[string]string
+    // body 当前函数体缓冲（EmitFunction 期间 emit 写入这里）
+    body string
+    // inFunc 是否正在发射函数体（emit 目标切换 body/out）
+    inFunc bool
+    // extraAllocas 函数体内临时槽的 alloca 行（发射后提升到入口块）
+    extraAllocas []string
+    // runDecls 外部/运行时函数声明：名 → declare 行（EmitModule 收尾统一发）
+    runDecls map[string]string
+    // definedFnSet 本模块已定义的函数符号（避免 declare 与 define 重名）
+    definedFnSet map[string]bool
+    // curRetType 当前函数的 LLVM 返回类型（emitReturn 常量归一到该类型）
+    curRetType string
+    // globalTypes 全局变量名 → NIR 类型串（emitElemAddr 查全局符号类型用）。
+    globalTypes map[string]string
+    // dbgLine 当前发射指令的源码行（emitInstructionDebug 用）
+    dbgLine i64
+    // mod 当前发射的模块（state/debug 子文件查询函数/全局用）。
+    mod nir.Module
+
+    // ── 调试信息（对应 Go codegen.go 的 D315 字段组）──
+
+    // debugOn 是否生成调试元数据（--debug 开启）
+    debugOn bool
+    // mdNextID 下一个元数据节点 ID
+    mdNextID i64
+    // mdOut 已生成的元数据定义（每行 `!N = ...`）
+    mdOut string
+    // mdMainFile 主源文件的 DIFile 元数据 ID
+    mdMainFile i64
+    // mdCU DICompileUnit 元数据 ID
+    mdCU i64
+    // mdSubType DISubroutineType 元数据 ID
+    mdSubType i64
+    // mdIdent llvm.ident 的元数据 ID
+    mdIdent i64
+    // mdCurFile 当前函数的 DIFile 元数据 ID（declareLocalVar 用）
+    mdCurFile i64
+    // currentSubprog 当前函数的 DISubprogram 元数据 ID（0 = 不在函数内）
+    currentSubprog i64
+    // currentFnLine 当前函数起始行（指令行号未知时回退用）
+    currentFnLine i64
+    // dbgDeclareDeclared 是否已声明 llvm.dbg.declare 内建
+    dbgDeclareDeclared bool
+    // pendingDecls 待发射的 declare 行（内建函数声明）
+    pendingDecls []string
+    // mdFiles DIFile 源路径（与 mdFileIDs 同序）
+    mdFiles []string
+    // mdFileIDs 对应 DIFile 元数据 ID
+    mdFileIDs []i64
+    // mdSubprogNames DISubprogram 函数名（与 mdSubprogIDs 同序）
+    mdSubprogNames []string
+    // mdSubprogIDs 对应 DISubprogram 元数据 ID
+    mdSubprogIDs []i64
+    // mdLocs DILocation 去重键
+    mdLocs []MdLocKey
+    // mdLocIDs 对应 DILocation 元数据 ID
+    mdLocIDs []i64
+    // mdBasicTypeKeys DIBasicType 的 LLVM 类型串
+    mdBasicTypeKeys []string
+    // mdBasicTypeIDs 对应 DIBasicType 元数据 ID
+    mdBasicTypeIDs []i64
+    // mdVarKeys DILocalVariable 去重键
+    mdVarKeys []string
+    // mdVarIDs 对应 DILocalVariable 元数据 ID
+    mdVarIDs []i64
+
+    // ── 无栈状态机（对应 Go codegen.go:74-76，backend=states）──
+
+    // stateful 当前函数是否按状态机发射
+    stateful bool
+    // frameSlotNames 帧槽键（"n:<name>" / "v:<id>"），与 frameSlotOffsets 同序。
+    //
+    // Go 用 map[string]int64；自举用平行数组（键含 string，且需要按序查）。
+    frameSlotNames []string
+    // frameSlotOffsets 对应帧内偏移
+    frameSlotOffsets []i64
+    // spillVRs 需要落槽的 VR id（nir.Function.FrameSpill）
+    spillVRs []i64
+    // shCount 守卫块序号（emitGuardedDivMod 等生成唯一标签用，Go 的 shCount）
+    shCount i64
+}
+
+fn NewCG() : CG
+{
+    r> CG { out: "", vrCount: 0, tmpCount: 0, vrMap: {}, vrTypes: {}, strings: {}, strIdents: [], params: {}, vars: {}, body: "", inFunc: false, extraAllocas: [], runDecls: {}, definedFnSet: {}, curRetType: "", globalTypes: {}, mod: nir.NewModule(""), dbgLine: 0, debugOn: false, mdNextID: 0, mdOut: "", mdMainFile: 0, mdCU: 0, mdSubType: 0, mdIdent: 0, mdCurFile: 0, currentSubprog: 0, currentFnLine: 0, dbgDeclareDeclared: false, pendingDecls: [], mdFiles: [], mdFileIDs: [], mdSubprogNames: [], mdSubprogIDs: [], mdLocs: [], mdLocIDs: [], mdBasicTypeKeys: [], mdBasicTypeIDs: [], mdVarKeys: [], mdVarIDs: [], stateful: false, frameSlotNames: [], frameSlotOffsets: [], spillVRs: [], shCount: 0 }
+}
+
+impl CG
+{
+    fn self mut emit(s string)
+    {
+        if self.inFunc
+        {
+            self.body = self.body + s
+        }
+        else
+        {
+            self.out = self.out + s
+        }
+    }
+
+    // Text 返回已发射文本（测试/上层取用）。
+    fn self mut Text() : string
+    {
+        r> self.out
+    }
+
+    // allocScratch 登记一个函数体临时槽 alloca（发射后提升到入口块）。
+    fn self mut allocScratch(name string, llType string)
+    {
+        self.extraAllocas.push("  " + name + " = alloca " + llType + "\n")
+    }
+
+    // vrName 取/分配 VR 的 LLVM 值名（%tmp.N，单调递增）。
+    fn self mut vrName(id i64) : string
+    {
+        if self.vrMap.has(id)
+        {
+            r> self.vrMap[id]
+        }
+        val name := "%tmp." + fmt.ToString(self.vrCount)
+        self.vrCount = self.vrCount + 1
+        self.vrMap[id] = name
+        r> name
+    }
+
+    // addString 登记字符串常量，返回 id（去重）。
+    fn self mut addString(v string) : i64
+    {
+        if self.strings.has(v)
+        {
+            r> self.strings[v]
+        }
+        val id := self.strIdents.len()
+        self.strings[v] = id
+        self.strIdents.push(v)
+        r> id
+    }
+
+    // resolve 把 NIR Value 渲染成 LLVM 操作数文本。
+    fn self mut resolve(v nir.Value) : string
+    {
+        val mut r := "0"
+        match v
+        {
+            nir.Value.VNone => { }
+            nir.Value.VReg(id) =>
+            {
+                if self.vrMap.has(id)
+                {
+                    r = self.vrMap[id]
+                }
+                else
+                {
+                    r = "%tmp." + fmt.ToString(id)
+                }
+            }
+            nir.Value.CInt(iv, bv) =>
+            {
+                r = fmt.ToString(iv)
+                if bv != ""
+                {
+                    r = bv
+                }
+            }
+            nir.Value.CBool(bv) =>
+            {
+                r = "0"
+                if bv
+                {
+                    r = "1"
+                }
+            }
+            nir.Value.CFloat(fv) => { r = llvmFPLit(fv) }
+            nir.Value.VarR(name) => { r = "%" + name }
+            nir.Value.FnR(name) => { r = "@" + mapFuncName(name) }
+            nir.Value.CStr(sv, sid) => { r = self.resolveCStr(sv, sid) }
+            nir.Value.CCStr(sv) => { r = self.resolveCCStr(sv) }
+        }
+        r> r
+    }
+
+    // resolveCStr 字符串常量：静态对象，取数据指针（stateful 无关，简化为 gep）。
+    fn self mut resolveCStr(sv string, sid0 i64) : string
+    {
+        val sid := self.addString(sv)
+        val n := sv.len()
+        val tmp := "%strlit." + fmt.ToString(sid) + "." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + tmp + " = getelementptr { i64, i64, [" + fmt.ToString(n + 1) + " x i8] }, { i64, i64, [" + fmt.ToString(n + 1) + " x i8] }* @.strlit." + fmt.ToString(sid) + ", i32 0, i32 2, i32 0\n")
+        r> tmp
+    }
+
+    // resolveCCStr 原始 C 字符串常量：取全局字符数组地址。
+    fn self mut resolveCCStr(sv string) : string
+    {
+        val sid := self.addString(sv)
+        val n := sv.len()
+        val tmp := "%cstr." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + tmp + " = getelementptr [" + fmt.ToString(n + 1) + " x i8], [" + fmt.ToString(n + 1) + " x i8]* @.str." + fmt.ToString(sid) + ", i32 0, i32 0\n")
+        r> tmp
+    }
+
+    // emitInstruction 单条 NIR 指令 → LLVM 文本行。
+    fn self mut emitInstruction(inst nir.Inst)
+    {
+        match inst
+        {
+            nir.Inst.Add(res, lhs, rhs, typ) => { self.emitABin(res, lhs, rhs, typ, "add", "fadd") }
+            nir.Inst.Sub(res, lhs, rhs, typ) => { self.emitABin(res, lhs, rhs, typ, "sub", "fsub") }
+            nir.Inst.Mul(res, lhs, rhs, typ) => { self.emitABin(res, lhs, rhs, typ, "mul", "fmul") }
+            nir.Inst.Div(res, lhs, rhs, typ) => { self.emitDiv(res, lhs, rhs, typ) }
+            nir.Inst.Mod(res, lhs, rhs, typ) => { self.emitMod(res, lhs, rhs, typ) }
+            nir.Inst.BitAnd(res, lhs, rhs, typ) => { self.emitABin(res, lhs, rhs, typ, "and", "and") }
+            nir.Inst.BitOr(res, lhs, rhs, typ) => { self.emitABin(res, lhs, rhs, typ, "or", "or") }
+            nir.Inst.BitXor(res, lhs, rhs, typ) => { self.emitABin(res, lhs, rhs, typ, "xor", "xor") }
+            nir.Inst.Shl(res, lhs, rhs, typ) => { self.emitABin(res, lhs, rhs, typ, "shl", "shl") }
+            nir.Inst.Shr(res, lhs, rhs, typ) => { self.emitABin(res, lhs, rhs, typ, "ashr", "ashr") }
+            nir.Inst.And(res, lhs, rhs) => { self.emitLogic("and", res, lhs, rhs) }
+            nir.Inst.Or(res, lhs, rhs) => { self.emitLogic("or", res, lhs, rhs) }
+            nir.Inst.Not(res, v) => { self.emitLogic("xor", res, v, nir.Value.CBool(true)) }
+            nir.Inst.BitNot(res, v, typ) => { self.emitBitNot(res, v, typ) }
+            nir.Inst.ICmp(res, cond, lhs, rhs, typ) => { self.emitCmp("icmp", res, cond, lhs, rhs, typ) }
+            nir.Inst.FCmp(res, cond, lhs, rhs, typ) => { self.emitCmp("fcmp", res, cond, lhs, rhs, typ) }
+            nir.Inst.Load(res, typ, ptr) => { self.emitLoad(res, typ, ptr) }
+            nir.Inst.Store(v, ptr, typ) => { self.emitStore(v, ptr, typ) }
+            nir.Inst.Alloca(res, typ) => { self.emitAlloca(res, typ) }
+            nir.Inst.Bitcast(res, v, from, to) => { self.emitCast("bitcast", res, v, from, to) }
+            nir.Inst.Trunc(res, v, to) => { self.emitCast1("trunc", res, v, to) }
+            nir.Inst.SExt(res, v, to) => { self.emitCast1("sext", res, v, to) }
+            nir.Inst.ZExt(res, v, to) => { self.emitCast1("zext", res, v, to) }
+            nir.Inst.FPTrunc(res, v, to) => { self.emitCast1("fptrunc", res, v, to) }
+            nir.Inst.FPExt(res, v, to) => { self.emitCast1("fpext", res, v, to) }
+            nir.Inst.SitToFp(res, v, from, to) => { self.emitSitToFp(res, v, from, to) }
+            nir.Inst.FPToSi(res, v, from, to) => { self.emitFPToSi(res, v, from, to) }
+            nir.Inst.IntToPtr(res, iv, typ) => { self.emitToPtr("inttoptr", res, iv, typ) }
+            nir.Inst.PtrToInt(res, ptr, typ) => { self.emitToPtr("ptrtoint", res, ptr, typ) }
+            nir.Inst.Branch(targetId) => { self.emit("  br label %bb." + fmt.ToString(targetId) + "\n") }
+            nir.Inst.CondBranch(cond, thenId, elseId) => { self.emitCondBr(cond, thenId, elseId) }
+            nir.Inst.Return(v) => { self.emitReturn(v) }
+            nir.Inst.ValDecl(name, typ, init, isMut, line) => { self.emitValDecl(name, typ, init) }
+            nir.Inst.ValRef(res, name, typ) => { self.emitValRef(res, name, typ) }
+            nir.Inst.Write(name, v) => { self.emitWrite(name, v) }
+            nir.Inst.Call(res, fname, args, retType, suspend, activeVars, cancelDrops, cancelDefers, boundsProven, tail) => { self.emitCall(res, fname, args, retType, tail) }
+            nir.Inst.GlobalLoad(res, name, typ) => { self.emitGlobalLoad(res, name, typ) }
+            nir.Inst.GlobalStore(name, typ, v) => { self.emitGlobalStore(name, typ, v) }
+            nir.Inst.GlobalAddr(res, name, typ) => { self.emitGlobalAddr(res, name, typ) }
+            nir.Inst.StructGet(res, obj, field, ft, fi, fo) => { self.emitStructGet(res, obj, ft, fo) }
+            nir.Inst.StructSet(obj, field, v, ft, fi, fo) => { self.emitStructSet(obj, v, ft, fo) }
+            nir.Inst.CallIndirect(res, fnPtr, args, retType, argTypes) => { self.emitCallIndirect(res, fnPtr, args, retType) }
+            nir.Inst.Atomic(op, res, ptr, a, b) => { self.emitAtomic(op, res, ptr, a, b) }
+            nir.Inst.TupleSet(buffer, index, v, typ) => { self.emitTupleSet(buffer, index, v, typ) }
+            nir.Inst.TupleGet(res, buffer, index, typ) => { self.emitTupleGet(res, buffer, index, typ) }
+            nir.Inst.ScopeBegin(label, arena) => { self.emitScopeBegin(arena) }
+            nir.Inst.ArrNew(res, et, size, arena) => { self.emitArrNew(res, et, size, arena) }
+            nir.Inst.StrConcat(res, l, r) => { self.emitStrConcat(res, l, r) }
+            nir.Inst.ArrLen(res, arr) => { self.emitArrLen(res, arr) }
+            nir.Inst.StrLen(res, s) => { self.emitStrLen(res, s) }
+            nir.Inst.ArrGet(res, arr, index, et, bp) => { self.emitArrGet(res, arr, index, et, bp) }
+            nir.Inst.ArrSet(arr, index, v, et, bp) => { self.emitArrSet(arr, index, v, et, bp) }
+            nir.Inst.ArrPush(res, arr, v, elemType, arena) => { self.emitArrPush(res, arr, v, elemType, arena) }            nir.Inst.ArrReserve(res, arr, n, elemType, arena) => { self.emitArrReserve(res, arr, n, elemType, arena) }
+            nir.Inst.ArrPop(res, arr, elemType) => { self.emitArrPop(res, arr, elemType) }
+            nir.Inst.ArrRemove(res, arr, index, elemType) => { self.emitArrRemove(res, arr, index, elemType) }
+            nir.Inst.MapLen(res, m) => { self.emitMapLen(res, m) }
+            nir.Inst.MapHas(res, m, key, keyType, valType) => { self.emitMapHas(res, m, key, keyType, valType) }
+            nir.Inst.MapDel(m, key, keyType, valType, desc) => { self.emitMapDel(m, key, keyType, valType, desc) }
+            nir.Inst.MapKeys(res, m, valType) => { self.emitMapKeys(res, m, valType) }
+            nir.Inst.MapValues(res, m, valType) => { self.emitMapValues(res, m, valType) }
+            nir.Inst.ValAddr(res, name, asMutArg) => { self.emitValAddr(res, name, asMutArg) }
+            nir.Inst.ElemAddr(res, base, symbol, offset, index, elemSize, asMutArg) => { self.emitElemAddr(res, base, symbol, offset, index, elemSize) }
+            nir.Inst.StackAlloc(res, size) => { }
+            nir.Inst.ScopeEnd(label, vars, pops) => { self.emitScopeEnd(pops) }
+            _ => { }
+        }
+    }
+
+    // emitCall 直接调用：归一化实参宽度（bool/窄整数→i64）后发 call。
+    fn self mut emitCall(res nir.Value, fname string, args []nir.Value, retType string, tail bool)
+    {
+        val lret := nir.MapTypeToLLVM(retType)
+        val fnSym := mapFuncName(fname)
+        val runtime := isRuntimeName(fnSym)
+        val mapKey := mapKeyArgIndex(fnSym)
+        val mut argStr := ""
+        val mut i := 0
+        for i < args.len()
+        {
+            if i > 0
+            {
+                argStr = argStr + ", "
+            }
+            val mut at := self.resolveType(args[i])
+            val mut av := self.resolve(args[i])
+            if i == mapKey
+            {
+                av = self.mapKeyOperand(args[i], at)
+                at = "i64"
+            }
+            else if runtime && at == "i1"
+            {
+                val ext := "%boolext." + fmt.ToString(self.tmpCount)
+                self.tmpCount = self.tmpCount + 1
+                self.emit("  " + ext + " = zext i1 " + av + " to i64\n")
+                at = "i64"
+                av = ext
+            }
+            else if runtime && isNarrowInt(at)
+            {
+                val ext := "%intext." + fmt.ToString(self.tmpCount)
+                self.tmpCount = self.tmpCount + 1
+                self.emit("  " + ext + " = sext " + at + " " + av + " to i64\n")
+                at = "i64"
+                av = ext
+            }
+            argStr = argStr + at + " " + av
+            i = i + 1
+        }
+        val mut kw := "call"
+        if tail
+        {
+            kw = "tail call"
+        }
+        // 对外部/运行时函数登记 declare（本模块未定义的符号）。
+        if runtime && !self.definedFnSet.has(fnSym)
+        {
+            self.registerDecl(fnSym, lret, argStr)
+        }
+        if vrIdOf(res) >= 0 && lret != "void"
+        {
+            self.emit("  " + self.vrName(vrIdOf(res)) + " = " + kw + " " + lret + " @" + fnSym + "(" + argStr + ")\n")
+            self.setVrType(res, lret)
+            r>
+        }
+        self.emit("  " + kw + " " + lret + " @" + fnSym + "(" + argStr + ")\n")
+    }
+
+    // registerDecl 登记外部函数声明（从实参串里提取类型列表）。
+    fn self mut registerDecl(fnSym string, retType string, argStr string)
+    {
+        if self.runDecls.has(fnSym)
+        {
+            r>
+        }
+        // 从 "i64 %a, i8* %b" 提取 "i64, i8*"
+        val mut types := ""
+        val mut i := 0
+        val parts := SplitArgs(argStr)
+        for i < parts.len()
+        {
+            if i > 0
+            {
+                types = types + ", "
+            }
+            types = types + ArgTypeOf(parts[i])
+            i = i + 1
+        }
+        self.runDecls[fnSym] = "declare " + retType + " @" + fnSym + "(" + types + ")"
+    }
+
+    // mapKeyOperand 把 Map 键统一成 i64 机器字（指针 ptrtoint / 浮点 bitcast / bool zext）。
+    fn self mut mapKeyOperand(key nir.Value, keyType string) : string
+    {
+        if keyType == "i64" || keyType == ""
+        {
+            r> self.resolve(key)
+        }
+        val t := "%kconv." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        if keyType == "i1"
+        {
+            self.emit("  " + t + " = zext i1 " + self.resolve(key) + " to i64\n")
+            r> t
+        }
+        if keyType == "double" || keyType == "float"
+        {
+            self.emit("  " + t + " = bitcast " + keyType + " " + self.resolve(key) + " to i64\n")
+            r> t
+        }
+        self.emit("  " + t + " = ptrtoint " + keyType + " " + self.resolve(key) + " to i64\n")
+        r> t
+    }
+
+    fn self mut emitGlobalLoad(res nir.Value, name string, typ string)
+    {
+        val lt := nir.MapTypeToLLVM(typ)
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = load " + lt + ", ptr @" + name + "\n")
+        self.setVrType(res, lt)
+    }
+
+    fn self mut emitGlobalStore(name string, typ string, v nir.Value)
+    {
+        val lt := nir.MapTypeToLLVM(typ)
+        self.emit("  store " + lt + " " + self.resolve(v) + ", ptr @" + name + "\n")
+    }
+
+    fn self mut emitGlobalAddr(res nir.Value, name string, typ string)
+    {
+        val lt := nir.MapTypeToLLVM(typ)
+        self.setVrType(res, lt + "*")
+        self.vrMap[vrIdOf(res)] = "@" + name
+    }
+
+    // emitStructGet 取字段：gep i8* 偏移 → bitcast 字段指针 → load。
+    fn self mut emitStructGet(res nir.Value, obj nir.Value, fieldType string, fieldOffset i64)
+    {
+        val id := self.vrName(vrIdOf(res))
+        val mut ft := nir.MapTypeToLLVM(fieldType)
+        if ft == "void"
+        {
+            ft = "i8*"
+        }
+        self.emit("  " + id + ".gep = getelementptr i8, i8* " + self.resolve(obj) + ", i64 " + fmt.ToString(fieldOffset) + "\n")
+        self.emit("  " + id + ".bc = bitcast i8* " + id + ".gep to " + ft + "*\n")
+        self.emit("  " + id + " = load " + ft + ", " + ft + "* " + id + ".bc\n")
+        self.setVrType(res, ft)
+    }
+
+    // emitStructSet 写字段：gep i8* 偏移 → bitcast → store。
+    fn self mut emitStructSet(obj nir.Value, v nir.Value, fieldType string, fieldOffset i64)
+    {
+        val mut ft := nir.MapTypeToLLVM(fieldType)
+        if ft == "void"
+        {
+            ft = "i8*"
+        }
+        val t := "%tmp." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + t + ".gep = getelementptr i8, i8* " + self.resolve(obj) + ", i64 " + fmt.ToString(fieldOffset) + "\n")
+        self.emit("  " + t + ".bc = bitcast i8* " + t + ".gep to " + ft + "*\n")
+        self.emit("  store " + ft + " " + self.resolve(v) + ", " + ft + "* " + t + ".bc\n")
+    }
+
+    // emitCallIndirect 间接调用：<ret> (<argtypes>) <fnPtr>(<args>)。
+    fn self mut emitCallIndirect(res nir.Value, fnPtr nir.Value, args []nir.Value, retType string)
+    {
+        val lret := nir.MapTypeToLLVM(retType)
+        val mut argTypes := ""
+        val mut argVals := ""
+        val mut i := 0
+        for i < args.len()
+        {
+            if i > 0
+            {
+                argTypes = argTypes + ", "
+                argVals = argVals + ", "
+            }
+            val at := self.resolveType(args[i])
+            argTypes = argTypes + at
+            argVals = argVals + at + " " + self.resolve(args[i])
+            i = i + 1
+        }
+        val sig := lret + " (" + argTypes + ")"
+        if vrIdOf(res) >= 0 && lret != "void"
+        {
+            self.emit("  " + self.vrName(vrIdOf(res)) + " = call " + sig + " " + self.resolve(fnPtr) + "(" + argVals + ")\n")
+            self.setVrType(res, lret)
+            r>
+        }
+        self.emit("  call " + sig + " " + self.resolve(fnPtr) + "(" + argVals + ")\n")
+    }
+
+    // emitAtomic 原子操作（操作数归一到 i64，原子槽恒 8 字节）。
+    fn self mut emitAtomic(op string, res nir.Value, ptr nir.Value, a nir.Value, b nir.Value)
+    {
+        val p := self.resolve(ptr)
+        val mut rp := ""
+        if vrIdOf(res) >= 0
+        {
+            rp = self.vrName(vrIdOf(res)) + " = "
+        }
+        if op == "load"
+        {
+            self.emit("  " + rp + "load atomic i64, i8* " + p + " seq_cst, align 8\n")
+        }
+        else if op == "store"
+        {
+            self.emit("  store atomic i64 " + self.atomicI64(a) + ", i8* " + p + " seq_cst, align 8\n")
+        }
+        else if op == "add" || op == "sub"
+        {
+            val own := "%atold." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            val av := self.atomicI64(a)
+            self.emit("  " + own + " = atomicrmw " + op + " i8* " + p + ", i64 " + av + " seq_cst, align 8\n")
+            self.emit("  " + rp + op + " i64 " + own + ", " + av + "\n")
+        }
+        else if op == "cas"
+        {
+            val tup := "%atcmp." + fmt.ToString(self.tmpCount)
+            self.tmpCount = self.tmpCount + 1
+            self.emit("  " + tup + " = cmpxchg i8* " + p + ", i64 " + self.atomicI64(a) + ", i64 " + self.atomicI64(b) + " seq_cst seq_cst, align 8\n")
+            if vrIdOf(res) >= 0
+            {
+                self.emit("  " + rp + "extractvalue { i64, i1 } " + tup + ", 0\n")
+            }
+        }
+        else if op == "fence"
+        {
+            self.emit("  fence seq_cst\n")
+        }
+        if vrIdOf(res) >= 0
+        {
+            self.setVrType(res, "i64")
+        }
+    }
+
+    // atomicI64 原子操作数归一到 i64（窄整数有符号扩展）。
+    fn self mut atomicI64(v nir.Value) : string
+    {
+        val t := self.resolveType(v)
+        if t == "i64" || t == ""
+        {
+            r> self.resolve(v)
+        }
+        val out := "%atext." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        if t == "i1"
+        {
+            self.emit("  " + out + " = zext i1 " + self.resolve(v) + " to i64\n")
+            r> out
+        }
+        self.emit("  " + out + " = sext " + t + " " + self.resolve(v) + " to i64\n")
+        r> out
+    }
+
+    // emitTupleSet 元组槽写入：gep i8* + index*8 → store。
+    fn self mut emitTupleSet(buffer nir.Value, index i64, v nir.Value, typ string)
+    {
+        val ptr := "%ts." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + ptr + " = getelementptr i8, i8* " + self.resolve(buffer) + ", i64 " + fmt.ToString(index * 8) + "\n")
+        self.emit("  store " + nir.MapTypeToLLVM(typ) + " " + self.resolve(v) + ", ptr " + ptr + "\n")
+    }
+
+    // emitTupleGet 元组槽读取：gep i8* + index*8 → load。
+    fn self mut emitTupleGet(res nir.Value, buffer nir.Value, index i64, typ string)
+    {
+        val ptr := "%tg." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + ptr + " = getelementptr i8, i8* " + self.resolve(buffer) + ", i64 " + fmt.ToString(index * 8) + "\n")
+        val lt := nir.MapTypeToLLVM(typ)
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = load " + lt + ", ptr " + ptr + "\n")
+        self.setVrType(res, lt)
+    }
+
+    // emitScopeBegin arena 作用域进入：压栈水位（非 arena 零成本）。
+    fn self mut emitScopeBegin(arena bool)
+    {
+        if arena
+        {
+            // 登记 declare：runDecls 收尾统一发，否则 clang 会把调用当隐式声明。
+            self.registerDecl("nsoar_arena_push", "void", "")
+            self.emit("  call void @nsoar_arena_push()\n")
+            r>
+        }
+    }
+
+    // emitScopeEnd 作用域退出：发 Pops 次 arena 水位回滚。
+    //
+    // Pops 由翻译层在 push 决策定型后**编译期回填**（提前退出点经过几层
+    // 已 push 的作用域，翻译完才知道准确数量）。运行时只看到数量准确的
+    // pop 序列——与 Go 的 injector 展开 ScopeEndInst 完全同构。
+    fn self mut emitScopeEnd(pops i64)
+    {
+        if pops <= 0
+        {
+            r>
+        }
+        self.registerDecl("nsoar_arena_pop", "void", "")
+        val mut i := 0
+        for i < pops
+        {
+            self.emit("  call void @nsoar_arena_pop()\n")
+            i = i + 1
+        }
+    }
+
+
+    // emitValDecl 局部变量声明：alloca 已在入口块统一分配，这里只 store 初值。
+    fn self mut emitValDecl(name string, typ string, init nir.Value)
+    {
+        if nir.IsNone(init)
+        {
+            r>
+        }
+        val lt := nir.MapTypeToLLVM(typ)
+        self.emit("  store " + lt + " " + self.resolve(init) + ", " + lt + "* %" + name + "\n")
+    }
+
+    // emitValRef 变量读取：形参直接映射到 %name，局部变量从 alloca load。
+    fn self mut emitValRef(res nir.Value, name string, typ string)
+    {
+        val lt := nir.MapTypeToLLVM(typ)
+        val id := vrIdOf(res)
+        if self.vars.has(name)
+        {
+            self.vrMap[id] = "%tmp." + fmt.ToString(self.vrCount)
+            self.vrCount = self.vrCount + 1
+            self.vrTypes[id] = lt
+            self.emit("  " + self.vrMap[id] + " = load " + lt + ", " + lt + "* %" + name + "\n")
+            r>
+        }
+        self.vrMap[id] = "%" + name
+        self.vrTypes[id] = lt
+    }
+
+    // emitWrite 变量赋值：store 到 alloca 槽。
+    fn self mut emitWrite(name string, v nir.Value)
+    {
+        val lt := self.resolveType(v)
+        self.emit("  store " + lt + " " + self.resolve(v) + ", " + lt + "* %" + name + "\n")
+    }
+
+    // emitABin 二目算术/位运算（浮点用 fpOp，整数用 intOp）。
+    fn self mut emitABin(res nir.Value, lhs nir.Value, rhs nir.Value, typ string, intOp string, fpOp string)
+    {
+        val lt := nir.MapTypeToLLVM(typ)
+        val mut op := intOp
+        if lt == "double" || lt == "float"
+        {
+            op = fpOp
+        }
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = " + op + " " + lt + " " + self.resolve(lhs) + ", " + self.resolve(rhs) + "\n")
+        self.setVrType(res, lt)
+    }
+
+    // emitLogic i1 逻辑运算（and/or/xor）。
+    fn self mut emitLogic(op string, res nir.Value, lhs nir.Value, rhs nir.Value)
+    {
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = " + op + " i1 " + self.resolve(lhs) + ", " + self.resolve(rhs) + "\n")
+        self.setVrType(res, "i1")
+    }
+
+    fn self mut emitBitNot(res nir.Value, v nir.Value, typ string)
+    {
+        val lt := nir.MapTypeToLLVM(typ)
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = xor " + lt + " " + self.resolve(v) + ", -1\n")
+        self.setVrType(res, lt)
+    }
+
+    // emitCmp 比较指令（icmp/fcmp），结果 i1。指针比较把 0 换成 null。
+    fn self mut emitCmp(op string, res nir.Value, cond string, lhs nir.Value, rhs nir.Value, typ string)
+    {
+        val lt := nir.MapTypeToLLVM(typ)
+        val mut l := self.resolve(lhs)
+        val mut r := self.resolve(rhs)
+        if lt == "i8*"
+        {
+            if l == "0"
+            {
+                l = "null"
+            }
+            if r == "0"
+            {
+                r = "null"
+            }
+        }
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = " + op + " " + cond + " " + lt + " " + l + ", " + r + "\n")
+        self.setVrType(res, "i1")
+    }
+
+    // emitAlloca 栈槽分配：`%r = alloca <类型>`。
+    // 只用于降级阶段产生的临时槽（Map 值落地等）。直接在当前位置发射——
+    // 它们都在基本块开头附近，不会有循环内反复 alloca 导致的栈增长问题。
+    fn self mut emitAlloca(res nir.Value, typ string)
+    {
+        val mut lt := nir.MapTypeToLLVM(typ)
+        if lt == "void"
+        {
+            lt = "i8*"
+        }
+        val id := self.vrName(vrIdOf(res))
+        self.emit("  " + id + " = alloca " + lt + "\n")
+        self.setVrType(res, lt)
+    }
+
+    fn self mut emitLoad(res nir.Value, typ string, ptr nir.Value)
+    {
+        val mut lt := nir.MapTypeToLLVM(typ)
+        if lt == "void"
+        {
+            lt = "i8*"
+        }
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = load " + lt + ", ptr " + self.resolve(ptr) + "\n")
+        self.setVrType(res, lt)
+    }
+
+    fn self mut emitStore(v nir.Value, ptr nir.Value, typ string)
+    {
+        val mut lt := typ
+        if lt == ""
+        {
+            lt = self.resolveType(v)
+        }
+        // 必须写 `<类型>*` 而不是裸 `ptr`：LLVM 的 store 指令要求
+        // 指针操作数带元素类型（`store i64 %v, i64* %p`），裸 `ptr`
+        // 会报 "defined with type 'ptr' but expected 'i64'"。
+        self.emit("  store " + lt + " " + self.resolve(v) + ", " + lt + "* " + self.resolve(ptr) + "\n")
+    }
+
+    fn self mut emitCast(op string, res nir.Value, v nir.Value, from string, to string)
+    {
+        val lf := nir.MapTypeToLLVM(from)
+        val lto := nir.MapTypeToLLVM(to)
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = " + op + " " + lf + " " + self.resolve(v) + " to " + lto + "\n")
+        self.setVrType(res, lto)
+    }
+
+    fn self mut emitCast1(op string, res nir.Value, v nir.Value, to string)
+    {
+        val lto := nir.MapTypeToLLVM(to)
+        val lfrom := self.resolveType(v)
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = " + op + " " + lfrom + " " + self.resolve(v) + " to " + lto + "\n")
+        self.setVrType(res, lto)
+    }
+
+    fn self mut emitToPtr(op string, res nir.Value, v nir.Value, typ string)
+    {
+        val mut lt := nir.MapTypeToLLVM(typ)
+        if lt == "void"
+        {
+            lt = "i8*"
+        }
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = " + op + " " + self.resolveType(v) + " " + self.resolve(v) + " to " + lt + "\n")
+        self.setVrType(res, lt)
+    }
+
+    fn self mut emitCondBr(cond nir.Value, thenId i64, elseId i64)
+    {
+        self.emit("  br i1 " + self.resolve(cond) + ", label %bb." + fmt.ToString(thenId) + ", label %bb." + fmt.ToString(elseId) + "\n")
+    }
+
+    fn self mut emitReturn(v nir.Value)
+    {
+        match v
+        {
+            nir.Value.VNone => { self.emit("  ret void\n") }
+            _ =>
+            {
+                // 常量返回：按函数返回类型归一并输出（避免 i32 函数 ret i64 0）。
+                val rt := self.curRetType
+                if rt != "" && rt != "void"
+                {
+                    match v
+                    {
+                        nir.Value.CInt(iv, bv) =>
+                        {
+                            val mut lit := bv
+                            if lit == ""
+                            {
+                                lit = fmt.ToString(iv)
+                            }
+                            self.emit("  ret " + rt + " " + lit + "\n")
+                            r>
+                        }
+                        nir.Value.CFloat(fv) =>
+                        {
+                            self.emit("  ret " + rt + " " + llvmFPLit(fv) + "\n")
+                            r>
+                        }
+                        _ => { }
+                    }
+                }
+                self.emit("  ret " + self.resolveType(v) + " " + self.resolve(v) + "\n")
+            }
+        }
+    }
+
+}
+
+// ============================================================================
+
+impl CG {
+    // emitStrConcat 字符串拼接：`nsoar_string_concat(lhs, rhs)` → i8*。
+    // 字符串的 `+` 必须是拼接而不是整数加法——用 add i64 会得到非法 IR
+    // （操作数是 i8*，被当整数相加）。
+    fn self mut emitStrConcat(res nir.Value, lhs nir.Value, rhs nir.Value)
+    {
+        self.registerDecl("nsoar_string_concat", "i8*", "i8* %a, i8* %b")
+        val id := self.vrName(vrIdOf(res))
+        self.emit("  " + id + " = call i8* @nsoar_string_concat(i8* " + self.resolve(lhs) + ", i8* " + self.resolve(rhs) + ")\n")
+        self.setVrType(res, "i8*")
+    }
+
+    // emitArrNew 新建数组：`nsoar_array_new(元素槽宽, 元素个数)`。
+    // arena=true 时走 arena 变体（作用域内存，零 malloc）。
+    fn self mut emitArrNew(res nir.Value, elemType string, size nir.Value, arena bool)
+    {
+        val mut fnName := "nsoar_array_new"
+        if arena
+        {
+            fnName = "nsoar_array_arena"
+        }
+        self.registerDecl(fnName, "i8*", "i64 %e, i64 %n")
+        val id := self.vrName(vrIdOf(res))
+        self.emit("  " + id + " = call i8* @" + fnName + "(i64 " + fmt.ToString(nir.SlotBytes(elemType)) + ", i64 " + self.resolve(size) + ")\n")
+        self.setVrType(res, "i8*")
+    }
+
+    // emitArrLen 数组长度：`nsoar_array_len(arr)` → i64。
+    fn self mut emitArrLen(res nir.Value, arr nir.Value)
+    {
+        self.registerDecl("nsoar_array_len", "i64", "i8* %a")
+        val id := self.vrName(vrIdOf(res))
+        self.emit("  " + id + " = call i64 @nsoar_array_len(i8* " + self.resolve(arr) + ")\n")
+        self.setVrType(res, "i64")
+    }
+
+    // emitStrLen 字符串长度：`nsoar_string_len(s)` → i64。
+    fn self mut emitStrLen(res nir.Value, s nir.Value)
+    {
+        self.registerDecl("nsoar_string_len", "i64", "i8* %s")
+        val id := self.vrName(vrIdOf(res))
+        self.emit("  " + id + " = call i64 @nsoar_string_len(i8* " + self.resolve(s) + ")\n")
+        self.setVrType(res, "i64")
+    }
+
+    // emitArrGet 下标读取：`nsoar_array_get(arr, idx, 槽宽)` 返回元素指针，
+    // 再按元素类型 load 出值。
+    fn self mut emitArrGet(res nir.Value, arr nir.Value, index nir.Value, elemType string, boundsProven bool)
+    {
+        self.registerDecl("nsoar_array_get", "i8*", "i8* %a, i64 %i, i64 %n")
+        val mut et := elemType
+        if et == ""
+        {
+            et = "i8*"
+        }
+        val mut le := nir.MapTypeToLLVM(et)
+        if le == "void"
+        {
+            le = "i8*"
+        }
+        val p := "%ag." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + p + " = call i8* @nsoar_array_get(i8* " + self.resolve(arr) + ", i64 " + self.resolve(index) + ", i64 " + fmt.ToString(nir.SlotBytes(et)) + ")\n")
+        val id := self.vrName(vrIdOf(res))
+        self.emit("  " + id + ".bc = bitcast i8* " + p + " to " + le + "*\n")
+        self.emit("  " + id + " = load " + le + ", " + le + "* " + id + ".bc\n")
+        self.setVrType(res, le)
+    }
+
+    // emitArrSet 下标写入：值先按元素类型落到临时槽，再交给运行时复制。
+    fn self mut emitArrSet(arr nir.Value, index nir.Value, v nir.Value, elemType string, boundsProven bool)
+    {
+        self.registerDecl("nsoar_array_set", "void", "i8* %a, i64 %i, i8* %v, i64 %n")
+        val mut et := elemType
+        if et == ""
+        {
+            et = "i8*"
+        }
+        val mut le := nir.MapTypeToLLVM(et)
+        if le == "void"
+        {
+            le = "i8*"
+        }
+        val slot := "%as." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + slot + " = alloca " + le + "\n")
+        self.emit("  store " + le + " " + self.resolve(v) + ", " + le + "* " + slot + "\n")
+        self.emit("  call void @nsoar_array_set(i8* " + self.resolve(arr) + ", i64 " + self.resolve(index) + ", i8* " + slot + ", i64 " + fmt.ToString(nir.SlotBytes(et)) + ")\n")
+    }
+
+    // emitArrPush 数组 push：内联快路径（len<cap 直接写+len++），否则运行时扩。
+    fn self mut emitArrPush(res nir.Value, arr nir.Value, v nir.Value, elemType string, arena bool)
+    {
+        val pushFn := arrPushName(arena)
+        val elemSize := nir.SlotBytes(elemType)
+        val vt := self.resolveType(v)
+        // 值写入与元素槽同宽的临时槽（按 elemSize 清零 + 存值）。
+        val tmpName := "%ap." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.allocScratch(tmpName, bitcastIntOf(elemSize))
+        self.emit("  store " + bitcastIntOf(elemSize) + " zeroinitializer, " + bitcastIntOf(elemSize) + "* " + tmpName + "\n")
+        val tmpTyped := "%apt." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + tmpTyped + " = bitcast " + bitcastIntOf(elemSize) + "* " + tmpName + " to " + vt + "*\n")
+        self.emit("  store " + vt + " " + self.resolve(v) + ", " + vt + "* " + tmpTyped + "\n")
+        val ptrVar := "%app." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + ptrVar + " = bitcast " + bitcastIntOf(elemSize) + "* " + tmpName + " to i8*\n")
+        val a := self.resolve(arr)
+        val n := self.tmpCount
+        self.tmpCount = self.tmpCount + 1
+        // 判空：nil 数组走运行时（无 len/cap 头）。
+        self.emit("  %pnn." + fmt.ToString(n) + " = icmp ne i8* " + a + ", null\n")
+        self.emit("  br i1 %pnn." + fmt.ToString(n) + ", label %apcalc_" + fmt.ToString(n) + ", label %apslow_" + fmt.ToString(n) + "\n")
+        self.emit("apcalc_" + fmt.ToString(n) + ":\n")
+        self.emit("  %plp." + fmt.ToString(n) + " = getelementptr i8, i8* " + a + ", i64 -16\n")
+        self.emit("  %plv." + fmt.ToString(n) + " = load i64, i8* %plp." + fmt.ToString(n) + "\n")
+        self.emit("  %pcp." + fmt.ToString(n) + " = getelementptr i8, i8* " + a + ", i64 -8\n")
+        self.emit("  %pcv." + fmt.ToString(n) + " = load i64, i8* %pcp." + fmt.ToString(n) + "\n")
+        self.emit("  %pfit." + fmt.ToString(n) + " = icmp slt i64 %plv." + fmt.ToString(n) + ", %pcv." + fmt.ToString(n) + "\n")
+        self.emit("  br i1 %pfit." + fmt.ToString(n) + ", label %appush_" + fmt.ToString(n) + ", label %apslow_" + fmt.ToString(n) + "\n")
+        self.emit("apslow_" + fmt.ToString(n) + ":\n")
+        // 登记 declare：运行时扩容函数本模块未定义，不登记 clang 会当隐式声明。
+        self.registerDecl(pushFn, "i8*", "i8* %a, i8* %v, i64 %n")
+        self.emit("  %psr." + fmt.ToString(n) + " = call i8* @" + pushFn + "(i8* " + a + ", i8* " + ptrVar + ", i64 " + fmt.ToString(elemSize) + ")\n")
+        self.emit("  br label %apjoin_" + fmt.ToString(n) + "\n")
+        self.emit("appush_" + fmt.ToString(n) + ":\n")
+        self.emit("  %poff." + fmt.ToString(n) + " = mul i64 %plv." + fmt.ToString(n) + ", " + fmt.ToString(elemSize) + "\n")
+        self.emit("  %pdst." + fmt.ToString(n) + " = getelementptr i8, i8* " + a + ", i64 %poff." + fmt.ToString(n) + "\n")
+        if elemSize == 8
+        {
+            self.emit("  %pfv." + fmt.ToString(n) + " = load i64, i8* " + ptrVar + "\n")
+            self.emit("  store i64 %pfv." + fmt.ToString(n) + ", i8* %pdst." + fmt.ToString(n) + "\n")
+        }
+        else
+        {
+            self.emit("  %phi." + fmt.ToString(n) + " = getelementptr i8, i8* " + ptrVar + ", i64 8\n")
+            self.emit("  %phd." + fmt.ToString(n) + " = getelementptr i8, i8* %pdst." + fmt.ToString(n) + ", i64 8\n")
+            self.emit("  %pfv." + fmt.ToString(n) + " = load i64, i8* " + ptrVar + "\n")
+            self.emit("  store i64 %pfv." + fmt.ToString(n) + ", i8* %pdst." + fmt.ToString(n) + "\n")
+            self.emit("  %phv." + fmt.ToString(n) + " = load i64, i8* %phi." + fmt.ToString(n) + "\n")
+            self.emit("  store i64 %phv." + fmt.ToString(n) + ", i8* %phd." + fmt.ToString(n) + "\n")
+        }
+        self.emit("  %pl1." + fmt.ToString(n) + " = add i64 %plv." + fmt.ToString(n) + ", 1\n")
+        self.emit("  store i64 %pl1." + fmt.ToString(n) + ", i8* %plp." + fmt.ToString(n) + "\n")
+        self.emit("  br label %apjoin_" + fmt.ToString(n) + "\n")
+        self.emit("apjoin_" + fmt.ToString(n) + ":\n")
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = phi i8* [ %psr." + fmt.ToString(n) + ", %apslow_" + fmt.ToString(n) + " ], [ " + a + ", %appush_" + fmt.ToString(n) + " ]\n")
+        self.setVrType(res, "i8*")
+    }
+
+    // emitArrReserve 预分配容量（运行时调用）。
+    fn self mut emitArrReserve(res nir.Value, arr nir.Value, n nir.Value, elemType string, arena bool)
+    {
+        val fnName := arrReserveName(arena)
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = call i8* @" + fnName + "(i8* " + self.resolve(arr) + ", i64 " + fmt.ToString(nir.SlotBytes(elemType)) + ", i64 " + self.resolve(n) + ")\n")
+        self.setVrType(res, "i8*")
+    }
+
+    // emitArrPop 弹出末元素（运行时调用 + 按元素类型 load）。
+    fn self mut emitArrPop(res nir.Value, arr nir.Value, elemType string)
+    {
+        self.registerDecl("nsoar_array_pop", "i8*", "i8* %a, i64 %n")
+        val elemPtr := "%ape." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + elemPtr + " = call i8* @nsoar_array_pop(i8* " + self.resolve(arr) + ", i64 " + fmt.ToString(nir.SlotBytes(elemType)) + ")\n")
+        val mut et := elemType
+        if et == ""
+        {
+            et = "i8*"
+        }
+        val mut le := nir.MapTypeToLLVM(et)
+        if le == "void"
+        {
+            le = "i8*"
+        }
+        val id := self.vrName(vrIdOf(res))
+        self.emit("  " + id + ".bc = bitcast i8* " + elemPtr + " to " + le + "*\n")
+        self.emit("  " + id + " = load " + le + ", " + le + "* " + id + ".bc\n")
+        self.setVrType(res, le)
+    }
+
+    // emitArrRemove 删除指定下标元素（运行时调用）。
+    fn self mut emitArrRemove(res nir.Value, arr nir.Value, index nir.Value, elemType string)
+    {
+        self.registerDecl("nsoar_array_remove", "i8*", "i8* %a, i64 %i, i64 %n")
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = call i8* @nsoar_array_remove(i8* " + self.resolve(arr) + ", i64 " + self.resolve(index) + ", i64 " + fmt.ToString(nir.SlotBytes(elemType)) + ")\n")
+        self.setVrType(res, "i8*")
+    }
+
+    fn self mut emitMapLen(res nir.Value, m nir.Value)
+    {
+        self.registerDecl("nsoar_map_len", "i64", "i8* %m")
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = call i64 @nsoar_map_len(i8* " + self.resolve(m) + ")\n")
+        self.setVrType(res, "i64")
+    }
+
+    fn self mut emitMapHas(res nir.Value, m nir.Value, key nir.Value, keyType string, valType string)
+    {
+        val fnName := "nsoar_map_has" + nir.MapEntrySuffix(keyType)
+        self.registerDecl(fnName, "i64", "i8* %m, i64 %k, i64 %n")
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = call i64 @" + fnName + "(i8* " + self.resolve(m) + ", i64 " + self.mapKeyOperand(key, self.resolveType(key)) + ", i64 " + fmt.ToString(nir.SlotBytes(valType)) + ")\n")
+        self.setVrType(res, "i64")
+    }
+
+    fn self mut emitMapDel(m nir.Value, key nir.Value, keyType string, valType string, desc string)
+    {
+        val valSize := nir.SlotBytes(valType)
+        if desc != "" && desc != "i"
+        {
+            val fnName := "nsoar_map_del_desc" + nir.MapEntrySuffix(keyType)
+            val dsc := self.cstringGEP(desc)
+            val tbl := self.cstringGEP("")
+            self.emit("  call void @" + fnName + "(i8* " + self.resolve(m) + ", i64 " + self.mapKeyOperand(key, self.resolveType(key)) + ", i8* " + dsc + ", i8* " + tbl + ", i64 " + fmt.ToString(valSize) + ")\n")
+            r>
+        }
+        val fnName := "nsoar_map_del" + nir.MapEntrySuffix(keyType)
+        self.registerDecl(fnName, "void", "i8* %m, i64 %k, i64 %n")
+        val fnName2 := fnName
+        self.emit("  call void @" + fnName2 + "(i8* " + self.resolve(m) + ", i64 " + self.mapKeyOperand(key, self.resolveType(key)) + ", i64 " + fmt.ToString(valSize) + ")\n")
+    }
+
+    fn self mut emitMapKeys(res nir.Value, m nir.Value, valType string)
+    {
+        self.registerDecl("nsoar_map_keys", "i8*", "i8* %m, i64 %n")
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = call i8* @nsoar_map_keys(i8* " + self.resolve(m) + ", i64 " + fmt.ToString(nir.SlotBytes(valType)) + ")\n")
+        self.setVrType(res, "i8*")
+    }
+
+    fn self mut emitMapValues(res nir.Value, m nir.Value, valType string)
+    {
+        self.registerDecl("nsoar_map_values_int", "i8*", "i8* %m, i64 %n")
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = call i8* @nsoar_map_values_int(i8* " + self.resolve(m) + ", i64 " + fmt.ToString(nir.SlotBytes(valType)) + ")\n")
+        self.setVrType(res, "i8*")
+    }
+
+    // emitSitToFp 整数 → 浮点。
+    fn self mut emitSitToFp(res nir.Value, v nir.Value, from string, to string)
+    {
+        val mut lf := "i64"
+        if from != ""
+        {
+            lf = nir.MapTypeToLLVM(from)
+        }
+        val mut lt := "double"
+        if to != ""
+        {
+            lt = nir.MapTypeToLLVM(to)
+        }
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = sitofp " + lf + " " + self.resolve(v) + " to " + lt + "\n")
+        self.setVrType(res, lt)
+    }
+
+    // emitFPToSi 浮点 → 整数（简化版：直接 fptosi，越界检查交运行时/上层）。
+    fn self mut emitFPToSi(res nir.Value, v nir.Value, from string, to string)
+    {
+        val mut lf := "double"
+        if from != ""
+        {
+            lf = nir.MapTypeToLLVM(from)
+        }
+        val mut lt := "i64"
+        if to != ""
+        {
+            lt = nir.MapTypeToLLVM(to)
+        }
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = fptosi " + lf + " " + self.resolve(v) + " to " + lt + "\n")
+        self.setVrType(res, lt)
+    }
+
+    // emitValAddr 取变量地址（mut 实参用）：%name 本身即 alloca 指针。
+    fn self mut emitValAddr(res nir.Value, name string, asMutArg bool)
+    {
+        if asMutArg
+        {
+            self.setVrType(res, self.vars[name] + "*")
+            self.vrMap[vrIdOf(res)] = "%" + name
+            r>
+        }
+        val lt := self.vars[name]
+        self.emit("  " + self.vrName(vrIdOf(res)) + " = bitcast " + lt + "* %" + name + " to i8*\n")
+        self.setVrType(res, "i8*")
+    }
+
+    // cstringGEP 只读 C 字符串常量指针（desc/table 用）。
+    fn self mut cstringGEP(str string) : string
+    {
+        val sid := self.addString(str)
+        val n := str.len() + 1
+        val t := "%cstr." + fmt.ToString(self.tmpCount)
+        self.tmpCount = self.tmpCount + 1
+        self.emit("  " + t + " = getelementptr [" + fmt.ToString(n) + " x i8], [" + fmt.ToString(n) + " x i8]* @.str." + fmt.ToString(sid) + ", i32 0, i32 0\n")
+        r> t
+    }
+}
+
+impl CG
+{
+    // emitElemAddr 发射「子对象地址」：结构体字段 / 数组元素 / 全局变量
+    // （Go: Codegen.emitElemAddr，codegen.go:2288）。
+    //
+    // mut 参数按引用传递（D309）时调用点需要交出实参自身的槽地址。字段与元素
+    // 的槽都位于宿主本体里（结构体 = 连续 8 字节字段槽，数组 = 连续 8 字节元素槽），
+    // 所以「基地址 + 偏移」就是那个槽的地址，被调方的写入会直接落回宿主。
+    fn self mut emitElemAddr(res nir.Value, base nir.Value, symbol string, offset i64, index nir.Value, elemSize i64)
+    {
+        val result := self.vrName(vrIdOf(res))
+        // 全局变量：模块级符号本身就是地址，没有 alloca 槽
+        if nir.IsNone(base)
+        {
+            val mut llType := "i64"
+            val mut g := self.lookupGlobalType(symbol)
+            if g != ""
+            {
+                llType = nir.MapTypeToLLVM(g)
+            }
+            self.emit("  " + result + " = bitcast " + llType + "* @" + symbol + " to i8*\n")
+            self.setVrType(res, "i8*")
+            r>
+        }
+        val baseName := self.resolve(base)
+        // 数组元素：偏移 = 下标 × 槽宽（动态）
+        if !nir.IsNone(index)
+        {
+            val mut es := elemSize
+            if es <= 0
+            {
+                es = 8
+            }
+            val idx := self.resolve(index)
+            val off := result + ".off"
+            self.emit("  " + off + " = mul i64 " + idx + ", " + fmt.ToString(es) + "\n")
+            self.emit("  " + result + " = getelementptr i8, i8* " + baseName + ", i64 " + off + "\n")
+            self.setVrType(res, "i8*")
+            r>
+        }
+        self.emit("  " + result + " = getelementptr i8, i8* " + baseName + ", i64 " + fmt.ToString(offset) + "\n")
+        self.setVrType(res, "i8*")
+    }
+
+    // lookupGlobalType 查全局变量的 NIR 类型（Go: Codegen.lookupGlobal）。
+    fn self lookupGlobalType(name string) : string
+    {
+        if self.globalTypes.has(name)
+        {
+            r> self.globalTypes[name]
+        }
+        r> ""
+    }
+}
+
+// ============================================================================
+
+impl CG {
+    fn self mut setVrType(res nir.Value, lt string)
+    {
+        match res
+        {
+            nir.Value.VReg(id) => { self.vrTypes[id] = lt }
+            _ => { }
+        }
+    }
+
+    // resolveType 从 Value 形态推 LLVM 类型（寄存器查表，常量按形态）。
+    fn self mut resolveType(v nir.Value) : string
+    {
+        match v
+        {
+            nir.Value.VReg(id) =>
+            {
+                if self.vrTypes.has(id)
+                {
+                    r> self.vrTypes[id]
+                }
+                r> "i64"
+            }
+            nir.Value.CBool(_) => { r> "i1" }
+            nir.Value.CFloat(_) => { r> "double" }
+            nir.Value.CInt(_, _) => { r> "i64" }
+            nir.Value.VNone => { r> "void" }
+            _ => { r> "i8*" }
+        }
+    }
+
+    // EmitFunction 发射一个完整函数：签名 + 入口 alloca + 各基本块。
+    fn self mut EmitFunction(f nir.Function)
+    {
+        self.params = {}
+        self.vars = {}
+        self.vrMap = {}
+        self.vrTypes = {}
+        self.vrCount = 0
+        self.tmpCount = 0
+        self.body = ""
+        self.extraAllocas = []
+        self.curRetType = nir.MapTypeToLLVM(f.ReturnType)
+        self.inFunc = true
+
+        // 形参：建 params 表 + 拼签名。
+        val mut sig := ""
+        val mut i := 0
+        for i < f.Params.len()
+        {
+            val p := f.Params[i]
+            val lt := nir.MapTypeToLLVM(p.Type)
+            self.params[p.Name] = lt
+            if i > 0
+            {
+                sig = sig + ", "
+            }
+            if p.IsMut
+            {
+                sig = sig + lt + "* %" + p.Name
+            }
+            else
+            {
+                sig = sig + lt + " %" + p.Name
+            }
+            i = i + 1
+        }
+        val rt := nir.MapTypeToLLVM(f.ReturnType)
+
+        // 入口块：为所有 ValDecl 分配 alloca（零初始化），收集到 entryAllocas。
+        // ValDecl 可能出现在任意块（循环体内 val、分支内 val），必须从**所有块**
+        // 提升，否则非入口块的 ValDecl 无 alloca → `store ... %name` 引用未定义值。
+        val mut entryAllocas := ""
+        val mut b := 0
+        for b < f.Blocks.len()
+        {
+            entryAllocas = entryAllocas + self.hoistAllocas(f.Blocks[b])
+            b = b + 1
+        }
+
+        // 逐块发射（写入 self.body）。
+        val mut k := 0
+        for k < f.Blocks.len()
+        {
+            self.emitBlock(f.Blocks[k])
+            k = k + 1
+        }
+
+        // 组装：签名 + 块体（入口块占位符处插入 alloca）+ 收尾。
+        self.inFunc = false
+        self.emit("\ndefine " + rt + " @" + mapFuncName(f.Name) + "(" + sig + ") {\n")
+        self.emit(replaceMarker(self.body, entryAllocas + self.joinExtraAllocas()))
+        self.emit("}\n")
+    }
+
+    // joinExtraAllocas 拼接临时槽 alloca 文本。
+    fn self mut joinExtraAllocas() : string
+    {
+        val mut s := ""
+        val mut e := 0
+        for e < self.extraAllocas.len()
+        {
+            s = s + self.extraAllocas[e]
+            e = e + 1
+        }
+        r> s
+    }
+
+    // hoistAllocas 入口块：为每个 ValDecl 建 alloca + 零初始化 + 登记类型。
+    // 返回 alloca 文本（由 EmitFunction 拼到函数开头）。
+    fn self mut hoistAllocas(block nir.BasicBlock) : string
+    {
+        val mut s := ""
+        val mut i := 0
+        for i < block.Instrs.len()
+        {
+            match block.Instrs[i]
+            {
+                nir.Inst.ValDecl(name, typ, init, isMut, line) =>
+                {
+                    val lt := nir.MapTypeToLLVM(typ)
+                    self.vars[name] = lt
+                    s = s + "  %" + name + " = alloca " + lt + "\n"
+                    s = s + "  store " + lt + " zeroinitializer, " + lt + "* %" + name + "\n"
+                }
+                _ => { }
+            }
+            i = i + 1
+        }
+        r> s
+    }
+
+    // emitBlock 发射一个基本块：标签 + 指令 + 终结。
+    // 入口块（id 0）在标签后写占位符，供 EmitFunction 拼入 alloca。
+    fn self mut emitBlock(block nir.BasicBlock)
+    {
+        self.emit("\nbb." + fmt.ToString(block.ID) + ":\n")
+        if block.ID == 0
+        {
+            self.emit(allocasMarker())
+        }
+        val mut i := 0
+        for i < block.Instrs.len()
+        {
+            self.emitInstruction(block.Instrs[i])
+            i = i + 1
+        }
+        self.emitInstruction(block.Terminator)
+    }
+
+    // EmitModule 发射整个模块：全局 → 函数 → 运行时声明 → 字符串池。
+    fn self mut EmitModule(m nir.Module)
+    {
+        // state/debug 子文件通过 self.mod 查询函数/全局；克隆一份只读快照。
+        self.mod = m.clone()
+        // 预建已定义函数集合（避免对它们再发 declare）。
+        val mut d := 0
+        for d < m.Functions.len()
+        {
+            self.definedFnSet[mapFuncName(m.Functions[d].Name)] = true
+            d = d + 1
+        }
+        self.emitGlobals(m)
+        val mut i := 0
+        for i < m.Functions.len()
+        {
+            self.EmitFunction(m.Functions[i])
+            i = i + 1
+        }
+        self.emitRuntimeDecls()
+        self.emitStringPool()
+    }
+
+    // emitRuntimeDecls 发射收集到的外部/运行时函数声明。
+    fn self mut emitRuntimeDecls()
+    {
+        if self.runDecls.len() == 0
+        {
+            r>
+        }
+        self.emit("\n; 运行时函数声明\n")
+        val mut names []string = []
+        val it := self.runDecls
+        for k in it
+        {
+            names.push(k)
+        }
+        val mut i := 0
+        for i < names.len()
+        {
+            val nm := names[i]
+            self.emit(self.runDecls[nm] + "\n")
+            i = i + 1
+        }
+        self.emit("\n")
+    }
+
+    // emitGlobals 全局变量定义（external 只声明）。
+    fn self mut emitGlobals(m nir.Module)
+    {
+        val mut i := 0
+        for i < m.Globals.len()
+        {
+            val g := m.Globals[i]
+            self.globalTypes[g.Name] = g.Type
+            val lt := nir.MapTypeToLLVM(g.Type)
+            if g.IsExternal
+            {
+                self.emit("@" + g.Name + " = external global " + lt + "\n")
+            }
+            else
+            {
+                val mut kw := "global"
+                if g.IsConst
+                {
+                    kw = "constant"
+                }
+                if g.IsThreadLocal
+                {
+                    kw = "thread_local " + kw
+                }
+                self.emit("@" + g.Name + " = " + kw + " " + lt + " zeroinitializer, align 8\n")
+            }
+            i = i + 1
+        }
+    }
+
+    // emitStringPool 发射字符串池：@.str.N（C 字符串）+ @.strlit.N（{rc,len,bytes}）。
+    fn self mut emitStringPool()
+    {
+        if self.strIdents.len() == 0
+        {
+            r>
+        }
+        self.emit("\n; 字符串常量\n")
+        val mut i := 0
+        for i < self.strIdents.len()
+        {
+            val v := self.strIdents[i]
+            val esc := escapeStringForLLVM(v)
+            val n := v.len() + 1
+            self.emit("@.str." + fmt.ToString(i) + " = private unnamed_addr constant [" + fmt.ToString(n) + " x i8] c\"" + esc + "\\00\", align 1\n")
+            self.emit("@.strlit." + fmt.ToString(i) + " = private constant { i64, i64, [" + fmt.ToString(n) + " x i8] } { i64 -1, i64 " + fmt.ToString(v.len()) + ", [" + fmt.ToString(n) + " x i8] c\"" + esc + "\\00\" }, align 8\n")
+            i = i + 1
+        }
+    }
+}
+
+// ============================================================================
+
+fn vrIdOf(v nir.Value) : i64
+{
+    match v
+    {
+        nir.Value.VReg(id) => { r> id }
+        _ => { r> -1 }
+    }
+}
+
+// bitcastIntOf 元素槽宽 → 整型 alloca 类型（8→i64，16→i128）。
+fn bitcastIntOf(bytes i64) : string
+{
+    if bytes == 16
+    {
+        r> "i128"
+    }
+    r> "i64"
+}
+
+// allocasMarker 入口块 alloca 占位符（发射后替换）。
+fn allocasMarker() : string
+{
+    r> "  ; __ALLOCAS__\n"
+}
+
+// replaceMarker 把 body 中首个占位符替换为 allocas 文本。
+fn replaceMarker(body string, allocas string) : string
+{
+    val m := allocasMarker()
+    val idx := strlib.Index(body, m)
+    if idx < 0
+    {
+        r> body
+    }
+    val before := strlib.SubStr(body, 0, idx)
+    val after := strlib.SubStr(body, idx + m.len(), body.len() - idx - m.len())
+    r> before + allocas + after
+}
+
+// arrPushName 数组 push 运行时入口（arena 版独立符号）。
+fn arrPushName(arena bool) : string
+{
+    if arena
+    {
+        r> "nsoar_array_push_arena"
+    }
+    r> "nsoar_array_push"
+}
+
+// arrReserveName 数组 reserve 运行时入口（arena 版独立符号）。
+fn arrReserveName(arena bool) : string
+{
+    if arena
+    {
+        r> "nsoar_array_reserve_arena"
+    }
+    r> "nsoar_array_reserve"
+}
+
+// SplitArgs 按 ", " 顶层切分实参串（类型与值都在同一段，如 "i64 %a"）。
+fn SplitArgs(s string) : []string
+{
+    val mut out []string = []
+    if s == ""
+    {
+        r> out
+    }
+    val mut start := 0
+    val mut i := 0
+    val n := s.len()
+    for i < n
+    {
+        val ch := strlib.ByteAt(s, i)
+        if ch == 44
+        {
+            // ',' — 期望后面是空格，切分
+            out.push(strlib.SubStr(s, start, i - start))
+            start = i + 2
+            i = i + 2
+        }
+        else
+        {
+            i = i + 1
+        }
+    }
+    if start < s.len()
+    {
+        out.push(strlib.SubStr(s, start, s.len() - start))
+    }
+    r> out
+}
+
+// ArgTypeOf 从 "i64 %a" 这类实参段取类型（第一个空格前）。
+fn ArgTypeOf(part string) : string
+{
+    val sp := strlib.Index(part, " ")
+    if sp < 0
+    {
+        r> part
+    }
+    r> strlib.SubStr(part, 0, sp)
+}
+
+// isRuntimeName 运行时函数（nsoar_ 前缀，由运行时库提供）。
+fn isRuntimeName(name string) : bool
+{
+    r> name.len() > 6 && strlib.StartsWith(name, "nsoar_")
+}
+
+// isNarrowInt 窄于 i64 的 LLVM 整数类型（i8/i16/i32）。
+fn isNarrowInt(t string) : bool
+{
+    r> t == "i8" || t == "i16" || t == "i32"
+}
+
+// mapKeyArgIndex Map 键实参位（剥掉单态化 _s/_i 后缀后判函数族）。
+fn mapKeyArgIndex(funcName string) : i64
+{
+    val mut base := funcName
+    if strlib.StartsWith(base, "nsoar_map_")
+    {
+        if strlib.EndsWith(base, "_s") || strlib.EndsWith(base, "_i")
+        {
+            base = strlib.SubStr(base, 0, base.len() - 2)
+        }
+    }
+    if base == "nsoar_map_get" || base == "nsoar_map_has" || base == "nsoar_map_del" || base == "nsoar_map_set_desc" || base == "nsoar_map_del_desc"
+    {
+        r> 1
+    }
+    r> -1
+}
+
+// escapeStringForLLVM 字节级转义（可打印 ASCII 原样，其余 \XX）。
+fn escapeStringForLLVM(s string) : string
+{
+    val mut r := ""
+    val mut i := 0
+    for i < s.len()
+    {
+        val b := strlib.ByteAt(s, i)
+        if b == 10
+        {
+            r = r + "\\0A"
+        }
+        else if b == 9
+        {
+            r = r + "\\09"
+        }
+        else if b == 13
+        {
+            r = r + "\\0D"
+        }
+        else if b == 92
+        {
+            r = r + "\\5C"
+        }
+        else if b == 34
+        {
+            r = r + "\\22"
+        }
+        else if b >= 32 && b < 127
+        {
+            r = r + strlib.At(s, i)
+        }
+        else
+        {
+            r = r + "\\" + UpperHexPad(b, 2)
+        }
+        i = i + 1
+    }
+    r> r
+}
+
+// llvmFPLit 浮点常量的 LLVM 十六进制位模式（0x%016X）。
+fn llvmFPLit(v f64) : string
+{
+    r> "0x" + UpperHexPad(float64Bits(v), 16)
+}
+
+// UpperHexPad 大写零填充十六进制（对照 Go %016X）。
+fn UpperHexPad(n i64, width i64) : string
+{
+    r> upperCase(fmt.ToHexPad(n, width))
+}
+
+fn upperCase(s string) : string
+{
+    r> ReplaceAllChars(s)
+}
+
+// ReplaceAllChars 逐字符转大写 a-f → A-F。
+fn ReplaceAllChars(s string) : string
+{
+    val mut r := ""
+    val mut i := 0
+    for i < s.len()
+    {
+        val ch := strlib.ByteAt(s, i)
+        if ch >= 97 && ch <= 102
+        {
+            r = r + strlib.FromRune(ch - 32)
+        }
+        else
+        {
+            r = r + strlib.At(s, i)
+        }
+        i = i + 1
+    }
+    r> r
+}
+
+// mapFuncName NIR 函数名 → LLVM 符号名（对照 Go mapFuncNameDefault）。
+fn mapFuncName(name string) : string
+{
+    // 包限定 intrinsic：pkg.__xxx → nsoar_xxx（取最后一个 ".__" 之后）
+    val idx := lastIndexOf(name, ".__")
+    if idx >= 0
+    {
+        r> "nsoar_" + strlib.SubStr(name, idx + 3, name.len() - idx - 3)
+    }
+    if strlib.StartsWith(name, "__")
+    {
+        r> "nsoar_" + strlib.SubStr(name, 2, name.len() - 2)
+    }
+    // 普通函数：. → _，< → _，> 删除，, → _
+    val mut r := ""
+    val mut i := 0
+    for i < name.len()
+    {
+        val ch := strlib.ByteAt(name, i)
+        if ch == 46
+        {
+            r = r + "_"
+        }
+        else if ch == 60
+        {
+            r = r + "_"
+        }
+        else if ch == 62
+        {
+            // '>' 删除
+        }
+        else if ch == 44
+        {
+            r = r + "_"
+        }
+        else
+        {
+            r = r + strlib.At(name, i)
+        }
+        i = i + 1
+    }
+    r> r
+}
+
+// lastIndexOf 最后一个 substr 的下标（-1=无）。
+fn lastIndexOf(s string, sub string) : i64
+{
+    val mut last := -1
+    val mut from := 0
+    val mut go := true
+    for go
+    {
+        val rel := strlib.Index(strlib.SubStr(s, from, s.len() - from), sub)
+        if rel < 0
+        {
+            go = false
+        }
+        else
+        {
+            last = from + rel
+            from = last + 1
+        }
+    }
+    r> last
+}
+
+// float64Bits f64 的 64 位位模式（对照 math.Float64bits）。
+fn float64Bits(x f64) : i64
+{
+    val mut fx := x
+    val p := mem.addressOf(fx)
+    r> p.cast<i64>().load()
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// 除零/取模零保护与整数类型信息（对应 Go codegen.go 的同名函数）
+// ════════════════════════════════════════════════════════════════════════
+
+// IntTypeInfo 整数类型的位宽与符号性。
+//
+// 对应 Go 的 `intTypeInfo`。返回 (bits, unsigned, ok)。
+fn IntTypeInfo(typ string) : (i64, bool, bool) {
+    if typ == "i8"
+    {
+        r> 8, false, true
+    }
+    if typ == "u8"
+    {
+        r> 8, true, true
+    }
+    if typ == "i16"
+    {
+        r> 16, false, true
+    }
+    if typ == "u16"
+    {
+        r> 16, true, true
+    }
+    if typ == "i32"
+    {
+        r> 32, false, true
+    }
+    if typ == "u32"
+    {
+        r> 32, true, true
+    }
+    if typ == "i64"
+    {
+        r> 64, false, true
+    }
+    if typ == "u64"
+    {
+        r> 64, true, true
+    }
+    if typ == "i128"
+    {
+        r> 128, false, true
+    }
+    if typ == "u128"
+    {
+        r> 128, true, true
+    }
+    r> 0, false, false
+}
+
+// LblOf 块标签定义：去掉前导 '%'（LLVM 标签定义处不带 %，跳转处带）。
+//
+// 对应 Go 的 `lblOf`。
+fn LblOf(v string) : string {
+    if strlib.StartsWith(v, "%")
+    {
+        r> strlib.SubStr(v, 1, v.len() - 1)
+    }
+    r> v
+}
+
+impl CG {
+    // shSeq 递增并返回守卫块的序号（对应 Go 的 `shSeq`）。
+    fn self mut shSeq() : i64 {
+        self.shCount = self.shCount + 1
+        r> self.shCount
+    }
+
+    // emitPanicCall 发射 `nsoar_panic(msg)` 调用。
+    //
+    // 对应 Go 的 `emitPanicCall`。
+    fn self mut emitPanicCall(msg string) {
+        self.registerDecl("nsoar_panic", "void", "i8*")
+        val id := self.addString(msg)
+        val tmp := "%panicmsg." + fmt.ToString(self.shSeq())
+        self.emit("  " + tmp + " = getelementptr [" + fmt.ToString(msg.len() + 1) + " x i8], [" +
+                  fmt.ToString(msg.len() + 1) + " x i8]* @.str." + fmt.ToString(id) + ", i32 0, i32 0\n")
+        self.emit("  call void @nsoar_panic(i8* " + tmp + ")\n")
+    }
+
+    // emitGuardedDivMod 发射带零值保护的除/取模。
+    //
+    // 对应 Go 的 `emitGuardedDivMod`。
+    //
+    // 语义要点：
+    //   - 除数为常量时静态判定（0 → panic；-1 且非无符号 → 内联取负/清零），
+    //     避免热循环里的冗余分支，也让 LLVM 能把 `x % 97` 降成乘法逆元；
+    //   - 除数为变量时插 icmp 判零分支 → panic，再判 -1（避免 INT_MIN/-1 溢出 UB）；
+    //   - 128 位用 i128 指令（窄类型在 NIR 里已按 i64 存）。
+    fn self mut emitGuardedDivMod(resultVR i64, lhs nir.Value, rhs nir.Value, typ string, isDiv bool) {
+        val bits, unsigned, ok := IntTypeInfo(typ)
+        val mut b := i64(64)
+        if ok
+        {
+            b = bits
+        }
+        val mut ll := "i64"
+        if b == 128
+        {
+            ll = "i128"
+        }
+        val mut op := "sdiv"
+        val mut msg := "整数除以零"
+        if isDiv
+        {
+            if unsigned
+            {
+                op = "udiv"
+            }
+        }
+        else
+        {
+            op = "srem"
+            msg = "整数对零取模"
+            if unsigned
+            {
+                op = "urem"
+            }
+        }
+
+        val lhsS := self.resolve(lhs)
+        val rhsS := self.resolve(rhs)
+        val result := self.vrName(resultVR)
+
+        // ---- 常量除数：直接发射裸指令（D269）----
+        //
+        // 除数在编译期已知时，除零与「除数为 -1」两种情况都能静态判定：
+        //   · 除数 != 0 → 无需判零分支；
+        //   · 除数 != -1 → 无需回绕分支。
+        // 原先无条件发射这两套检查，导致 `x % 97` 这种最常见的写法在热循环里
+        // 多出两个 icmp + 两个分支，还阻止了 LLVM 把它降成乘法逆元。
+        // 常量除数分支：用 match 判断 Value 是否为 CInt。
+        // 128 位常量（big 非空）的 iv 字段无意义（字面量超 int64 时为 0），
+        // 不能据此判定「除数为 0 / -1」。它必然非零（字面量），直接发射
+        // 裸指令，除零/溢出由 LLVM 在 i128 上处理（D378）。
+        match rhs
+        {
+            nir.Value.CInt(iv, bv) =>
+            {
+                if bv != ""
+                {
+                    self.emit("  " + result + " = " + op + " " + ll + " " + lhsS + ", " + rhsS + "\n")
+                    r>
+                }
+                if iv == 0
+                {
+                    // 常量 0：保留运行时 panic（消息一致）
+                    self.emitPanicCall(msg)
+                    self.emit("  unreachable\n")
+                    r>
+                }
+                if iv == 0 - 1 && !unsigned
+                {
+                    // 常量 -1：语义等价于内联的两种情况
+                    if isDiv
+                    {
+                        self.emit("  " + result + " = sub " + ll + " 0, " + lhsS + "\n")
+                    }
+                    else
+                    {
+                        self.emit("  " + result + " = mul " + ll + " " + lhsS + ", 0\n")
+                    }
+                    r>
+                }
+                self.emit("  " + result + " = " + op + " " + ll + " " + lhsS + ", " + rhsS + "\n")
+                r>
+            }
+            _ =>
+            {
+                // 变量除数：走下面的守卫分支
+            }
+        }
+        val n := self.shSeq()
+        val isZero := "%dm_zero." + fmt.ToString(n)
+        val okBB := "%dm_ok." + fmt.ToString(n)
+        val panicBB := "%dm_panic." + fmt.ToString(n)
+        val doneBB := "%dm_done." + fmt.ToString(n)
+        val negOneBB := "%dm_neg1." + fmt.ToString(n)
+        val calcBB := "%dm_calc." + fmt.ToString(n)
+
+        self.emit("  " + isZero + " = icmp eq " + ll + " " + rhsS + ", 0\n")
+        self.emit("  br i1 " + isZero + ", label " + panicBB + ", label " + okBB + "\n")
+        self.emit(LblOf(panicBB) + ":\n")
+        self.emitPanicCall(msg)
+        self.emit("  unreachable\n")
+        self.emit(LblOf(okBB) + ":\n")
+        if !unsigned
+        {
+            val negOne := "%dm_neg." + fmt.ToString(n)
+            self.emit("  " + negOne + " = icmp eq " + ll + " " + rhsS + ", -1\n")
+            self.emit("  br i1 " + negOne + ", label " + negOneBB + ", label " + calcBB + "\n")
+            // 两个分支各写独立临时，done 块用 phi 合并（同一寄存器不能在两块赋值）
+            val negVal := "%dm_nv." + fmt.ToString(n)
+            val calcVal := "%dm_cv." + fmt.ToString(n)
+            self.emit(LblOf(negOneBB) + ":\n")
+            if isDiv
+            {
+                self.emit("  " + negVal + " = sub " + ll + " 0, " + lhsS + "\n")
+            }
+            else
+            {
+                self.emit("  " + negVal + " = mul " + ll + " " + lhsS + ", 0\n")
+            }
+            self.emit("  br label " + doneBB + "\n")
+            self.emit(LblOf(calcBB) + ":\n")
+            self.emit("  " + calcVal + " = " + op + " " + ll + " " + lhsS + ", " + rhsS + "\n")
+            self.emit("  br label " + doneBB + "\n")
+            self.emit(LblOf(doneBB) + ":\n")
+            // phi 的「来自哪个块」必须带 % 前缀（与标签定义处相反）
+            self.emit("  " + result + " = phi " + ll + " [ " + negVal + ", " + negOneBB + " ], [ " + calcVal + ", " + calcBB + " ]\n")
+        }
+        else
+        {
+            self.emit("  " + result + " = " + op + " " + ll + " " + lhsS + ", " + rhsS + "\n")
+            self.emit("  br label " + doneBB + "\n")
+            self.emit(LblOf(doneBB) + ":\n")
+        }
+    }
+}
+
+impl CG {
+    // emitDiv 除法：浮点直接发射，整数走带零值保护的路径。
+    //
+    // 对应 Go 的 `emitDiv`。
+    fn self mut emitDiv(res nir.Value, lhs nir.Value, rhs nir.Value, typ string) {
+        val lt := nir.MapTypeToLLVM(typ)
+        if lt == "double" || lt == "float"
+        {
+            self.emitABin(res, lhs, rhs, typ, "sdiv", "fdiv")
+            r>
+        }
+        self.emitGuardedDivMod(vrIdOf(res), lhs, rhs, typ, true)
+        self.setVrType(res, lt)
+    }
+
+    // emitMod 取模：浮点走 frem，整数走带零值保护的路径。
+    //
+    // 对应 Go 的 `emitMod`。注意浮点取模在语义层就被拒绝（规范 §11），
+    // 这里保留 frem 只是为了与 Go 的指令发射逻辑对齐。
+    fn self mut emitMod(res nir.Value, lhs nir.Value, rhs nir.Value, typ string) {
+        val lt := nir.MapTypeToLLVM(typ)
+        if lt == "double" || lt == "float"
+        {
+            self.emitABin(res, lhs, rhs, typ, "srem", "frem")
+            r>
+        }
+        self.emitGuardedDivMod(vrIdOf(res), lhs, rhs, typ, false)
+        self.setVrType(res, lt)
+    }
+}

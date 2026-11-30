@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §2
+// 设计要求: 字段类型必须是已定义的类型
+// 判定点: `x Nope` 必须编译失败（不能静默退化为 i64）
+package main
+
+struct P
+{
+    x Nope
+}
+
+fn main()
+{
+}

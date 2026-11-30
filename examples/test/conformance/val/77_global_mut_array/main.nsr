@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局数组支持下标赋值与 push，读取深拷贝
+// 判定点: 副本不受全局修改影响，全局自身更新
+
+package main
+import "fmt"
+
+val mut xs []i64 = [1, 2, 3]
+
+fn main()
+{
+    val local := xs
+    assume(xs.len() > 0)
+    xs[0] = 9
+    xs.push(4)
+    assume(xs.len() > 0)
+    fmt.Println(fmt.ToString(xs[0]))
+    fmt.Println(fmt.ToString(xs.len()))
+    assume(local.len() > 0)
+    fmt.Println(fmt.ToString(local[0]))
+}

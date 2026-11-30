@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §2/§3
+// 设计要求: 解包出的字符串独立可用；两个返回值互不别名干扰
+// 判定点: 修改解包出的字符串副本不影响另一个返回值
+package main
+import "fmt"
+
+fn two() : (string, string)
+{
+    val s := "a"
+    r> s, s + "b"
+}
+
+fn main()
+{
+    val x, y := two()
+    val mut z := x
+    z = z + "c"
+    fmt.Println(z + " " + y)
+}

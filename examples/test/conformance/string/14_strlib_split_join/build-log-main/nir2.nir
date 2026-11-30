@@ -1,0 +1,58 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 13
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_205 = val_decl i64
+    scope_begin %fn region=1
+    %v1561 = call []string @strlib.Split(@.str.6, @.str.7)
+    %parts = val_decl []string, %v1561
+    %v1568 = val_ref %parts
+    %v1569 = arr.len %v1568
+    %v1570 = call string @fmt.ToString_i64(%v1569)
+    %v1571 = call void @fmt.Println_string(%v1570)
+    <nil> = call void @nsoar_string_release(%v1570)
+    <nil> = call void @nsoar_drop_desc(%v1570, desc, c"")
+    %__idx_1572 = val_decl mut i64, 0
+    %v1573 = val_ref %parts
+    %v1574 = arr.len %v1573
+    br label %bb1
+  bb1: [for.cond]
+    %v1575 = val_ref %__idx_1572
+    %v1576 = icmp slt %v1575, %v1574
+    br %v1576, label %bb2, label %bb4
+  bb2: [for.body]
+    %v1577 = arr.get %v1573, %v1575
+    %__p_1578 = val_decl string, %v1577
+    %v1579 = val_ref %__p_1578
+    %v1580 = str.concat @.str.9, %v1579
+    %v1581 = str.concat %v1580, @.str.10
+    <nil> = call void @nsoar_string_release(%v1580)
+    %v1582 = call void @fmt.Println_string(%v1581)
+    <nil> = call void @nsoar_string_release(%v1581)
+    br label %bb3
+  bb3: [for.inc]
+    %v1583 = val_ref %__idx_1572
+    %v1584 = add %v1583, 1
+    write %__idx_1572, %v1584
+    br label %bb1
+  bb4: [for.exit]
+    %v1585 = call []string @strlib.Split(@.str.11, @.str.0)
+    %v1586 = arr.len %v1585
+    %v1587 = call string @fmt.ToString_i64(%v1586)
+    %v1588 = call void @fmt.Println_string(%v1587)
+    <nil> = call void @nsoar_string_release(%v1587)
+    <nil> = call void @nsoar_drop_desc(%v1587, desc, c"")
+    %v1589 = val_ref %parts
+    %v1590 = arr.deref %v1589
+    %v1591 = arr.len %v1589
+    %v1592 = call string @strlib.Join(%v1590, %v1591, @.str.12)
+    %v1593 = call void @fmt.Println_string(%v1592)
+    <nil> = call void @nsoar_string_release(%v1592)
+    <nil> = call void @nsoar_drop_desc(%v1592, desc, c"")
+    drop %parts : stack
+    %v1594 = val_ref %__nsoar_rmark_205
+    <nil> = call void @nsoar_region_release(%v1594)
+    ret void
+}
+

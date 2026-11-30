@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9
+// 设计要求: 泛型结构体实例化时类型实参数量必须与声明一致
+// 判定点: 单参数结构体 Box 用两个类型实参实例化，编译报错指出期望/实际数量
+
+package main
+
+struct Box<T>
+{
+    value T
+}
+
+fn main()
+{
+    val b Box<i64, string> = Box { value: 1 }
+}

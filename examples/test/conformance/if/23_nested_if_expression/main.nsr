@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §3
+// 设计要求: 分支可以产出另一个 if 表达式
+// 判定点: 嵌套 if 表达式结果正确
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := true
+    val b := false
+    val r := if a
+    {
+        y> if b
+        {
+            y> 1
+        }
+        else
+        {
+            y> 2
+        }
+    }
+    else
+    {
+        y> 3
+    }
+    fmt.Println(fmt.ToString(r))
+}

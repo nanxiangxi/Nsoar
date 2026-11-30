@@ -1,0 +1,12 @@
+package lib
+
+struct Box<T> {
+    value T
+}
+
+// 非法：跨包具体化泛型 impl（V1 只允许全参数形式 impl<T> Box<T>）
+impl Box<i64> {
+    fn self Get() : i64 {
+        r> self.value
+    }
+}

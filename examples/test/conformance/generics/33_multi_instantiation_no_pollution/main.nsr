@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §7
+// 设计要求: 同一泛型函数的多个实例彼此独立，共享函数体不得互相污染
+// 判定点: make 先实例化 i64 再实例化 string，字面量推断与字段访问均正确
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+fn make<T>(x T) : Box<T>
+{
+    r> Box { value: x }
+}
+
+fn main()
+{
+    val a := make(1)
+    val b := make("z")
+    val c := make<i64>(2)
+    fmt.Println(fmt.ToString(a.value) + b.value + fmt.ToString(c.value))
+}

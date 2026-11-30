@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5
+// 设计要求: match 的 subject 可以是结构体字段
+// 判定点: match b.c 命中 Green
+
+package main
+import "fmt"
+
+enum Color
+{
+    Red
+    Green
+}
+
+struct Box
+{
+    c Color
+}
+
+fn main()
+{
+    val b := Box{ c: Color.Green }
+    match b.c
+    {
+        Color.Red => { fmt.Println("red") }
+        Color.Green => { fmt.Println("green") }
+    }
+}

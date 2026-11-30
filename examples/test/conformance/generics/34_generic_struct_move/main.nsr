@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §8
+// 设计要求: 泛型结构体与普通结构体一样是移动类型，赋值/传参转移所有权
+// 判定点: val b := a 转移 Box<i64>；take(b) 读取字段得到 1
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+fn take<T>(b Box<T>) : T
+{
+    r> b.value
+}
+
+fn main()
+{
+    val a := Box<i64> { value: 1 }
+    val b := a
+    fmt.Println(fmt.ToString(take(b)))
+}

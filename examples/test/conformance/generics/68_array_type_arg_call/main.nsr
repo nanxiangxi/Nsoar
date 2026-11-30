@@ -1,0 +1,43 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3.4（D305）
+// 设计要求: 泛型函数/泛型方法的特化名必须是符号安全的
+//           （`@identity_[]i64` 这类名字 LLVM 直接拒绝）
+// 判定点: identity<[]i64> / pick<[]i64> / Box<[]i64>.get() 全部可用，
+//         字符串实参的特化名也不再含 '*'，输出 3 / 2 / 3
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+impl<T> Box<T>
+{
+    fn self get() : T
+    {
+        r> self.value
+    }
+}
+
+fn identity<T>(x T) : T
+{
+    r> x
+}
+
+fn pick<T>(a T, b T) : T
+{
+    r> b
+}
+
+fn main()
+{
+    val xs []i64 = [1, 2, 3]
+    val ys := identity<[]i64>(xs)
+    fmt.Println(fmt.ToString(ys.len()))
+    val w := pick<[]i64>([9], [4, 5])
+    fmt.Println(fmt.ToString(w.len()))
+    val x Box<[]i64> = Box<[]i64> { value: [6, 7, 8] }
+    fmt.Println(fmt.ToString(x.get().len()))
+    fmt.Println(identity<string>("ok"))
+}

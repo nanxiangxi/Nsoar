@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §4
+// 设计要求: `_` 可以出现在任意位置并重复；全部忽略也合法
+// 判定点: val _, _ := f() 合法且不产生可用变量
+package main
+import "fmt"
+
+fn swap(a i64, b i64) : (i64, i64) { r> b, a }
+
+fn main()
+{
+    val _, _ := swap(1, 2)
+    fmt.Println("ok")
+}

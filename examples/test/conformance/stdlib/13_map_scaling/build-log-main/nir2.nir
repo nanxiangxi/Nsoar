@@ -1,0 +1,170 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 16
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1712 = map.new string, i64
+    %v1713 = alloca i64
+    store 1, %v1713
+    %v1714 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1712, @.str.10, %v1714, desc, 8)
+    <nil> = call void @nsoar_string_release(@.str.10)
+    %v1715 = alloca i64
+    store 2, %v1715
+    %v1716 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1712, @.str.11, %v1716, desc, 8)
+    <nil> = call void @nsoar_string_release(@.str.11)
+    %small = val_decl map[string]i64, %v1712
+    %v1723 = val_ref %small
+    %v1724 = map.get %v1723, @.str.10
+    %v1725 = call string @fmt.ToString_i64(%v1724)
+    %v1726 = str.concat %v1725, @.str.7
+    <nil> = call void @nsoar_string_release(%v1725)
+    %v1727 = val_ref %small
+    %v1728 = map.len %v1727
+    %v1729 = call string @fmt.ToString_i64(%v1728)
+    %v1730 = str.concat %v1726, %v1729
+    <nil> = call void @nsoar_string_release(%v1726)
+    <nil> = call void @nsoar_string_release(%v1729)
+    %v1731 = call void @fmt.Println_string(%v1730)
+    <nil> = call void @nsoar_string_release(%v1730)
+    %v1734 = val_ref %small
+    %v1735 = map.has %v1734, @.str.11
+    <nil> = call void @nsoar_string_release(@.str.11)
+    %v1736 = icmp ne %v1735, 0
+    %v1737 = call string @fmt.ToString_bool(%v1736)
+    %v1738 = call void @fmt.Println_string(%v1737)
+    <nil> = call void @nsoar_string_release(%v1737)
+    %v1739 = call i64 @time.NowMs()
+    %t0 = val_decl i64, %v1739
+    %v1740 = map.new string, i64
+    %v1741 = alloca i64
+    store 0, %v1741
+    %v1742 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1740, @.str.0, %v1742, desc, 8)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    %m = val_decl mut map[string]i64, %v1740
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v1743 = val_ref %i
+    %v1744 = icmp slt %v1743, 50000
+    br %v1744, label %bb2, label %bb4
+  bb2: [for.body]
+    %v1745 = val_ref %i
+    %v1746 = val_ref %m
+    %v1747 = val_ref %i
+    %v1748 = call string @fmt.ToString_i64(%v1747)
+    %v1749 = alloca i64
+    store %v1745, %v1749
+    %v1750 = bitcast  to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v1746, %v1748, %v1750, desc, 8)
+    <nil> = call void @nsoar_string_release(%v1748)
+    %v1751 = val_ref %i
+    %v1752 = add %v1751, 1
+    write %i, %v1752
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v1753 = call i64 @time.NowMs()
+    %t1 = val_decl i64, %v1753
+    %acc = val_decl mut i64, 0
+    %j = val_decl mut i64, 0
+    br label %bb5
+  bb5: [for.cond]
+    %v1754 = val_ref %j
+    %v1755 = icmp slt %v1754, 50000
+    br %v1755, label %bb6, label %bb8
+  bb6: [for.body]
+    %v1756 = val_ref %acc
+    %v1757 = val_ref %m
+    %v1758 = val_ref %j
+    %v1759 = call string @fmt.ToString_i64(%v1758)
+    %v1760 = map.get %v1757, %v1759
+    %v1761 = add %v1756, %v1760
+    write %acc, %v1761
+    %v1762 = val_ref %j
+    %v1763 = add %v1762, 1
+    write %j, %v1763
+    br label %bb7
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %v1764 = call i64 @time.NowMs()
+    %t2 = val_decl i64, %v1764
+    %v1765 = val_ref %m
+    %v1766 = map.len %v1765
+    %v1767 = call string @fmt.ToString_i64(%v1766)
+    %v1768 = call void @fmt.Println_string(%v1767)
+    <nil> = call void @nsoar_string_release(%v1767)
+    %v1771 = val_ref %acc
+    %v1772 = icmp sgt %v1771, 0
+    %v1773 = call string @fmt.ToString_i1(%v1772)
+    %v1774 = call void @fmt.Println_string(%v1773)
+    <nil> = call void @nsoar_string_release(%v1773)
+    %v1775 = val_ref %t1
+    %v1776 = val_ref %t0
+    %v1777 = sub %v1775, %v1776
+    %v1778 = icmp slt %v1777, 500
+    %v1779 = call string @fmt.ToString_i1(%v1778)
+    %v1780 = str.concat %v1779, @.str.13
+    <nil> = call void @nsoar_string_release(%v1779)
+    %v1781 = call void @fmt.Println_string(%v1780)
+    <nil> = call void @nsoar_string_release(%v1780)
+    %v1782 = val_ref %t2
+    %v1783 = val_ref %t1
+    %v1784 = sub %v1782, %v1783
+    %v1785 = icmp slt %v1784, 500
+    %v1786 = call string @fmt.ToString_i1(%v1785)
+    %v1787 = str.concat %v1786, @.str.14
+    <nil> = call void @nsoar_string_release(%v1786)
+    %v1788 = call void @fmt.Println_string(%v1787)
+    <nil> = call void @nsoar_string_release(%v1787)
+    %k = val_decl mut i64, 0
+    br label %bb9
+  bb9: [for.cond]
+    %v1789 = val_ref %k
+    %v1790 = icmp slt %v1789, 25000
+    br %v1790, label %bb10, label %bb12
+  bb10: [for.body]
+    %v1791 = val_ref %m
+    %v1792 = val_ref %k
+    %v1793 = call string @fmt.ToString_i64(%v1792)
+    map.del %v1791, %v1793
+    <nil> = call void @nsoar_string_release(%v1793)
+    %v1794 = val_ref %k
+    %v1795 = add %v1794, 1
+    write %k, %v1795
+    br label %bb11
+  bb11: [for.update]
+    br label %bb9
+  bb12: [for.exit]
+    %v1796 = val_ref %m
+    %v1797 = map.len %v1796
+    %v1798 = call string @fmt.ToString_i64(%v1797)
+    %v1799 = call void @fmt.Println_string(%v1798)
+    <nil> = call void @nsoar_string_release(%v1798)
+    %v1800 = val_ref %m
+    %v1801 = map.has %v1800, @.str.1
+    <nil> = call void @nsoar_string_release(@.str.1)
+    %v1802 = icmp ne %v1801, 0
+    %v1803 = call string @fmt.ToString_bool(%v1802)
+    %v1804 = str.concat %v1803, @.str.7
+    <nil> = call void @nsoar_string_release(%v1803)
+    %v1805 = val_ref %m
+    %v1806 = map.has %v1805, @.str.15
+    <nil> = call void @nsoar_string_release(@.str.15)
+    %v1807 = icmp ne %v1806, 0
+    %v1808 = call string @fmt.ToString_bool(%v1807)
+    %v1809 = str.concat %v1804, %v1808
+    <nil> = call void @nsoar_string_release(%v1804)
+    <nil> = call void @nsoar_string_release(%v1808)
+    %v1810 = call void @fmt.Println_string(%v1809)
+    <nil> = call void @nsoar_string_release(%v1809)
+    drop %m : stack
+    drop %small : stack
+    ret void
+}
+

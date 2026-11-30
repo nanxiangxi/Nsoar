@@ -1,0 +1,107 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 7
+
+define __tuple_[2]i64_i16 @maybe(i1 %ok) {
+  bb0: [entry]
+    %__nsoar_rmark_205 = val_decl i64
+    scope_begin %fn region=1
+    %v1561 = val_ref %ok
+    br %v1561, label %bb1, label %bb2
+  bb1: [if.then]
+    %v1562 = arr.new i64
+    arr.set %v1562, 0, 7
+    arr.set %v1562, 1, 8
+    %v1563 = struct.new __tuple_[2]i64_i16
+    struct.set %v1563, value : i64, %v1562
+    struct.set %v1563, error : i16, 0
+    %v1564 = val_ref %__nsoar_rmark_205
+    <nil> = call void @nsoar_region_transfer(%v1564)
+    ret %v1563
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v1565 = struct.new __tuple_[2]i64_i16
+    %v1566 = arr.new i64
+    struct.set %v1565, value : [2]i64, %v1566
+    struct.set %v1565, error : i16, 1
+    %v1567 = val_ref %__nsoar_rmark_205
+    <nil> = call void @nsoar_region_transfer(%v1567)
+    ret %v1565
+}
+
+define void @main() {
+  bb0: [entry]
+    %__nsoar_rmark_207 = val_decl i64
+    scope_begin %fn region=1
+    %v1568 = call __tuple_[2]i64_i16 @maybe(true)
+    %v1569 = struct.get %v1568, error
+    %v1570 = icmp sgt %v1569, 0
+    %v1571 = struct.get %v1568, value
+    %v1573 = arr.new i64
+    %__err_result_1572 = val_decl mut [2]i64, %v1573
+    br %v1570, label %bb2, label %bb1
+  bb1: [error.continue]
+    write %__err_result_1572, %v1571
+    br label %bb3
+  bb2: [error.handle]
+    %v1574 = call string @error_to_string(%v1569)
+    %__error_1575 = val_decl string, %v1574
+    %v1576 = arr.new i64
+    arr.set %v1576, 0, 0
+    arr.set %v1576, 1, 0
+    write %__err_result_1572, %v1576
+    br label %bb3
+  bb3: [error.join]
+    %v1577 = val_ref %__err_result_1572
+    %v = val_decl [2]i64, %v1577
+    %v1584 = val_ref %v
+    %v1585 = arr.get %v1584, 0
+    %v1586 = call string @fmt.ToString_i64(%v1585)
+    %v1587 = call void @fmt.Println_string(%v1586)
+    <nil> = call void @nsoar_string_release(%v1586)
+    %v1588 = call __tuple_[2]i64_i16 @maybe(false)
+    %v1589 = struct.get %v1588, error
+    %v1590 = icmp sgt %v1589, 0
+    %v1591 = struct.get %v1588, value
+    %v1593 = arr.new i64
+    %__err_result_1592 = val_decl mut [2]i64, %v1593
+    br %v1590, label %bb5, label %bb4
+  bb4: [error.continue]
+    write %__err_result_1592, %v1591
+    br label %bb6
+  bb5: [error.handle]
+    %v1594 = call string @error_to_string(%v1589)
+    %__error_1595 = val_decl string, %v1594
+    %v1596 = arr.new i64
+    arr.set %v1596, 0, 1
+    arr.set %v1596, 1, 1
+    write %__err_result_1592, %v1596
+    br label %bb6
+  bb6: [error.join]
+    %v1597 = val_ref %__err_result_1592
+    %w = val_decl [2]i64, %v1597
+    %v1598 = val_ref %w
+    %v1599 = arr.get %v1598, 0
+    %v1600 = call string @fmt.ToString_i64(%v1599)
+    %v1601 = call void @fmt.Println_string(%v1600)
+    <nil> = call void @nsoar_string_release(%v1600)
+    %v1602 = val_ref %__nsoar_rmark_207
+    <nil> = call void @nsoar_region_release(%v1602)
+    ret void
+}
+
+define string @error_to_string(i16 %idx) {
+  bb0: [entry]
+    %v1603 = val_ref %idx
+    %v1604 = icmp eq %v1603, 1
+    br %v1604, label %bb3, label %bb2
+  bb1: [default]
+    %v1602 = str.new "UnknownError"
+    ret %v1602
+  bb2: [check_1]
+    br label %bb1
+  bb3: [match_1]
+    %v1605 = str.new "E.Bad"
+    ret %v1605
+}
+

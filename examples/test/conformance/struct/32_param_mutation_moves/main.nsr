@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5
+// 设计要求: 函数体内会修改的参数视为移动（调用后原变量不可再用）
+// 判定点: 调用修改参数的 bump 后再读 p 必须编译失败
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+fn bump(p P)
+{
+    p.x = 9
+}
+
+fn main()
+{
+    val p := P { x: 1 }
+    bump(p)
+    fmt.Println(fmt.ToString(p.x))
+}

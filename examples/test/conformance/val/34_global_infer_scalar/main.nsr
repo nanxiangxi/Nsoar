@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 顶层标量常量可类型推断（数值/布尔字面量）
+// 判定点: val Pi := 3.14 与 val Enabled := true 可被函数引用
+
+package main
+import "fmt"
+
+val Pi := 3.14
+val Enabled := true
+
+fn main()
+{
+    fmt.Println(fmt.ToString(i64(Pi)))
+    fmt.Println(fmt.ToString(Enabled))
+}

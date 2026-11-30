@@ -1,0 +1,36 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9 / 17_interface.md §3
+// 设计要求: 泛型函数可声明类型参数约束 `<T: Iface>`；实参实现了接口时通过，
+//           函数体内可调用约束接口的方法（D296：约束是 V1 正式特性）
+// 判定点: Item 实现了 Display，describe(item) 通过并返回 "item"
+
+package main
+import "fmt"
+
+interface Display
+{
+    fn toString(self) : string
+}
+
+struct Item
+{
+    x i64
+}
+
+impl Item : Display
+{
+    fn self toString() : string
+    {
+        r> "item"
+    }
+}
+
+fn describe<T: Display>(v T) : string
+{
+    r> "got " + v.toString()
+}
+
+fn main()
+{
+    val it := Item { x: 1 }
+    fmt.Println(describe(it))
+}

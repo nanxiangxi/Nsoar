@@ -1,0 +1,31 @@
+package main
+
+import "fmt"
+import "os"
+import "strlib"
+
+// 循环体内数组扩容的 arena 复用（D264 回归用例）。
+//
+// arrayPushArena 扩容原先是「新分配 + 拷贝、旧块留在 arena」，
+// 循环里反复 push 会泄漏 4+8+16+…+cap 个槽。修复走「块尾原地 realloc」。
+
+fn main() {
+    val n := strlib.ToInt(os.Arg(1))
+    val mut total := 0
+    val mut r := 0
+    for r < n {
+        val mut a := []i64{}
+        val mut i := 0
+        for i < 200 {
+            a.push(i * 3)
+            i = i + 1
+        }
+        val mut k := 0
+        for k < a.len() {
+            total = total + a[k]
+            k = k + 1
+        }
+        r = r + 1
+    }
+    fmt.Println(fmt.Sprintf2("n={} total={}", n, total))
+}

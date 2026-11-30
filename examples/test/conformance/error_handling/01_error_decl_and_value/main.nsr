@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §2.1/§2.2（用户文档 docs/语言文档/03_错误处理/README.md）
+// 设计要求: `: T !E` 声明可能失败；成功返回 T，失败返回 `E::Tag` 错误值
+// 判定点: 失败路径由 `!> { ... }` 接管并给出回退值，成功路径返回 x*2
+package main
+import "fmt"
+
+fn riskyOp(x i64) : i64 !AppError
+{
+    if x < 0
+    {
+        r> AppError::InvalidInput
+    }
+    r> x * 2
+}
+
+fn main()
+{
+    val ok := riskyOp(21) !> {
+        r> -1
+    }
+    val bad := riskyOp(-1) !> {
+        r> -1
+    }
+    fmt.Println(fmt.ToString(ok) + " " + fmt.ToString(bad))
+}

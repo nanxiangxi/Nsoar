@@ -1,0 +1,27 @@
+// 设计来源: 04_并发 §5（Option<T> 容器位置）+ MAL 析构段
+// 判定点: Option 的 value 可以是容器/字符串；克隆深拷贝值，drop 释放
+//         值本体与 Option 池块（ASan 无双重释放/泄漏路径）。
+package main
+import "fmt"
+
+fn main()
+{
+    val a := [1, 2, 3]
+    val o Option<[]i64> = Option.Some(a)
+    if o.ok { fmt.Println(fmt.ToString(o.value.len())) }
+
+    val mut xs []Option<[]i64> = []
+    xs.push(o)
+    xs.push(Option.None)
+    if xs.len() > 0 { if xs[0].ok { fmt.Println(fmt.ToString(xs[0].value.len())) } }
+
+    val mut m map[string]Option<[]i64> = {}
+    val b := [7, 8]
+    m.set("b", Option.Some(b))
+    val mut cp := m.clone()
+    val got := cp["b"]
+    if got.ok { fmt.Println(fmt.ToString(got.value.len())) }
+
+    val s Option<string> = Option.Some("hello")
+    if s.ok { fmt.Println(s.value) }
+}

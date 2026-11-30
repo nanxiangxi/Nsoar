@@ -1,0 +1,37 @@
+// 设计来源: Nsoar/pkg/std/json/1.0.0/json.nsr（纯 Nsoar JSON）
+// 设计要求: 解析对象/数组/字符串转义/Unicode/数字/布尔/null；非法输入返回
+//           (Null,false)；Stringify 输出可再次解析的紧凑 JSON。
+// 判定点: 递归枚举 Value 的分配/克隆/析构在解析-序列化往返中不崩溃、不错值；
+//           \uXXXX 与代理对正确转成 UTF-8；尾随垃圾被拒绝。
+
+package main
+
+import "fmt"
+import "json"
+
+fn main()
+{
+    val arr, ok1 := json.Parse(" [1,2.5,true,false,null,\"hi\\nthere\"] ")
+    fmt.Println(ok1)
+    fmt.Println(json.Stringify(arr))
+
+    val obj, ok2 := json.Parse("{\"k\":42}")
+    fmt.Println(ok2)
+    fmt.Println(json.Stringify(obj))
+
+    val uni, ok3 := json.Parse("[\"\\u4f60\\u597d\",\"\\ud83d\\ude00\"]")
+    fmt.Println(ok3)
+    fmt.Println(json.Stringify(uni))
+
+    val nested, ok4 := json.Parse("{\"a\":[{\"b\":1}]}")
+    fmt.Println(ok4)
+    fmt.Println(json.Stringify(nested))
+
+    val d1, bad1 := json.Parse("{\"a\": }")
+    val d2, bad2 := json.Parse("[1,2] x")
+    val d3, bad3 := json.Parse("\"\\u12\"")
+    fmt.Println(bad1)
+    fmt.Println(bad2)
+    fmt.Println(bad3)
+    fmt.Println(json.Stringify(d1) + json.Stringify(d2) + json.Stringify(d3))
+}

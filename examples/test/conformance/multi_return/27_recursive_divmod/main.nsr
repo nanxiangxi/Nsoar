@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §2
+// 设计要求: 多返回值函数可递归调用自身并解包递归结果
+// 判定点: 递归 divmod(17, 5) 得到商 3、余 2
+package main
+import "fmt"
+
+fn divmod(a i64, b i64) : (i64, i64)
+{
+    if a < b { r> 0, a }
+    val q, r := divmod(a - b, b)
+    r> q + 1, r
+}
+
+fn main()
+{
+    val q, r := divmod(17, 5)
+    fmt.Println(fmt.ToString(q) + " " + fmt.ToString(r))
+}

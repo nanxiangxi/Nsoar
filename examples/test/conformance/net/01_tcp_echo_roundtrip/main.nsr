@@ -1,0 +1,52 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §6（net 与 I/O）
+// 设计要求: TCP 监听 / 连接 / 收发 / 关闭的完整往返在单进程内跑通
+// 判定点: 客户端发一条消息，服务端原样回显；进程正常退出
+
+package main
+
+import (
+    "fmt"
+    "net"
+)
+
+// serveOne 受理一条连接并回显一次。
+fn serveOne(l net.Listener) {
+    val c := l.Accept()!
+    if !c.Valid() {
+        r>
+    }
+    val data := c.Read(1024)!
+    if data.len() > 0 {
+        c.Write(data)!
+    }
+    c.Close()
+}
+
+fn main() {
+    val l := net.Listen(0)
+    val port := l.Port()
+    if port <= 0 {
+        fmt.Println("listen-failed")
+        r>
+    }
+
+    // 不能写成 `scope { spawn serveOne(l.clone()) }` 之后再连接——
+    // scope 会等子任务结束，而子任务正等连接，形成自锁。
+    spawn serveOne(l.clone())
+
+    val c := net.Connect("127.0.0.1", port)!
+    if !c.Valid() {
+        fmt.Println("connect-failed")
+        r>
+    }
+    val msg := "hello"
+    c.Write(msg)!
+    val back := c.Read(1024)!
+    if back == msg {
+        fmt.Println("echo-ok")
+    } else {
+        fmt.Println("echo-bad")
+    }
+    c.Close()
+    fmt.Println("done")
+}

@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §2/§5/§8
+// 设计要求: 泛型函数的返回类型可含类型参数（[]T），单态化时递归替换为具体类型
+// 判定点: dup<i64>/dup<string> 各自返回 []T 的具体实例，元素读取类型正确
+
+package main
+import "fmt"
+
+fn dup<T>(x T) : []T
+{
+    r> [x, x]
+}
+
+fn main()
+{
+    val a := dup(3)
+    val b := dup("s")
+    assume(a.len() > 1)
+    assume(b.len() > 1)
+    fmt.Println(fmt.ToString(a[1]) + b[1])
+}

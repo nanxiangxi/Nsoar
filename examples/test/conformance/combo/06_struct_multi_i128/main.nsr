@@ -1,0 +1,21 @@
+// 设计来源: 组合交叉验证（D378）—— 结构体含多个 128 位字段（字段偏移按槽宽累加）
+// 设计要求: 结构体 a:i128 / b:i64 / c:i128 三字段布局正确，读写不串位
+// 判定点: p.a=大数、p.b=7、p.c=大数-1
+package main
+import "fmt"
+
+struct Pair
+{
+    a i128
+    b i64
+    c i128
+}
+
+fn main()
+{
+    val big i128 = 170141183460469231731687303715884105727
+    val p := Pair { a: big, b: 7, c: big - 1 }
+    fmt.Println(fmt.ToString(p.a))
+    fmt.Println(fmt.ToString(p.b))
+    fmt.Println(fmt.ToString(p.c))
+}

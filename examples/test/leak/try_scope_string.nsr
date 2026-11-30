@@ -1,0 +1,28 @@
+// S8 字符串 L1 回归：try_scope 字符串结果槽的引用移交。
+//
+// try_scope 的隐藏结果槽持有 `y>` 产出的引用；正常求值后引用移交给
+// 表达式消费者。旧实现消费者又 retain 一份、槽的引用永不释放 →
+// 每次调用泄漏一份（5M 轮 240MB）。现在：消费者按新引用接管，
+// 槽内提前 return/错误路径由 setFnReturn 释放。
+package main
+import "fmt"
+
+fn make() : string
+{
+    val r := try_scope {
+        y> ("ok" + "x")
+    }
+    r> r
+}
+
+fn main()
+{
+    val mut i := 0
+    val mut last := ""
+    for i < 1000000
+    {
+        last = make()
+        i = i + 1
+    }
+    fmt.Println(last)
+}

@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §2.1、19_unsafe.md §8
+// 设计要求: MAL 落地后 FFI 由**声明式契约**处理——string 可直接作为 extern
+//           实参（编译器自动 pin 成 C 可用 char*），调用点无需任何 unsafe 标记。
+//           裸指针 ptr<T> 已从用户语法移除，用户看不到任何地址。
+// 判定点: string 直接传给 C 函数，C 侧读到正确字节；调用后字符串照常可用
+package main
+import "fmt"
+
+extern fn strlen(s string) : i64
+extern fn abs(x i64) : i64
+
+fn main()
+{
+    val text := "hello"
+    fmt.Println(fmt.ToString(strlen(text)))
+    // 调用后字符串仍然可用（借用语义，未转移所有权）
+    fmt.Println(fmt.ToString(text.len()))
+    // 标量直传
+    fmt.Println(fmt.ToString(abs(-7)))
+}

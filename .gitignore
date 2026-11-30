@@ -1,0 +1,28 @@
+# 构建产物与随附工具链（体积大、可重建）
+/Nsoar/llvm/
+/Nsoar/bin/
+/Nsoar/pkg/lib/
+/Nsoar/pkg/deps/
+/build-log-*/
+*.exe
+*.o
+*.a
+*.zip
+
+# 工具与本地产物
+/.claude/
+/.idea/
+/verification/.lake/
+/verification/build/
+/tmp_lspproj/
+
+# Lean 工具链（大二进制）
+/verification/工具链/
+
+# Lean 工具链（大二进制）
+/verification/工具链/
+
+# 生成物
+*.dll
+*.ll
+/src-nsoar/**/build-log-*/

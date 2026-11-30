@@ -1,0 +1,22 @@
+package main
+import "fmt"
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+fn main()
+{
+    val p := Point { x: 1, y: 2 }
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 1000000
+    {
+        val q := p
+        total = total + q.x
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

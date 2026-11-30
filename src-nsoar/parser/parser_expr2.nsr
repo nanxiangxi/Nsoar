@@ -1,0 +1,370 @@
+// 表达式解析补充：中缀/后缀表达式（调用、索引/切片、结构体字面量、赋值）。
+package parser
+
+import (
+    "fmt"
+    "nsoar/lexer"
+)
+
+impl Parser {
+    // parseCall 函数调用 f(args...)
+    fn self mut parseCall(callee Node) : Node {
+        val args := self.parseExprList(lexer.TokenType.RPAREN, CallArgsPhrases())
+        if self.curIs(lexer.TokenType.RPAREN)
+        {
+            // 调用实参的闭合符独占行判定（统一状态机 onClose）。
+            val ph := CallArgsPhrases()
+            val mut lay := NewListLayout(ph, self.lastListOpenLine)
+            lay.mode = self.lastListMode
+            self.reportListErrs(lay.onClose(self.cur.pos.line, self.cur.pos.column, self.lastListPrevLine))
+            self.nextToken()
+        }
+        val ta []string = []
+        r> Node.Call(callee, args, ta)
+    }
+    // noProgress 本轮解析是否**原地不动**（token 未推进、当前 token 未变）。
+    // 所有「解析到某个终止符为止」的循环都用它做底线判断：
+    // 只要解析器不再前进，循环就必须退出并报错。
+    //
+    // 为什么必须用全局兜底而不是逐个循环核对：解析器里 20+ 个循环
+    // （实参表、类型实参、字段表、分支表……）里任何一个漏判，
+    // 后果都是**无界 push 吃光内存**而不是解析错误。实测已经因此
+    // 崩溃过两次（`[2]i64` 缺定长数组支持、`a < b` 误判为泛型实参）。
+    fn self noProgress(before i64, beforeTok lexer.TokenType) : bool {
+        r> self.pos == before && self.cur.typ == beforeTok
+    }
+    // stuck 原地未动时的统一处理：报错 + 强制前进一个 token。
+    // 返回 true 表示调用方应当退出循环。
+    fn self mut stuck(what string) : bool {
+        self.errHere(what + "，得到 " + lexer.TokenTypeName(self.cur.typ) + "（" + self.takeLit() + "）")
+        if !self.curIs(lexer.TokenType.EOF)
+        {
+            self.nextToken()
+        }
+        r> true
+    }
+    // parseExprList 解析逗号分隔的表达式列表，直到 end（**不消费 end**）
+    //
+    // 布局规则与通用块一致：单行用逗号，多行用换行且不写逗号。
+    //
+    // 终止符一律留给调用方消费（`parseCall` 等自己 `if curIs(RPAREN) nextToken`）。
+    // 空实参快速路径曾经在这里多消费一个闭括号，导致嵌套调用
+    // `g(x.len())` 把**外层**的 `)` 吃掉 → 块结构错乱
+    // （实测报「无法解析表达式: }」）。
+    fn self mut parseExprList(end lexer.TokenType, ph ListPhrases) : []Node {
+        val mut out []Node = []
+        val openLine := self.cur.pos.line
+        if self.peekIs(end) {
+            self.nextToken() // 跳过开括号，停在闭括号上交给调用方
+            r> out
+        }
+        self.nextToken() // 跳过开括号
+        val mut layout := NewListLayout(ph, openLine)
+        // 多行模式：元素之间没有分隔符，靠换行断句——告诉中缀循环遇到
+        // 跨行 token 就停（否则第二个 `[`/`(` 会被当成下标/调用续接）。
+        // 首元素行决定 multi（首次 beginItem 后 layout.mode 才定，这里先按
+        // 首元素是否在开括号行预估；实际以 layout.mode 为准）。
+        val mut nlPushed := false
+        for !self.curIs(end) && !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.COMMA)
+            {
+                layout.onComma()
+                self.nextToken()
+                continue
+            }
+            // 布局判定（统一状态机）。首元素时若为多行则开启 newlineStops。
+            val startLine := self.cur.pos.line
+            val startPos := self.cur.pos
+            self.reportListErrs(layout.beginItem(startLine, self.cur.pos.column))
+            if layout.mode == 2 && !nlPushed
+            {
+                self.newlineStops = self.newlineStops + 1
+                nlPushed = true
+            }
+            val before := self.pos
+            val beforeTok := self.cur.typ
+            val e := self.parseExpr(Lowest())
+            if ph.badElem != "" && KindOf(e) == Kind.NONE
+            {
+                self.errAt(startPos, ph.badElem)
+            }
+            out.push(e)
+            if self.noProgress(before, beforeTok)
+            {
+                self.stuck("无法解析表达式")
+                if self.curIs(end) || self.curIs(lexer.TokenType.EOF)
+                {
+                    break
+                }
+            }
+        }
+        // 因闭合符/EOF 结束：处理悬空尾随逗号。
+        self.reportListErrs(layout.endTrailing(self.cur.pos.line, self.cur.pos.column))
+        if nlPushed
+        {
+            self.newlineStops = self.newlineStops - 1
+        }
+        // 记录闭合位置，供调用方（parseArrayLit）做「单行不能换行」校验。
+        self.lastListCloseLine = self.cur.pos.line
+        self.lastListOpenLine = openLine
+        self.lastListMode = layout.mode
+        self.lastListPrevLine = self.prev.pos.line
+        r> out
+    }
+    fn self mut prevIsComma() : bool {
+        r> self.prev.typ == lexer.TokenType.COMMA
+    }
+    // parseExprSeq 从**当前 token**开始解析逗号分隔的表达式序列，
+    // 直到 end（不消费 end）。与 parseExprList 的区别：没有开括号要跳过。
+    fn self mut parseExprSeq(end lexer.TokenType) : []Node {
+        val mut out []Node = []
+        for !self.curIs(end) && !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.COMMA)
+            {
+                self.nextToken()
+                continue
+            }
+            if self.curIs(lexer.TokenType.SEMICOLON) || self.curIs(lexer.TokenType.RBRACE)
+            {
+                break
+            }
+            val e := self.parseExpr(Lowest())
+            out.push(e)
+            // 单值语句：解析一个就够（除非有逗号分隔）
+            if !self.curIs(lexer.TokenType.COMMA)
+            {
+                break
+            }
+        }
+        r> out
+    }
+    // parseIndexOrSlice a[i] 或 a[lo:hi]
+    fn self mut parseIndexOrSlice(left Node) : Node {
+        self.nextToken() // 跳过 [
+        val mut low := Node.Empty
+        if !self.curIs(lexer.TokenType.COLON)
+        {
+            low = self.parseExpr(Lowest())
+        }
+        if self.curIs(lexer.TokenType.COLON)
+        {
+            self.nextToken()
+            val mut high := Node.Empty
+            if !self.curIs(lexer.TokenType.RBRACKET)
+            {
+                high = self.parseExpr(Lowest())
+            }
+            if self.curIs(lexer.TokenType.RBRACKET)
+            {
+                self.nextToken()
+            }
+            r> Node.Slice(left, low, high)
+        }
+        if self.curIs(lexer.TokenType.RBRACKET)
+        {
+            self.nextToken()
+        }
+        r> Node.Index(left, low)
+    }
+    // parseArrayHint `]` 之后：若形如 `T{...}` 则解析类型提示与元素表
+    fn self mut parseArrayHint() : Node {
+        val empty []Node = []
+        r> self.parseArrayHintAfter(empty)
+    }
+    // parseArrayHintAfter 当前 token 若是「类型名 + {」，解析成带类型提示的数组
+    fn self mut parseArrayHintAfter(elems []Node) : Node {
+        // 类型提示必须与 `]` **同一行**：换行后的标识符/关键字是下一条语句。
+        // 否则 `val x []i64 = []` 后换行的 `for`（正巧后面跟 `{`）会被
+        // 当成 `[]i64 = []for { ... }` 的类型提示（实测整段 for 被吞掉）。
+        val k := self.cur.typ
+        val startsType := k == lexer.TokenType.IDENT || isKeywordToken(k) ||
+                          k == lexer.TokenType.LBRACKET || k == lexer.TokenType.FN
+        if !startsType || !self.peekIs(lexer.TokenType.LBRACE) ||
+           self.cur.pos.line != self.prev.pos.line
+        {
+            r> Node.Array(elems, "")
+        }
+        val hint := self.parseTypeName()
+        val mut all := elems
+        if self.curIs(lexer.TokenType.LBRACE)
+        {
+            self.nextToken() // 跳过 {
+            for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+            {
+                if self.curIs(lexer.TokenType.COMMA)
+                {
+                    self.nextToken()
+                    continue
+                }
+                all.push(self.parseExpr(Lowest()))
+            }
+            if self.curIs(lexer.TokenType.RBRACE)
+            {
+                self.nextToken()
+            }
+        }
+        r> Node.Array(all, hint)
+    }
+    // parseStructLit 结构体字面量 Name { field: value, ... }
+    fn self mut parseStructLit(left Node) : Node {
+        val mut name := ""
+        name = nodeNameOf(left)
+        self.nextToken() // 跳过 {
+        val mut fnames []string = []
+        val mut fvals []Node = []
+        val openLine := self.prev.pos.line
+        if self.curIs(lexer.TokenType.RBRACE)
+        {
+            self.nextToken()
+            r> Node.StructLit2(name, fnames, fvals)
+        }
+        // 三态模式（block_syntax.md §5.1）：
+        //   0 = 未定，1 = 单行（首字段与 `{` 同行），2 = 多行
+        // 首个字段定模式；后续字段与之比对，不一致就是「混用」。
+        val mut mode := 0
+        val mut prevFieldLine := 0
+        val mut sawComma := false
+        val mut firstField := true
+        for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+        {
+            for self.curIs(lexer.TokenType.COMMA)
+            {
+                val firstComma := !sawComma
+                sawComma = true
+                // 多行里的逗号只报一次（连续/多处逗号属于同一类错误）
+                if mode == 2 && firstComma
+                {
+                    self.errHere("多行结构体字面量的字段之间不能用逗号分隔")
+                }
+                else if mode == 1 && self.peekIs(lexer.TokenType.RBRACE)
+                {
+                    self.errHere("单行结构体字面量不能使用尾随逗号")
+                }
+                self.nextToken()
+            }
+            if self.curIs(lexer.TokenType.RBRACE) || self.curIs(lexer.TokenType.EOF)
+            {
+                break
+            }
+            if firstField && sawComma
+            {
+                self.errHere("结构体字面量不能在第一个字段之前使用逗号")
+            }
+            val fieldLine := self.cur.pos.line
+            val fname := self.takeLit()
+            self.nextToken() // 跳过字段名
+            if self.curIs(lexer.TokenType.COLON)
+            {
+                self.nextToken()
+            }
+            else
+            {
+                self.errHere("结构体字面量期望 ':'")
+            }
+            val v := self.parseExpr(Lowest())
+            // 字段重复（结构体字面量）
+            val mut dupF := false
+            val mut di := 0
+            for di < fnames.len()
+            {
+                if fnames[di] == fname
+                {
+                    dupF = true
+                }
+                di = di + 1
+            }
+            if dupF
+            {
+                self.errHere("结构体字面量字段 '" + fname + "' 重复")
+            }
+            fnames.push(fname)
+            fvals.push(v)
+            if firstField
+            {
+                if fieldLine == openLine
+                {
+                    mode = 1
+                }
+                else
+                {
+                    mode = 2
+                }
+                firstField = false
+            }
+            else
+            {
+                val same := fieldLine == prevFieldLine
+
+                // 这三条**独立**判定，可同时命中
+                if same && !sawComma
+                {
+                    self.errHere("单行结构体字面量的字段之间必须用逗号分隔")
+                }
+                // 多行里的逗号：消费 COMMA 时已报过一次（mode==2 的首个逗号），
+                // 这里只在模式不是 2 时补报（此时属于「混用」场景）。
+                if !same && sawComma && mode != 2
+                {
+                    self.errHere("多行结构体字面量的字段之间不能用逗号分隔")
+                }
+                if (same && mode != 1) || (!same && mode != 2)
+                {
+                    self.errHere("结构体字面量不能混用单行（逗号）与多行（换行）分隔")
+                }
+            }
+            prevFieldLine = fieldLine
+            sawComma = false
+        }
+        if self.curIs(lexer.TokenType.RBRACE)
+        {
+            val closeLine := self.cur.pos.line
+            if mode == 2 && self.prev.pos.line == closeLine
+            {
+                self.errHere("多行结构体字面量的 '}' 必须独占一行")
+            }
+            else if mode == 1 && closeLine != openLine
+            {
+                self.errHere("单行结构体字面量必须写在一行内（'}' 不能换行）")
+            }
+            self.nextToken()
+        }
+        r> Node.StructLit2(name, fnames, fvals)
+    }
+    // parseBangArrow 错误处理 expr !> { ... }
+    //
+    // `!>` 之后是**代码块**而不是 map 字面量（两者都以 `{` 开头，
+    // 但块里是语句：`r> 0` / `fmt.Println(...)`）。
+    fn self mut parseBangArrow(expr Node) : Node {
+        self.nextToken() // 跳过 !>
+        val mut handler := Node.Empty
+        if self.curIs(lexer.TokenType.LBRACE)
+        {
+            handler = Node.BlockExpr2(self.parseBlock())
+        }
+        r> Node.ErrorHandler(expr, handler)
+    }
+    // emptyNodes 空节点列表
+    fn self emptyNodes() : []Node {
+        val e []Node = []
+        r> e
+    }
+    // parseYield y> expr
+    fn self mut parseYield() : Node {
+        self.nextToken() // 跳过 y>
+        val v := self.parseExpr(Lowest())
+        r> Node.Yield(v)
+    }
+    // parseIfExpr if 表达式（值位置）
+    fn self mut parseIfExpr() : Node {
+        r> self.parseIfCommon()
+    }
+    // parseMatchExpr match 表达式
+    fn self mut parseMatchExpr() : Node {
+        r> self.parseMatchCommon()
+    }
+    // parseSwitchExpr switch 表达式
+    fn self mut parseSwitchExpr() : Node {
+        r> self.parseSwitchCommon()
+    }
+}

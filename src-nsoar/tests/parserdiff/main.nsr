@@ -1,0 +1,96 @@
+// parser 差分对照：对一棵目录树里的每个 .nsr 文件跑 lexer + parser，
+// 输出「路径<TAB>错误数」。
+//
+// 与参考实现输出同一格式，逐行 diff 即知差异。
+// 这是 parser 正确性的**全量**判据：1272 个符合性用例 + 140 个示例/基准源码，
+// 诊断数必须与参考实现完全一致。
+//
+// 用法：parserdiff <root>
+package main
+
+import "fmt"
+import "io"
+import "os"
+import "sort"
+import "strlib"
+import "nsoar/lexer"
+import "nsoar/parser"
+
+// collect 递归收集目录下所有 .nsr 文件（排序后返回，保证两侧顺序一致）
+fn collect(dir string, out []string) : []string
+{
+    val mut acc := out
+    if !os.IsDir(dir)
+    {
+        // 直接给文件时只处理这一个（便于逐个定位问题文件）
+        if strlib.EndsWith(dir, ".nsr")
+        {
+            acc.push(dir)
+        }
+        r> acc
+    }
+    val entries := os.ListDir(dir)
+    val mut names := sort.Strings(entries)
+    val mut i := 0
+    for i < names.len()
+    {
+        val name := names[i]
+        if name != "." && name != ".."
+        {
+            val full := os.PathJoin(dir, name)
+            if os.IsDir(full)
+            {
+                acc = collect(full, acc)
+            }
+            else if strlib.EndsWith(name, ".nsr")
+            {
+                acc.push(full)
+            }
+        }
+        i = i + 1
+    }
+    r> acc
+}
+
+fn main()
+{
+    if os.ArgCount() < 2
+    {
+        io.Eprintln("用法: parserdiff <root> [-v]")
+        os.Exit(2)
+    }
+    val root := os.Arg(1)
+    val mut verbose := false
+    if os.ArgCount() > 2
+    {
+        if os.Arg(2) == "-v"
+        {
+            verbose = true
+        }
+    }
+    val mut files []string = []
+    files = collect(root, files)
+
+    val mut i := 0
+    for i < files.len()
+    {
+        val path := files[i]
+        val src := os.ReadFile(path)
+        val toks := lexer.Tokenize(src, path)
+        val prog, diags := parser.Parse(toks, path)
+        val kind := parser.KindOf(prog)
+        fmt.Println(path + "\t" + fmt.ToString(diags.len()))
+        if verbose
+        {
+            val mut k := 0
+            for k < diags.items.len()
+            {
+                io.Eprintln("    " + fmt.ToString(diags.items[k].line) + ":" +
+                            fmt.ToString(diags.items[k].column) + " " +
+                            diags.items[k].msg)
+                k = k + 1
+            }
+        }
+        i = i + 1
+    }
+}

@@ -1,0 +1,21 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define void @closer(i64 %ch) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %ch
+    <nil> = call void @nsoar_chan_close(%v40)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v41 = call i64 @nsoar_chan_new(2, c"i8", c"")
+    %a = val_decl Chan<i64>, %v41
+    scope_end %fn_exit pops=0 vars=[a]
+    ret void
+}
+

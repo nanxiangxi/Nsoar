@@ -1,0 +1,29 @@
+// 设计来源: 组合交叉验证（D378）—— 枚举载荷 i128 × match 解构 × 闭包捕获
+// 设计要求: 带载荷枚举的 128 位载荷构造/解构保真；闭包捕获 128 位可用
+// 判定点: Big(大数) 解构得大数；闭包捕获 x=42 返回 1042
+package main
+import "fmt"
+
+enum Val
+{
+    Big(v i128)
+    Small
+}
+
+fn main()
+{
+    val big i128 = 170141183460469231731687303715884105727
+    val e := Val.Big(big)
+    val r := match e
+    {
+        Val.Big(x) => x
+        Val.Small => 0
+    }
+    fmt.Println(fmt.ToString(r))
+    val x i128 = 42
+    val f := fn() : i128
+    {
+        r> x + 1000
+    }
+    fmt.Println(fmt.ToString(f()))
+}

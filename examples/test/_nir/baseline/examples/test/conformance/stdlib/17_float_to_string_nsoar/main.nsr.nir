@@ -1,0 +1,63 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call string @fmt.ToString_f64(0)
+    %v41 = call void @fmt.Println_string(%v40)
+    <nil> = call void @nsoar_string_release(%v40)
+    %v42 = call string @fmt.ToString_f64(1)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = call string @fmt.ToString_f64(2.5)
+    %v45 = call void @fmt.Println_string(%v44)
+    <nil> = call void @nsoar_string_release(%v44)
+    %v46 = call string @fmt.ToString_f64(0.1)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = call string @fmt.ToString_f64(1.23457)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    %v50 = call string @fmt.ToString_f64(100)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = call string @fmt.ToString_f64(123456)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    %v54 = call string @fmt.ToString_f64(999999)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = mul 1e+06, 1e+06
+    %v57 = call string @fmt.ToString_f64(%v56)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    %v59 = call string @fmt.ToString_f64(1e+15)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    %v61 = call string @fmt.ToString_f64(0.0001)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    %v63 = div 1, 1e+06
+    %v64 = call string @fmt.ToString_f64(%v63)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    %v66 = div 2, 3
+    %v67 = call string @fmt.ToString_f64(%v66)
+    %v68 = call void @fmt.Println_string(%v67)
+    <nil> = call void @nsoar_string_release(%v67)
+    %v69 = call string @fmt.ToString_f64(3.14159)
+    %v70 = call void @fmt.Println_string(%v69)
+    <nil> = call void @nsoar_string_release(%v69)
+    %v71 = sub 0, 2.5
+    %v72 = call string @fmt.ToString_f64(%v71)
+    %v73 = call void @fmt.Println_string(%v72)
+    <nil> = call void @nsoar_string_release(%v72)
+    %v74 = sub 0, 0
+    %v75 = call string @fmt.ToString_f64(%v74)
+    %v76 = call void @fmt.Println_string(%v75)
+    <nil> = call void @nsoar_string_release(%v75)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

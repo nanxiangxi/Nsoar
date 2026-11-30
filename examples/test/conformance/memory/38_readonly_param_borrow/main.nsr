@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4
+// 设计要求: 函数体内不修改的参数是只读借用，调用后源变量仍可用，只由源变量析构
+// 判定点: 同一变量可连续两次只读传参；作用域结束时只输出一次 drop r
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn show(r Res)
+{
+    fmt.Println("show " + r.name)
+}
+
+fn main()
+{
+    val r := Res{ name: "r" }
+    show(r)
+    show(r)
+    fmt.Println("end")
+}

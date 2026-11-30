@@ -1,0 +1,208 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 9
+
+define i1 @both(i64 %a, i64 %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %a
+    %v41 = icmp sgt %v40, 1
+    %v42 = val_ref %b
+    %v43 = icmp slt %v42, 5
+    scope_end %fn_exit pops=0 vars=[]
+    ret 0
+}
+
+define i1 @either(i64 %a, i64 %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v45 = val_ref %a
+    %v46 = icmp sgt %v45, 1
+    %v47 = val_ref %b
+    %v48 = icmp slt %v47, 5
+    scope_end %fn_exit pops=0 vars=[]
+    ret 0
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %i = val_decl i64, 2
+    %v50 = val_ref %i
+    %v51 = icmp sgt %v50, 1
+    %v52 = val_ref %i
+    %v53 = icmp slt %v52, 5
+    %v55 = not 0
+    br %v55, label %bb1, label %bb2
+  bb1: [if.then]
+    %v56 = call void @fmt.Println_string(@.str.0)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    br label %bb3
+  bb2: [if.else]
+    %v57 = call void @fmt.Println_string(@.str.1)
+    <nil> = call void @nsoar_string_release(@.str.1)
+    br label %bb3
+  bb3: [if.merge]
+    %v58 = val_ref %i
+    %v59 = icmp sgt %v58, 1
+    %v60 = val_ref %i
+    %v61 = icmp sgt %v60, 99
+    %v63 = not 0
+    br %v63, label %bb4, label %bb5
+  bb4: [if.then]
+    %v64 = call void @fmt.Println_string(@.str.2)
+    <nil> = call void @nsoar_string_release(@.str.2)
+    br label %bb6
+  bb5: [if.else]
+    br label %bb6
+  bb6: [if.merge]
+    %v65 = val_ref %i
+    %v66 = icmp sgt %v65, 99
+    %v67 = val_ref %i
+    %v68 = icmp sgt %v67, 100
+    %v70 = not 0
+    br %v70, label %bb7, label %bb8
+  bb7: [if.then]
+    %v71 = call void @fmt.Println_string(@.str.3)
+    <nil> = call void @nsoar_string_release(@.str.3)
+    br label %bb9
+  bb8: [if.else]
+    br label %bb9
+  bb9: [if.merge]
+    %v72 = val_ref %i
+    %v73 = icmp sgt %v72, 1
+    %v74 = val_ref %i
+    %v75 = icmp sgt %v74, 100
+    %v77 = not 0
+    br %v77, label %bb10, label %bb11
+  bb10: [if.then]
+    %v78 = call void @fmt.Println_string(@.str.4)
+    <nil> = call void @nsoar_string_release(@.str.4)
+    br label %bb12
+  bb11: [if.else]
+    br label %bb12
+  bb12: [if.merge]
+    %v79 = val_ref %i
+    %v80 = icmp sgt %v79, 1
+    %v81 = val_ref %i
+    %v82 = icmp slt %v81, 5
+    %v84 = not 0
+    %c1 = val_decl i1, %v84
+    %v85 = val_ref %i
+    %v86 = icmp sgt %v85, 99
+    %v87 = val_ref %i
+    %v88 = icmp slt %v87, 5
+    %v90 = not 0
+    %c2 = val_decl i1, %v90
+    %v91 = val_ref %c1
+    %v92 = call string @fmt.ToString_i1(%v91)
+    %v93 = str.concat %v92, @.str.5
+    %v94 = val_ref %c2
+    %v95 = call string @fmt.ToString_i1(%v94)
+    %v96 = str.concat %v93, %v95
+    %v97 = call void @fmt.Println_string(%v96)
+    <nil> = call void @nsoar_string_release(%v96)
+    %n = val_decl i64, 7
+    %v98 = val_ref %n
+    %v99 = sub 0, %v98
+    %neg = val_decl i1, %v99
+    %v100 = val_ref %neg
+    %v101 = icmp slt %v100, 0
+    %v102 = val_ref %n
+    %v103 = icmp sgt %v102, 0
+    %v105 = not 0
+    %flag = val_decl i1, %v105
+    %v106 = val_ref %neg
+    %v107 = call string @fmt.ToString_i1(%v106)
+    %v108 = str.concat %v107, @.str.5
+    %v109 = val_ref %flag
+    %v110 = call string @fmt.ToString_i1(%v109)
+    %v111 = str.concat %v108, %v110
+    %v112 = call void @fmt.Println_string(%v111)
+    <nil> = call void @nsoar_string_release(%v111)
+    %k = val_decl mut i64, 0
+    %hits = val_decl mut i64, 0
+    br label %bb13
+  bb13: [for.cond]
+    %v113 = val_ref %k
+    %v114 = icmp slt %v113, 6
+    br %v114, label %bb14, label %bb16
+  bb14: [for.body]
+    %v115 = val_ref %k
+    %v116 = icmp sgt %v115, 1
+    %v117 = val_ref %k
+    %v118 = icmp slt %v117, 4
+    %v120 = not 0
+    br %v120, label %bb17, label %bb18
+  bb15: [for.update]
+    br label %bb13
+  bb16: [for.exit]
+    %v136 = val_ref %hits
+    %v137 = call string @fmt.ToString_i64(%v136)
+    %v138 = str.concat %v137, @.str.5
+    %v139 = val_ref %k
+    %v140 = call string @fmt.ToString_i64(%v139)
+    %v141 = str.concat %v138, %v140
+    %v142 = call void @fmt.Println_string(%v141)
+    <nil> = call void @nsoar_string_release(%v141)
+    %v143 = call i1 @both(2, 3)
+    %v144 = not %v143
+    br %v144, label %bb23, label %bb24
+  bb17: [if.then]
+    %v121 = val_ref %k
+    %v122 = add %v121, 1
+    write %k, %v122
+    br label %bb15
+  bb18: [if.else]
+    br label %bb19
+  bb19: [if.merge]
+    %v124 = val_ref %hits
+    %v125 = add %v124, 1
+    write %hits, %v125
+    %v127 = val_ref %hits
+    %v128 = icmp slt %v127, 2
+    %v129 = val_ref %k
+    %v130 = icmp sgt %v129, 99
+    %v132 = not 0
+    br %v132, label %bb20, label %bb21
+  bb20: [if.then]
+    br label %bb16
+  bb21: [if.else]
+    br label %bb22
+  bb22: [if.merge]
+    %v133 = val_ref %k
+    %v134 = add %v133, 1
+    write %k, %v134
+    br label %bb15
+  bb23: [if.then]
+    %v145 = call void @fmt.Println_string(@.str.6)
+    <nil> = call void @nsoar_string_release(@.str.6)
+    br label %bb25
+  bb24: [if.else]
+    %v146 = call void @fmt.Println_string(@.str.7)
+    <nil> = call void @nsoar_string_release(@.str.7)
+    br label %bb25
+  bb25: [if.merge]
+    %v147 = call i1 @either(0, 9)
+    %v148 = not %v147
+    br %v148, label %bb26, label %bb27
+  bb26: [if.then]
+    %v149 = call void @fmt.Println_string(@.str.8)
+    <nil> = call void @nsoar_string_release(@.str.8)
+    br label %bb28
+  bb27: [if.else]
+    br label %bb28
+  bb28: [if.merge]
+    %v150 = call i1 @both(2, 9)
+    %v151 = not %v150
+    %v152 = call string @fmt.ToString_i1(%v151)
+    %v153 = str.concat %v152, @.str.5
+    %v154 = call i1 @either(2, 9)
+    %v155 = not %v154
+    %v156 = call string @fmt.ToString_i1(%v155)
+    %v157 = str.concat %v153, %v156
+    %v158 = call void @fmt.Println_string(%v157)
+    <nil> = call void @nsoar_string_release(%v157)
+    scope_end %fn_exit pops=0 vars=[i c1 c2 n neg flag k hits]
+    ret void
+}
+

@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.1、§6
+// 设计要求: 多返回值函数内部可以本地处理单返回值子函数的错误
+// 判定点: 处理块回退 42 后，outer 成功返回两个值
+
+package main
+import "fmt"
+
+fn inner(ok bool) : i64 !E
+{
+    if !ok
+    {
+        r> E::Bad
+    }
+    r> 1
+}
+
+fn outer(ok bool) : (i64, string) !E
+{
+    val x := inner(ok) !> {
+        r> 42
+    }
+    r> x, "handled"
+}
+
+fn main()
+{
+    val a, b := outer(false) !>
+    fmt.Println(fmt.ToString(a) + " " + b)
+}

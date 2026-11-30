@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §4
+// 设计要求: 枚举不能与整数比较
+// 判定点: c == 0 必须编译失败
+
+package main
+
+enum Color
+{
+    Red
+}
+
+fn main()
+{
+    val c := Color.Red
+    if c == 0 { }
+}

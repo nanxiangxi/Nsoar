@@ -1,0 +1,420 @@
+// Package module —— 仅解析的导入图扫描（tidy / update / verify / list 共用）
+//
+// 对应 Go 版 src/module/importscan.go。
+//
+// 不做语义分析：读取 package 声明与顶层 import，递归跟进项目内部包。
+// 扫描会经过 Loader，因此具备与编译一致的路径解析、版本选择与过滤规则。
+package module
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+    "nsoar/lexer"
+    "nsoar/parser"
+)
+
+// ImportRef 一条导入引用。
+struct ImportRef
+{
+    path string
+    alias string
+    file string
+    line i64
+}
+
+// ImportRefString 诊断可读形式。
+fn ImportRefString(r ImportRef) : string {
+    val mut alias := ""
+    if r.alias != ""
+    {
+        alias = " (别名 " + r.alias + ")"
+    }
+    r> r.file + ":" + fmt.ToString(r.line) + ": " + r.path + alias
+}
+
+// FileDecl 文件级声明信息。
+struct FileDecl
+{
+    path string
+    pkg string
+    imports []ImportRef
+}
+
+// ScanFileDecls 解析单个文件，返回包名与导入。
+fn ScanFileDecls(path string) : (FileDecl, string) {
+    val src := os.ReadFile(path)
+    if src == ""
+    {
+        r> FileDecl { path: "", pkg: "", imports: [] }, "无法读取 " + path
+    }
+    val toks := lexer.Tokenize(src, path)
+    val ast, diags, _ := parser.ParseArena(toks, path)
+    if diags.len() > 0
+    {
+        val mut msgs := ""
+        val mut i := 0
+        for i < diags.len()
+        {
+            if i > 0
+            {
+                msgs = msgs + "; "
+            }
+            msgs = msgs + fmt.ToString(diags.items[i].line) + ":" + fmt.ToString(diags.items[i].column) + " " + diags.items[i].msg
+            if i >= 4
+            {
+                msgs = msgs + "（另有 " + fmt.ToString(diags.len() - 5) + " 条错误）"
+                break
+            }
+            i = i + 1
+        }
+        r> FileDecl { path: "", pkg: "", imports: [] }, msgs
+    }
+    val mut decl := FileDecl { path: path, pkg: ast.pkg, imports: [] }
+    val mut nodes := ast.nodes
+    val mut ii := 0
+    for ii < ast.imports.len()
+    {
+        val idx := ast.imports[ii]
+        val mut ref := ImportRef { path: parser.NameAt(nodes, idx), alias: parser.Name2At(nodes, idx), file: path, line: parser.LineAt(nodes, idx) }
+        decl.imports.push(ref)
+        ii = ii + 1
+    }
+    r> decl, ""
+}
+
+// ImportGraph 导入图。
+struct ImportGraph
+{
+    refs []ImportRef
+    files []string
+    decls []FileDecl
+    // internal 包：导入路径 → 解析结果（平行数组）
+    pkgKeys []string
+    pkgVals []ResolvedPackage
+}
+
+// ImportedPaths 返回导入图中的全部导入路径（去重、排序）。
+fn ImportedPaths(g ImportGraph) : []string {
+    val mut out []string = []
+    val mut i := 0
+    for i < g.refs.len()
+    {
+        if !StrListHas(out, g.refs[i].path)
+        {
+            out.push(g.refs[i].path)
+        }
+        i = i + 1
+    }
+    r> SortStrings(out)
+}
+
+// CheckPackageDecls 校验每个目录内的 package 声明一致，
+// 且非 main 包名等于导入路径末段。返回所有问题。
+fn CheckPackageDecls(l Loader, graph ImportGraph) : []string {
+    val mut problems []string = []
+    // 按目录分组（dirs 平行数组 + 每组 decls）
+    val mut dirs []string = []
+    val mut dirDecls [][]FileDecl = []
+    val mut i := 0
+    for i < graph.decls.len()
+    {
+        val dir := ParentDirOf(graph.decls[i].path)
+        val mut found := -1
+        val mut di := 0
+        for di < dirs.len()
+        {
+            if dirs[di] == dir
+            {
+                found = di
+                break
+            }
+            di = di + 1
+        }
+        if found < 0
+        {
+            dirs.push(dir)
+            dirDecls.push([])
+            found = dirs.len() - 1
+        }
+        dirDecls[found].push(graph.decls[i])
+        i = i + 1
+    }
+    val mut di2 := 0
+    for di2 < dirs.len()
+    {
+        val decls := dirDecls[di2]
+        if decls.len() == 0
+        {
+            di2 = di2 + 1
+            continue
+        }
+        val first := decls[0].pkg
+        val mut j := 1
+        for j < decls.len()
+        {
+            if decls[j].pkg != first
+            {
+                problems.push(decls[j].path + ": 包名 '" + decls[j].pkg + "' 与同目录其他文件的 '" + first + "' 不一致")
+            }
+            j = j + 1
+        }
+        if first == "" || first == "main"
+        {
+            di2 = di2 + 1
+            continue
+        }
+        val expected := expectedPackageName(l, dirs[di2])
+        if expected != "" && first != expected
+        {
+            problems.push(decls[0].path + ": 包名 '" + first + "' 与目录/导入路径末段 '" + expected + "' 不一致")
+        }
+        di2 = di2 + 1
+    }
+    r> problems
+}
+
+// expectedPackageName 根据目录相对项目根的位置推断期望包名。
+fn expectedPackageName(l Loader, dir string) : string {
+    if l.rootDir == ""
+    {
+        r> ""
+    }
+    val rel, err := RelPathSlash(l.rootDir, dir)
+    if err != "" || rel == "." || rel == ""
+    {
+        r> ""
+    }
+    r> PathBase(rel)
+}
+
+// LenientImports 宽松导入扫描结果（tidy/verify 用）。
+struct LenientImports
+{
+    refs []ImportRef
+    decls []FileDecl
+    files []string
+    unresolved []string
+    // ResolveErrors 导入路径 → 错误文本（平行数组）
+    errKeys []string
+    errVals []string
+    // Internal 内部包（平行数组）
+    intKeys []string
+    intVals []ResolvedPackage
+}
+
+// ScanProjectImports 扫描项目全部源文件的导入（递归跟随内部包）。
+fn ScanProjectImports(mut l Loader) : (ImportGraph, string) {
+    if !l.hasProject
+    {
+        r> ImportGraph { refs: [], files: [], decls: [], pkgKeys: [], pkgVals: [] }, "当前上下文不是项目（缺少 nsoar.mod）"
+    }
+    val filter := PackageFileFilter { excludes: l.excludes, target: l.target, rootDir: l.rootDir }
+    val files, err := CollectSourceFiles(l.rootDir, filter)
+    if err != ""
+    {
+        r> ImportGraph { refs: [], files: [], decls: [], pkgKeys: [], pkgVals: [] }, err
+    }
+
+    val mut graph := ImportGraph { refs: [], files: [], decls: [], pkgKeys: [], pkgVals: [] }
+    val mut queue := files.clone()
+    val mut seenFile []string = []
+    val mut scannedDirs []string = []
+
+    for queue.len() > 0
+    {
+        val file := queue[0]
+        queue = queue[1:]
+        if StrListHas(seenFile, file)
+        {
+            continue
+        }
+        seenFile.push(file)
+        graph.files.push(file)
+
+        val decl, derr := ScanFileDecls(file)
+        if derr != ""
+        {
+            r> graph, derr
+        }
+        val imports := decl.imports
+        val mut declCopy := decl
+        declCopy.imports = []
+        graph.decls.push(declCopy)
+        val mut ri := 0
+        for ri < imports.len()
+        {
+            graph.refs.push(imports[ri])
+            ri = ri + 1
+        }
+
+        val mut ii := 0
+        for ii < imports.len()
+        {
+            val ref := imports[ii]
+            val rp, rerr := LoaderResolveImport(l, ref.path, file)
+            if rerr != ""
+            {
+                r> graph, file + ":" + fmt.ToString(ref.line) + ": 无法解析导入 \"" + ref.path + "\": " + rerr
+            }
+            if rp.typ != PackageType.PkgInternal
+            {
+                ii = ii + 1
+                continue
+            }
+            if StrListHas(scannedDirs, rp.dir)
+            {
+                ii = ii + 1
+                continue
+            }
+            scannedDirs.push(rp.dir)
+            graph.pkgKeys.push(ref.path)
+            val rpCopy := CloneRP(rp)
+            graph.pkgVals.push(rpCopy)
+            val pkgFiles, perr := LoaderSourceFiles(l, rp)
+            if perr != ""
+            {
+                r> graph, perr
+            }
+            val mut qi := 0
+            for qi < pkgFiles.len()
+            {
+                queue.push(pkgFiles[qi])
+                qi = qi + 1
+            }
+            ii = ii + 1
+        }
+    }
+    graph.files = SortStrings(graph.files)
+    graph.refs = sortImportRefs(graph.refs)
+    r> graph, ""
+}
+
+// ScanImportsLenient 扫描项目导入（递归跟进内部包；外部导入失败不中断）。
+fn ScanImportsLenient(mut l Loader) : (LenientImports, string) {
+    if !l.hasProject
+    {
+        r> LenientImports { refs: [], decls: [], files: [], unresolved: [], errKeys: [], errVals: [], intKeys: [], intVals: [] }, "当前上下文不是项目（缺少 nsoar.mod）"
+    }
+    val mod, _ := LoaderMod(l)
+    val modName := mod.name
+    val mut out := LenientImports { refs: [], decls: [], files: [], unresolved: [], errKeys: [], errVals: [], intKeys: [], intVals: [] }
+    val filter := PackageFileFilter { excludes: l.excludes, target: l.target, rootDir: l.rootDir }
+    val files, err := CollectSourceFiles(l.rootDir, filter)
+    if err != ""
+    {
+        r> out, err
+    }
+    val mut queue := files.clone()
+    val mut seenFile []string = []
+    val mut scannedDirs []string = []
+
+    for queue.len() > 0
+    {
+        val file := queue[0]
+        queue = queue[1:]
+        if StrListHas(seenFile, file)
+        {
+            continue
+        }
+        seenFile.push(file)
+        out.files.push(file)
+
+        val decl, derr := ScanFileDecls(file)
+        if derr != ""
+        {
+            r> out, derr
+        }
+        val imports := decl.imports
+        val mut declCopy := decl
+        declCopy.imports = []
+        out.decls.push(declCopy)
+        val mut ri := 0
+        for ri < imports.len()
+        {
+            out.refs.push(imports[ri])
+            ri = ri + 1
+        }
+
+        val mut ii := 0
+        for ii < imports.len()
+        {
+            val ref := imports[ii]
+            val internal := strlib.Contains(ref.path, "/") && strlib.StartsWith(ref.path, modName + "/")
+            val rp, rerr := LoaderResolveImport(l, ref.path, file)
+            if rerr != ""
+            {
+                if internal
+                {
+                    r> out, file + ":" + fmt.ToString(ref.line) + ": 无法解析内部包 \"" + ref.path + "\": " + rerr
+                }
+                if !StrListHas(out.errKeys, ref.path)
+                {
+                    out.errKeys.push(ref.path)
+                    out.errVals.push(rerr)
+                    out.unresolved.push(ref.path)
+                }
+                ii = ii + 1
+                continue
+            }
+            if rp.typ != PackageType.PkgInternal
+            {
+                ii = ii + 1
+                continue
+            }
+            if StrListHas(scannedDirs, rp.dir)
+            {
+                ii = ii + 1
+                continue
+            }
+            scannedDirs.push(rp.dir)
+            out.intKeys.push(ref.path)
+            val rpCopy := CloneRP(rp)
+            out.intVals.push(rpCopy)
+            val pkgFiles, perr := LoaderSourceFiles(l, rp)
+            if perr != ""
+            {
+                r> out, perr
+            }
+            val mut qi := 0
+            for qi < pkgFiles.len()
+            {
+                queue.push(pkgFiles[qi])
+                qi = qi + 1
+            }
+            ii = ii + 1
+        }
+    }
+    out.files = SortStrings(out.files)
+    out.unresolved = SortStrings(out.unresolved)
+    out.refs = sortImportRefs(out.refs)
+    r> out, ""
+}
+
+// sortImportRefs 按 (file, line) 排序。
+fn sortImportRefs(refs []ImportRef) : []ImportRef {
+    val mut out := refs
+    val mut i := 1
+    for i < out.len()
+    {
+        val key := out[i]
+        val mut j := i - 1
+        for j >= 0
+        {
+            val b := out[j]
+            val after := b.file > key.file || (b.file == key.file && b.line > key.line)
+            if after
+            {
+                out[j + 1] = out[j]
+                j = j - 1
+            }
+            else
+            {
+                break
+            }
+        }
+        out[j + 1] = key
+        i = i + 1
+    }
+    r> out
+}

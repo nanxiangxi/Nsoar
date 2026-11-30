@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §2
+// 设计要求: 未定义转义原样保留；\0 计入字节长度
+// 判定点: "\q\z" 长度 4；"a\0b" 长度 3
+
+package main
+import "fmt"
+
+fn main()
+{
+    val unknown := "\q\z"
+    fmt.Println(unknown)
+    fmt.Println(fmt.ToString(unknown.len()))
+    fmt.Println(fmt.ToString("a\0b".len()))
+}

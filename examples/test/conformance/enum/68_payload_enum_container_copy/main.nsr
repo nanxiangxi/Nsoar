@@ -1,0 +1,49 @@
+// 设计来源: docs/语言文档/02_类型系统/枚举.md（带载荷枚举的所有权）
+// 设计要求: 带载荷枚举存进容器/结构体字段时是**深拷贝**（本体是堆结构）
+// 判定点: 源枚举与容器内的副本互不影响；源析构后容器内容仍可读（无悬垂）
+package main
+import "fmt"
+
+enum Msg
+{
+    Text(body string)
+    Num(n i64)
+    Empty
+}
+
+struct Holder
+{
+    m Msg
+}
+
+fn describe(m Msg) : string
+{
+    r> match m
+    {
+        Msg.Text(b) => "text:" + b
+        Msg.Num(n) => "num:" + fmt.ToString(n)
+        Msg.Empty => "empty"
+    }
+}
+
+fn main()
+{
+    // 1) 进数组：push 转移所有权
+    val mut xs []Msg = []
+    xs.push(Msg.Text("hello"))
+    fmt.Println(describe(xs[0]))
+
+    // 2) 进结构体字段
+    val h := Holder { m: Msg.Num(42) }
+    fmt.Println(describe(h.m))
+
+    // 3) 进 Map 值
+    val mut m map[string]Msg = {}
+    m.set("k", Msg.Text("world"))
+    fmt.Println(describe(m.get("k")))
+
+    // 4) 临时值进容器：本体被容器接管
+    xs.push(Msg.Text("scoped"))
+    fmt.Println(describe(xs[1]))
+    fmt.Println(fmt.ToString(xs.len()))
+}

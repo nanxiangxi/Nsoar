@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §2/§5
+// 设计要求: 泛型函数体内部可用当前类型参数显式指定另一个泛型调用
+// 判定点: copyOne<i64>/copyOne<string> 中的 identity<T> 解析为对应具体类型
+
+package main
+import "fmt"
+
+fn identity<T>(x T) : T
+{
+    r> x
+}
+
+fn copyOne<T>(x T) : T
+{
+    val y := identity<T>(x)
+    r> y
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(copyOne(5)) + " " + copyOne("s"))
+}

@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §7
+// 设计要求: 只读参数不转移所有权
+// 判定点: 调用后调用方仍可使用 Map
+
+package main
+import "fmt"
+
+fn size(m map[string]i64) : i64
+{
+    r> m.len()
+}
+
+fn main()
+{
+    val m := {"a": 1, "b": 2}
+    fmt.Println(fmt.ToString(size(m)))
+    fmt.Println(fmt.ToString(m.len()))
+}

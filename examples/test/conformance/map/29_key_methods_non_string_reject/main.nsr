@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §4
+// 设计要求: has/get/set/del 的键必须与 Map 的**键类型**一致
+// 判定点: map[string]V 上用整数键调用必须编译失败（类型不匹配）
+// 历史: 本用例原名「键必须是字符串」，D350 改为「键类型不匹配」
+
+package main
+
+fn main()
+{
+    val mut m map[string]i64 = {"a": 1}
+    m.has(1)
+    m.get(1)
+    m.set(1, 2)
+    m.del(1)
+}

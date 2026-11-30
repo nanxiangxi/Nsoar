@@ -1,0 +1,26 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5.1、01_语法/08_array.md §11
+// 设计要求: Chan<[N]T> 以定长数组作为消息；clone() 跨界保留源（值语义）
+// 判定点: 源数组仍可用；取出 m.value 到变量按值复制，修改副本不影响消息
+
+package main
+import "fmt"
+
+fn main()
+{
+    val ch Chan<[2]string> = chan.new(1)
+    val a [2]string = ["aa", "bb"]
+    ch.send(a.clone())!
+    fmt.Println(a[0])
+    val m := ch.recv()!
+    if m.ok
+    {
+        fmt.Println(m.value[0])
+        fmt.Println(m.value[1])
+        val mut got [2]string = m.value
+        assume(got.len() > 0)
+        got[0] = "zz"
+        fmt.Println(m.value[0])
+        fmt.Println(got[0])
+    }
+    ch.close()
+}

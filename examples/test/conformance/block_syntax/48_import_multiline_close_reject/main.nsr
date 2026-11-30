@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §6.4
+// 设计要求: 多行批量 import 的 ')' 必须独占一行
+// 判定点: 导入项与 ')' 同行必须被拒绝
+package main
+import (
+    "fmt" )
+import "strlib"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(strlib.Len("abc")))
+}

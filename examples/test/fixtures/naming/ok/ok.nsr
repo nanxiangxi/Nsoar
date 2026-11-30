@@ -1,0 +1,32 @@
+package ok
+
+// 三种可见性的类型（类型级可见性测试用）
+struct ExportedType
+{
+    value i64
+}
+
+struct packageType
+{
+    value i64
+}
+
+struct private_type
+{
+    value i64
+}
+
+fn Exported() : i64
+{
+    r> 1
+}
+
+fn packageShared() : i64
+{
+    r> 2
+}
+
+fn file_private() : i64
+{
+    r> 3
+}

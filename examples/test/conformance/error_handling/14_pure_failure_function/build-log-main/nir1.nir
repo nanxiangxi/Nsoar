@@ -1,0 +1,138 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 10
+
+define __tuple_void_i16 @ping(i1 %ok) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = val_ref %ok
+    %v1562 = not %v1561
+    br %v1562, label %bb1, label %bb2
+  bb1: [if.then]
+    %v1563 = struct.new __tuple_void_i16
+    struct.set %v1563, value : i64, 0
+    struct.set %v1563, error : i16, 1
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v1563
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v1564 = struct.new __tuple_void_i16
+    struct.set %v1564, value : i64, 0
+    struct.set %v1564, error : i16, 0
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v1564
+}
+
+define __tuple_void_i16 @pong(i1 %ok) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1565 = val_ref %ok
+    %v1566 = call __tuple_void_i16 @ping(%v1565)
+    %v1567 = struct.get %v1566, error
+    %v1568 = icmp sgt %v1567, 0
+    %v1569 = struct.get %v1566, value
+    <nil> = call void @nsoar_free_body(%v1566)
+    %__err_result_1570 = val_decl mut i64
+    br %v1568, label %bb2, label %bb1
+  bb1: [error.continue]
+    write %__err_result_1570, %v1569
+    br label %bb3
+  bb2: [error.handle]
+    %v1571 = struct.new __tuple_void_i16
+    struct.set %v1571, value : i64, 0
+    struct.set %v1571, error : i16, %v1567
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v1571
+  bb3: [error.join]
+    %v1572 = val_ref %__err_result_1570
+    %v1577 = call void @fmt.Println_string(@.str.7)
+    %v1578 = struct.new __tuple_void_i16
+    struct.set %v1578, value : i64, 0
+    struct.set %v1578, error : i16, 0
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v1578
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1579 = call __tuple_void_i16 @ping(true)
+    %v1580 = struct.get %v1579, error
+    %v1581 = icmp sgt %v1580, 0
+    %v1582 = struct.get %v1579, value
+    <nil> = call void @nsoar_free_body(%v1579)
+    %__err_result_1583 = val_decl mut i64
+    br %v1581, label %bb2, label %bb1
+  bb1: [error.continue]
+    write %__err_result_1583, %v1582
+    br label %bb3
+  bb2: [error.handle]
+    %v1584 = call string @error_to_string(%v1580)
+    <nil> = call void @nsoar_unhandled_error(%v1584)
+    <nil> = call void @nsoar_string_release(%v1584)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+  bb3: [error.join]
+    %v1585 = val_ref %__err_result_1583
+    %v1586 = call __tuple_void_i16 @pong(true)
+    %v1587 = struct.get %v1586, error
+    %v1588 = icmp sgt %v1587, 0
+    %v1589 = struct.get %v1586, value
+    <nil> = call void @nsoar_free_body(%v1586)
+    %__err_result_1590 = val_decl mut i64
+    br %v1588, label %bb5, label %bb4
+  bb4: [error.continue]
+    write %__err_result_1590, %v1589
+    br label %bb6
+  bb5: [error.handle]
+    %v1591 = call string @error_to_string(%v1587)
+    <nil> = call void @nsoar_unhandled_error(%v1591)
+    <nil> = call void @nsoar_string_release(%v1591)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+  bb6: [error.join]
+    %v1592 = val_ref %__err_result_1590
+    %v1593 = call __tuple_void_i16 @ping(false)
+    %v1594 = struct.get %v1593, error
+    %v1595 = icmp sgt %v1594, 0
+    %v1596 = struct.get %v1593, value
+    <nil> = call void @nsoar_free_body(%v1593)
+    %__err_result_1597 = val_decl mut i64
+    br %v1595, label %bb8, label %bb7
+  bb7: [error.continue]
+    write %__err_result_1597, %v1596
+    br label %bb9
+  bb8: [error.handle]
+    %v1598 = call string @error_to_string(%v1594)
+    %__error_1599 = val_decl string, %v1598
+    %v1601 = val_ref %__error_1599
+    %v1602 = str.concat @.str.8, %v1601
+    %v1603 = call void @fmt.Println_string(%v1602)
+    <nil> = call void @nsoar_string_release(%v1602)
+    br label %bb10
+  bb9: [error.join]
+    %v1604 = val_ref %__err_result_1597
+    %v1605 = call void @fmt.Println_string(@.str.9)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+  bb10: [error.cleanup]
+    %v1600 = val_ref %__error_1599
+    <nil> = call void @nsoar_string_release(%v1600)
+    br label %bb9
+}
+
+define string @error_to_string(i16 %idx) {
+  bb0: [entry]
+    %v1607 = val_ref %idx
+    %v1608 = icmp eq %v1607, 1
+    br %v1608, label %bb3, label %bb2
+  bb1: [default]
+    %v1606 = str.new "UnknownError"
+    ret %v1606
+  bb2: [check_1]
+    br label %bb1
+  bb3: [match_1]
+    %v1609 = str.new "NetError.Timeout"
+    ret %v1609
+}
+

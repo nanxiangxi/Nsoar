@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4.1/§5.1
+// 设计要求: 泛型函数调用从实参推断类型参数；同一泛型函数按不同类型参数单态化
+// 判定点: identity(42) 推断 T=i64、identity("hello") 推断 T=string，各自正确返回
+
+package main
+import "fmt"
+
+fn identity<T>(x T) : T
+{
+    r> x
+}
+
+fn main()
+{
+    val a := identity(42)
+    val b := identity("hello")
+    fmt.Println(fmt.ToString(a))
+    fmt.Println(b)
+}

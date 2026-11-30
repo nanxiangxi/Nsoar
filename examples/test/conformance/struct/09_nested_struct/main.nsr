@@ -1,0 +1,32 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §2.1
+// 设计要求: 字段可以是另一个结构体；嵌套字段可读可写
+// 判定点: self.inner.n 的读写正常
+package main
+import "fmt"
+
+struct Inner
+{
+    n i64
+}
+
+struct Outer
+{
+    inner Inner
+    tag string
+}
+
+impl Outer
+{
+    fn self mut bump()
+    {
+        self.inner.n = self.inner.n + 1
+    }
+}
+
+fn main()
+{
+    val mut o := Outer { inner: Inner { n: 5 }, tag: "t" }
+    o.bump()
+    fmt.Println(fmt.ToString(o.inner.n))
+    fmt.Println(o.tag)
+}

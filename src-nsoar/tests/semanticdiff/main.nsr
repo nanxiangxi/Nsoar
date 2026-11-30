@@ -1,0 +1,93 @@
+// 自举语义差分对照：对目录下每个 .nsr 跑「解析+收集+检查」，输出「路径\t错误数」。
+// 与 Go 版 src/difftool/semdiff 输出同格式，逐行 diff 即知语义层差异。
+package main
+import "fmt"
+import "io"
+import "os"
+import "sort"
+import "strlib"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+fn collect(dir string, out []string) : []string
+{
+    val mut acc := out
+    if !os.IsDir(dir)
+    {
+        if strlib.EndsWith(dir, ".nsr")
+        {
+            acc.push(dir)
+        }
+        r> acc
+    }
+    val entries := os.ListDir(dir)
+    val mut names := sort.Strings(entries)
+    val mut i := 0
+    for i < names.len()
+    {
+        val name := names[i]
+        if name != "." && name != ".."
+        {
+            val full := os.PathJoin(dir, name)
+            if os.IsDir(full)
+            {
+                acc = collect(full, acc)
+            }
+            else if strlib.EndsWith(name, ".nsr")
+            {
+                acc.push(full)
+            }
+        }
+        i = i + 1
+    }
+    r> acc
+}
+
+fn semErrors(path string) : i64
+{
+    val src := os.ReadFile(path)
+    // arena 轨：一次解析产 Ast（nodes/roots/imports），收集与检查都按索引读。
+    // 与 driver/compiler.nsr 的主链完全同一条路径。
+    val toks := lexer.Tokenize(src, path)
+    val mut ast, pdiags, decls := parser.ParseArena(toks, path)
+    val mut n := pdiags.len()
+    if n > 0
+    {
+        r> n
+    }
+    // ① 收集：import 先行（跨包符号发布进主符号表），再收本文件声明。
+    val mut c := semantic.NewCollector(path, "main")
+    semantic.CollectImportsArenaInto(c, ast)
+    semantic.CollectProjectArenaInto(c, ast)
+    n = n + c.diags.len()
+    // ② 检查：符号表按值交给 Checker（它在其上压弹作用域，用完即弃）。
+    // 直接转移，不 clone：符号表含递归 DataType，深拷贝会按错误长度分配
+    // （D394 实测 nClone 请求 1TB）。c 在这之后不再使用。
+    val mut cst := c.st
+    val mut ck := semantic.NewChecker(cst, path, "main")
+    ck.setDepSuspendNames(c.depSuspendNames)
+    ck.setDeclPositions(decls)
+    ck.checkProgramArena(ast.nodes, ast.roots)
+    n = n + ck.diags.len()
+    r> n
+}
+
+fn main()
+{
+    if os.ArgCount() < 2
+    {
+        io.Eprintln("用法: semanticdiff <root>")
+        os.Exit(2)
+    }
+    val mut files []string = []
+    files = collect(os.Arg(1), files)
+    val mut i := 0
+    for i < files.len()
+    {
+        val path := files[i]
+        val n := semErrors(path)
+        fmt.Println(path + "\t" + fmt.ToString(n))
+        i = i + 1
+    }
+}

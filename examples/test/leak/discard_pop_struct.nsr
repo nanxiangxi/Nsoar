@@ -1,0 +1,23 @@
+// 丢弃 pop 的返回值：元素所有权已交给调用方，无人接收 → 调用方负责释放。
+package main
+import "fmt"
+
+struct Item
+{
+    xs []i64
+}
+
+fn main()
+{
+    val mut total i64 = 0
+    val mut i i64 = 0
+    for i < 300000
+    {
+        val mut a []Item = []
+        a.push(Item { xs: [i] })
+        a.pop()
+        total = total + i
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

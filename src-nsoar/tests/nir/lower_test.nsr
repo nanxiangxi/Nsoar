@@ -1,0 +1,99 @@
+// 降级 pass 测试：高级指令 → 核心指令（Call/Load）。
+package main
+import "fmt"
+import "strlib"
+import "nsoar/nir"
+import nirlower "nsoar/nir/lower"
+
+fn has(hay string, needle string) : bool
+{
+    r> strlib.Index(hay, needle) >= 0
+}
+fn ok(name string, cond bool) : i64
+{
+    if cond
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name)
+    r> 1
+}
+
+fn mkModule(insts []nir.Inst, term nir.Inst) : nir.Module
+{
+    val mut m := nir.NewModule("t")
+    val mut b := nir.NewBasicBlock(0, "entry")
+    val mut i := 0
+    for i < insts.len()
+    {
+        b.Instrs.push(insts[i])
+        i = i + 1
+    }
+    b.Terminator = term
+    val nav []nir.ParamDecl = []
+    m.AddFunction(nir.Function {
+        Name: "f"
+        Params: nav
+        ReturnType: "i64"
+        ErrorType: ""
+        Blocks: [b]
+        IsExport: true
+        IsIntrinsic: false
+        LinkName: ""
+        Weak: false
+        Line: 0
+        File: ""
+        IsStateMachine: false
+        FrameSize: 0
+        MultiRetTypes: []
+    })
+    r> m
+}
+
+fn renderFn(m nir.Module) : string
+{
+    r> nir.RenderFunction(m.Functions[0])
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    val mut i1 []nir.Inst = []
+    i1.push(nir.Inst.ArrGet(nir.Value.VReg(1), nir.Value.VReg(2), nir.Value.CInt(0, ""), "i64", false))
+    val mut m1 := mkModule(i1, nir.Inst.Return(nir.Value.VReg(1)))
+    nirlower.Lower(m1)
+    val s1 := renderFn(m1)
+    fails = fails + ok("arrget_call", has(s1, "nsoar_array_get"))
+    fails = fails + ok("arrget_no_high", !has(s1, "arr.get"))
+    fails = fails + ok("arrget_load", has(s1, "load i64"))
+
+    val mut i2 []nir.Inst = []
+    val nf []nir.Value = []
+    val nft []string = []
+    i2.push(nir.Inst.StructNew(nir.Value.VReg(1), "Point", nf, nft, false))
+    val mut m2 := mkModule(i2, nir.Inst.Return(nir.Value.CInt(0, "")))
+    nirlower.Lower(m2)
+    val s2 := renderFn(m2)
+    fails = fails + ok("structnew_call", has(s2, "nsoar_struct_new"))
+    fails = fails + ok("structnew_no_high", !has(s2, "struct.new"))
+
+    val mut i3 []nir.Inst = []
+    i3.push(nir.Inst.StrConcat(nir.Value.VReg(3), nir.Value.VReg(1), nir.Value.VReg(2)))
+    val mut m3 := mkModule(i3, nir.Inst.Return(nir.Value.CInt(0, "")))
+    nirlower.Lower(m3)
+    val s3 := renderFn(m3)
+    fails = fails + ok("strconcat_call", has(s3, "nsoar_string_concat"))
+    fails = fails + ok("strconcat_no_high", !has(s3, "str.concat"))
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

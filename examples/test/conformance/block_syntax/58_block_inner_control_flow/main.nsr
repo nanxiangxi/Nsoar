@@ -1,0 +1,83 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md（块内控制流的插入点）
+// 设计要求: 块内的控制流（for-in、for、if）结束后，块**之后**的语句必须
+//           仍然执行——块内控制流新建 exitBlock 后必须把插入点交回外层。
+// 判定点: D214 —— 此前 `if x { for e in xs { 多语句 } }` 之后的语句会被
+//          静默丢弃（块内控制流把插入点前移后没交回外层）。块内只有**单条**
+//          语句时反而正常，所以这个洞躲过了既有用例。
+//          原用例用 unsafe 块承载（unsafe 曾是词法块），MAL 落地后 unsafe
+//          已从用户语法移除——改用 if 块验证同一控制流规则。
+
+package main
+import "fmt"
+
+fn main()
+{
+    val parts := []string{"a", "b"}
+
+    // 1) if 块 + for-in（体内两条语句，因此 for-in 会新建 exitBlock）
+    val mut n1 := 0
+    if true
+    {
+        for e in parts
+        {
+            n1 = n1 + e.len()
+            n1 = n1 + 1
+        }
+    }
+    fmt.Println(fmt.ToString(n1))
+
+    // 2) if 块 + for-in + 块内尾部语句 + 块外语句
+    if true
+    {
+        for e in parts
+        {
+            fmt.Println("in:" + e)
+            fmt.Println("in2")
+        }
+        fmt.Println("block-tail")
+    }
+    fmt.Println("after-block")
+
+    // 3) if 块 + for-in（块后仍有语句）
+    val mut n2 := 0
+    if parts.len() == 2
+    {
+        for e in parts
+        {
+            n2 = n2 + 2
+            n2 = n2 + 1
+        }
+    }
+    fmt.Println(fmt.ToString(n2))
+
+    // 4) if 块 + 普通 for
+    val mut n3 := 0
+    if parts.len() == 2
+    {
+        val mut i := 0
+        for i < 3
+        {
+            n3 = n3 + i
+            i = i + 1
+        }
+    }
+    fmt.Println(fmt.ToString(n3))
+
+    // 5) 嵌套：if 块里嵌 if 块里嵌 for-in
+    val mut n4 := 0
+    if true
+    {
+        if parts.len() == 2
+        {
+            for e in parts
+            {
+                n4 = n4 + 1
+                n4 = n4 + 1
+            }
+        }
+        n4 = n4 + 100
+    }
+    fmt.Println(fmt.ToString(n4))
+
+    fmt.Println("done")
+}

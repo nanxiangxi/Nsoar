@@ -1,0 +1,91 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §5
+// 设计要求: 目标类型已知的位置，纯常量表达式按目标类型窄化（B）
+// 判定点: val 初始化 / 数组 / Map 值 / 结构体字段 / 实参 / 返回值 /
+//          枚举载荷 / Option 载荷 / 全局变量 / f32 目标全部正确
+
+package main
+import "fmt"
+
+struct S
+{
+    a i8
+    b u16
+}
+
+enum E
+{
+    A(x i8)
+    B
+}
+
+val mut G i8 = 50 + 50
+val mut F f32 = 1 + 1
+
+fn take(x i8, y u16) : i64
+{
+    r> i64(x) + i64(y)
+}
+
+fn ret8() : i8
+{
+    r> 50 + 50
+}
+
+fn makeArr() : []i8
+{
+    r> [50 + 50, 2]
+}
+
+fn makeMap() : map[string]i8
+{
+    r> {"a": 7 + 8}
+}
+
+fn takeArr(xs []i8) : i8
+{
+    assume(xs.len() > 1)
+    r> xs[1]
+}
+
+fn takeMap(m map[i8]i8) : i8
+{
+    r> m.get(2)
+}
+
+fn main()
+{
+    val x i8 = 50 + 50
+    val y u16 = 100 * 3
+    val arr []i8 = [10 + 5, 20 * 2]
+    val mp map[string]i8 = {"a": 7 + 8}
+    val s := S { a: 30 + 3, b: 40 + 2 }
+    val t := take(60 + 3, 100 + 20)
+    val r := ret8()
+    val a := takeArr([40 + 1, 2])
+    val b := takeMap({1 + 1: 7 + 8})
+    val e := E.A(40 + 2)
+    val o Option<i8> = Option.Some(50 + 50)
+    val ra := makeArr()
+    val rm := makeMap()
+
+    fmt.Println(fmt.ToString(x))
+    fmt.Println(fmt.ToString(y))
+    fmt.Println(fmt.ToString(arr[0]) + "," + fmt.ToString(arr[1]))
+    fmt.Println(fmt.ToString(mp["a"]))
+    fmt.Println(fmt.ToString(s.a) + "," + fmt.ToString(s.b))
+    fmt.Println(fmt.ToString(t))
+    fmt.Println(fmt.ToString(r))
+    fmt.Println(fmt.ToString(a) + "," + fmt.ToString(b))
+    val v := match e
+    {
+        E.A(n) => n
+        E.B => 0
+    }
+    fmt.Println(fmt.ToString(v))
+    fmt.Println(fmt.ToString(o.value))
+    assume(ra.len() > 1)
+    fmt.Println(fmt.ToString(ra[1]))
+    fmt.Println(fmt.ToString(rm.get("a")))
+    fmt.Println(fmt.ToString(G))
+    fmt.Println(fmt.ToString(F))
+}

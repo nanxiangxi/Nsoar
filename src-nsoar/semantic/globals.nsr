@@ -1,0 +1,1235 @@
+// Package semantic —— 全局 val 的常量求值（**arena 版**）
+//
+// 顶层 val 只能由**编译期常量表达式**初始化（2026 语义：全局初始化在
+// main 之前同步执行，不能有运行时依赖）。本文件做四件事：
+//
+//   ① 常量求值（字面量 / 一元 / 二元 / 类型转换 / 已求值的同包常量）；
+//   ② 循环引用检测（`val A := B + 1` / `val B := A + 1`）；
+//   ③ 非常量来源报错（引用了可变变量、调用函数、除以零）；
+//   ④ 可变全局变量的初始化循环依赖（`val mut A := B` 的拓扑排序）。
+//
+// 对应 Go 版 semantic/globals.go 的 evalGlobalConst / buildGlobalInitOrder。
+package semantic
+
+import (
+    "nsoar/core"
+    "nsoar/parser"
+)
+
+
+// ============================================================================
+// 合并自 check_global_arena.nsr
+// ============================================================================
+
+// ConstEval 单个全局 val 的常量求值结果。
+//
+// 只保留后续需要的三元信息：是否常量、整数/浮点值、以及错误说明。
+// 不追求完整常量系统（数组/Map/结构体常量暂不求值，直接报「不是编译期
+// 常量表达式」——Go 版对这些有支持，但自举侧的真实用例都只用标量）。
+struct ConstEval
+{
+    // isConst 是否成功求值为常量
+    isConst bool
+    // isInt 值是否为整数（isConst 为真时有效）
+    isInt bool
+    // ival 整数值
+    ival i64
+    // fval 浮点值
+    fval f64
+    // errMsg 求值失败的原因（空 = 无错误）
+    errMsg string
+    // isBool 值是否为 bool（逻辑/比较结果）
+    isBool bool
+    // bval bool 值
+    bval bool
+    // isStr 值是否为字符串常量
+    isStr bool
+    // sval 字符串常量的值（isStr 为真时有效）。
+    // NIR 的 materializeConst 靠它把 `"x"+"y"` 折叠成整体字符串进 global_store
+    // （对应 Go constexpr.KindString）。
+    sval string
+    // isComposite 是否为复合常量（数组/Map/结构体字面量）——只判合法、
+    // 不构造值（自举侧限制）。NIR 见到它回退 genExpr 运行时构造。
+    isComposite bool
+}
+
+// ConstTable 批量常量求值的结果（名字 → 值/错误）。
+struct ConstTable
+{
+    names []string
+    vals []i64
+    errs []string
+}
+
+// ConstList 常量求值表的**平行数组**形态（交给 NIR 做 materializeConst）。
+//
+// 不用 map[string]ConstEval 跨模块传：**函数返回的 map 一经使用即段错误**
+// （语言层缺陷，实测 globalConstsCopy 返回 map 后在 Translate 使用即崩）。
+// 平行数组走已证安全的路径：[]string / []Struct 下标读（[]FieldLayout 先例）。
+struct ConstList
+{
+    names []string
+    vals []ConstEval
+}
+
+impl Checker {
+    // globalConstsCopy 常量求值表的副本（移交给 NIR 的 materializeConst 用）。
+    // 对应 Go 侧 NIR 直接读 t.globals（GlobalInfo.Const）的通道。
+    //
+    // 返回**平行数组**（ConstList），不能返回 map：函数返回的 map 一经
+    // 使用即段错误（语言层缺陷，实测崩）；也不能 `r> self.globalConsts`
+    // 整体读 struct 的 map 字段（同类缺陷）。
+    fn self globalConstsCopy() : ConstList {
+        val mut out := ConstList { names: [], vals: [] }
+        for k in self.globalConsts
+        {
+            // 每轮新建局部（双变量遍历的 v 是共享槽，按值传出会在
+            // 第二次迭代读已释放的值——语义层直接拒编）。
+            val one := self.globalConsts[k]
+            out.names.push(k)
+            out.vals.push(one)
+        }
+        r> out
+    }
+
+    // checkGlobalConstsArena 检查顶层 val 是否都由编译期常量初始化。
+    //
+    // 对每个顶层 ValStmt：
+    //   - 可变（val mut）→ 走初始化顺序检查（见 checkGlobalVarInitCycleArena）；
+    //   - 不可变（val）→ 必须是常量表达式，且其依赖也必须是常量。
+    fn self mut checkGlobalConstsArena(mut nodes []parser.AstNode, mut roots []i64) {
+        // 第零遍：无类型标注的全局量按初始值推断类型并回填符号表。
+        // 收集期只认字面量，`val Items := [1,2,3]` / `val P := Point{...}`
+        // 这类复合初始化拿不到类型，后续 `Items[0]`、`P.x` 全部推不出，
+        // 泛型调用点就会误报「无法推断类型参数」（Go 版在 evalGlobalConst
+        // 里用 gi.Type = gi.Const.Type 做同样的事）。
+        self.inferGlobalTypesArena(nodes, roots)
+        // 第一遍：登记所有顶层名字 → 是否可变，并给常量求值建索引。
+        val mut names := self.topLevelValNames(nodes, roots)
+        val mut consts := self.evalAllTopConsts(nodes, roots, names)
+        // 第二遍：逐条报错。
+        val mut ri := 0
+        for ri < roots.len()
+        {
+            val stmt := roots[ri]
+            if parser.KindAt(nodes, stmt) != parser.Kind.ValStmt
+            {
+                ri = ri + 1
+                continue
+            }
+            // 全局初始化在 main 之前同步执行：不得包含可能挂起的调用。
+            val mut gv := parser.KidsAt(nodes, stmt)
+            val mut gi := 0
+            for gi < gv.len()
+            {
+                val mut one := gv[gi]
+                if self.exprHasSuspendArena(nodes, one)
+                {
+                    self.addDiag(self.here(), "全局初始化不得包含可能挂起的调用（初始化在 main 之前同步执行）")
+                }
+                gi = gi + 1
+            }
+            val mut rn := parser.NamesAt(nodes, stmt)
+            // 顶层 val 只能单名（不能解包多返回值）。
+            // 可变多值声明（`val mut a, b := pair()`）另有规则（多值解包检查），
+            // 这里只报不可变的——Go 版对 `val mut` 走解包路径。
+            val mut isMutStmt := parser.IsMutAt(nodes, stmt)
+            if rn.len() != 1 && !isMutStmt
+            {
+                self.addDiag(self.here(), "顶层 val 只能由编译期常量初始化，不能解包多返回值；多个顶层值请分别声明，或用 val ( a := 1  b := 2 ) 块")
+                ri = ri + 1
+                continue
+            }
+            if parser.IsExternAt(nodes, stmt)
+            {
+                ri = ri + 1
+                continue
+            }
+            if parser.IsMutAt(nodes, stmt)
+            {
+                ri = ri + 1
+                continue
+            }
+            val mut rv := parser.KidsAt(nodes, stmt)
+            if rv.len() == 0
+            {
+                ri = ri + 1
+                continue
+            }
+            val cname := rn[0]
+            if cname != "" && self.tcHasKey(consts.names, cname)
+            {
+                val ci := self.tcIndexOf(consts.names, cname)
+                if ci >= 0 && consts.errs[ci] != ""
+                {
+                    self.addDiag(self.posOf(cname), consts.errs[ci])
+                }
+            }
+            ri = ri + 1
+        }
+        // 可变全局变量的初始化循环依赖。
+        self.checkGlobalVarInitCycleArena(nodes, roots)
+    }
+
+    // inferGlobalTypesArena 回填无类型标注的全局量类型（固定点，允许前向引用）。
+    //
+    // 收集期只按字面量种类给类型；`val Items := [1,2,3]`、`val P := Point{...}`、
+    // `val B := (1<2) && !false` 这些初始值不是字面量，符号表里类型为空，
+    // 于是 `Items[0]` / `P.x` 推不出类型，外层泛型调用（`fmt.ToString`）
+    // 就会误报「无法推断类型参数」。Go 版在 evalGlobalConst 里
+    // `gi.Type = gi.Const.Type` 做的是同一件事。
+    fn self mut inferGlobalTypesArena(mut nodes []parser.AstNode, mut roots []i64) {
+        val mut pass := 0
+        val mut progress := true
+        for progress && pass < 4
+        {
+            progress = false
+            val mut i := 0
+            for i < roots.len()
+            {
+                val stmt := roots[i]
+                if parser.KindAt(nodes, stmt) == parser.Kind.ValStmt && !parser.IsExternAt(nodes, stmt)
+                {
+                    val mut ns := parser.NamesAt(nodes, stmt)
+                    val mut ts := parser.Names2At(nodes, stmt)
+                    val mut vs := parser.KidsAt(nodes, stmt)
+                    // 顶层多值解包 `val mut a, b := pair()`：类型来自被调方的
+                    // 多返回值列表（Go 的 collectMultiGlobalVal →
+                    // multiReturnTypes）。按字面量推不出来（只有一个初始值）。
+                    if ns.len() > 1 && vs.len() == 1
+                    {
+                        val mut needM := false
+                        val mut mi := 0
+                        for mi < ns.len()
+                        {
+                            val cur := self.st.lookup(ns[mi].clone())
+                            if cur.len() == 0 || cur[0].typ.len() == 0
+                            {
+                                needM = true
+                            }
+                            mi = mi + 1
+                        }
+                        if needM
+                        {
+                            val mut mr := self.multiReturnTypesArena(nodes, vs[0])
+                            if mr.len() == ns.len()
+                            {
+                                val mut si := 0
+                                for si < ns.len()
+                                {
+                                    val mut nm2 := ns[si].clone()
+                                    val mut t0 := mr[si].clone()
+                                    val mut holder []core.DataType = []
+                                    holder.push(t0)
+                                    self.st.setType(nm2, holder)
+                                    si = si + 1
+                                }
+                                progress = true
+                            }
+                        }
+                        i = i + 1
+                        continue
+                    }
+                    val mut ni := 0
+                    for ni < ns.len()
+                    {
+                        val nm := ns[ni]
+                        // 已写类型标注的不动。
+                        val mut hasAnn := false
+                        if ni < ts.len() && ts[ni] != ""
+                        {
+                            hasAnn = true
+                        }
+                        if !hasAnn && ni < vs.len() && nm != ""
+                        {
+                            val cur := self.st.lookup(nm)
+                            val mut need := true
+                            if cur.len() > 0 && cur[0].typ.len() > 0
+                            {
+                                need = false
+                            }
+                            if need
+                            {
+                                val mut t := self.inf.inferExprArena(self.st, nodes, vs[ni])
+                                if t.len() > 0 && t[0].kind != core.Kind.Void && t[0].kind != core.Kind.Never
+                                {
+                                    self.st.setType(nm, t)
+                                    progress = true
+                                }
+                            }
+                        }
+                        ni = ni + 1
+                    }
+                }
+                i = i + 1
+            }
+            pass = pass + 1
+        }
+    }
+
+    // topLevelValNames 收集顶层 val 的名字（用于判断「引用的是不是顶层名字」）。
+    fn self topLevelValNames(mut nodes []parser.AstNode, mut roots []i64) : []string {
+        val mut out []string = []
+        val mut i := 0
+        for i < roots.len()
+        {
+            val stmt := roots[i]
+            if parser.KindAt(nodes, stmt) == parser.Kind.ValStmt
+            {
+                val mut ns := parser.NamesAt(nodes, stmt)
+                val mut j := 0
+                for j < ns.len()
+                {
+                    out.push(ns[j])
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+        r> out
+    }
+
+    // evalAllTopConsts 对全部顶层不可变 val 做常量求值（含循环检测）。
+    fn self mut evalAllTopConsts(mut nodes []parser.AstNode, mut roots []i64, known []string) : ConstTable {
+        val mut t := ConstTable { names: [], vals: [], errs: [] }
+        // 建立「名字 → 语句索引」以便递归求值。
+        val mut stmts := self.topLevelValStmts(nodes, roots)
+        val mut nm := self.topLevelValNames(nodes, roots)
+        val mut vis []i64 = []
+        val mut i := 0
+        for i < nm.len()
+        {
+            vis.push(0)
+            i = i + 1
+        }
+        val mut si := 0
+        for si < nm.len()
+        {
+            val one := nm[si]
+            if self.tcHasKey(t.names, one)
+            {
+                si = si + 1
+                continue
+            }
+            // 对应 Go finalizeGlobals（globals.go:186）：IsMut 全局不求
+            // Const（gi.Const 保持 nil，NIR 走 Init 表达式翻译路径）。
+            if self.topLevelValIsMutAt(nodes, nm, stmts, si)
+            {
+                si = si + 1
+                continue
+            }
+            // 每个顶层名字用**独立**的 vis 求值：环上每个节点都要各自报一条
+            // （Go 版 `val A := B+1 / val B := A+1` 会报 A、B 两条）。
+            val mut visOne []i64 = []
+            val mut vi := 0
+            for vi < nm.len()
+            {
+                visOne.push(0)
+                vi = vi + 1
+            }
+            val mut r := self.evalTopConst(nodes, nm, stmts, visOne, si)
+            t.names.push(one)
+            if r.isConst
+            {
+                t.vals.push(r.ival)
+                t.errs.push("")
+            }
+            else
+            {
+                t.vals.push(0)
+                t.errs.push(r.errMsg)
+            }
+            // 同步登记到 Checker（r 的最后一次使用 = 按值转移进 map）：
+            // NIR 的 buildGlobalInit 据此 materialize
+            // （对应 Go 的 semantic.GlobalInfo.Const 通道）。
+            self.globalConsts[one] = r
+            si = si + 1
+        }
+        r> t
+    }
+
+    // topLevelValStmts 取顶层 val 语句索引列表（与 topLevelValNames 顺序一致，
+    // 但一个 val 语句可以有多个名字——这里按名字展开）。
+    fn self topLevelValStmts(mut nodes []parser.AstNode, mut roots []i64) : []i64 {
+        val mut out []i64 = []
+        val mut i := 0
+        for i < roots.len()
+        {
+            val stmt := roots[i]
+            if parser.KindAt(nodes, stmt) == parser.Kind.ValStmt
+            {
+                val mut ns := parser.NamesAt(nodes, stmt)
+                val mut j := 0
+                for j < ns.len()
+                {
+                    out.push(stmt)
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+        r> out
+    }
+
+    // evalTopConst 求值第 idx 个顶层 val（vis 为三色标记：0 未访问 / 1 求值中 / 2 完成）。
+    fn self mut evalTopConst(mut nodes []parser.AstNode, mut names []string, mut stmts []i64, mut vis []i64, idx i64) : ConstEval {
+        val mut failed := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "", isBool: false, bval: false }
+        if idx < 0 || idx >= names.len() || idx >= stmts.len()
+        {
+            r> failed
+        }
+        if vis[idx] == 1
+        {
+            // 循环引用：报在**当前**这个名字上。每个环上的节点独立调用时
+            // 都会各自撞见 vis==1（Go 版对 A、B 各报一条）。
+            val mut out := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "全局常量循环引用: " + names[idx] }
+            r> out
+        }
+        if vis[idx] == 2
+        {
+            val mut okc := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "", isBool: false, bval: false }
+            r> okc
+        }
+        vis[idx] = 1
+        val stmt := stmts[idx]
+        val mut rv := parser.KidsAt(nodes, stmt)
+        val mut r := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "", isBool: false, bval: false }
+        // embed("pat") 声明（21_embed.md）：初始化器为空，内容是文件。
+        //
+        // 内容形态取决于目标类型：
+        //   string    → isStr，sval = 文件全文
+        //   []u8      → 按字符串处理（字节序列同一表示）
+        //   []T       → isComposite（多文件结构体数组，NIR 走运行时构造）
+        //
+        // 这里的求值是**幂等**的（同一文件每次读到相同内容），所以不需要
+        // 缓存；文件在编译期不会变。
+        val embedPat := parser.SvalAt(nodes, stmt)
+        if embedPat != ""
+        {
+            r> self.evalEmbedConst(embedPat, parser.Names2At(nodes, stmt))
+        }
+        if rv.len() > 0
+        {
+            val mut e := rv[0]
+            r = self.evalConstExpr(nodes, names, stmts, vis, e)
+        }
+        vis[idx] = 2
+        r> r
+    }
+
+    // evalEmbedConst 求值一个 embed 声明的内容（21_embed.md）。
+    //
+    // types 是声明的类型标注列表（必须恰好一个且非空，checkEmbedDeclArena
+    // 已校验过；这里再防御一次）。
+    fn self evalEmbedConst(pat string, types []string) : ConstEval {
+        val mut fail := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "", isBool: false, bval: false }
+        if types.len() != 1 || types[0] == ""
+        {
+            fail.errMsg = "embed 声明必须写类型标注"
+            r> fail
+        }
+        val tname := types[0]
+        val files := self.expandEmbedPattern(pat)
+        if files.len() == 0
+        {
+            fail.errMsg = "embed 模式未匹配到任何文件: " + pat
+            r> fail
+        }
+        if tname == "string"
+        {
+            if files.len() != 1
+            {
+                fail.errMsg = "embed 匹配到多个文件，不能赋给 string"
+                r> fail
+            }
+            val mut ok := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0, errMsg: "", isBool: false, bval: false }
+            ok.isStr = true
+            ok.sval = files[0].source
+            r> ok
+        }
+        if tname == "[]u8"
+        {
+            if files.len() != 1
+            {
+                fail.errMsg = "embed 匹配到多个文件，不能赋给 []u8"
+                r> fail
+            }
+            val mut ok2 := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0, errMsg: "", isBool: false, bval: false }
+            ok2.isStr = true
+            ok2.sval = files[0].source
+            r> ok2
+        }
+        // []T 多文件：复合常量，NIR 走运行时构造（与 Go materializeConst 的
+        // KindArray 分支等价）。
+        val mut okc := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0, errMsg: "", isBool: false, bval: false }
+        okc.isComposite = true
+        r> okc
+    }
+
+    // evalConstExpr 常量表达式求值（字面量 / 一元 / 二元 / 转换 / 已求值常量名）。
+    fn self mut evalConstExpr(
+        mut nodes []parser.AstNode
+        mut names []string
+        mut stmts []i64
+        mut vis []i64
+        e i64
+    ) : ConstEval {
+        val mut fail := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "该表达式不是编译期常量表达式" }
+        if e < 0
+        {
+            r> fail
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.IntLit
+        {
+            val mut okv := ConstEval { isConst: true, isInt: true, ival: parser.IvalAt(nodes, e), fval: 0.0, errMsg: "" }
+            r> okv
+        }
+        if k == parser.Kind.FloatLit
+        {
+            val mut okv := ConstEval { isConst: true, isInt: false, ival: 0, fval: parser.FvalAt(nodes, e), errMsg: "" }
+            r> okv
+        }
+        if k == parser.Kind.BoolLit
+        {
+            val mut okv := ConstEval {
+                isConst: true
+                isInt: false
+                ival: 0
+                fval: 0.0
+                errMsg: ""
+                isBool: true
+                bval: parser.BvalAt(nodes, e)
+            }
+            r> okv
+        }
+        if k == parser.Kind.StringLit
+        {
+            // 字符串常量：记下值（NIR materializeConst 用；对应 Go constexpr.KindString）。
+            val mut sv := parser.SvalAt(nodes, e)
+            val mut okv := ConstEval {
+                isConst: true
+                isInt: false
+                ival: 0
+                fval: 0.0
+                errMsg: ""
+                isStr: true
+                sval: sv
+            }
+            r> okv
+        }
+        if k == parser.Kind.Identifier
+        {
+            val nm := parser.NameAt(nodes, e)
+            val di := self.tcIndexOf(names, nm)
+            if di >= 0
+            {
+                // 引用的是**顶层可变**变量 → 不是常量（`val X := V` 里 V 是
+                // `val mut V := 1`，全局初始化在 main 之前同步执行，不能
+                // 依赖运行期才赋值的变量）。
+                if self.topLevelValIsMutAt(nodes, names, stmts, di)
+                {
+                    val mut mv := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "'" + nm + "' 不是编译期常量" }
+                    r> mv
+                }
+                val mut sub := self.evalTopConst(nodes, names, stmts, vis, di)
+                r> sub
+            }
+            // 不是顶层常量名：可能是可变全局变量（不是常量）或局部名。
+            val found := self.st.lookup(nm)
+            if found.len() > 0 && found[0].kind == SymKind.Variable
+            {
+                val mut m := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "'" + nm + "' 不是编译期常量" }
+                r> m
+            }
+            val mut m2 := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "'" + nm + "' 不是编译期常量" }
+            r> m2
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut opv := parser.OpAt(nodes, e)
+            val mut rv := parser.SlotAt(nodes, e, 0)
+            val sub := self.evalConstExpr(nodes, names, stmts, vis, rv)
+            if !sub.isConst
+            {
+                r> sub
+            }
+            if opv == "-"
+            {
+                if sub.isInt
+                {
+                    val mut out := ConstEval { isConst: true, isInt: true, ival: 0 - sub.ival, fval: 0.0, errMsg: "" }
+                    r> out
+                }
+                val mut out2 := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0 - sub.fval, errMsg: "" }
+                r> out2
+            }
+            if opv == "+"
+            {
+                r> sub
+            }
+            // 逻辑非：bool 常量取反。
+            if opv == "!" && sub.isBool
+            {
+                val mut nb := !sub.bval
+                val mut outn := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0, errMsg: "", isBool: true, bval: nb }
+                r> outn
+            }
+            r> fail
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            val mut opv := parser.OpAt(nodes, e)
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut rr := parser.SlotAt(nodes, e, 1)
+            val lv := self.evalConstExpr(nodes, names, stmts, vis, l)
+            if !lv.isConst
+            {
+                r> lv
+            }
+            val rvv := self.evalConstExpr(nodes, names, stmts, vis, rr)
+            if !rvv.isConst
+            {
+                r> rvv
+            }
+            r> self.evalConstInfix(opv, lv, rvv)
+        }
+        if k == parser.Kind.CastExpr
+        {
+            val mut v := parser.SlotAt(nodes, e, 0)
+            val sub := self.evalConstExpr(nodes, names, stmts, vis, v)
+            if !sub.isConst
+            {
+                r> sub
+            }
+            val mut tg := parser.NameAt(nodes, e)
+            val mut tt := self.inf.resolveTypeName(self.st, tg)
+            if tt.len() > 0 && isFloatKindC(tt[0].kind) && sub.isInt
+            {
+                val mut out := ConstEval { isConst: true, isInt: false, ival: 0, fval: floatOfIntOf(sub.ival), errMsg: "" }
+                r> out
+            }
+            r> sub
+        }
+        if k == parser.Kind.ArrayLit
+        {
+            // 数组/Map/结构体字面量：只要元素递归是可求值的常量即可
+            // （Go 的 constexpr 对它们求值；自举侧不构造值，只判合法性）。
+            val mut elems := parser.KidsAt(nodes, e)
+            val mut i := 0
+            for i < elems.len()
+            {
+                val mut a := elems[i]
+                val sub := self.evalConstExpr(nodes, names, stmts, vis, a)
+                if !sub.isConst
+                {
+                    r> sub
+                }
+                i = i + 1
+            }
+            val mut okv := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0, errMsg: "", isComposite: true }
+            r> okv
+        }
+        if k == parser.Kind.MapLit
+        {
+            val mut ks := parser.KidsAt(nodes, e)
+            val mut vs := parser.Kids2At(nodes, e)
+            val mut i := 0
+            for i < ks.len()
+            {
+                val mut kk := ks[i]
+                val subK := self.evalConstExpr(nodes, names, stmts, vis, kk)
+                if !subK.isConst
+                {
+                    r> subK
+                }
+                i = i + 1
+            }
+            val mut j := 0
+            for j < vs.len()
+            {
+                val mut vv := vs[j]
+                val subV := self.evalConstExpr(nodes, names, stmts, vis, vv)
+                if !subV.isConst
+                {
+                    r> subV
+                }
+                j = j + 1
+            }
+            val mut okv := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0, errMsg: "", isComposite: true }
+            r> okv
+        }
+        if k == parser.Kind.StructLit
+        {
+            val mut fvals := parser.KidsAt(nodes, e)
+            val mut i := 0
+            for i < fvals.len()
+            {
+                val mut v := fvals[i]
+                val sub := self.evalConstExpr(nodes, names, stmts, vis, v)
+                if !sub.isConst
+                {
+                    r> sub
+                }
+                i = i + 1
+            }
+            val mut okv := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0, errMsg: "", isComposite: true }
+            r> okv
+        }
+        if k == parser.Kind.CallExpr
+        {
+            // `.share()` / `.clone()` 是编译期可知的修饰器调用，结果同样是
+            // 常量初始化（接收者必须本身是常量表达式）。
+            val mut c := parser.SlotAt(nodes, e, 0)
+            val mut args := parser.KidsAt(nodes, e)
+            if args.len() == 0 && parser.KindAt(nodes, c) == parser.Kind.InfixExpr
+            {
+                if parser.OpAt(nodes, c) == "."
+                {
+                    val mut mn := parser.SlotAt(nodes, c, 1)
+                    if parser.KindAt(nodes, mn) == parser.Kind.Identifier
+                    {
+                        val mut m := parser.NameAt(nodes, mn)
+                        if m == "share" || m == "clone"
+                        {
+                            val mut recv := parser.SlotAt(nodes, c, 0)
+                            val sub := self.evalConstExpr(nodes, names, stmts, vis, recv)
+                            if !sub.isConst
+                            {
+                                r> sub
+                            }
+                            val mut okv := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0, errMsg: "", isComposite: true }
+                            r> okv
+                        }
+                    }
+                }
+            }
+        }
+        // 调用 / 索引等：不是常量表达式。
+        r> fail
+    }
+
+    // evalConstInfix 二元常量运算（整数优先；涉及浮点则走浮点）。
+    fn self evalConstInfix(op string, lv ConstEval, rv ConstEval) : ConstEval {
+        val mut fail := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "该表达式不是编译期常量表达式" }
+        // 字符串拼接：两侧都是字符串常量 → 结果是字符串常量。
+        // 必须在算术分支**之前**判（字符串 isInt=false，原本会落进浮点
+        // 分支算出 fval=0，值是错的）。报错行为不变（仍 isConst=true）。
+        // 对应 Go constexpr 的 KindString + "+"（materializeConst 折叠成
+        // 一个整体字符串进 global_store）。
+        if op == "+" && lv.isStr && rv.isStr
+        {
+            val mut out := ConstEval {
+                isConst: true
+                isInt: false
+                ival: 0
+                fval: 0.0
+                errMsg: ""
+                isStr: true
+                sval: lv.sval + rv.sval
+            }
+            r> out
+        }
+        // 逻辑运算 / 比较：结果都是 bool。
+        if op == "&&" || op == "||"
+        {
+            val lb := lv.bval
+            val rb := rv.bval
+            val mut bv := false
+            if op == "&&"
+            {
+                bv = lb && rb
+            }
+            else
+            {
+                bv = lb || rb
+            }
+            val mut out := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0, errMsg: "", isBool: true, bval: bv }
+            r> out
+        }
+        if op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">="
+        {
+            val mut bv := false
+            if lv.isInt && rv.isInt
+            {
+                if op == "=="
+                {
+                    bv = lv.ival == rv.ival
+                }
+                else if op == "!="
+                {
+                    bv = lv.ival != rv.ival
+                }
+                else if op == "<"
+                {
+                    bv = lv.ival < rv.ival
+                }
+                else if op == ">"
+                {
+                    bv = lv.ival > rv.ival
+                }
+                else if op == "<="
+                {
+                    bv = lv.ival <= rv.ival
+                }
+                else
+                {
+                    bv = lv.ival >= rv.ival
+                }
+            }
+            else if lv.isBool && rv.isBool && (op == "==" || op == "!=")
+            {
+                if op == "=="
+                {
+                    bv = lv.bval == rv.bval
+                }
+                else
+                {
+                    bv = lv.bval != rv.bval
+                }
+            }
+            else
+            {
+                val af := self.constAsFloat(lv)
+                val bf := self.constAsFloat(rv)
+                if op == "=="
+                {
+                    bv = af == bf
+                }
+                else if op == "!="
+                {
+                    bv = af != bf
+                }
+                else if op == "<"
+                {
+                    bv = af < bf
+                }
+                else if op == ">"
+                {
+                    bv = af > bf
+                }
+                else if op == "<="
+                {
+                    bv = af <= bf
+                }
+                else
+                {
+                    bv = af >= bf
+                }
+            }
+            val mut out := ConstEval { isConst: true, isInt: false, ival: 0, fval: 0.0, errMsg: "", isBool: true, bval: bv }
+            r> out
+        }
+        // 除零：整型与浮点都要拒绝。
+        if op == "/" || op == "%"
+        {
+            if rv.isInt && rv.ival == 0
+            {
+                val mut z := ConstEval { isConst: false, isInt: false, ival: 0, fval: 0.0, errMsg: "常量表达式除以零" }
+                r> z
+            }
+        }
+        if lv.isInt && rv.isInt
+        {
+            val a := lv.ival
+            val b := rv.ival
+            val mut v := 0
+            val mut ok := true
+            if op == "+"
+            {
+                v = a + b
+            }
+            else if op == "-"
+            {
+                v = a - b
+            }
+            else if op == "*"
+            {
+                v = a * b
+            }
+            else if op == "/"
+            {
+                v = a / b
+            }
+            else if op == "%"
+            {
+                v = a % b
+            }
+            else if op == "&"
+            {
+                v = a & b
+            }
+            else if op == "|"
+            {
+                v = a | b
+            }
+            else if op == "^"
+            {
+                v = a ^ b
+            }
+            else if op == "<<"
+            {
+                v = a << b
+            }
+            else if op == ">>"
+            {
+                v = a >> b
+            }
+            else
+            {
+                ok = false
+            }
+            if ok
+            {
+                val mut out := ConstEval { isConst: true, isInt: true, ival: v, fval: 0.0, errMsg: "" }
+                r> out
+            }
+            r> fail
+        }
+        // 浮点运算
+        val af := self.constAsFloat(lv)
+        val bf := self.constAsFloat(rv)
+        val mut fv := 0.0
+        val mut okf := true
+        if op == "+"
+        {
+            fv = af + bf
+        }
+        else if op == "-"
+        {
+            fv = af - bf
+        }
+        else if op == "*"
+        {
+            fv = af * bf
+        }
+        else if op == "/"
+        {
+            fv = af / bf
+        }
+        else
+        {
+            okf = false
+        }
+        if okf
+        {
+            val mut out := ConstEval { isConst: true, isInt: false, ival: 0, fval: fv, errMsg: "" }
+            r> out
+        }
+        r> fail
+    }
+
+    // constAsFloat 把常量值读成浮点（整数也转）。
+    fn self constAsFloat(v ConstEval) : f64 {
+        if v.isInt
+        {
+            r> floatOfIntOf(v.ival)
+        }
+        r> v.fval
+    }
+
+    // checkGlobalVarInitCycleArena 可变全局变量的初始化循环依赖检测。
+    //
+    // `val mut A := B + 1` / `val mut B := A + 1` → 报「全局变量初始化循环依赖」。
+    // 只对**可变**全局变量做（不可变的是常量，走常量循环检测）。
+    fn self mut checkGlobalVarInitCycleArena(mut nodes []parser.AstNode, mut roots []i64) {
+        val mut names := self.topLevelMutValNames(nodes, roots)
+        val mut stmts := self.topLevelMutValStmts(nodes, roots)
+        val mut vis []i64 = []
+        val mut i := 0
+        for i < names.len()
+        {
+            vis.push(0)
+            i = i + 1
+        }
+        val mut si := 0
+        for si < names.len()
+        {
+            if vis[si] == 0
+            {
+                val mut path []string = []
+                self.visitGlobalVar(nodes, names, stmts, vis, si, path)
+            }
+            si = si + 1
+        }
+    }
+
+    // topLevelMutValNames 顶层**可变** val 的名字列表。
+    fn self topLevelMutValNames(mut nodes []parser.AstNode, mut roots []i64) : []string {
+        val mut out []string = []
+        val mut i := 0
+        for i < roots.len()
+        {
+            val stmt := roots[i]
+            if parser.KindAt(nodes, stmt) == parser.Kind.ValStmt
+            {
+                if parser.IsMutAt(nodes, stmt) && !parser.IsExternAt(nodes, stmt)
+                {
+                    val mut ns := parser.NamesAt(nodes, stmt)
+                    val mut j := 0
+                    for j < ns.len()
+                    {
+                        out.push(ns[j])
+                        j = j + 1
+                    }
+                }
+            }
+            i = i + 1
+        }
+        r> out
+    }
+
+    // topLevelMutValStmts 与 topLevelMutValNames 顺序对应的语句索引。
+    fn self topLevelMutValStmts(mut nodes []parser.AstNode, mut roots []i64) : []i64 {
+        val mut out []i64 = []
+        val mut i := 0
+        for i < roots.len()
+        {
+            val stmt := roots[i]
+            if parser.KindAt(nodes, stmt) == parser.Kind.ValStmt
+            {
+                if parser.IsMutAt(nodes, stmt) && !parser.IsExternAt(nodes, stmt)
+                {
+                    val mut ns := parser.NamesAt(nodes, stmt)
+                    val mut j := 0
+                    for j < ns.len()
+                    {
+                        out.push(stmt)
+                        j = j + 1
+                    }
+                }
+            }
+            i = i + 1
+        }
+        r> out
+    }
+
+    // visitGlobalVar 深度优先遍历初始化依赖（三色标记）。
+    //
+    // 返回 false 表示发现环（已报错）——与 Go 一致：**发现环就停**，
+    // 不再对后续变量继续遍历，避免同一个环报多次。
+    fn self mut visitGlobalVar(
+        mut nodes []parser.AstNode
+        mut names []string
+        mut stmts []i64
+        mut vis []i64
+        idx i64
+        path []string
+    ) {
+        if idx < 0 || idx >= names.len()
+        {
+            r>
+        }
+        if vis[idx] == 2
+        {
+            r>
+        }
+        if vis[idx] == 1
+        {
+            self.addDiag(self.here(), "全局变量初始化循环依赖: " + joinPathArena(appendPath(path, names[idx])))
+            r>
+        }
+        vis[idx] = 1
+        val stmt := stmts[idx]
+        val mut rv := parser.KidsAt(nodes, stmt)
+        if rv.len() > 0
+        {
+            val mut e := rv[0]
+            val mut refs := self.globalRefNames(nodes, e)
+            val mut ri := 0
+            for ri < refs.len()
+            {
+                val di := self.tcIndexOf(names, refs[ri])
+                if di >= 0
+                {
+                    val mut np := appendPath(path, names[idx])
+                    self.visitGlobalVar(nodes, names, stmts, vis, di, np)
+                }
+                ri = ri + 1
+            }
+        }
+        vis[idx] = 2
+    }
+
+    // globalRefNames 收集初始化表达式里的直接标识符引用（不穿透闭包/spawn 体）。
+    fn self globalRefNames(mut nodes []parser.AstNode, e i64) : []string {
+        val mut out []string = []
+        self.collectGlobalRefs(nodes, e, out)
+        r> out
+    }
+
+    // collectGlobalRefs 递归收集标识符引用。
+    fn self collectGlobalRefs(mut nodes []parser.AstNode, e i64, mut out []string) {
+        if e < 0
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, e)
+        if k == parser.Kind.Identifier
+        {
+            val mut nm := parser.NameAt(nodes, e)
+            out.push(nm)
+            r>
+        }
+        if k == parser.Kind.InfixExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut rr := parser.SlotAt(nodes, e, 1)
+            self.collectGlobalRefs(nodes, l, out)
+            self.collectGlobalRefs(nodes, rr, out)
+            r>
+        }
+        if k == parser.Kind.PrefixExpr
+        {
+            val mut r0 := parser.SlotAt(nodes, e, 0)
+            self.collectGlobalRefs(nodes, r0, out)
+            r>
+        }
+        if k == parser.Kind.CastExpr
+        {
+            val mut v := parser.SlotAt(nodes, e, 0)
+            self.collectGlobalRefs(nodes, v, out)
+            r>
+        }
+        if k == parser.Kind.CallExpr
+        {
+            val mut c := parser.SlotAt(nodes, e, 0)
+            self.collectGlobalRefs(nodes, c, out)
+            val mut args := parser.KidsAt(nodes, e)
+            val mut i := 0
+            for i < args.len()
+            {
+                val mut a := args[i]
+                self.collectGlobalRefs(nodes, a, out)
+                i = i + 1
+            }
+            r>
+        }
+        if k == parser.Kind.IndexExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut ix := parser.SlotAt(nodes, e, 1)
+            self.collectGlobalRefs(nodes, l, out)
+            self.collectGlobalRefs(nodes, ix, out)
+            r>
+        }
+        if k == parser.Kind.SliceExpr
+        {
+            val mut l := parser.SlotAt(nodes, e, 0)
+            val mut lo := parser.SlotAt(nodes, e, 1)
+            val mut hi := parser.SlotAt(nodes, e, 2)
+            self.collectGlobalRefs(nodes, l, out)
+            self.collectGlobalRefs(nodes, lo, out)
+            self.collectGlobalRefs(nodes, hi, out)
+            r>
+        }
+        if k == parser.Kind.ArrayLit
+        {
+            val mut elems := parser.KidsAt(nodes, e)
+            val mut i := 0
+            for i < elems.len()
+            {
+                val mut a := elems[i]
+                self.collectGlobalRefs(nodes, a, out)
+                i = i + 1
+            }
+            r>
+        }
+        if k == parser.Kind.MapLit
+        {
+            val mut ks := parser.KidsAt(nodes, e)
+            val mut vs := parser.Kids2At(nodes, e)
+            val mut i := 0
+            for i < ks.len()
+            {
+                val mut kk := ks[i]
+                self.collectGlobalRefs(nodes, kk, out)
+                i = i + 1
+            }
+            val mut j := 0
+            for j < vs.len()
+            {
+                val mut vv := vs[j]
+                self.collectGlobalRefs(nodes, vv, out)
+                j = j + 1
+            }
+            r>
+        }
+        if k == parser.Kind.StructLit
+        {
+            val mut fvals := parser.KidsAt(nodes, e)
+            val mut i := 0
+            for i < fvals.len()
+            {
+                val mut v := fvals[i]
+                self.collectGlobalRefs(nodes, v, out)
+                i = i + 1
+            }
+            r>
+        }
+    }
+
+    // tcHasKey 名字列表里是否含该项。
+    fn self tcHasKey(mut xs []string, want string) : bool {
+        r> self.tcIndexOf(xs, want) >= 0
+    }
+
+    // tcIndexOf 名字列表里查找下标（-1 = 未找到）。
+    fn self tcIndexOf(mut xs []string, want string) : i64 {
+        val mut i := 0
+        for i < xs.len()
+        {
+            if xs[i] == want
+            {
+                r> i
+            }
+            i = i + 1
+        }
+        r> -1
+    }
+}
+
+// appendPath 在路径末尾追加一个名字（返回新数组，不改入参）。
+fn appendPath(path []string, name string) : []string {
+    val mut out []string = []
+    val mut i := 0
+    for i < path.len()
+    {
+        out.push(path[i])
+        i = i + 1
+    }
+    out.push(name)
+    r> out
+}
+
+// joinPathArena 用 " -> " 连接路径（诊断文案）。
+fn joinPathArena(names []string) : string {
+    val mut s := ""
+    val mut i := 0
+    for i < names.len()
+    {
+        if i > 0
+        {
+            s = s + " -> "
+        }
+        s = s + names[i]
+        i = i + 1
+    }
+    r> s
+}
+
+// floatOfIntOf 整数转浮点（避免直接写在表达式里的类型转换）。
+fn floatOfIntOf(n i64) : f64 {
+    r> n + 0.0
+}
+
+impl Checker {
+    // topLevelValIsMutAt 第 idx 个顶层 val 是否为可变（`val mut`）。
+    fn self topLevelValIsMutAt(mut nodes []parser.AstNode, mut names []string, mut stmts []i64, idx i64) : bool {
+        if idx < 0 || idx >= stmts.len()
+        {
+            r> false
+        }
+        r> parser.IsMutAt(nodes, stmts[idx])
+    }
+}

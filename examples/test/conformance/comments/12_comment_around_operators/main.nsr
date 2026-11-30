@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §5
+// 设计要求: 注释等价于空白，可出现在运算符两侧
+// 判定点: 6/*a*/ / /*b*/ 2 输出 3
+
+package main
+import "fmt"
+
+fn main()
+{
+    val x := 6/*a*/ / /*b*/ 2
+    fmt.Println(fmt.ToString(x))
+}

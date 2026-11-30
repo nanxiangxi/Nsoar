@@ -1,0 +1,108 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 2
+
+define void @handle(i64 %c) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %data = val_decl i64, 0
+    %v40 = val_ref %data
+    %v41 = arr.len %v40
+    %v42 = icmp sgt %v41, 0
+    br %v42, label %bb1, label %bb2
+  bb1: [if.then]
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v43 = call void @c.Close()
+    scope_end %fn_exit pops=0 vars=[data]
+    ret void
+}
+
+define void @serve(i64 %l, i64 %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v44 = val_ref %i
+    %v45 = val_ref %n
+    %v46 = icmp slt %v44, %v45
+    br %v46, label %bb2, label %bb4
+  bb2: [for.body]
+    %c = val_decl i64, 0
+    %v47 = call void @c.Valid()
+    %v48 = not <nil>
+    br %v48, label %bb5, label %bb6
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    scope_end %fn_exit pops=0 vars=[i c]
+    ret void
+  bb5: [if.then]
+    scope_end %fn_exit pops=0 vars=[i c]
+    ret void
+  bb6: [if.else]
+    br label %bb7
+  bb7: [if.merge]
+    %v49 = val_ref %i
+    %v50 = add %v49, 1
+    write %i, %v50
+    br label %bb3
+}
+
+define void @client(i64 %port, i64 %ok) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %c = val_decl i64, 0
+    %v52 = call void @c.Valid()
+    br <nil>, label %bb1, label %bb2
+  bb1: [if.then]
+    %back = val_decl i64, 0
+    %v53 = val_ref %back
+    %v55 = call i64 @nsoar_string_eq(%v53, @.str.0)
+    %v54 = icmp ne %v55, 0
+    br %v54, label %bb3, label %bb4
+  bb2: [if.else]
+    br label %bb6
+  bb3: [if.then]
+    %v56 = call void @ok.Add(1)
+    br label %bb5
+  bb4: [if.else]
+    br label %bb5
+  bb5: [if.merge]
+    br label %bb6
+  bb6: [if.merge]
+    %v57 = call void @c.Close()
+    scope_end %fn_exit pops=0 vars=[c back]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v58 = call void @net.Listen(0)
+    %l = val_decl i64
+    %v59 = call void @l.Port()
+    %port = val_decl i64
+    %v60 = val_ref %port
+    %v61 = icmp sle %v60, 0
+    br %v61, label %bb1, label %bb2
+  bb1: [if.then]
+    %v62 = call void @fmt.Println_string(@.str.1)
+    <nil> = call void @nsoar_string_release(@.str.1)
+    scope_end %fn_exit pops=0 vars=[l port]
+    ret void
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %ok = val_decl mut i64, 0
+    %v63 = call void @ok.Load()
+    %v64 = call string @fmt.ToString_i64(<nil>)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    %v66 = call void @ok.Free()
+    scope_end %fn_exit pops=0 vars=[l port ok]
+    ret void
+}
+

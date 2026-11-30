@@ -1,0 +1,94 @@
+// 声明收集测试：结构体/枚举/函数/全局/别名/重复定义/前向引用。
+package main
+
+import "fmt"
+import "nsoar/lexer"
+import "nsoar/parser"
+import "nsoar/semantic"
+
+fn check(name string, got bool, want bool) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " want " + fmt.ToString(want))
+    r> 1
+}
+
+// collectOf 解析并收集（含注入声明位置表，arena 轨）。
+fn collectOf(src string) : semantic.Collector {
+    val toks := lexer.Tokenize(src, "t.nsr")
+    val mut ast, diags, decls := parser.ParseArena(toks, "t.nsr")
+    val mut c := semantic.NewCollector("t.nsr", "main")
+    c.setDeclPositions(decls)
+    if diags.len() == 0
+    {
+        semantic.CollectImportsArenaInto(c, ast)
+        semantic.CollectProjectArenaInto(c, ast)
+    }
+    r> c
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // 1. 基础：struct / fn / 全局
+    val src1 := "package main\nstruct P\n{\n    x i64\n}\nfn add(a i64, b i64) : i64\n{\n    r> a + b\n}\nval g := 1\n"
+    val mut c1 := collectOf(src1)
+    fails = fails + check("struct registered", c1.st.lookup("P").len() == 1, true)
+    fails = fails + check("fn registered", c1.st.lookup("add").len() == 1, true)
+    fails = fails + check("global registered", c1.st.lookup("g").len() == 1, true)
+    fails = fails + check("no diags", c1.diags.len() == 0, true)
+
+    // 2. 前向引用：struct A 引用后面才声明的 B
+    val src2 := "package main\nstruct A\n{\n    b B\n}\nstruct B\n{\n    x i64\n}\n"
+    val mut c2 := collectOf(src2)
+    fails = fails + check("forward struct A", c2.st.lookup("A").len() == 1, true)
+    fails = fails + check("forward struct B", c2.st.lookup("B").len() == 1, true)
+    fails = fails + check("forward no diags", c2.diags.len() == 0, true)
+
+    // 3. 枚举
+    val src3 := "package main\nenum Color\n{\n    Red\n    Green\n}\n"
+    val mut c3 := collectOf(src3)
+    fails = fails + check("enum registered", c3.st.lookup("Color").len() == 1, true)
+
+    // 4. 类型名重复
+    val src4 := "package main\nstruct P\n{\n    x i64\n}\nstruct P\n{\n    y i64\n}\n"
+    val mut c4 := collectOf(src4)
+    fails = fails + check("dup struct rejected", c4.diags.len() > 0, true)
+
+    // 5. impl 方法
+    val src5 := "package main\nstruct P\n{\n    x i64\n}\nimpl P\n{\n    fn self get() : i64\n    {\n        r> 1\n    }\n}\n"
+    val mut c5 := collectOf(src5)
+    fails = fails + check("impl method registered", c5.st.lookup("P.get").len() == 1, true)
+
+    // 6. impl 未定义类型
+    val src6 := "package main\nimpl Nope\n{\n    fn self get() : i64\n    {\n        r> 1\n    }\n}\n"
+    val mut c6 := collectOf(src6)
+    fails = fails + check("impl unknown type rejected", c6.diags.len() > 0, true)
+
+    // 7. 诊断带真实行列（位置表生效）
+    val src7 := "package main\nstruct P\n{\n    x i64\n}\nstruct P\n{\n    y i64\n}\n"
+    val mut c7 := collectOf(src7)
+    fails = fails + check("dup has diag", c7.diags.len() > 0, true)
+    fails = fails + check("dup diag has line", c7.diags[0].line > 0, true)
+
+    // 8. 位置查询
+    val src8 := "package main\n\nstruct Q\n{\n    x i64\n}\n"
+    val mut c8 := collectOf(src8)
+    val qPos := c8.posOf("Q")
+    fails = fails + check("posOf Q line", qPos.line == 3, true)
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

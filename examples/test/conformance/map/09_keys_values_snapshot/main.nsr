@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §5
+// 设计要求: keys/values 是独立快照
+// 判定点: 取出后修改 Map，快照内容不变
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m := {"a": 1, "b": 2}
+    val ks := m.keys()
+    val vs := m.values()
+    m.set("a", 99)
+    m.del("b")
+    val mut found := 0
+    for k in ks
+    {
+        if k == "a"
+        {
+            found = found + 1
+        }
+    }
+    fmt.Println(fmt.ToString(ks.len()))
+    fmt.Println(fmt.ToString(found))
+    val mut total := 0
+    for v in vs
+    {
+        total = total + v
+    }
+    fmt.Println(fmt.ToString(total))
+}

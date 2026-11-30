@@ -1,0 +1,50 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 2
+
+define void @bump(i8* %c, i64 %by) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %c
+    %v41 = struct.get %v40, hits
+    %v42 = val_ref %by
+    %v43 = add %v41, %v42
+    %v44 = val_ref %c
+    struct.set %v44, hits, %v43
+    %v46 = val_ref %c
+    %v47 = struct.get %v46, name
+    <nil> = call void @nsoar_drop_desc(%v47, c"s", c"")
+    struct.set %v46, name, @.str.0
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v49 = struct.new Counter
+    struct.set %v49, hits, 0
+    struct.set %v49, name, @.str.1
+    %c = val_decl mut i8*, %v49
+    %v50 = val_ref %c
+    %v51 = call void @bump(%v50, 5)
+    %v52 = val_ref %c
+    %v53 = struct.get %v52, hits
+    %v54 = call string @fmt.ToString_i64(%v53)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = val_ref %c
+    %v57 = struct.get %v56, name
+    <nil> = call void @nsoar_string_retain(%v57)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    %v59 = val_ref %c
+    %v60 = call void @bump(%v59, 2)
+    %v61 = val_ref %c
+    %v62 = struct.get %v61, hits
+    %v63 = call string @fmt.ToString_i64(%v62)
+    %v64 = call void @fmt.Println_string(%v63)
+    <nil> = call void @nsoar_string_release(%v63)
+    scope_end %fn_exit pops=0 vars=[c]
+    ret void
+}
+

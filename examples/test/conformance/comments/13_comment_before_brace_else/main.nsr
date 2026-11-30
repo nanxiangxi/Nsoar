@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §1、§7
+// 设计要求: 注释不影响 if 块与 else 的布局解析
+// 判定点: 条件后块前注释、} 后注释均正常，输出 a
+
+package main
+import "fmt"
+
+fn main()
+{
+    val x := 1
+    if x > 0 /* cond */ {
+        fmt.Println("a")
+    } // after close
+    else {
+        fmt.Println("b")
+    }
+}

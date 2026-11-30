@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/21_embed.md §3、§4
+// 设计要求: glob 匹配多文件 → []T（含 name/source 字段的结构体），按文件名升序。
+// 判定点: 数量正确、顺序为 a.txt 在前 b.txt 在后
+package main
+import "fmt"
+
+struct Part
+{
+    name string
+    source string
+}
+
+embed("parts/*.txt")
+val Parts []Part = []
+
+fn main()
+{
+    fmt.Println(fmt.ToString(Parts.len()))
+    assume(Parts.len() > 0)
+    fmt.Println(Parts[0].name)
+    assume(Parts.len() > 1)
+    fmt.Println(Parts[1].name)
+}

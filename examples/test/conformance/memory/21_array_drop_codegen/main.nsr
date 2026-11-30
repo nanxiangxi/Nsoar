@@ -1,0 +1,52 @@
+// 设计来源: docs/开发流程/内存管理/设计-析构段.md（S2-B 数组析构）
+// 设计要求: []string 与 []结构体（含字符串字段）的析构由编译期生成的循环完成，
+//           不得进 desc 解释器；重复作用域进出不得崩溃/双重释放
+// 判定点: 50 轮各自构造并释放，长度累加正确
+
+package main
+import "fmt"
+
+struct Item
+{
+    name string
+    n i64
+}
+
+fn main()
+{
+    // []string：元素是字符串，析构需逐个 release
+    val mut total := 0
+    val mut round := 0
+    for round < 50
+    {
+        val mut xs := []string{}
+        xs.reserve(64)
+        val mut i := 0
+        for i < 64
+        {
+            xs.push(fmt.ToString(i))
+            i = i + 1
+        }
+        total = total + xs.len()
+        round = round + 1
+    }
+    fmt.Println(fmt.ToString(total))
+
+    // []Item：元素是结构体本体指针，析构需判空后释放 name 字段
+    val mut total2 := 0
+    val mut r2 := 0
+    for r2 < 50
+    {
+        val mut ys := []Item{}
+        ys.reserve(32)
+        val mut j := 0
+        for j < 32
+        {
+            ys.push(Item{ name: fmt.ToString(j), n: j })
+            j = j + 1
+        }
+        total2 = total2 + ys.len()
+        r2 = r2 + 1
+    }
+    fmt.Println(fmt.ToString(total2))
+}

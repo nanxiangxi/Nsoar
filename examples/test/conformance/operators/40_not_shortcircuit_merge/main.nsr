@@ -1,0 +1,88 @@
+package main
+
+import "fmt"
+
+// 回归：`!` 作用于短路 &&/|| 链时，取反指令必须发在合流块。
+// 此前生成 `not` 在旧块中引用定义于 cond.end 的值 → LLVM 报
+// "Instruction does not dominate all uses!"（非法 IR）。
+
+fn both(a i64, b i64) : bool
+{
+    r> a > 1 && b < 5
+}
+
+fn either(a i64, b i64) : bool
+{
+    r> a > 1 || b < 5
+}
+
+fn main()
+{
+    // 语句位置：if 条件
+    val i := 2
+    if !(i > 1 && i < 5)
+    {
+        fmt.Println("and-bad")
+    }
+    else
+    {
+        fmt.Println("and-ok")
+    }
+    if !(i > 1 && i > 99)
+    {
+        fmt.Println("and-neg")
+    }
+    if !(i > 99 || i > 100)
+    {
+        fmt.Println("or-neg")
+    }
+    if !(i > 1 || i > 100)
+    {
+        fmt.Println("or-pos")
+    }
+
+    // 值位置：取反结果存入变量
+    val c1 := !(i > 1 && i < 5)
+    val c2 := !(i > 99 && i < 5)
+    fmt.Println(fmt.ToString(c1) + " " + fmt.ToString(c2))
+
+    // 逻辑否定 + 取负形态共存
+    val n := 7
+    val neg := -n
+    val flag := !(neg < 0 && n > 0)
+    fmt.Println(fmt.ToString(neg) + " " + fmt.ToString(flag))
+
+    // 循环内多处 &&/|| 取反（配合 break/continue）
+    val mut k := 0
+    val mut hits := 0
+    for k < 6
+    {
+        if !(k > 1 && k < 4)
+        {
+            k = k + 1
+            continue
+        }
+        hits = hits + 1
+        if !(hits < 2 || k > 99)
+        {
+            break
+        }
+        k = k + 1
+    }
+    fmt.Println(fmt.ToString(hits) + " " + fmt.ToString(k))
+
+    // 函数返回值取反
+    if !both(2, 3)
+    {
+        fmt.Println("fn-and-bad")
+    }
+    else
+    {
+        fmt.Println("fn-and-ok")
+    }
+    if !either(0, 9)
+    {
+        fmt.Println("fn-or-neg")
+    }
+    fmt.Println(fmt.ToString(!both(2, 9)) + " " + fmt.ToString(!either(2, 9)))
+}

@@ -1,0 +1,37 @@
+package main
+import "fmt"
+import "os"
+import "strlib"
+
+// 字符串拼接 + 替换基准。
+// 考察：字符串 ARC 分配、拼接拷贝、替换扫描。
+//
+// 与 Go/Rust 版逐操作对齐：
+//   1) N 次 "a" + i.toString() 拼接进数组
+//   2) 对每个串做一次 replace("a" → "bb")
+//   3) 求和所有串的长度（校验和）
+
+fn main()
+{
+    val n := strlib.ToInt(os.Arg(1))
+
+    val mut parts := []string{}
+    parts.reserve(n)
+    val mut i := 0
+    for i < n
+    {
+        parts.push("a" + fmt.ToString(i))
+        i = i + 1
+    }
+
+    val mut totalLen := 0
+    val mut j := 0
+    for j < parts.len()
+    {
+        val r := strlib.Replace(parts[j], "a", "bb")
+        totalLen = totalLen + r.len()
+        j = j + 1
+    }
+
+    fmt.Println(fmt.Sprintf3("n={} totalLen={} x={}", parts.len(), totalLen, 0))
+}

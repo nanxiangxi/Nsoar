@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md
+// 设计要求: 字符串赋值为别名，不转移所有权
+// 判定点: 赋值后原变量仍可用；数组元素取出的字符串可用
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a := "x"
+    val b := a
+    val c := "y" + b
+    val names := ["alpha", "beta"]
+    val first := names[0]
+    fmt.Println(a + b + c)
+    fmt.Println(first)
+}

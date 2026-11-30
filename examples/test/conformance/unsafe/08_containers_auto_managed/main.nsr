@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §6
+// 设计要求: 原先 mem.alloc + mem.copy + mem.free 手工管理的缓冲区，
+//           现在直接用 []u8 / []string 等容器——分配、扩容、回收全自动
+// 判定点: 增量构建缓冲区、读取、长度都正确
+package main
+import "fmt"
+
+fn main()
+{
+    val mut buf := []u8{}
+    buf.push(u8(72))   // H
+    buf.push(u8(105))  // i
+    fmt.Println(fmt.ToString(buf.len()))
+    fmt.Println(fmt.ToString(buf[0]))
+    fmt.Println(fmt.ToString(buf[1]))
+
+    val mut parts := []string{}
+    parts.push("ab")
+    parts.push("cd")
+    fmt.Println(fmt.ToString(parts.len()))
+    fmt.Println(parts[0] + parts[1])
+}

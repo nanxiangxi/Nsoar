@@ -1,0 +1,25 @@
+// 设计来源: 组合交叉验证（D378/D379）—— extern fn / extern mut × 并发 × i128 × 泛型
+// 设计要求: extern 调用、i128 经 spawn<T> 往返、extern mut 写读 均正确；
+//           MAL 落地后 FFI 走声明式契约（调用点无需 unsafe 标记）
+// 判定点: ext_double(21)=42；spawn task<i128>(大数) 保真；ext_counter_w 写 88 读回 88
+package main
+import "fmt"
+
+extern mut ext_counter_w i64
+extern fn ext_double(x i64) : i64
+
+fn task<T>(x T) : T
+{
+    r> x
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(ext_double(21)))
+    scope {
+        val t := spawn task<i128>(170141183460469231731687303715884105727)
+        fmt.Println(fmt.ToString(t.wait()!))
+    }
+    ext_counter_w = 88
+    fmt.Println(fmt.ToString(ext_counter_w))
+}

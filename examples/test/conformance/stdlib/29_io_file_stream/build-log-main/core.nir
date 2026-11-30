@@ -1,0 +1,167 @@
+; NIR 模块: main
+; 用户函数: 7, 全局变量: 0, 字符串: 17
+
+define void @exit(i32 %code) {
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %path = val_decl string, @.str.12
+    %v1985 = val_ref %path
+    %v1986 = call i1 @os.RemoveFile(%v1985)
+    %v1988 = call File @io.File.Create(%v1985)
+    %w = val_decl mut File, %v1988
+    %v1993 = val_ref %w
+    %v1994 = call i1 @io.File.Valid(%v1993)
+    %v1995 = call void @fmt.Println_i1(%v1994)
+    %v2001 = call i64 @io.File.Write(%v1993, @.str.14)
+    %v2002 = call void @fmt.Println_i64(%v2001)
+    %v2004 = call i1 @io.File.Flush(%v1993)
+    %v2005 = call void @fmt.Println_i1(%v2004)
+    %v2007 = call void @io.File.Close(%v1993)
+    %v2009 = call void @io.File.Close(%v1993)
+    %v2011 = call File @io.File.Open(%v1985)
+    %r = val_decl mut File, %v2011
+    %v2012 = val_ref %r
+    %v2013 = call i1 @io.File.Valid(%v2012)
+    %v2014 = call void @fmt.Println_i1(%v2013)
+    %v2020 = call string @io.File.ReadLine(%v2012)
+    %v2021 = call void @fmt.Println_string(%v2020)
+    <nil> = call void @nsoar_string_release(%v2020)
+    %v2023 = call string @io.File.ReadLine(%v2012)
+    %v2024 = call void @fmt.Println_string(%v2023)
+    <nil> = call void @nsoar_string_release(%v2023)
+    %v2026 = call string @io.File.ReadLine(%v2012)
+    %v2028 = call i64 @nsoar_string_eq(%v2026, @.str.0)
+    %v2027 = icmp ne %v2028, 0
+    %v2029 = call void @fmt.Println_i1(%v2027)
+    %v2031 = call i1 @io.File.Seek(%v2012, 0, 0)
+    %v2032 = call void @fmt.Println_i1(%v2031)
+    %v2034 = call i64 @io.File.Tell(%v2012)
+    %v2035 = call void @fmt.Println_i64(%v2034)
+    %v2037 = call string @io.File.Read(%v2012, 5)
+    %v2038 = call void @fmt.Println_string(%v2037)
+    <nil> = call void @nsoar_string_release(%v2037)
+    %v2040 = call void @io.File.Close(%v2012)
+    %v2042 = call File @io.File.Append(%v1985)
+    %a = val_decl mut File, %v2042
+    %v2043 = val_ref %a
+    %v2044 = call i64 @io.File.Write(%v2043, @.str.15)
+    %v2045 = call void @fmt.Println_i64(%v2044)
+    %v2047 = call void @io.File.Close(%v2043)
+    %v2049 = call File @io.File.Open(%v1985)
+    %r2 = val_decl mut File, %v2049
+    %v2050 = val_ref %r2
+    %v2051 = call string @io.File.Read(%v2050, 100)
+    %v2052 = call void @fmt.Println_string(%v2051)
+    <nil> = call void @nsoar_string_release(%v2051)
+    %v2054 = call void @io.File.Close(%v2050)
+    %v2055 = call File @io.File.Open(@.str.16)
+    %missing = val_decl File, %v2055
+    %v2056 = val_ref %missing
+    %v2057 = call i1 @io.File.Valid(%v2056)
+    %v2058 = call void @fmt.Println_i1(%v2057)
+    %v2060 = call i1 @os.RemoveFile(%v1985)
+    %v2109 = val_ref %missing
+    <nil> = call void @io.File.drop(%v2109)
+    <nil> = call void @nsoar_free_body(%v2109)
+    %v2110 = val_ref %r2
+    <nil> = call void @io.File.drop(%v2110)
+    <nil> = call void @nsoar_free_body(%v2110)
+    %v2111 = val_ref %a
+    <nil> = call void @io.File.drop(%v2111)
+    <nil> = call void @nsoar_free_body(%v2111)
+    %v2112 = val_ref %r
+    <nil> = call void @io.File.drop(%v2112)
+    <nil> = call void @nsoar_free_body(%v2112)
+    %v2113 = val_ref %w
+    <nil> = call void @io.File.drop(%v2113)
+    <nil> = call void @nsoar_free_body(%v2113)
+    %v2114 = val_ref %path
+    <nil> = call void @nsoar_string_release(%v2114)
+    ret void
+}
+
+define void @arrdrop_5e25208d(i64 %h) {
+  bb0: [entry]
+    %v2061 = val_ref %h
+    %v2062 = call i8* @nsoar_array_data_h(%v2061)
+    %v2063 = call i64 @nsoar_array_len(%v2062)
+    %v2064 = alloca i64
+    store 0, %v2064
+    br label %bb1
+  bb1: [cond]
+    %v2065 = load i64, %v2064
+    %v2066 = icmp slt %v2065, %v2063
+    br %v2066, label %bb2, label %bb4
+  bb2: [body]
+    %v2067 = call i8* @nsoar_array_get(%v2062, %v2065, 8)
+    %v2068 = load i8*, %v2067
+    <nil> = call void @nsoar_string_release(%v2068)
+    br label %bb3
+  bb3: [next]
+    %v2069 = add %v2065, 1
+    store %v2069, %v2064
+    br label %bb1
+  bb4: [exit]
+    <nil> = call void @nsoar_array_free_storage(%v2061, 8)
+    ret void
+}
+
+define void @userdrop_27571b46(i8* %p) {
+  bb0: [entry]
+    %v2070 = val_ref %p
+    %v2071 = icmp ne %v2070, 0
+    br %v2071, label %bb1, label %bb2
+  bb1: [body]
+    <nil> = call void @io.File.drop(%v2070)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @slotdrop_f60c4582(i8* %p) {
+  bb0: [entry]
+    %v2072 = val_ref %p
+    %v2073 = icmp ne %v2072, 0
+    br %v2073, label %bb1, label %bb2
+  bb1: [body]
+    %v2074 = elem_addr %v2072+0
+    %v2075 = load i8*, %v2074
+    <nil> = call void @nsoar_string_release(%v2075)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @valdroph_392ec623(i64 %v) {
+  bb0: [entry]
+    %v2076 = val_ref %v
+    %v2077 = icmp ne %v2076, 0
+    br %v2077, label %bb1, label %bb2
+  bb1: [body]
+    %v2078 = alloca i8*
+    store %v2076, %v2078
+    %v2079 = elem_addr %v2078+0
+    %v2080 = load i64, %v2079
+    <nil> = call void @arrdrop_5e25208d(%v2080)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+
+define void @slotdrop_5e25208d(i8* %p) {
+  bb0: [entry]
+    %v2081 = val_ref %p
+    %v2082 = icmp ne %v2081, 0
+    br %v2082, label %bb1, label %bb2
+  bb1: [body]
+    %v2083 = elem_addr %v2081+0
+    %v2084 = load i64, %v2083
+    <nil> = call void @arrdrop_5e25208d(%v2084)
+    br label %bb2
+  bb2: [exit]
+    ret void
+}
+

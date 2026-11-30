@@ -1,0 +1,766 @@
+package runtime
+
+// ============================================================================
+// 字符串操作（运行时自举 D232）
+//
+// 布局：[rc:8][len:8][bytes...]\0]
+//        ↑ malloc 返回      ↑ 字符串指针（值 = 数据段地址）
+// 长度用 s-8、引用计数用 s-16 读取，与编译器的字符串 ARC 约定一致。
+//
+// 本文件提供：eq / cmp / at / byte_at / substr / index / int_to_string /
+// uint_to_string。前六个是纯算法；两个 to_string 需要分配新串——
+// 统一走 nsoar_string_new（C 侧仅剩的分配入口，ARC 三件套仍留在 C）。
+// ============================================================================
+
+// ARC 三件套（D235 重试：D227 修掉了 ptr.store 越界写，此前 -O2 随机堆损坏
+// 的根因正是它）。
+//
+// **字符串是 MAL 抽象层之外唯一的「自带 LC」对象**：它的生命周期由
+// 引用计数（rc 在 s-16）决定，而不是 region。因此分配/释放必须**成对
+// 集中在本文件**，不允许其他运行时模块自行 malloc/free 字符串本体
+// ——此前 `map.nsr` 里有一份 `stringRelease` 独立实现 `mem.free(s-16)`，
+// 与这里的分配分居两处，改动时极易漏改一侧。
+//
+// 统一入口：`stringAllocRaw(bytes)` 分配、`nsoar_string_release` 释放。
+// ---------------------------------------------------------------------------
+// 短字符串空闲链（尺寸类）
+//
+// 每条字符串本体都走 malloc/free 时，10 万次拼接 + 替换要 20 万次分配/
+// 释放。实测（strings 基准，10 万次）：malloc/free 占掉三分之二的时间——
+// 同一路径改用 bump 分配后 6.0ms 降到 1.9ms。
+//
+// 这里用「线程本地尺寸类空闲链」拿同等收益，同时保持 malloc 的精确语义
+// （块可复用、可交还 libc、**不泄漏**）：
+//
+//   - 分配：先摘本线程对应尺寸类的空闲链；未命中才 malloc。
+//   - 释放：rc 归零时把块挂回空闲链；链长超上限就交还 libc。
+//
+// 与直接 malloc 的等价性：
+//   - 尺寸类保证复用的块 ≥ 请求字节数（32/64/128/256/512）；
+//   - 块复用时调用方总会重写 rc=1 与 len，不存在读到旧内容；
+//   - 空闲链只保存**已释放**的块，长度上限即峰值存活小串数。
+//
+// 跨线程释放安全：块来自进程堆，挂到另一线程的链上仍可被那线程复用。
+// ---------------------------------------------------------------------------
+thread_local mut tStrFree ptr    // 5 个尺寸类头指针（懒分配，40 字节）
+thread_local mut tStrFreeN ptr   // 5 个尺寸类当前长度
+
+// 空闲链单类长度上限：超过就 free 回 libc，避免长跑程序囤积。
+fn strFreeLimit() : i64
+{
+    r> 4096
+}
+
+// strFreeClass 按需要的总字节数选尺寸类；超出全部尺寸类返回 -1（走 libc）。
+fn strFreeClass(n i64) : i64
+{
+    if n <= 32
+    {
+        r> 0
+    }
+    if n <= 64
+    {
+        r> 1
+    }
+    if n <= 128
+    {
+        r> 2
+    }
+    if n <= 256
+    {
+        r> 3
+    }
+    if n <= 512
+    {
+        r> 4
+    }
+    r> 0 - 1
+}
+
+// strFreeSize 尺寸类对应的块字节数。
+fn strFreeSize(cls i64) : i64
+{
+    if cls == 0
+    {
+        r> 32
+    }
+    if cls == 1
+    {
+        r> 64
+    }
+    if cls == 2
+    {
+        r> 128
+    }
+    if cls == 3
+    {
+        r> 256
+    }
+    r> 512
+}
+
+// strFreeTab 取本线程的空闲链表（首次使用时分配，之后零分支）。
+fn strFreeTab() : ptr
+{
+    if tStrFree.isNull()
+    {
+        tStrFree = mem.zeroed(40)
+        tStrFreeN = mem.zeroed(40)
+    }
+    r> tStrFree
+}
+
+fn stringAllocRaw(bytes i64) : ptr
+{
+    val mut n := bytes
+    if n < 16
+    {
+        n = 16
+    }
+    val cls := strFreeClass(n)
+    if cls < 0
+    {
+        r> mem.alloc(n)
+    }
+    val tab := strFreeTab()
+    val slot := tab.offset(cls * 8)
+    val b := mem.loadPtr(slot)
+    if !b.isNull()
+    {
+        mem.storePtr(slot, mem.loadPtr(b))
+        val np := tStrFreeN.offset(cls * 8)
+        np.cast<i64>().store(np.cast<i64>().load() - 1)
+        r> b
+    }
+    r> mem.alloc(strFreeSize(cls))
+}
+// libc memcmp：块比较快路径。逐字节 Nsoar 循环不向量化，长串上比库实现慢 3-5x；
+// 字符串相等/比较是热路径（Map 键、==、<），必须走块比较。
+// **必须声明为 i32**：C 的 memcmp 返回 32 位 int，按 Nsoar 的 i64（64 位）
+// 声明会让高位是垃圾（实测 -1 读成 4294967295，比较结果全错）。
+extern fn memcmp(a ptr, b ptr, n i64) : i32
+
+fn strPanic(s string)
+{
+    nsoar_panic(mem.dataOf(s))
+}
+
+// strLen 字符串字节长度（读 s-8 的 len 槽）
+fn strLen(s ptr) : i64
+{
+    if s.isNull()
+    {
+        r> 0
+    }
+    r> s.offset(-8).cast<i64>().load()
+}
+
+// strByte 取第 i 个字节（0-255）；越界返回 -1
+fn strByte(s ptr, i i64) : i64
+{
+    r> i64(s.offset(i).cast<u8>().load())
+}
+
+fn nilStr() : ptr
+{
+    val p ptr
+    r> p
+}
+
+// ---------------------------------------------------------------------------
+// 相等 / 比较
+// ---------------------------------------------------------------------------
+
+// stringNew 分配 [rc:1][len][bytes] 并复制 lit 的 len 个字节。
+// 布局：mem+0 = rc，mem+8 = len，mem+16 = 数据段起点。
+linkname("nsoar_string_new")
+fn stringNew(lit ptr, len0 i64) : ptr
+{
+    val mut n := len0
+    if n < 0
+    {
+        n = 0
+    }
+    val mem0 := stringAllocRaw(16 + n + 1)
+    if mem0.isNull()
+    {
+        r> mem0
+    }
+    mem0.cast<i64>().store(1)
+    mem0.offset(8).cast<i64>().store(n)
+    val data := mem0.offset(16)
+    if !lit.isNull() && n > 0
+    {
+        mem.copy(data, lit, n)
+    }
+    // NUL 终止（C 互操作需要；mem.dataOf 借出的正是这段）
+    data.offset(n).cast<u8>().store(0)
+    r> data
+}
+
+linkname("nsoar_string_copy")
+fn stringCopyNew(src ptr) : ptr
+{
+    if src.isNull()
+    {
+        r> src
+    }
+    r> stringNew(src, strLen(src))
+}
+
+linkname("nsoar_string_concat")
+fn stringConcat(lhs ptr, rhs ptr) : ptr
+{
+    val ll := strLen(lhs)
+    val lr := strLen(rhs)
+    val total := ll + lr
+    val mem0 := stringAllocRaw(16 + total + 1)
+    if mem0.isNull()
+    {
+        r> mem0
+    }
+    mem0.cast<i64>().store(1)
+    mem0.offset(8).cast<i64>().store(total)
+    val data := mem0.offset(16)
+    if !lhs.isNull() && ll > 0
+    {
+        mem.copy(data, lhs, ll)
+    }
+    if !rhs.isNull() && lr > 0
+    {
+        mem.copy(data.offset(ll), rhs, lr)
+    }
+    data.offset(total).cast<u8>().store(0)
+    r> data
+}
+
+linkname("nsoar_string_eq")
+fn stringEq(a ptr, b ptr) : i64
+{
+    if a == b
+    {
+        r> 1
+    }
+    // null 指针等价于空串（零值 string 字段未提供时是 null；与 "" 比较
+    // 应相等）。strLen(null)=0，所以只要比长度即可——不能因一方 isNull
+    // 就直接判不等（D381：部分结构体字面量未提供的 string 字段是 null）。
+    val la := strLen(a)
+    val lb := strLen(b)
+    if la != lb
+    {
+        r> 0
+    }
+    if la == 0
+    {
+        r> 1
+    }
+    if a.isNull() || b.isNull()
+    {
+        r> 0
+    }
+    if memcmp(a, b, la) == 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+linkname("nsoar_string_cmp")
+fn stringCmp(a ptr, b ptr) : i64
+{
+    if a == b
+    {
+        r> 0
+    }
+    // null 等价于空串（D381）：只按长度与内容比较，不因 isNull 直接判序。
+    val la := strLen(a)
+    val lb := strLen(b)
+    val mut m := la
+    if lb < m
+    {
+        m = lb
+    }
+    if m > 0 && !a.isNull() && !b.isNull()
+    {
+        val c := i64(memcmp(a, b, m))
+        if c < 0
+        {
+            r> -1
+        }
+        if c > 0
+        {
+            r> 1
+        }
+    }
+    if la < lb
+    {
+        r> -1
+    }
+    if la > lb
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// ---------------------------------------------------------------------------
+// 取字符 / 取字节
+// ---------------------------------------------------------------------------
+
+// stringNewFrom 从字节缓冲复制 n 字节构造新串（rc=1）
+fn stringNewFrom(p ptr, n i64) : ptr
+{
+    r> stringNew(p, n)
+}
+
+linkname("nsoar_string_at")
+fn stringAt(s ptr, index i64) : ptr
+{
+    if s.isNull()
+    {
+        strPanic("字符串索引失败: 字符串为空")
+        r> nilStr()
+    }
+    val len := strLen(s)
+    if index < 0 || index >= len
+    {
+        strPanic("字符串索引越界")
+        r> nilStr()
+    }
+    r> stringNewFrom(s.offset(index), 1)
+}
+
+linkname("nsoar_string_byte_at")
+fn stringByteAt(s ptr, index i64) : i64
+{
+    if s.isNull()
+    {
+        strPanic("字符串索引失败: 字符串为空")
+        r> 0
+    }
+    val len := strLen(s)
+    if index < 0 || index >= len
+    {
+        strPanic("字符串索引越界")
+        r> 0
+    }
+    r> strByte(s, index)
+}
+
+// ---------------------------------------------------------------------------
+// 子串
+// ---------------------------------------------------------------------------
+
+linkname("nsoar_string_substr")
+fn stringSubstr(s ptr, start i64, len i64) : ptr
+{
+    if s.isNull()
+    {
+        r> nilStr()
+    }
+    val sl := strLen(s)
+    if start < 0 || len < 0 || start > sl
+    {
+        strPanic("子串范围无效")
+        r> nilStr()
+    }
+    val mut n := len
+    if n > sl - start
+    {
+        n = sl - start
+    }
+    r> stringNewFrom(s.offset(start), n)
+}
+
+// ---------------------------------------------------------------------------
+// 查找子串（返回首次出现下标，未找到 -1）
+// ---------------------------------------------------------------------------
+
+linkname("nsoar_string_index")
+fn stringIndex(hay ptr, needle ptr) : i64
+{
+    if hay.isNull() || needle.isNull()
+    {
+        r> -1
+    }
+    val hl := strLen(hay)
+    val nl := strLen(needle)
+    if nl == 0
+    {
+        r> 0
+    }
+    if nl > hl
+    {
+        r> -1
+    }
+    val mut i := 0
+    for i <= hl - nl
+    {
+        val mut k := 0
+        val mut ok := true
+        for k < nl
+        {
+            if hay.offset(i + k).cast<u8>().load() != needle.offset(k).cast<u8>().load()
+            {
+                ok = false
+                k = nl
+            }
+            else
+            {
+                k = k + 1
+            }
+        }
+        if ok
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// ---------------------------------------------------------------------------
+// 整数转字符串
+// ---------------------------------------------------------------------------
+
+// intToStr 把 v 转成十进制字符串。
+// 性能要点：**不额外分配中间缓冲**——先算位数，一次 nsoar_string_new 拿到
+// 目标串，再在数据段里从后往前填数字。此前用 mem.alloc + 反转 + 复制，
+// 每次数 3 个 malloc 开销，比 C 版慢一倍（400k 次 15ms → 31ms）。
+// decDigitsU64 十进制位数：比较树，替代「反复除以 10」的串行除法链
+// （每位一次约 9 周期依赖链；比较树 5–6 次比较即可，且互相独立）。
+fn decDigitsU64(v u64) : i64
+{
+    if v < 10
+    {
+        r> 1
+    }
+    if v < 100
+    {
+        r> 2
+    }
+    if v < 1000
+    {
+        r> 3
+    }
+    if v < 10000
+    {
+        r> 4
+    }
+    if v < 100000
+    {
+        r> 5
+    }
+    if v < 1000000
+    {
+        r> 6
+    }
+    if v < 10000000
+    {
+        r> 7
+    }
+    if v < 100000000
+    {
+        r> 8
+    }
+    if v < 1000000000
+    {
+        r> 9
+    }
+    if v < 10000000000
+    {
+        r> 10
+    }
+    if v < 100000000000
+    {
+        r> 11
+    }
+    if v < 1000000000000
+    {
+        r> 12
+    }
+    if v < 10000000000000
+    {
+        r> 13
+    }
+    if v < 100000000000000
+    {
+        r> 14
+    }
+    if v < 1000000000000000
+    {
+        r> 15
+    }
+    if v < 10000000000000000
+    {
+        r> 16
+    }
+    if v < 100000000000000000
+    {
+        r> 17
+    }
+    if v < 1000000000000000000
+    {
+        r> 18
+    }
+    // 10^19 超出 i64 字面量范围：用除法判
+    if v / 1000000000000000000 >= 10
+    {
+        r> 20
+    }
+    r> 19
+}
+
+// writeDecDigits 从 out[n-1] 向前写 digits 个十进制字符（不写符号位）。
+// 每次处理两位：除法次数减半（6 位数 3 次而非 6 次）。
+fn writeDecDigits(out ptr, n i64, v u64)
+{
+    if v == 0
+    {
+        out.offset(0).cast<u8>().store(48)
+        r>
+    }
+    val mut pos := n - 1
+    val mut x := v
+    for x >= 100
+    {
+        val q := x / 100
+        val r := x - q * 100
+        out.offset(pos).cast<u8>().store(u8(48 + i64(r % 10)))
+        out.offset(pos - 1).cast<u8>().store(u8(48 + i64(r / 10)))
+        x = q
+        pos = pos - 2
+    }
+    if x >= 10
+    {
+        out.offset(pos).cast<u8>().store(u8(48 + i64(x % 10)))
+        out.offset(pos - 1).cast<u8>().store(u8(48 + i64(x / 10)))
+    }
+    else
+    {
+        out.offset(pos).cast<u8>().store(u8(48 + i64(x)))
+    }
+}
+
+fn intToStr(value i64) : ptr
+{
+    val neg := value < 0
+    // **按无符号处理绝对值**：INT64_MIN 的相反数仍是 INT64_MIN
+    // （有符号溢出回绕），用有符号除法会得到负数、位数算错。
+    // u64 的 0-v 得到正确的 2^63。
+    val mut v := u64(value)
+    if neg
+    {
+        v = u64(0) - v
+    }
+    val digits := decDigitsU64(v)
+    val mut n := digits
+    if neg
+    {
+        n = n + 1
+    }
+    val out := stringNew(nilStr(), n)
+    if out.isNull()
+    {
+        r> out
+    }
+    writeDecDigits(out, n, v)
+    if neg
+    {
+        out.offset(0).cast<u8>().store(45)
+    }
+    r> out
+}
+
+linkname("nsoar_int_to_string")
+fn intToString(value i64) : ptr
+{
+    r> intToStr(value)
+}
+
+// intToStr128 有符号 128 位转十进制串。
+//
+// 与 intToStr 同构，只是位宽换成 i128/u128。单独一份而不是泛型：
+// 运行时的 sprintf 路径不能用泛型（它自己就是最底层）。
+fn intToStr128(value i128) : ptr
+{
+    val neg := value < 0
+    // 按无符号取绝对值：i128 最小值的相反数仍是自身（回绕），
+    // 用有符号除法会得到负数、位数算错。
+    val mut v := u128(value)
+    if neg
+    {
+        v = u128(0) - v
+    }
+    val mut digits := 1
+    val mut t := v
+    for t >= 10
+    {
+        t = t / 10
+        digits = digits + 1
+    }
+    val mut n := digits
+    if neg
+    {
+        n = n + 1
+    }
+    val out := stringNew(nilStr(), n)
+    if out.isNull()
+    {
+        r> out
+    }
+    val mut pos := n - 1
+    val mut x := v
+    if x == 0
+    {
+        out.offset(0).cast<u8>().store(48)
+    }
+    for x > 0
+    {
+        out.offset(pos).cast<u8>().store(u8(48 + i64(x % 10)))
+        x = x / 10
+        pos = pos - 1
+    }
+    if neg
+    {
+        out.offset(0).cast<u8>().store(45)
+    }
+    r> out
+}
+
+linkname("nsoar_int128_to_string")
+fn int128ToString(value i128) : ptr
+{
+    r> intToStr128(value)
+}
+
+// uint128ToString 无符号 128 位转十进制串。
+//
+// **不能**复用 intToStr128：后者对「最高位为 1 的值」会判成负数并加 '-'，
+// 而 u128 超过 2^127 的值正是这种形态（如 u128 最大值）。
+linkname("nsoar_uint128_to_string")
+fn uint128ToString(value u128) : ptr
+{
+    val mut digits := 1
+    val mut t := value
+    for t >= 10
+    {
+        t = t / 10
+        digits = digits + 1
+    }
+    val out := stringNew(nilStr(), digits)
+    if out.isNull()
+    {
+        r> out
+    }
+    val mut pos := digits - 1
+    val mut x := value
+    if x == 0
+    {
+        out.offset(0).cast<u8>().store(48)
+    }
+    for x > 0
+    {
+        out.offset(pos).cast<u8>().store(u8(48 + i64(x % 10)))
+        x = x / 10
+        pos = pos - 1
+    }
+    r> out
+}
+
+linkname("nsoar_uint_to_string")
+fn uintToString(value i64) : ptr
+{
+    r> intToStr(value)
+}
+
+// ---------------------------------------------------------------------------
+// 字符串 ARC（D222）：布局 [rc:8][len:8][bytes...]，rc 在 s-16。
+// rc == -1 是静态字面量哨兵（retain/release 空操作、永不 free）。
+// ---------------------------------------------------------------------------
+
+linkname("nsoar_string_retain")
+fn stringRetain(s ptr)
+{
+    if s.isNull()
+    {
+        r>
+    }
+    val rc := s.offset(-16).cast<i64>()
+    if rc.load() < 0
+    {
+        r>
+    }
+    rc.store(rc.load() + 1)
+}
+
+linkname("nsoar_string_release")
+fn stringRelease(s ptr)
+{
+    if s.isNull()
+    {
+        r>
+    }
+    val rc := s.offset(-16).cast<i64>()
+    val cur := rc.load()
+    if cur < 0
+    {
+        r>
+    }
+    val next := cur - 1
+    rc.store(next)
+    if next <= 0
+    {
+        // 归还到本线程的尺寸类空闲链（见文件顶部 stringAllocRaw 上方说明）。
+        val base := s.offset(-16)
+        val need := 16 + s.offset(-8).cast<i64>().load() + 1
+        val cls := strFreeClass(need)
+        if cls < 0
+        {
+            mem.free(base)
+            r>
+        }
+        val tab := strFreeTab()
+        val np := tStrFreeN.offset(cls * 8)
+        val cnt := np.cast<i64>().load()
+        if cnt >= strFreeLimit()
+        {
+            mem.free(base)
+            r>
+        }
+        val slot := tab.offset(cls * 8)
+        mem.storePtr(base, mem.loadPtr(slot))
+        mem.storePtr(slot, base)
+        np.cast<i64>().store(cnt + 1)
+    }
+}
+
+// stringAlloc 分配一个长度为 n 的**未初始化**字符串，返回其数据段指针。
+//
+// 用途：调用方知道最终长度、要直接往里写字节（如 strlib 的 replace/拼接
+// 快路径）。返回的数据段可直接 `mem.copy`，无需再走 stringFrom 的二次复制。
+//
+// 语义约定：
+//   - 返回值的 rc=1、len=n（调用方不得改变长度）；
+//   - 数据段内容**未初始化**，调用方必须写满 n 字节；
+//   - 末尾已写 NUL（C 互操作需要）；
+//   - 分配失败返回 null（调用方自行回退）。
+linkname("nsoar_string_alloc")
+fn stringAllocWritable(n0 i64) : ptr
+{
+    val mut n := n0
+    if n < 0
+    {
+        n = 0
+    }
+    val mem0 := stringAllocRaw(16 + n + 1)
+    if mem0.isNull()
+    {
+        r> mem0
+    }
+    mem0.cast<i64>().store(1)
+    mem0.offset(8).cast<i64>().store(n)
+    val data := mem0.offset(16)
+    data.offset(n).cast<u8>().store(0)
+    r> data
+}

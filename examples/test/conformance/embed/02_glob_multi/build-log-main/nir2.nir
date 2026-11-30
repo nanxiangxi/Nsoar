@@ -1,0 +1,64 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 1, 字符串: 11
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1567 = global_load @g__examples_test_conformance_embed_02_glob_multi_main_nsr_Parts : []Part
+    %v1568 = arr.len %v1567
+    %v1569 = call string @fmt.ToString_i64(%v1568)
+    %v1570 = call void @fmt.Println_string(%v1569)
+    <nil> = call void @nsoar_string_release(%v1569)
+    %v1571 = global_load @g__examples_test_conformance_embed_02_glob_multi_main_nsr_Parts : []Part
+    %v1572 = arr.len %v1571
+    %v1573 = icmp sgt %v1572, 0
+    assume %v1573
+    %v1574 = global_load @g__examples_test_conformance_embed_02_glob_multi_main_nsr_Parts : []Part
+    %v1575 = arr.get %v1574, 0
+    %v1576 = val_ref %name
+    %v1577 = struct.get %v1575, name
+    %v1578 = call void @fmt.Println_string(%v1577)
+    %v1579 = global_load @g__examples_test_conformance_embed_02_glob_multi_main_nsr_Parts : []Part
+    %v1580 = arr.len %v1579
+    %v1581 = icmp sgt %v1580, 1
+    assume %v1581
+    %v1582 = global_load @g__examples_test_conformance_embed_02_glob_multi_main_nsr_Parts : []Part
+    %v1583 = arr.get %v1582, 1
+    %v1584 = val_ref %name
+    %v1585 = struct.get %v1583, name
+    %v1586 = call void @fmt.Println_string(%v1585)
+    ret void
+}
+
+define void @nsr_init_c__examples_test_conformance_embed_02_glob_multi_main_nsr() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1587 = arr.new Part
+    %v1588 = struct.new Part
+    struct.set %v1588, name : string, @.str.7
+    struct.set %v1588, source : string, @.str.8
+    arr.set %v1587, 0, %v1588
+    %v1589 = struct.new Part
+    struct.set %v1589, name : string, @.str.9
+    struct.set %v1589, source : string, @.str.10
+    arr.set %v1587, 1, %v1589
+    %v1590 = global_load @g__examples_test_conformance_embed_02_glob_multi_main_nsr_Parts : []Part
+    <nil> = call void @nsoar_drop_desc_h(%v1590, desc, c"")
+    global_store @g__examples_test_conformance_embed_02_glob_multi_main_nsr_Parts = %v1587 : []Part
+    ret void
+}
+
+define void @nsr_init_pkg_main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1591 = call void @nsr_init_c__examples_test_conformance_embed_02_glob_multi_main_nsr()
+    ret void
+}
+
+define void @nsr_init_globals() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1592 = call void @nsr_init_pkg_main()
+    ret void
+}
+

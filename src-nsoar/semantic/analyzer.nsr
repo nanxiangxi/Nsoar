@@ -1,0 +1,2022 @@
+// Package semantic —— 语句与函数体的类型检查（两遍扫描的第二遍）
+//
+// 分工：
+//   - collect.nsr 只登记「名字 + 签名」，不进入函数体；
+//   - infer.nsr   由表达式推类型，不产生诊断（推不出就返回空）；
+//   - check.nsr   遍历函数体，用推断结果**校验**并产出诊断。
+//
+// 为什么把「推断」与「校验」分开：推断会在很多地方被调用（赋值右侧、
+// 实参、返回值、条件……）。若每次推断都顺带报错，同一个表达式会被报很多遍。
+// 分开之后，诊断只在**明确的判定点**产生一次。
+//
+// 检查范围（按语句种类）：
+//   声明 val     → 标注与初始值类型兼容；同作用域重复声明
+//   赋值         → 目标可写、左右类型兼容、移动后不得再用
+//   返回 r>      → 数量与类型匹配函数签名
+//   if / for     → 条件必须是 bool
+//   break/continue → 必须在循环内
+//   match        → subject 必须是枚举；变体存在；穷尽性
+//   switch       → subject 必须是简单类型（枚举走 match）
+package semantic
+
+import (
+    "fmt"
+    "io"
+    "nsoar/core"
+    "nsoar/parser"
+    "strlib"
+)
+
+
+// ============================================================================
+// 合并自 check.nsr
+// ============================================================================
+
+// Checker 语句检查器。
+//
+// 持有符号表与推断器：推断器读取符号表求表达式类型，检查器读取推断结果
+// 产出诊断。两者共用同一份符号表快照（每次进出作用域后重建推断器）。
+struct Checker
+{
+    // st 符号表（与收集阶段同一个实例，函数体内会 push/pop 作用域）
+    st SymbolTable
+    // inf 表达式推断器（持有符号表副本；每次进出作用域后重建）
+    inf Inferrer
+    // diags 诊断累积
+    diags []Diag
+    // file 当前文件路径
+    file string
+    // pkg 当前包名（空 = 主程序）
+    pkg string
+    // pkgEnv 已加载包符号表（包名 → 该包 st），供 pkg.Func/pkg.Type 解析
+    pkgEnv map[string]SymbolTable
+    // pkgEnvNames 已加载包的包名列表。
+    //
+    // 与 pkgEnv 并存是为了让「只判存在性」的检查不必取整表（取
+    // map<string,SymbolTable> 的条目是深拷贝，SymbolTable 含递归
+    // DataType，D394 实测会按错误长度分配 → ASan 崩）。
+    pkgEnvNames []string
+    // pkgExportsFlat 已加载包的包级短名，编码成 `包名|短名`（含非导出）。
+    // 跨包可见性检查用它确认「这个名字确实在依赖包里」。
+    // 用平坦字符串数组而不是 map[string][]string：后者与递归容器结构
+    // 纠缠时会在 nClone 里访问非法地址（实测 ASan access-violation）。
+    pkgExportsFlat []string
+    // pkgTypeNamesFlat 已加载包声明过的类型短名（`包名|短名`）。
+    pkgTypeNamesFlat []string
+    // declPositions 声明名 → 源位置（与收集器共用同一份旁路表）
+    declPositions []parser.DeclPos
+    // diagKeys 已报过的诊断去重键（`key`），供 `addDiagOnce` 使用。
+    // key 是调用点的节点索引——同一节点被两条检查路径各访问一次时只报一条，
+    // 而不同节点即使文案相同也各报一条（这正是 Go 版的行为）。
+    diagKeys []i64
+    // currentFn 当前正在检查的函数名（方法形如 "Box.add"）
+    currentFn string
+    // curParams 当前正在检查的函数的形参表（SPSC 判定要核对「变量是否与形参
+    // 同名」；对应 Go 的 a.currentFnStmt.Params）。
+    curParams []parser.Param
+    // curFnBody 当前函数体的 arena 下标（-1 = 无体）。
+    // SPSC 判定要从函数体入口开始整树扫描。
+    curFnBody i64
+    // retTypes 当前函数的返回类型名（源码文本，可能多个）
+    retTypes []string
+    // hasErrorType 当前函数是否声明了错误组（`!E`），影响 `r> 错误值` 的计数
+    hasErrorType bool
+    // externSigs extern 声明「符号名|签名」的登记表（跨包共享）。
+    // 链接符号全局唯一：同名不同签名是未定义行为，必须报错。
+    externSigs []string
+    // typeImpls 类型实现接口表（`类型|接口`）。泛型约束检查用。
+    typeImpls []string
+    // crossFilePrivateNames / crossFilePrivateFiles 同包多文件的
+    // 「本文件私有符号名 → 声明文件」平行表（Go 的 pkgPrivateFns）。
+    // 当前文件的可见集合在 crossFilePrivateVisible 里（Go 的 pkgVisibleFns）。
+    crossFilePrivateNames []string
+    crossFilePrivateFiles []string
+    crossFilePrivateVisible []string
+    // globalConsts 顶层 val 名 → 常量求值结果（ConstEval）。
+    // 对应 Go 的 `semantic.GlobalInfo.Const`（constexpr.Value）：NIR 的
+    // buildGlobalInit 据此做 materializeConst（常量折叠进 global_store）。
+    // 在 checkGlobalConstsArena 求值时同步登记。
+    globalConsts map[string]ConstEval
+    // markers 内存标记表（Go: a.markers *semantic.MemoryMarkers）。
+    // NIR 的 promoteArenaArg 靠 AllocRef 判定「值是否来自区域继承函数」，
+    // 缺它会把 arena 返回值当堆值 free（堆损坏）。
+    markers MemoryMarkers
+    // fnInherit 区域继承函数集合（Go: a.fnInherit map[string]bool）。
+    // 判定规则见 checkReturnArena：r> 的值若是 arena 派生（字面量 /
+    // AllocRef 变量 / 继承函数调用 / try_scope 容器），本函数即区域继承。
+    fnInherit map[string]bool
+    // fnInheritOrder fnInherit 的键顺序表（Nsoar map 不能枚举键）
+    fnInheritOrder []string
+    // genericInherit 泛型函数的区域继承集合（Go: a.genericInherit）
+    genericInherit map[string]bool
+    // errorGroup 当前函数声明的错误组名（`!E` 的 E；无则空）。
+    // 调用点判断被调方错误组是否已声明/已消费时使用（D381）。
+    errorGroup string
+    // loopDepth 循环嵌套深度（break/continue 合法性）
+    loopDepth i64
+    // switchDepth switch 嵌套深度（break 也可退出 switch）
+    switchDepth i64
+    // unsafeDepth unsafe 词法块嵌套深度（>0 时允许裸指针解引用/mem.* 等危险操作）
+    unsafeDepth i64
+    // methodRecvMut 当前方法的接收者是否可变（`fn self mut`）。非方法上下文为 true。
+    methodRecvMut bool
+    // methodRecvType 当前方法的接收者类型名（空=非方法）。
+    methodRecvType string
+    // fnDepth 函数体嵌套深度（> 0 时不允许再声明 fn）
+    fnDepth i64
+    // bc 所有权与借用检查器（本函数内）。
+    //
+    // 早期版本用一个 `revoked []string` 记录「已转移的变量名」，只能表达
+    // 「这个变量不能再用了」这一种事实。真正的所有权检查还需要：
+    //   - 借用规则（可变借用独占、不可变借用可共享、借用期间不能转移）；
+    //   - 闭包捕获（捕获后不能转移，且不自动释放）；
+    //   - 路径敏感（只在退出分支里发生的移动不影响后续代码）；
+    //   - 重新赋值恢复、作用域退出定型。
+    // 这些都放进 BorrowChecker，本字段是它在当前函数内的实例。
+    bc BorrowChecker
+    // effects 参数效果表（只读参数在调用点不转移所有权）。
+    //
+    // 这是「同一变量能否传两次」的判据：`fn peek(xs []i64)` 只读，
+    // 调用点就不 move；`fn grow(xs []i64)` 改了它，调用点就 move。
+    // 没有这张表时只能保守地一律按移动处理——那会把大量合法代码
+    // 误报成「所有权已转移」。
+    effects EffectTable
+    // closureDepth 闭包体嵌套深度（> 0 表示当前在闭包体内）。
+    // 闭包体内引用的**外层函数**局部变量 = 捕获，必须标记到所有权检查器，
+    // 否则后续对该变量的容器突变会让闭包持有旧指针（05_内存管理 §7，25）。
+    closureDepth i64
+    // closureScopeLevels 各层闭包体的作用域层级（进入闭包时记录当前 level）。
+    // 引用层级小于最内层边界的变量即来自闭包之外 → 捕获。
+    closureScopeLevels []i64
+    // ── 以下字段严格对应 Go 版 Analyzer 的同名成员 ──
+    //
+    // scopeDepth 结构化并发作用域嵌套深度（spawn 必须在 scope 内）。
+    // 对应 Go: a.scopeDepth。
+    scopeDepth i64
+    // maySuspendCache 函数名 → 是否可能挂起（记忆化）。
+    // 对应 Go: a.maySuspendCache。
+    maySuspendCache []SuspendFlag
+    // fnArenaIdx 函数限定名 → arena 中该 FnStmt 节点的下标（-1 表示无）。
+    //
+    // SPSC 判定要查「被 spawn 的函数体」，但自举**不保存** AST 副本
+    // （decl.nsr:101 记录过：保存 arena 切片会与解析结果生命周期纠缠，
+    // 实测 use-after-free）。改为只记下标，需要时从当前 arena 读。
+    // 平行数组而不是 map：键是 string，且要按顺序扫。
+    fnArenaNames []string
+    fnArenaIdx []i64
+    // suspendVisiting 正在计算挂起效果中的函数名（环保护）。
+    // 对应 Go: a.suspendVisiting。
+    suspendVisiting []string
+    // crossModifierAllowed 跨边界修饰符合法位置深度。
+    // 对应 Go: a.crossModifierAllowed。
+    crossModifierAllowed i64
+    // pendingRevoke 待标记「已转移」的变量名（`t.wait()` 消费 Task 句柄）。
+    //
+    // 由 checkConcCall 填，checkCall 在**读完 callee 之后**执行。
+    // 顺序必须这样：先分析接收者（读一次），再标记 move——反了会把本次
+    // 消耗误报成「已移动」。对应 Go analyzer_expr.go:735-760。
+    pendingRevoke string
+    // chanElemTypes 通道变量的元素类型（变量名 → 元素类型）。
+    //
+    // 无 `Chan<T>` 注解的 `val ch := chan.new(cap)` 元素类型待定，由**首个
+    // send 的实参类型**确定（并发规范 §2.5）；后续 send 按此比对，
+    // recv/clone 时若仍未确定就报「无法推断通道元素类型」。
+    // 对应 Go 的 Symbol.ChanPending + Symbol.Type 回填。
+    chanElemTypes []ChanElemEntry
+    // suspendDepth 挂起效果分析的递归深度（防栈溢出）。
+    // 挂起效果是跨函数递归：`stmtHasSuspend → exprHasSuspend →
+    // callMaySuspendOf → fnMaySuspend → blockHasSuspend → ...`。
+    // 深调用链会耗尽栈（实测 52 层 ASan access-violation），超过阈值
+    // 直接返回 false——保守漏报一次 safepoint，好过编译器崩溃。
+    suspendDepth i64
+    // depSuspendNames 依赖包里「可能挂起」的函数/方法名（由 setDepSuspendNames 注入）。
+    // 挂起效果是跨包的：`sync.Mutex.Lock()` 内部 `__park_wait(...)!`。
+    depSuspendNames []string
+    // genericDefs 泛型函数模板签名（限定名 → 类型参数名 + 形参类型源码文本）。
+    //
+    // 调用点推断类型实参必须用**源码文本**模式（`T` / `[]T` / `Base<A,B>`），
+    // 而符号表里只有 buildFnType 的产物——它把解析不出的类型参数折叠成 i64
+    // 占位，模式信息全丢。因此收集期单独登记一份，含依赖包。
+    // 只存字符串数组，不含递归 DataType（D394 的坑）。
+    genericDefs []GenericFnDef
+    // genericStructDefs 泛型结构体模板（字段类型源码文本）。
+    // 字面量 `Box<i64> { value: 42 }` 的字段类型要按实参代换后才知道。
+    genericStructDefs []GenericStructDef
+    // genericImplMethods 泛型 impl 块的方法签名模板。
+    // 实例化后按实参代换，登记成 `Pair<i64,string>.get_first`。
+    genericImplMethods []GenericImplMethod
+    // genericEnumDefs 泛型枚举模板（变体载荷类型源码文本）。
+    genericEnumDefs []GenericEnumDef
+    // inGenericBody 当前是否正在检查**泛型函数/方法的模板体**（> 0）。
+    //
+    // 模板体里的形参类型就是类型参数（`x T`），对它们的任何推断都推不出
+    // 具体类型；此时报「无法推断类型参数，请显式指定」是误报——真正的
+    // 类型在单态化时才确定。Go 版干脆跳过泛型体的分析（analyzer.go:552），
+    // 自举侧仍要检查体（挂起/所有权规则有价值），只关掉泛型推断诊断。
+    inGenericBody i64
+    // denyUnsafe 构建选项 --deny-unsafe：整份程序禁止 unsafe 块与不安全操作。
+    // 与 Go 的 Analyzer.DenyUnsafe 同一语义（见 semantic/unsafe.go:requireUnsafe）。
+    denyUnsafe bool
+    // heldLocks 当前「已加锁未解锁」的锁变量（变量名 → 加锁行号/列号）。
+    //
+    // 用于「持锁跨挂起点」检测（08_并发生命周期模型 §6.2，对应 Go 的
+    // Analyzer.heldLocks）。按词法顺序追踪裸标识符接收者的 Lock/Unlock；
+    // 别名、存入容器、跨闭包传递的锁都不追踪（漏报只损失检查，误报会
+    // 拒绝合法程序）。
+    //
+    // 用平行数组而不是 map<string, Pos>：Map 键固定 string 且是移动类型，
+    // 这里还要按名字排序保证诊断稳定，数组更直接。
+    heldLockNames []string
+    heldLockLines []i64
+    heldLockCols []i64
+    // inStdlib 当前是否在分析标准库（标准库里的 `sync.Mutex.Lock()` 本身
+    // 就是合法的挂起点，不能判成「持锁跨挂起点」）。
+    inStdlib bool
+    // allowIntrinsic 当前是否允许 intrinsic（运行时实现，同上豁免）。
+    allowIntrinsic bool
+}
+
+// ChanElemEntry 通道变量的元素类型记录。
+struct ChanElemEntry
+{
+    // name 变量名
+    name string
+    // elem 已确定的元素类型（空 = 仍待推断）
+    elem []core.DataType
+}
+
+// FnAstEntry 函数名 → 函数体 AST（对应 Go 的 fnEntry）。
+struct FnAstEntry
+{
+    // name 函数限定名（`Type.method` 或裸名）
+    name string
+    // body 函数体 AST
+    body parser.Node
+}
+
+// SuspendFlag 函数名 → 是否可能挂起（对应 Go 的 maySuspendCache 条目）。
+struct SuspendFlag
+{
+    // name 函数限定名
+    name string
+    // maySuspend 该函数是否可能挂起
+    maySuspend bool
+}
+
+// NewChecker 创建检查器。
+//
+// 推断器持有符号表的独立副本（SymbolTable 是移动类型，不能共享同一个值）；
+// 之后每次进出作用域都用当前符号表重建它。
+fn NewChecker(st SymbolTable, file string, pkg string) : Checker {
+    // 推断器初始用**空表**占位：check() 一开始就会 enterScope，那时
+    // 用 self.st 重建推断器。这里若 clone 传入的 st，会深拷贝含跨包
+    // 递归 DataType 的整张表 → nClone 按错误长度分配（D394：请求 1TB）。
+    // 对应 Go：InferExprType 用指针拿 a.st，从不复制符号表。
+    val infr := NewInferrer(file, pkg)
+    r> Checker {
+        st: st
+        inf: infr
+        diags: []
+        file: file
+        pkg: pkg
+        pkgEnv: {}
+        pkgEnvNames: []
+        pkgExportsFlat: []
+        pkgTypeNamesFlat: []
+        declPositions: []
+        diagKeys: []
+        currentFn: ""
+        curParams: []
+        curFnBody: -1
+        retTypes: []
+        loopDepth: 0
+        switchDepth: 0
+        unsafeDepth: 0
+        methodRecvMut: true
+        methodRecvType: ""
+        fnDepth: 0
+        bc: NewBorrowChecker(file)
+        effects: EffectTable { entries: [] }
+        closureDepth: 0
+        closureScopeLevels: []
+        scopeDepth: 0
+        maySuspendCache: []
+        fnArenaNames: []
+        fnArenaIdx: []
+        suspendVisiting: []
+        crossModifierAllowed: 0
+        pendingRevoke: ""
+        chanElemTypes: []
+        suspendDepth: 0
+        depSuspendNames: []
+        genericDefs: []
+        genericStructDefs: []
+        genericImplMethods: []
+        genericEnumDefs: []
+        inGenericBody: 0
+        denyUnsafe: false
+        heldLockNames: []
+        heldLockLines: []
+        heldLockCols: []
+        inStdlib: false
+        allowIntrinsic: false
+        externSigs: []
+        typeImpls: []
+        crossFilePrivateNames: []
+        crossFilePrivateFiles: []
+        crossFilePrivateVisible: []
+        globalConsts: {}
+        markers: NewMemoryMarkers()
+        fnInherit: {}
+        fnInheritOrder: []
+        genericInherit: {}
+    }
+}
+
+impl Checker {
+    // setPkgEnv 注入已加载包符号表。仅记录（供未来 pkg.Func 解析用）；
+    // setPkgEnv 注入已加载包符号表（仅记录）。不在 inf 重建中转移 pkgEnv：
+    // 把 map<string,SymbolTable> 在多次 inf 重建间移动/复制会触发递归
+    // DataType 的悬垂 UB（实测崩溃）。跨包调用在函数体内的解析暂为已知限制。
+    // setPkgEnv 注入已加载包符号表。
+    //
+    // **只记录包名**，不保存符号表本体：map<string,SymbolTable> 在
+    // Checker 与 Collector 之间共享会双重释放（按值传参 = 转移所有权），
+    // 整表/逐条 clone 又会因 SymbolTable 含递归 DataType 而按错误长度
+    // 分配（D394：nClone 请求 1TB / ASan access-violation）。
+    //
+    // 跨包解析实际需要的是「包名 → 该包符号表」的**查询**能力。Checker
+    // 侧用 pkgEnvNames 记录有哪些包，具体符号由调用方（driver/semdiff）
+    // 在需要时提供——目前唯一用途是跨包挂起效果，那走 depSuspendNames，
+    // 不经过这里。
+    fn self mut setPkgEnv(mut env map[string]SymbolTable) {
+        val mut names []string = []
+        for k in env
+        {
+            names.push(k)
+        }
+        self.pkgEnvNames = names
+    }
+
+    // setPkgExports 注入已加载包的符号名表（含非导出）与类型名表。
+    //
+    // 两者都是平坦 `包名|短名` 字符串数组：不携带任何 DataType，
+    // 复制/转移都不涉及递归结构（D394 的坑）。
+    fn self mut setPkgExports(mut exports []string, mut typeNames []string) {
+        self.pkgExportsFlat = exports
+        self.pkgTypeNamesFlat = typeNames
+    }
+
+    fn self mut setDepSuspendNames(mut names []string) {
+        val mut copy []string = []
+        val mut i := 0
+        for i < names.len()
+        {
+            copy.push(names[i])
+            i = i + 1
+        }
+        self.depSuspendNames = copy
+    }
+
+    // setGenericDefs 注入泛型模板签名表（收集期登记的，含依赖包）。
+    fn self mut setGenericDefs(mut defs []GenericFnDef) {
+        val mut copy []GenericFnDef = []
+        val mut i := 0
+        for i < defs.len()
+        {
+            val mut d := defs[i].clone()
+            copy.push(d)
+            i = i + 1
+        }
+        self.genericDefs = copy
+        // 推断器也要看到模板：符号表里泛型函数的返回类型就是 `T`，
+        // 不代入具体类型的话 `val a := identity<i64>(42); fmt.ToString(a)`
+        // 会在外层报「无法推断 T」。对应 Go 的 inferGenericCallReturnType。
+        val mut icopy []GenericFnDef = []
+        val mut j := 0
+        for j < defs.len()
+        {
+            val mut d2 := defs[j].clone()
+            icopy.push(d2)
+            j = j + 1
+        }
+        self.inf.fnDefs = icopy
+    }
+
+    // setGenericStructDefs 注入泛型结构体模板（字段类型源码文本）。
+    //
+    // 符号表里裸 `Box` 的字段是 Never 占位；字面量 `Box<i64> { ... }` 的
+    // 字段类型只能靠模板代换。推断器据此在实例化时给出真实字段类型。
+    fn self mut setGenericStructDefs(mut defs []GenericStructDef) {
+        val mut copy []GenericStructDef = []
+        val mut i := 0
+        for i < defs.len()
+        {
+            val mut d := defs[i].clone()
+            copy.push(d)
+            i = i + 1
+        }
+        self.genericStructDefs = copy
+        val mut icopy []GenericStructDef = []
+        val mut j := 0
+        for j < defs.len()
+        {
+            val mut d2 := defs[j].clone()
+            icopy.push(d2)
+            j = j + 1
+        }
+        self.inf.structDefs = icopy
+    }
+
+    // setGenericImplMethods 注入泛型 impl 方法模板（签名源码文本）。
+    fn self mut setGenericImplMethods(mut defs []GenericImplMethod) {
+        val mut copy []GenericImplMethod = []
+        val mut i := 0
+        for i < defs.len()
+        {
+            val mut d := defs[i].clone()
+            copy.push(d)
+            i = i + 1
+        }
+        self.genericImplMethods = copy
+        val mut icopy []GenericImplMethod = []
+        val mut j := 0
+        for j < defs.len()
+        {
+            val mut d2 := defs[j].clone()
+            icopy.push(d2)
+            j = j + 1
+        }
+        self.inf.implMethods = icopy
+    }
+
+    // setGenericEnumDefs 注入泛型枚举模板（变体载荷类型源码文本）。
+    fn self mut setGenericEnumDefs(mut defs []GenericEnumDef) {
+        val mut copy []GenericEnumDef = []
+        val mut i := 0
+        for i < defs.len()
+        {
+            val mut d := defs[i].clone()
+            copy.push(d)
+            i = i + 1
+        }
+        self.genericEnumDefs = copy
+    }
+
+    // setCrossFilePrivate 注入同包多文件的「本文件私有名字 → 声明文件」表。
+    //
+    // 只在**使用时**查表判定跨文件引用（Go 的 pkgPrivateFns 做法），
+    // 收集期不做 AST 遍历。
+    fn self mut setCrossFilePrivate(mut names []string, mut files []string, mut visible []string) {
+        val mut cn []string = []
+        val mut i := 0
+        for i < names.len()
+        {
+            cn.push(names[i])
+            i = i + 1
+        }
+        val mut cf []string = []
+        i = 0
+        for i < files.len()
+        {
+            cf.push(files[i])
+            i = i + 1
+        }
+        val mut cv []string = []
+        i = 0
+        for i < visible.len()
+        {
+            cv.push(visible[i])
+            i = i + 1
+        }
+        self.crossFilePrivateNames = cn
+        self.crossFilePrivateFiles = cf
+        self.crossFilePrivateVisible = cv
+    }
+
+    // privateDeclFileOf 查某私有符号的声明文件（不是私有符号/未登记 → 空）。
+    fn self privateDeclFileOf(name string) : string {
+        val mut i := 0
+        for i < self.crossFilePrivateNames.len()
+        {
+            if self.crossFilePrivateNames[i] == name
+            {
+                if i < self.crossFilePrivateFiles.len()
+                {
+                    val mut f := self.crossFilePrivateFiles[i].clone()
+                    r> f
+                }
+                r> ""
+            }
+            i = i + 1
+        }
+        r> ""
+    }
+
+    // currentFileSeesPrivate 当前文件是否可见该私有符号（本文件声明的那些）。
+    fn self currentFileSeesPrivate(name string) : bool {
+        if containsStr(self.crossFilePrivateVisible, name)
+        {
+            r> true
+        }
+        // 该名字根本不是私有符号 → 不归这里管。
+        if self.privateDeclFileOf(name) == ""
+        {
+            r> true
+        }
+        r> false
+    }
+
+    // setTypeImpls 注入「类型实现接口」表（含依赖包）。
+    fn self mut setTypeImpls(mut v []string) {
+        val mut copy []string = []
+        val mut i := 0
+        for i < v.len()
+        {
+            copy.push(v[i])
+            i = i + 1
+        }
+        self.typeImpls = copy
+        val mut icopy []string = []
+        val mut j := 0
+        for j < v.len()
+        {
+            icopy.push(v[j])
+            j = j + 1
+        }
+        self.inf.typeImpls = icopy
+    }
+
+    // setExternSigs 注入收集期登记的 extern 声明签名（含依赖包）。
+    fn self mut setExternSigs(mut sigs []string) {
+        val mut copy []string = []
+        val mut i := 0
+        for i < sigs.len()
+        {
+            copy.push(sigs[i])
+            i = i + 1
+        }
+        self.externSigs = copy
+    }
+
+    // setDenyUnsafe 注入 --deny-unsafe 构建开关（对应 Go 的 Analyzer.DenyUnsafe）。
+    fn self mut setDenyUnsafe(v bool) {
+        self.denyUnsafe = v
+    }
+
+    // setDeclPositions 注入 parser 提供的声明位置表。
+    fn self mut setDeclPositions(decls []parser.DeclPos) {
+        self.declPositions = decls
+    }
+
+    // posOf 查声明位置；查不到返回占位（行 0 = 位置未知）。
+    fn self posOf(name string) : parser.Pos {
+        val mut i := 0
+        for i < self.declPositions.len()
+        {
+            if self.declPositions[i].name == name
+            {
+                // self.file 必须 clone：按值放进 Pos 会把 Checker 的 file
+                // 字段移走，之后所有 `file: self.file` 都读到悬垂内存
+                // （实测 ASan：defineLocal 里 nClone 的 memmove 越界）。
+                val mut f1 := self.file.clone()
+                r> parser.Pos {
+                    file: f1
+                    line: self.declPositions[i].line
+                    column: self.declPositions[i].column
+                }
+            }
+            i = i + 1
+        }
+        val mut f2 := self.file.clone()
+        r> parser.Pos { file: f2, line: 0, column: 0 }
+    }
+
+    // addDiag 记录一条诊断。连续完全相同的诊断去重（同一节点被多个遍历路径
+    // 重复检查时避免叠报同一问题）。
+    fn self mut addDiag(pos parser.Pos, msg string) {
+        // 不做文案去重：Go 版对**不同错误位置**的同类错误各报一条，
+        // 而自举侧位置统一取 `here()`（函数声明位置），按位置也区分不了。
+        // 「同一节点被两条路径各查一次」的重复由 `addDiagOnce` 负责。
+        self.diags.push(Diag { line: pos.line, column: pos.column, msg: msg })
+    }
+
+    // addDiagOnce 按节点索引去重的诊断（同一节点只报一条）。
+    //
+    // 用于「同一个调用会被多条检查路径访问」的场合（值位置的调用同时被
+    // `checkArenaExpr` 与 `checkCallArena` 检查）。不同节点即使文案相同
+    // 也各报一条——与 Go 版一致。
+    fn self mut addDiagOnce(pos parser.Pos, msg string, key i64) {
+        val mut i := 0
+        for i < self.diagKeys.len()
+        {
+            if self.diagKeys[i] == key
+            {
+                r>
+            }
+            i = i + 1
+        }
+        self.diagKeys.push(key)
+        self.diags.push(Diag { line: pos.line, column: pos.column, msg: msg })
+    }
+
+    // here 当前位置（诊断指向当前函数的声明处）。
+    fn self here() : parser.Pos {
+        r> self.posOf(self.currentFn)
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 入口
+    // ══════════════════════════════════════════════════════════════════════
+
+
+
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 表达式与所有权
+    // checkGenericTypeArity 泛型类型实参个数校验
+    // （`Box<i64, string>` 对 1 参模板 → 报错，12）。
+    // 只处理用户声明的泛型模板；内置泛型（Chan/Task/Shared/Option/ptr）不在此判定。
+    fn self mut checkGenericTypeArity(typeStr string) {
+        val lt := strlib.Index(typeStr, "<")
+        if lt <= 0
+        {
+            // 裸泛型类型名（无 `<...>`）：模板必须写类型实参（32）。
+            if typeStr != ""
+            {
+                val symBare := self.st.lookup(typeStr)
+                if symBare.len() > 0 && symBare[0].genericParams.len() > 0
+                {
+                    self.addDiag(self.here(), "泛型类型 '" + typeStr + "' 需要类型实参（如 '" + typeStr + "<int>'）")
+                }
+            }
+            r>
+        }
+        val base := strlib.SubStr(typeStr, 0, lt)
+        if base == "ptr"
+        {
+            // ptr<T> 的元素类型必须已定义（19_unsafe.md §2，16）：静默退化成
+            // 按字节指针会让用户看到「存取宽度不对」而不是「类型名打错了」。
+            if typeStr.len() >= lt + 2
+            {
+                val inner := strlib.SubStr(typeStr, lt + 1, typeStr.len() - lt - 2)
+                if inner != ""
+                {
+                    val et := self.inf.resolveTypeName(self.st, inner)
+                    if et.len() == 0
+                    {
+                        self.addDiag(self.here(), "指针元素类型 '" + inner + "' 未定义")
+                    }
+                }
+            }
+            r>
+        }
+        if base == "Chan" || base == "Task" || base == "Shared" || base == "Option"
+        {
+            r>
+        }
+        if typeStr.len() < lt + 2
+        {
+            r>
+        }
+        val inner := strlib.SubStr(typeStr, lt + 1, typeStr.len() - lt - 2)
+        val mut args := 1
+        val mut depth := 0
+        val mut i := 0
+        for i < inner.len()
+        {
+            val b := strlib.ByteAt(inner, i)
+            if b == 60
+            {
+                depth = depth + 1
+            }
+            else if b == 62
+            {
+                depth = depth - 1
+            }
+            else if b == 91
+            {
+                depth = depth + 1
+            }
+            else if b == 93
+            {
+                depth = depth - 1
+            }
+            else if b == 44 && depth == 0
+            {
+                args = args + 1
+            }
+            i = i + 1
+        }
+        val sym := self.st.lookup(base)
+        if sym.len() == 0 || sym[0].genericParams.len() == 0
+        {
+            r>
+        }
+        val want := sym[0].genericParams.len()
+        if args != want
+        {
+            self.addDiag(self.here(), "泛型类型 '" + base + "' 的类型参数数量不匹配: 期望 " + intToString(want) + " 个，得到 " + intToString(args) + " 个")
+        }
+    }
+    // checkMapKeyTypeUse Map 键必须是「值语义可比较」的类型（09_map.md §1）：
+    // 标量 / string / 枚举 / 裸指针。结构体、数组、Map、函数值、Task/Chan/Shared
+    // 以及 128 位整数（键按一个机器字存储）都不能作键。
+    // 递归下去查 `[]map[K]V`、`map[K][]V` 里的每一层 Map。
+    // check128ElemType Chan/Shared/Option 的元素类型不能是 128 位整数。
+    //
+    // 通道消息槽固定 8 字节、Shared 负载按单字存取、Option 值槽同理——
+    // 128 位装不下，静默截断会让用户看到「值莫名变了」而不是明确报错。
+    // 对应 Go analyzer_expr.go:1424（通道）/ :887（Shared）。
+    //
+    // 类型名是源码文本（`Chan<i128>` / `Shared<u128>` / `Option<i128>`），
+    // 这里按泛型基名 + 内层文本判断，不需要解析成 DataType。
+    fn self mut check128ElemType(typeStr string) {
+        val lt := strlib.Index(typeStr, "<")
+        if lt <= 0
+        {
+            r>
+        }
+        val base := strlib.SubStr(typeStr, 0, lt)
+        if base != "Chan" && base != "Shared" && base != "Option"
+        {
+            r>
+        }
+        if typeStr.len() < lt + 2
+        {
+            r>
+        }
+        val inner := strlib.SubStr(typeStr, lt + 1, typeStr.len() - lt - 2)
+        if inner == "i128" || inner == "u128"
+        {
+            val mut what := base
+            val mut why := "通道消息槽固定 8 字节，无法无损搬运；用 Task<T> 或改传其它类型"
+            if base == "Shared"
+            {
+                why = "Shared 负载按单字存取，装不下 128 位"
+            }
+            else if base == "Option"
+            {
+                why = "Option 值槽按单字存取，装不下 128 位"
+            }
+            self.addDiag(self.here(), what + "元素类型不能是 128 位整数（" + why + "）")
+        }
+    }
+
+    fn self mut checkMapKeyTypeUse(typeStr string) {
+        if typeStr == ""
+        {
+            r>
+        }
+        if strlib.StartsWith(typeStr, "[]")
+        {
+            self.checkMapKeyTypeUse(strlib.SubStr(typeStr, 2, typeStr.len() - 2))
+            r>
+        }
+        val mKey, mVal, isMap := core.ParseMapType(typeStr)
+        if !isMap
+        {
+            r>
+        }
+        val mut kt := self.inf.resolveTypeName(self.st, mKey)
+        if kt.len() > 0 && !isMapKeyTypeOK(kt[0])
+        {
+            self.addDiag(self.here(), "类型 '" + kt[0].toString() + "' 不能作为 Map 的键（只支持标量、string、枚举与裸指针）")
+        }
+        self.checkMapKeyTypeUse(mVal)
+    }
+
+    // checkInterfaceTypeUse 接口不能作值/参数/元素类型（无动态派发，10/17）。
+    fn self mut checkInterfaceTypeUse(typeStr string) {
+        if typeStr == ""
+        {
+            r>
+        }
+        // 元素/值类型位置：`[]Shape`、`map[string]Shape` 都要查（17）。
+        if strlib.StartsWith(typeStr, "[]")
+        {
+            self.checkInterfaceTypeUse(strlib.SubStr(typeStr, 2, typeStr.len() - 2))
+            r>
+        }
+        val mKey, mVal, isMap := core.ParseMapType(typeStr)
+        if isMap
+        {
+            self.checkInterfaceTypeUse(mKey)
+            self.checkInterfaceTypeUse(mVal)
+            r>
+        }
+        val nm := typeBaseNameInferStr(typeStr)
+        val sym := self.st.lookup(nm)
+        if sym.len() > 0 && sym[0].kind == SymKind.Interface
+        {
+            self.addDiag(self.here(), "接口 '" + nm + "' 不能作为值类型（当前不支持动态派发）")
+        }
+    }
+}
+
+
+
+
+
+// typeBaseNameInferStr 去掉名字里的泛型实参：`f<i64,string>` → `f`。
+fn typeBaseNameInferStr(name string) : string {
+    val lt := strlib.Index(name, "<")
+    if lt <= 0
+    {
+        r> name
+    }
+    r> strlib.SubStr(name, 0, lt)
+}
+
+// genericArgsCount 统计 `Name<a,b>` 的顶层实参个数；无 `<...>` 返回 0。
+fn genericArgsCount(name string) : i64 {
+    val lt := strlib.Index(name, "<")
+    if lt <= 0 || name.len() < lt + 2
+    {
+        r> 0
+    }
+    val inner := strlib.SubStr(name, lt + 1, name.len() - lt - 2)
+    if inner == ""
+    {
+        r> 0
+    }
+    val mut args := 1
+    val mut depth := 0
+    val mut i := 0
+    for i < inner.len()
+    {
+        val b := strlib.ByteAt(inner, i)
+        if b == 60 || b == 91
+        {
+            depth = depth + 1
+        }
+        else if b == 62 || b == 93
+        {
+            depth = depth - 1
+        }
+        else if b == 44 && depth == 0
+        {
+            args = args + 1
+        }
+        i = i + 1
+    }
+    r> args
+}
+
+
+
+// containsStr 字符串数组是否包含指定元素。
+fn containsStr(xs []string, want string) : bool {
+    val mut i := 0
+    for i < xs.len()
+    {
+        if xs[i] == want
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+impl Checker {
+    // ── 区域继承判定（Go: analyzer_stmt.go 的 IsFuncInherited / exprIsArenaDerived）──
+
+    // IsFuncInherited 函数是否为区域继承（Go: IsFuncInherited）。
+    //
+    // 区域继承 = 函数返回的值的**本体**落在自己的 arena 帧里，帧随返回值
+    // 交给调用方回收。调用方必须把该值当 arena 值处理（不 free 本体）。
+    fn self IsFuncInherited(funcName string) : bool
+    {
+        if funcName == ""
+        {
+            r> false
+        }
+        if self.fnInherit.has(funcName)
+        {
+            r> true
+        }
+        if self.genericInherit.has(funcName)
+        {
+            r> true
+        }
+        // 限定名后缀匹配（包函数 / 泛型 impl 方法 `Pair<int,string>.make`）
+        val mut keys := self.fnInheritKeys()
+        val mut i := 0
+        for i < keys.len()
+        {
+            if strlib.EndsWith(funcName, "." + keys[i])
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        // 方法调用：调用点的名字是**接收者变量名**（`s.next`），而 fnInherit
+        // 里登记的是**类型名**（`S.next`）。两者前缀不同，后缀匹配失败。
+        // 这里退化为「只比方法名」。
+        val mut di := LastDotIdx(funcName)
+        if di >= 0
+        {
+            val mut methodOnly := strlib.SubStr(funcName, di + 1, funcName.len() - di - 1)
+            if self.fnInherit.has(methodOnly)
+            {
+                r> true
+            }
+            if self.genericInherit.has(methodOnly)
+            {
+                r> true
+            }
+        }
+        r> false
+    }
+
+    // fnInheritKeys fnInherit 的键列表（Nsoar map 不能枚举键）。
+    fn self fnInheritKeys() : []string
+    {
+        val mut out []string = []
+        val mut i := 0
+        for i < self.fnInheritOrder.len()
+        {
+            out.push(self.fnInheritOrder[i])
+            i = i + 1
+        }
+        r> out
+    }
+
+    // markFuncInherited 登记一个区域继承函数（Go: `a.fnInherit[name] = true`）。
+    fn self mut markFuncInherited(funcName string)
+    {
+        if funcName == ""
+        {
+            r>
+        }
+        if self.fnInherit.has(funcName)
+        {
+            r>
+        }
+        self.fnInherit[funcName] = true
+        self.fnInheritOrder.push(funcName)
+    }
+
+    // exprIsArenaDerived 判断返回表达式是否直接承载 arena 帧中的值
+    // （Go: exprIsArenaDerived，analyzer_stmt.go）。
+    //
+    // 返回值若继承给调用方，则本函数也必须登记为区域继承（传递性）。
+    fn self mut exprIsArenaDerived(mut nodes []parser.AstNode, e i64) : bool
+    {
+        if e < 0
+        {
+            r> false
+        }
+        val k := parser.KindAt(nodes, e)
+        // 字面量：StructLit / ArrayLit / MapLit 都由本函数 arena 分配
+        if k == parser.Kind.StructLit || k == parser.Kind.ArrayLit || k == parser.Kind.MapLit
+        {
+            r> true
+        }
+        // 标识符：值是否来自区域继承（AllocRef）
+        if k == parser.Kind.Identifier
+        {
+            r> self.sourceIsAllocRef(nodes, e)
+        }
+        // 调用：被调方是否为区域继承函数
+        if k == parser.Kind.CallExpr
+        {
+            val mut fname := self.extractFuncNameArena(nodes, e)
+            if fname != ""
+            {
+                r> self.IsFuncInherited(fname)
+            }
+        }
+        // ErrorHandlerExpr：成功值直接来自被调函数（跳过 ! / !> 包装）
+        if k == parser.Kind.ErrorHandlerExpr
+        {
+            val mut inner := parser.SlotAt(nodes, e, 0)
+            if inner >= 0 && parser.KindAt(nodes, inner) == parser.Kind.CallExpr
+            {
+                val mut fn2 := self.extractFuncNameArena(nodes, inner)
+                if fn2 != ""
+                {
+                    r> self.IsFuncInherited(fn2)
+                }
+            }
+        }
+        // ScopeExpr：try_scope 产出容器块值（值在本层 arena）→ 继承帧
+        if k == parser.Kind.ScopeExpr
+        {
+            val mut isTry := parser.IsTryAt(nodes, e)
+            if isTry
+            {
+                val mut vt := parser.ValueTypeAt(nodes, e)
+                r> IsContainerTypeName(vt)
+            }
+        }
+        r> false
+    }
+
+    // sourceIsAllocRef 判断标识符的值是否来自区域继承（Go: sourceIsAllocRef）。
+    //
+    // 转移给新变量后，接收方也不得 drop（本体随 arena 帧回收）。
+    fn self sourceIsAllocRef(mut nodes []parser.AstNode, e i64) : bool
+    {
+        if e < 0 || parser.KindAt(nodes, e) != parser.Kind.Identifier
+        {
+            r> false
+        }
+        val mut vn := parser.NameAt(nodes, e)
+        val mut allocNode := self.bc.allocNodeOf(vn)
+        if allocNode < 0
+        {
+            r> false
+        }
+        val mut m := self.markers.Get(allocNode)
+        r> m.AllocRef
+    }
+
+    // extractFuncNameArena 从调用表达式取被调函数名（Go: extractFuncName）。
+    fn self extractFuncNameArena(mut nodes []parser.AstNode, call i64) : string
+    {
+        if call < 0 || parser.KindAt(nodes, call) != parser.Kind.CallExpr
+        {
+            r> ""
+        }
+        r> CalleeNameArena(nodes, call)
+    }
+
+    // recordReturnInherit 在 checkReturnArena 里登记区域继承
+    // （Go: analyzer_effect.go 的 `if a.exprIsArenaDerived(value) { a.fnInherit[funcName] = true }`）。
+    fn self mut recordReturnInherit(mut nodes []parser.AstNode, values []i64)
+    {
+        if self.currentFn == ""
+        {
+            r>
+        }
+        val mut i := 0
+        for i < values.len()
+        {
+            val mut v := values[i]
+            if self.exprIsArenaDerived(nodes, v)
+            {
+                val mut fname := self.currentFn
+                self.markFuncInherited(fname)
+            }
+            i = i + 1
+        }
+    }
+}
+
+// IsContainerTypeName 语义层类型串是否为数组/Map（arena 容器）。
+fn IsContainerTypeName(t string) : bool
+{
+    if strlib.StartsWith(t, "[]")
+    {
+        r> true
+    }
+    if strlib.StartsWith(t, "map[")
+    {
+        r> true
+    }
+    r> false
+}
+
+// LastDotIdx 最后一个 '.' 的下标（无则 -1）。
+fn LastDotIdx(s string) : i64
+{
+    val mut i := s.len() - 1
+    for i >= 0
+    {
+        if strlib.ByteAt(s, i) == 46
+        {
+            r> i
+        }
+        i = i - 1
+    }
+    r> -1
+}
+
+// CalleeNameArena 取调用表达式的被调名（标识符或点号链）。
+// 对应 NIR 侧 nirgen 的 calleeName（这边是语义层自己的版本）。
+fn CalleeNameArena(mut nodes []parser.AstNode, call i64) : string
+{
+    if call < 0 || parser.KindAt(nodes, call) != parser.Kind.CallExpr
+    {
+        r> ""
+    }
+    val mut callee := parser.SlotAt(nodes, call, 0)
+    if callee < 0
+    {
+        r> ""
+    }
+    val mut k := parser.KindAt(nodes, callee)
+    if k == parser.Kind.Identifier
+    {
+        r> parser.NameAt(nodes, callee)
+    }
+    if k == parser.Kind.InfixExpr
+    {
+        if parser.OpAt(nodes, callee) == "."
+        {
+            val mut l := parser.SlotAt(nodes, callee, 0)
+            val mut rr := parser.SlotAt(nodes, callee, 1)
+            val mut ln := ""
+            if parser.KindAt(nodes, l) == parser.Kind.Identifier
+            {
+                ln = parser.NameAt(nodes, l)
+            }
+            else if parser.KindAt(nodes, l) == parser.Kind.InfixExpr
+            {
+                ln = CalleeNameArena(nodes, l)
+            }
+            val mut rn := ""
+            if parser.KindAt(nodes, rr) == parser.Kind.Identifier
+            {
+                rn = parser.NameAt(nodes, rr)
+            }
+            if ln == ""
+            {
+                r> rn
+            }
+            r> ln + "." + rn
+        }
+    }
+    r> ""
+}
+
+impl Checker {
+    // recordCallAllocRef 区域继承调用的返回值打 AllocRef 标记
+    // （Go: analyzer_expr.go:1341 的 `if funcName != "" && a.IsFuncInherited(funcName)`）。
+    //
+    // 语义：被调函数把返回值的**本体**分配在自己的 arena 帧里，帧随返回值
+    // 交给调用方回收。NIR 的 promoteArenaArg 据此在「值写入宿主」时深克隆到堆。
+    // 缺它 → 把 arena 返回值当堆值 free → free 非 malloc 内存（堆损坏）。
+    fn self mut recordCallAllocRef(mut nodes []parser.AstNode, call i64)
+    {
+        val mut fnName := CalleeNameArena(nodes, call)
+        if fnName == ""
+        {
+            r>
+        }
+        if !self.IsFuncInherited(fnName)
+        {
+            r>
+        }
+        // 返回类型：按调用表达式推断（Go 用 funcType.ReturnType，取不到时
+        // 退回 InferExprType）。自举只走推断路径。
+        val mut rt := self.inf.inferExprArena(self.st, nodes, call)
+        if rt.len() == 0
+        {
+            r>
+        }
+        val mut one := rt[0].clone()
+        val mut desc, table := self.DropDescOfType(one)
+        // 给调用节点打标记。自举的 arena 索引就是节点身份（见 markers.nsr 注释）。
+        val mut mi := self.markers.GetOrCreate(call)
+        val mut mk := self.markers.markers[mi]
+        mk.AllocRef = true
+        mk.DropDesc = desc
+        mk.DropTable = table
+        mk.VarName = "" // 非变量承载（内联调用结果）
+        mk.FuncName = self.currentFn
+        self.markers.markers[mi] = mk
+    }
+}
+
+// ============================================================================
+// 合并自 check_arena.nsr
+// ============================================================================
+
+impl Checker {
+    // checkAllArena 整模块检查入口（arena 版）：逐条检查包级语句。
+    fn self mut checkAllArena(mut nodes []parser.AstNode, mut roots []i64) {
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut s := roots[i]
+            self.checkStmtArena(nodes, s)
+            i = i + 1
+        }
+    }
+
+    // checkValDeclArena 包级/函数内 val 声明检查（arena 版，含 extern /
+    // thread_local / 错误组 / handler 回退值）。
+    fn self mut checkValDeclArena(mut nodes []parser.AstNode, s i64) {
+        // extern val：类型受 ABI 白名单限制，无初始化器，读取限 unsafe 块。
+        if parser.IsExternAt(nodes, s)
+        {
+            val mut ns := parser.NamesAt(nodes, s)
+            val mut ts := parser.Names2At(nodes, s)
+            self.checkExternVarDecl(ns, ts)
+            r>
+        }
+        // thread_local_as：标准库专属的 ABI 逃生声明（§5.5.1，42）。
+        if parser.IsThreadLocalAsAt(nodes, s)
+        {
+            self.addDiag(self.here(), "thread_local_as 只能由标准库声明（它绑定的是运行时 ABI 符号）")
+        }
+        // thread_local：不得使用带所有者的类型（§5.5，38）——
+        // 线程局部值没有确定的销毁点，会泄漏或双重释放。
+        if parser.IsThreadLocalAt(nodes, s)
+        {
+            val mut types := parser.Names2At(nodes, s)
+            val mut ti := 0
+            for ti < types.len()
+            {
+                val mut tt := types[ti]
+                val rt := self.inf.resolveTypeName(self.st, tt)
+                if rt.len() > 0 && isOwnerType(rt[0])
+                {
+                    self.addDiag(self.here(), "thread_local 变量不得使用带所有者的类型 '" + rt[0].toString() + "'（线程局部值没有确定的销毁点，会泄漏或双重释放）；可用指针或标量")
+                }
+                ti = ti + 1
+            }
+        }
+        // 初始值里的错误组使用检查（`val x := f()` 的 f 返回 !E 且没写 !>
+        // 必须报）与处理形态回退值规则。
+        val mut values := parser.KidsAt(nodes, s)
+        val mut vi := 0
+        for vi < values.len()
+        {
+            val mut vv := values[vi]
+            self.checkErrorGroupUseArena(nodes, vv)
+            if parser.KindAt(nodes, values[vi]) == parser.Kind.ErrorHandlerExpr
+            {
+                val mut inner := parser.SlotAt(nodes, values[vi], 0)
+                val mut handler := parser.SlotAt(nodes, values[vi], 1)
+                self.checkHandlerFallbackArena(nodes, inner, handler, true)
+            }
+            vi = vi + 1
+        }
+        // 全局作用域（level 0）的 val 初始化是**隐式根 scope**：
+        // 允许 `spawn`（初始化函数由编译器隐式收尾）。
+        val savedVD := self.scopeDepth
+        if self.st.level() == 0
+        {
+            self.scopeDepth = 1
+        }
+        self.checkValArena(nodes, s)
+        self.scopeDepth = savedVD
+    }
+
+    // checkFnDeclArena 函数声明检查（arena 版，含 extern / linkname /
+    // intrinsic / 无函数体门禁），随后进入 checkFnArena 检查函数体。
+    fn self mut checkFnDeclArena(mut nodes []parser.AstNode, s i64) {
+        val mut name := parser.NameAt(nodes, s)
+        val mut recvType := parser.Name2At(nodes, s)
+        val recvMut := parser.IsRecvMutAt(nodes, s)
+        val mut params := parser.ParamsAt(nodes, s)
+        val mut retTypes := parser.Names2At(nodes, s)
+        val mut body := parser.SlotAt(nodes, s, 1)
+        val isIntrinsic := parser.IsIntrinsicAt(nodes, s)
+        val isExtern := parser.IsExternAt(nodes, s)
+        val mut linkName := parser.OpAt(nodes, s)
+        // extern 函数声明：ABI 类型白名单（20_extern.md §2.1）。
+        if isExtern
+        {
+            self.checkExternFnDecl(name, params, retTypes)
+            r>
+        }
+        // linkname：只允许标准库声明（§6.1），否则用户可劫持 ABI 符号。
+        if linkName != ""
+        {
+            self.addDiag(self.posOf(name), "linkname 函数只能由标准库声明（'" + name + "'）：它用于把 Nsoar 实现挂到运行时 ABI 符号上")
+        }
+        // 错误组重复声明（`!A !A`）→ 报错（21）。
+        val mut errNode := parser.SlotAt(nodes, s, 0)
+        val mut errGroup := ""
+        if parser.KindAt(nodes, errNode) == parser.Kind.Identifier
+        {
+            errGroup = parser.NameAt(nodes, errNode)
+        }
+        self.checkErrorGroupDup(errGroup)
+        // intrinsic / 无函数体声明只允许标准库（19_unsafe.md §7，27/31）。
+        if isIntrinsic
+        {
+            self.addDiag(self.posOf(name), "intrinsic 函数只能由标准库声明（'" + name + "'）：用户代码请使用 unsafe 块配合 mem.* 原语进行底层操作")
+            r>
+        }
+        val mut tpList := parser.NamesAt(nodes, s)
+        if body < 0
+        {
+            self.addDiag(self.posOf(name), "函数 '" + name + "' 缺少函数体：声明外部符号请用 extern fn（见 01_语法/20_extern.md）")
+            r>
+        }
+        // 泛型函数：模板体里的形参类型就是类型参数，泛型推断必然失败。
+        // 进入时打标记，让 checkGenericCallInferenceArena 跳过「必须显式指定」。
+        val mut wasGeneric := false
+        if tpList.len() > 0
+        {
+            self.inGenericBody = self.inGenericBody + 1
+            wasGeneric = true
+        }
+        self.checkFnArena(nodes, name, recvType, recvMut, params, retTypes, errGroup, body, isIntrinsic)
+        if wasGeneric
+        {
+            self.inGenericBody = self.inGenericBody - 1
+        }
+    }
+
+    // checkFnArena 检查一个函数体（arena 版）。
+    fn self mut checkFnArena(
+        mut nodes []parser.AstNode
+        name string
+        recvType string
+        recvMut bool
+        params []parser.Param
+        retTypes []string
+        errGroup string
+        body i64
+        isIntrinsic bool
+    ) {
+        if isIntrinsic
+        {
+            r>
+        }
+        if self.fnDepth > 0
+        {
+            self.addDiag(self.posOf(name), "函数只能声明在包级作用域（函数体内请用闭包表达式）")
+        }
+        // 普通结构体不能自定义 clone（编译器内置深拷贝，34）。
+        if recvType != "" && name == "clone"
+        {
+            self.addDiag(self.posOf(name), "普通结构体的 '.clone()' 由编译器内置深拷贝，不能定义 'fn self clone()'")
+        }
+        val fullName := fnFullName(recvType, name)
+        // 程序入口签名：main 必须无参数、无返回类型（02_function.md）。
+        if recvType == "" && name == "main" && self.pkg == "main"
+        {
+            if params.len() > 0
+            {
+                self.addDiag(self.posOf(name), "main 函数不能有参数")
+            }
+            if retTypes.len() > 0 || errGroup != ""
+            {
+                self.addDiag(self.posOf(name), "main 函数不能声明返回类型")
+            }
+        }
+        // 显式 'void' 只能作返回类型省略（02_function.md）。
+        val mut rtIdx := 0
+        for rtIdx < retTypes.len()
+        {
+            if retTypes[rtIdx] == "void"
+            {
+                self.addDiag(self.posOf(name), "不能显式使用 'void' 作为返回类型（无返回值请省略 ': 返回类型'）")
+            }
+            rtIdx = rtIdx + 1
+        }
+        val mut vpIdx := 0
+        for vpIdx < params.len()
+        {
+            if params[vpIdx].typ == "void"
+            {
+                self.addDiag(self.posOf(params[vpIdx].name), "参数 '" + params[vpIdx].name + "' 不能使用 void 类型")
+            }
+            // 接口不能作参数类型（无动态派发，10）。
+            val mut pt := params[vpIdx].typ
+            self.checkInterfaceTypeUse(pt)
+            // 其他包的类型必须用包限定名 / 不得用非导出类型（05_naming.md §4）。
+            val mut pt2 := params[vpIdx].typ
+            self.checkUnqualifiedPkgType(pt2)
+            val mut pt3 := params[vpIdx].typ
+            self.checkPkgTypeUseArena(pt3)
+            vpIdx = vpIdx + 1
+        }
+        // 保存外层上下文（Checker 是移动类型，用局部变量暂存再写回）
+        val savedFn := self.currentFn
+        val savedRet := self.retTypes
+        val savedHasErr := self.hasErrorType
+        val savedErrGrp := self.errorGroup
+        val savedLoop := self.loopDepth
+        val savedMMut := self.methodRecvMut
+        val savedMType := self.methodRecvType
+        // 每个函数有独立的所有权状态：同名变量不跨函数污染。
+        val savedVars := self.bc.beginFunction()
+        self.currentFn = fullName
+        self.retTypes = retTypes
+        self.hasErrorType = errGroup != ""
+        self.errorGroup = errGroup
+        // 当前函数的形参表（SPSC 判定要核对「变量是否与形参同名」，
+        // 对应 Go 的 `a.currentFnStmt.Params`）。
+        self.curParams = []
+        self.curFnBody = body
+        val mut cpi := 0
+        for cpi < params.len()
+        {
+            val mut cp := params[cpi]
+            self.curParams.push(cp)
+            cpi = cpi + 1
+        }
+        self.loopDepth = 0
+        self.methodRecvMut = recvMut
+        self.methodRecvType = recvType
+        self.fnDepth = self.fnDepth + 1
+        // 函数体是**隐式根 scope**：`spawn` 在函数体内合法。
+        val savedScopeDepth := self.scopeDepth
+        self.scopeDepth = 1
+
+        self.enterScope(fullName)
+        if recvType != ""
+        {
+            val mut rtSelf := self.inf.resolveTypeName(self.st, recvType)
+            self.defineParam("self", rtSelf)
+        }
+        val mut i := 0
+        for i < params.len()
+        {
+            val pname := params[i].name
+            val mut ptv := params[i].typ
+            val pt := self.inf.resolveTypeName(self.st, ptv)
+            // 重复形参名：defineParam 内部 define 会因同名返回 false，
+            // 这里单独查一次以产出明确诊断。
+            if pname != "" && pname != "_" && self.st.lookup(pname).len() > 0
+            {
+                self.addDiag(self.posOf(pname), "形参 '" + pname + "' 重复定义")
+            }
+            self.defineParam(pname, pt)
+            i = i + 1
+        }
+        // 函数体顶层不得直接写 y>（y> 只用于值位置 if/switch/match 分支）。
+        val mut rb := body
+        self.rejectStatementYieldsArena(nodes, rb)
+        // 错误组使用检查：返回 `!E` 的调用必须显式 `!>` 消费或传播。
+        val mut eb := body
+        self.checkErrorGroupUseArena(nodes, eb)
+        val mut cb := body
+        self.checkStmtArena(nodes, cb)
+        // 有返回类型的函数，所有执行路径必须以 r> 返回（02_function.md）。
+        val mut needRet := self.retTypes.len() > 0
+        if needRet && self.retTypes[0] == "void"
+        {
+            needRet = false
+        }
+        if needRet && body >= 0
+        {
+            val mut bb := body
+            if !blockAlwaysReturnsArena(nodes, bb)
+            {
+                self.addDiag(self.posOf(name), "函数 '" + name + "' 声明了返回类型，但存在未以 r> 返回的执行路径")
+            }
+        }
+        self.exitScope()
+        self.scopeDepth = savedScopeDepth
+        self.fnDepth = self.fnDepth - 1
+
+        self.hasErrorType = savedHasErr
+        self.errorGroup = savedErrGrp
+        self.loopDepth = savedLoop
+        self.methodRecvMut = savedMMut
+        self.methodRecvType = savedMType
+        self.bc.endFunction(savedVars)
+    }
+
+    // checkImplArena 检查 impl 块内的所有方法（arena 版）。
+    fn self mut checkImplArena(mut nodes []parser.AstNode, typeName string, methods []i64) {
+        val mut i := 0
+        for i < methods.len()
+        {
+            val mut m := methods[i]
+            if parser.KindAt(nodes, m) == parser.Kind.FnStmt
+            {
+                // impl 方法的接收者类型就是 impl 的目标类型
+                val mut mname := parser.NameAt(nodes, m)
+                val recvMut := parser.IsRecvMutAt(nodes, m)
+                val mut params := parser.ParamsAt(nodes, m)
+                val mut retTypes := parser.Names2At(nodes, m)
+                val mut body := parser.SlotAt(nodes, m, 1)
+                val isIntrinsic := parser.IsIntrinsicAt(nodes, m)
+                val mut errNode := parser.SlotAt(nodes, m, 0)
+                val mut errGroup := ""
+                if parser.KindAt(nodes, errNode) == parser.Kind.Identifier
+                {
+                    errGroup = parser.NameAt(nodes, errNode)
+                }
+                self.checkFnArena(nodes, mname, typeName, recvMut, params, retTypes, errGroup, body, isIntrinsic)
+            }
+            i = i + 1
+        }
+    }
+
+    // checkImplIfaceArena 校验 `impl T : I` 的方法齐全性与签名（arena 版）。
+    fn self mut checkImplIfaceArena(mut nodes []parser.AstNode, typeName string, methods []i64, iface string) {
+        if iface == ""
+        {
+            r>
+        }
+        val mut isym := self.lookupIfaceSym(iface)
+        if isym.len() == 0 || isym[0].kind != SymKind.Interface || isym[0].typ.len() == 0
+        {
+            r>
+        }
+        val it := isym[0].typ[0]
+        val mut mi := 0
+        for mi < it.fields.len()
+        {
+            val mname := it.fields[mi].name
+            // 在 impl 方法里找同名实现
+            val mut found := -1
+            val mut fi := 0
+            for fi < methods.len()
+            {
+                val mut m := methods[fi]
+                if parser.KindAt(nodes, m) == parser.Kind.FnStmt
+                {
+                    if parser.NameAt(nodes, m) == mname
+                    {
+                        found = fi
+                    }
+                }
+                fi = fi + 1
+            }
+            if found < 0
+            {
+                self.addDiag(self.posOf(typeName), "类型 '" + typeName + "' 未实现接口 '" + iface + "' 的方法 '" + mname + "'")
+                mi = mi + 1
+                continue
+            }
+            // 比对签名
+            val mut fm := methods[found]
+            val mut params := parser.ParamsAt(nodes, fm)
+            val mut retTypes := parser.Names2At(nodes, fm)
+            val mut want := it.fields[mi].typ.clone()
+            self.checkIfaceSignature(typeName, iface, mname, params, retTypes, want)
+            mi = mi + 1
+        }
+    }
+
+    // checkExternCallUseArena 调用点门禁：extern 函数只能在 unsafe 块内调用（§3）。
+    fn self mut checkExternCallUseArena(mut nodes []parser.AstNode, callee i64) {
+        if self.unsafeDepth > 0
+        {
+            r>
+        }
+        val fname := callFuncNameArena(nodes, callee)
+        if fname == ""
+        {
+            r>
+        }
+        val base := typeBaseNameInferStr(fname)
+        val found := self.st.lookup(base)
+        if found.len() == 0 || !found[0].isExtern
+        {
+            r>
+        }
+        self.addDiag(self.here(), "外部函数 '" + fname + "' 只能在 unsafe 块内调用")
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// 返回路径完整性（对应 check.nsr:blockAlwaysReturns 系列）
+// ══════════════════════════════════════════════════════════════════════════
+
+// blockAlwaysReturnsArena 块内是否所有执行路径都以 r> 结束（arena 版）。
+fn blockAlwaysReturnsArena(mut nodes []parser.AstNode, block i64) : bool {
+    if block < 0 || parser.KindAt(nodes, block) != parser.Kind.BlockStmt
+    {
+        r> false
+    }
+    val mut stmts := parser.KidsAt(nodes, block)
+    val mut i := 0
+    for i < stmts.len()
+    {
+        val mut one := stmts[i]
+        if stmtAlwaysReturnsArena(nodes, one)
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// stmtAlwaysReturnsArena 语句是否保证以 r> 结束（break/continue 不算返回）。
+fn stmtAlwaysReturnsArena(mut nodes []parser.AstNode, stmt i64) : bool {
+    if stmt < 0
+    {
+        r> false
+    }
+    val k := parser.KindAt(nodes, stmt)
+    if k == parser.Kind.ReturnStmt
+    {
+        r> true
+    }
+    if k == parser.Kind.BlockStmt
+    {
+        r> blockAlwaysReturnsArena(nodes, stmt)
+    }
+    if k == parser.Kind.UnsafeStmt
+    {
+        val mut ub := parser.SlotAt(nodes, stmt, 0)
+        r> blockAlwaysReturnsArena(nodes, ub)
+    }
+    if k == parser.Kind.IfStmt
+    {
+        val mut body := parser.SlotAt(nodes, stmt, 1)
+        val mut alt := parser.SlotAt(nodes, stmt, 2)
+        if alt < 0
+        {
+            r> false
+        }
+        val mut b := body
+        val mut a := alt
+        r> blockAlwaysReturnsArena(nodes, b) && stmtAlwaysReturnsArena(nodes, a)
+    }
+    if k == parser.Kind.MatchStmt
+    {
+        val mut cases := parser.CasesAt(nodes, stmt)
+        val mut wildcard := parser.SlotAt(nodes, stmt, 2)
+        val mut all := true
+        val mut ci := 0
+        for ci < cases.len()
+        {
+            val mut cb := cases[ci].body
+            if !blockAlwaysReturnsArena(nodes, cb)
+            {
+                all = false
+            }
+            ci = ci + 1
+        }
+        if wildcard >= 0
+        {
+            val mut w := wildcard
+            all = all && blockAlwaysReturnsArena(nodes, w)
+        }
+        else if cases.len() == 0
+        {
+            all = false
+        }
+        r> all
+    }
+    if k == parser.Kind.SwitchStmt
+    {
+        val mut cases := parser.SwitchCasesAt(nodes, stmt)
+        val mut dflt := parser.SlotAt(nodes, stmt, 2)
+        val mut all := true
+        if dflt < 0
+        {
+            all = false
+        }
+        else
+        {
+            val mut d := dflt
+            if !blockAlwaysReturnsArena(nodes, d)
+            {
+                all = false
+            }
+        }
+        val mut ci := 0
+        for ci < cases.len()
+        {
+            val mut cb := cases[ci].body
+            if !blockAlwaysReturnsArena(nodes, cb)
+            {
+                all = false
+            }
+            ci = ci + 1
+        }
+        r> all
+    }
+    if k == parser.Kind.ForStmt
+    {
+        // 只有「无条件的 for」且体内无 break 才保证不落出循环。
+        val mut cond := parser.SlotAt(nodes, stmt, 1)
+        if cond < 0
+        {
+            val mut body := parser.SlotAt(nodes, stmt, 4)
+            r> !blockHasBreakArena(nodes, body)
+        }
+        r> false
+    }
+    if k == parser.Kind.ScopeExpr
+    {
+        val mut b := parser.SlotAt(nodes, stmt, 0)
+        r> blockAlwaysReturnsArena(nodes, b)
+    }
+    r> false
+}
+
+// blockHasBreakArena 块内是否有属于当前循环的 break（arena 版）。
+fn blockHasBreakArena(mut nodes []parser.AstNode, block i64) : bool {
+    if block < 0 || parser.KindAt(nodes, block) != parser.Kind.BlockStmt
+    {
+        r> false
+    }
+    val mut stmts := parser.KidsAt(nodes, block)
+    val mut i := 0
+    for i < stmts.len()
+    {
+        val mut one := stmts[i]
+        if stmtHasBreakArena(nodes, one)
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// stmtHasBreakArena 语句是否直接含 break（不深入嵌套的 for/switch/select）。
+fn stmtHasBreakArena(mut nodes []parser.AstNode, stmt i64) : bool {
+    if stmt < 0
+    {
+        r> false
+    }
+    val k := parser.KindAt(nodes, stmt)
+    if k == parser.Kind.BreakStmt
+    {
+        r> true
+    }
+    if k == parser.Kind.IfStmt
+    {
+        val mut body := parser.SlotAt(nodes, stmt, 1)
+        val mut alt := parser.SlotAt(nodes, stmt, 2)
+        if blockHasBreakArena(nodes, body)
+        {
+            r> true
+        }
+        if alt >= 0
+        {
+            val mut a := alt
+            r> stmtHasBreakArena(nodes, a)
+        }
+        r> false
+    }
+    if k == parser.Kind.BlockStmt
+    {
+        r> blockHasBreakArena(nodes, stmt)
+    }
+    if k == parser.Kind.UnsafeStmt
+    {
+        val mut b := parser.SlotAt(nodes, stmt, 0)
+        r> blockHasBreakArena(nodes, b)
+    }
+    r> false
+}
+
+// ============================================================================
+// 合并自 check_all_arena.nsr
+// ============================================================================
+
+impl Checker {
+    // checkProgramArena 整模块检查入口（arena 版）。
+    fn self mut checkProgramArena(mut nodes []parser.AstNode, mut roots []i64) {
+        // 先登记全部函数的挂起效果（必须在任何分析之前完成，否则
+        // 「先调用后定义」的函数查不到，调用点会漏报「调用可能挂起」）。
+        val mut r1 := roots.clone()
+        self.collectFnAstsArena(nodes, r1)
+        // extern 声明签名冲突：C 链接符号全局唯一，不同包同名不同签名
+        // 是未定义行为。声明分散在依赖包里，而依赖包只收集不检查，
+        // 所以在这里对整张表做一次冲突扫描（Go 的 externFuncs 表在
+        // Analyzer 级，逐声明 Compare）。
+        self.checkExternSigConflictsArena()
+        // 再参数效果分析：后续语句检查要靠它判断「实参是否被转移」。
+        val mut ea := NewEffectAnalyzer()
+        val mut stCopy := self.st.clone()
+        val mut r2 := roots.clone()
+        self.effects = ea.analyzeArena(stCopy, nodes, r2)
+        // 顶层 val 必须是编译期常量（含循环引用 / 非常量来源 / 初始化环）。
+        val mut r0 := roots.clone()
+        self.checkGlobalConstsArena(nodes, r0)
+        // 逐条检查
+        val mut r3 := roots.clone()
+        self.checkAllArena(nodes, r3)
+        // 推断期产生的约束诊断（泛型实例化的类型实参未实现约束接口）
+        // 也并入：推断器没有诊断表，只能暂存后交回。
+        val mut pdi := 0
+        for pdi < self.inf.pendingDiags.len()
+        {
+            val mut pm := self.inf.pendingDiags[pdi].clone()
+            self.addDiagOnce(self.here(), pm, 920000 + pdi)
+            pdi = pdi + 1
+        }
+        // 把所有权检查器累积的诊断并入本检查器的诊断表：两者分开收集是
+        // 因为 BorrowChecker 是独立单元，但对外必须是一份诊断列表——
+        // 否则「用了已转移的变量」这类错误会被静默丢弃。
+        val mut i := 0
+        for i < self.bc.diags.len()
+        {
+            val mut d := self.bc.diags[i].clone()
+            self.diags.push(d)
+            i = i + 1
+        }
+    }
+
+    // collectFnAstsArena 登记全部函数（含 impl 方法）的挂起效果（arena 版）。
+    fn self mut collectFnAstsArena(mut nodes []parser.AstNode, mut roots []i64) {
+        // 依赖包里「可能挂起」的函数名直接进缓存。
+        val mut di := 0
+        for di < self.depSuspendNames.len()
+        {
+            if !self.hasSuspendFlag(self.depSuspendNames[di])
+            {
+                self.maySuspendCache.push(SuspendFlag { name: self.depSuspendNames[di], maySuspend: true })
+            }
+            di = di + 1
+        }
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut one := roots[i]
+            self.collectFnAstsOneArena(nodes, one)
+            i = i + 1
+        }
+    }
+
+    // collectFnAstsOneArena 登记单条声明里的函数体（含 impl 块内的方法）。
+    fn self mut collectFnAstsOneArena(mut nodes []parser.AstNode, n i64) {
+        val k := parser.KindAt(nodes, n)
+        if k == parser.Kind.FnStmt
+        {
+            val mut body := parser.SlotAt(nodes, n, 1)
+            if body >= 0
+            {
+                // 只看函数体顶层语句里的 `expr!` / 挂起内建（与 enum 版同口径）。
+                val mut b := body
+                val mut mayS := fnBodyMaySuspendA(nodes, b)
+                val mut name := parser.NameAt(nodes, n)
+                val mut recvType := parser.Name2At(nodes, n)
+                val fullName := fnFullName(recvType, name)
+                self.cacheSuspend(fullName, mayS)
+                if recvType != "" && fullName != name
+                {
+                    self.cacheSuspend(name, mayS)
+                }
+                // 登记「函数名 → arena 下标」（SPSC 判定要回查函数体）。
+                self.fnArenaNames.push(fullName)
+                self.fnArenaIdx.push(n)
+                if recvType != "" && fullName != name
+                {
+                    self.fnArenaNames.push(name)
+                    self.fnArenaIdx.push(n)
+                }
+            }
+            r>
+        }
+        if k == parser.Kind.ImplStmt
+        {
+            val mut methods := parser.KidsAt(nodes, n)
+            val mut mi := 0
+            for mi < methods.len()
+            {
+                val mut m := methods[mi]
+                self.collectFnAstsOneArena(nodes, m)
+                mi = mi + 1
+            }
+            r>
+        }
+    }
+}
+
+impl EffectAnalyzer {
+    // analyzeArena 分析整模块函数的参数效果（arena 版）。
+    //
+    // 固定点迭代：每一轮重新扫描所有函数体，直到没有任何参数升级为止。
+    // 效果单调升级（只读 → 逃逸），最多升级一次，必然终止。
+    fn self mut analyzeArena(mut st SymbolTable, mut nodes []parser.AstNode, mut roots []i64) : EffectTable {
+        self.st = st
+        val mut r1 := roots.clone()
+        self.collectEntriesArena(nodes, r1)
+        val maxIter := self.table.entries.len() + 1
+        val mut iter := 0
+        for iter < maxIter
+        {
+            self.changed = false
+            val mut r2 := roots.clone()
+            self.scanAllArena(nodes, r2)
+            if !self.changed
+            {
+                val mut done := self.table.clone()
+                r> done
+            }
+            iter = iter + 1
+        }
+        val mut last := self.table.clone()
+        r> last
+    }
+
+    // collectEntriesArena 登记所有函数及其初始效果（全只读）。
+    fn self mut collectEntriesArena(mut nodes []parser.AstNode, mut roots []i64) {
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut one := roots[i]
+            self.collectOneArena(nodes, one)
+            i = i + 1
+        }
+    }
+
+    // collectOneArena 登记一个顶层声明（函数或 impl 方法）。
+    fn self mut collectOneArena(mut nodes []parser.AstNode, n i64) {
+        val k := parser.KindAt(nodes, n)
+        if k == parser.Kind.FnStmt
+        {
+            val mut name := parser.NameAt(nodes, n)
+            val mut recvType := parser.Name2At(nodes, n)
+            val mut params := parser.ParamsAt(nodes, n)
+            val isIntrinsic := parser.IsIntrinsicAt(nodes, n)
+            self.addEntry(fnFullName(recvType, name), params, isIntrinsic)
+            r>
+        }
+        if k == parser.Kind.ImplStmt
+        {
+            val mut tn := parser.NameAt(nodes, n)
+            val mut methods := parser.KidsAt(nodes, n)
+            val mut i := 0
+            for i < methods.len()
+            {
+                val mut m := methods[i]
+                if parser.KindAt(nodes, m) == parser.Kind.FnStmt
+                {
+                    val mut name := parser.NameAt(nodes, m)
+                    val mut params := parser.ParamsAt(nodes, m)
+                    val isIntrinsic := parser.IsIntrinsicAt(nodes, m)
+                    self.addEntry(tn + "." + name, params, isIntrinsic)
+                }
+                i = i + 1
+            }
+            r>
+        }
+    }
+
+    // scanAllArena 一轮扫描：对每个函数的每个参数重算效果。
+    fn self mut scanAllArena(mut nodes []parser.AstNode, mut roots []i64) {
+        val mut i := 0
+        for i < roots.len()
+        {
+            val mut one := roots[i]
+            self.scanOneArena(nodes, one)
+            i = i + 1
+        }
+    }
+
+    // scanOneArena 扫描一个顶层声明。
+    fn self mut scanOneArena(mut nodes []parser.AstNode, n i64) {
+        val k := parser.KindAt(nodes, n)
+        if k == parser.Kind.FnStmt
+        {
+            val mut name := parser.NameAt(nodes, n)
+            val mut recvType := parser.Name2At(nodes, n)
+            val mut params := parser.ParamsAt(nodes, n)
+            val mut body := parser.SlotAt(nodes, n, 1)
+            val isIntrinsic := parser.IsIntrinsicAt(nodes, n)
+            self.scanFnArena(nodes, fnFullName(recvType, name), params, body, isIntrinsic)
+            r>
+        }
+        if k == parser.Kind.ImplStmt
+        {
+            val mut tn := parser.NameAt(nodes, n)
+            val mut methods := parser.KidsAt(nodes, n)
+            val mut i := 0
+            for i < methods.len()
+            {
+                val mut m := methods[i]
+                if parser.KindAt(nodes, m) == parser.Kind.FnStmt
+                {
+                    val mut name := parser.NameAt(nodes, m)
+                    val mut params := parser.ParamsAt(nodes, m)
+                    val mut body := parser.SlotAt(nodes, m, 1)
+                    val isIntrinsic := parser.IsIntrinsicAt(nodes, m)
+                    self.scanFnArena(nodes, tn + "." + name, params, body, isIntrinsic)
+                }
+                i = i + 1
+            }
+            r>
+        }
+    }
+
+    // scanFnArena 重算一个函数的各参数效果（arena 版）。
+    fn self mut scanFnArena(mut nodes []parser.AstNode, fullName string, params []parser.Param, body i64, isIntrinsic bool) {
+        if isIntrinsic
+        {
+            r>
+        }
+        val idx := self.table.find(fullName)
+        if idx < 0
+        {
+            r>
+        }
+        val mut p := 0
+        for p < params.len()
+        {
+            // 已是逃逸：不必再扫（单调，不会降级）
+            if self.table.entries[idx].effects[p] == ParamEffect.Escape
+            {
+                p = p + 1
+                continue
+            }
+            // `mut` 参数永远是只读借用：无论函数体怎么改，调用点都不转移。
+            if params[p].isMut
+            {
+                p = p + 1
+                continue
+            }
+            val mut ps := params.clone()
+            val mut b := body
+            val effect := self.effectOfParamArena(params[p].name, ps, nodes, b)
+            if effect == ParamEffect.Escape
+            {
+                self.table.setAt(idx, ParamEffect.Escape, p)
+                self.changed = true
+            }
+            p = p + 1
+        }
+    }
+}

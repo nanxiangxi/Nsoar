@@ -1,0 +1,587 @@
+// Package semantic —— 编译期零成本 SPSC 判定（chan.new → chan.new_spsc）
+//
+// 对应 Go 版 src/semantic/spsc_detect.go。
+//
+// `chan.new_spsc` 把环形缓冲的位置推进从「CAS + 每槽序号」降级为纯位置指针，
+// 代价是运行期强制「唯一发送者 + 唯一接收者」契约（第二个身份 panic）。
+// 降级必须由编译期**证明**，运行时零成本。
+//
+// 本文件对 `val x: Chan<T> = chan.new(cap)` 做保守别名分析，只有能证明
+// 「恰好一个发送者 + 一个接收者」时才允许发射 nsoar_chan_new_spsc。
+// 判定条件（全部满足才降级，任一条无法确认就保持通用 MPMC）：
+//
+//	1. 通道变量的全部使用都在创建它的函数体内可见（出现闭包即放弃）；
+//	2. 该变量恰好被 clone 两次，且两次 clone 都是 spawn 调用的直接实参；
+//	3. 两次 spawn 都不在循环内（否则运行期会派生出多个发送/接收者）；
+//	4. 被 spawn 的函数体对形参只有 send / recv / close，不 clone、不外传、
+//	   不存字段、不含闭包/select；两次 spawn 合计至多一个发送者、一个接收者。
+//
+// 漏判只损失性能，误判会破坏内存安全 —— 因此一律从严。
+//
+// **与 Go 的实现差异**：Go 用 `reflect` 遍历 AST（`walkASTNodes`）；
+// Nsoar 没有反射，改为按 `Kind` 递归的 `spscWalkNodes`——arena 是平坦数组，
+// 各节点的子节点槽位（`a`..`e` / `kids` / `kids2`）在 flatten.nsr 里已固定，
+// 按 Kind 分派即可覆盖全部节点形态。
+package semantic
+
+// SpscScan SPSC 扫描的累积状态。
+//
+// Go 用闭包捕获局部变量 + `map[*parser.Identifier]bool` 记录「允许的引用」
+// 与「声明点」。自举没有闭包/lambda，改成结构体承载，指针比较改为
+// **arena 下标比较**（下标即身份，见 docs/开发流程/自举AST架构.md）。
+struct SpscScan
+{
+    // varName 被分析的通道变量名
+    varName string
+    // loopDepth 当前 for 循环嵌套深度
+    loopDepth i64
+    // idents 该变量的全部标识符引用（arena 下标）
+    idents []i64
+    // decls 该变量的声明点（arena 下标）
+    decls []i64
+    // spawns 遇到的 spawn 节点（arena 下标）
+    spawns []i64
+    // allowed 允许的引用（两次 clone 的接收者）
+    allowed []i64
+    // bad 出现不可分析形态（闭包 / select / 混用 / 多次声明）
+    bad bool
+    // sends 该函数体对形参执行过 send
+    sends bool
+    // recvs 该函数体对形参执行过 recv
+    recvs bool
+}
+
+impl SpscScan {
+    // reset 清空一次扫描的累积状态（复用同一结构体做多轮扫描）。
+    fn self mut reset(name string) {
+        self.varName = name
+        self.loopDepth = 0
+        self.idents = []
+        self.decls = []
+        self.spawns = []
+        self.allowed = []
+        self.bad = false
+        self.sends = false
+        self.recvs = false
+    }
+
+    // contains 下标是否在列表中。
+    fn self contains(xs []i64, v i64) : bool {
+        val mut i := 0
+        for i < xs.len()
+        {
+            if xs[i] == v
+            {
+                r> true
+            }
+            i = i + 1
+        }
+        r> false
+    }
+
+    // noteIdent 记录一次标识符引用；名字匹配时计入 idents。
+    fn self mut noteIdent(nm string, idx i64) {
+        if nm == self.varName && self.varName != ""
+        {
+            self.idents.push(idx)
+        }
+    }
+
+    // noteDecl 记录一次声明点；名字匹配时计入 decls。
+    fn self mut noteDecl(nm string, idx i64) {
+        if nm == self.varName && self.varName != ""
+        {
+            self.decls.push(idx)
+        }
+    }
+}
+
+impl Checker {
+    // CanAutoSpscArena 判断某个 `chan.new` 的结果能否自动升级为 SPSC。
+    //
+    // varName 是被绑定的变量名；fnBody 是当前函数体节点下标。
+    // 判不出来返回 false（走 MPSC，语义不变，只是少一项优化）。
+    //
+    // 对应 Go 的 `canAutoSpsc(varName)`。
+    fn self CanAutoSpscArena(mut nodes []parser.AstNode, varName string, fnBody i64) : bool {
+        // ① 前置条件：非依赖包、变量名非空、有函数体
+        if self.pkg != "" || varName == "" || fnBody < 0
+        {
+            r> false
+        }
+        if fnBody >= nodes.len()
+        {
+            r> false
+        }
+        // 与形参同名 → 遮蔽关系复杂，放弃
+        val mut pi := 0
+        for pi < self.curParams.len()
+        {
+            if self.curParams[pi].name == varName
+            {
+                r> false
+            }
+            pi = pi + 1
+        }
+        // ② 全量扫描函数体，收集 idents / decls / spawns
+        val mut sc := SpscScan {
+            varName: varName
+            loopDepth: 0
+            idents: []
+            decls: []
+            spawns: []
+            allowed: []
+            bad: false
+            sends: false
+            recvs: false
+        }
+        self.spscWalkNodes(nodes, fnBody, sc)
+        // 闭包 / 循环内 spawn / 声明次数不是恰好 1 → 放弃
+        if sc.bad
+        {
+            r> false
+        }
+        if sc.decls.len() != 1
+        {
+            r> false
+        }
+        // ③ 逐个 spawn 取目标函数名与实参下标，核对实参是 `<varName>.clone()`
+        val mut targetFns []string = []
+        val mut targetIdx []i64 = []
+        val mut si := 0
+        for si < sc.spawns.len()
+        {
+            val sp := sc.spawns[si]
+            // spawn 的槽位 a 是调用表达式
+            val call := parser.SlotAt(nodes, sp, 0)
+            if call >= 0 && parser.KindAt(nodes, call) == parser.Kind.CallExpr
+            {
+                // 被调必须是裸标识符（方法/跨包/函数值调用 → 放弃）
+                val callee := parser.SlotAt(nodes, call, 0)
+                if callee >= 0 && parser.KindAt(nodes, callee) == parser.Kind.Identifier
+                {
+                    val fname := parser.NameAt(nodes, callee)
+                    val args := parser.KidsAt(nodes, call)
+                    val mut ai := 0
+                    for ai < args.len()
+                    {
+                        val arg := args[ai]
+                        if self.spscIsCloneReceiver(nodes, arg, varName)
+                        {
+                            sc.allowed.push(arg)
+                            targetFns.push(fname)
+                            targetIdx.push(ai)
+                        }
+                        ai = ai + 1
+                    }
+                }
+            }
+            si = si + 1
+        }
+        if targetFns.len() != 2
+        {
+            r> false
+        }
+        // ④ 变量的全部使用必须恰好是这两次 clone
+        val mut uses := 0
+        val mut ui := 0
+        for ui < sc.idents.len()
+        {
+            if !sc.contains(sc.allowed, sc.idents[ui])
+            {
+                r> false
+            }
+            uses = uses + 1
+            ui = ui + 1
+        }
+        if uses != 2
+        {
+            r> false
+        }
+        // ⑤ 两个目标函数各自只 send 或只 recv（合计至多一发一收）
+        val mut senders := 0
+        val mut receivers := 0
+        val mut ti := 0
+        for ti < targetFns.len()
+        {
+            val role, ok := self.SpscChanParamRole(nodes, targetFns[ti], targetIdx[ti])
+            if !ok
+            {
+                r> false
+            }
+            if role == 1
+            {
+                senders = senders + 1
+            }
+            else if role == 2
+            {
+                receivers = receivers + 1
+            }
+            ti = ti + 1
+        }
+        r> senders <= 1 && receivers <= 1
+    }
+
+    // SpscChanParamRole 扫描被 spawn 的函数体，判断通道形参的角色。
+    //
+    // 只允许 `p.send(...)` / `p.recv()` / `p.close()`；出现 clone、外传、
+    // 存字段、闭包、select、同名遮蔽等一律返回 ok=false。
+    // 返回 (role, ok)：1 = 只发送，2 = 只接收，0 = 两者都无。
+    // 对应 Go 的 `chanParamRole`。
+    fn self SpscChanParamRole(mut nodes []parser.AstNode, fnName string, idx i64) : (i64, bool) {
+        // 查已登记的函数节点下标（Checker.fnArenaNames/fnArenaIdx，
+        // 由 collectFnAstsOneArena 在分析前全部登记好）。
+        val mut fnode := i64(0) - 1
+        val mut ai := 0
+        for ai < self.fnArenaNames.len()
+        {
+            if self.fnArenaNames[ai] == fnName
+            {
+                fnode = self.fnArenaIdx[ai]
+            }
+            ai = ai + 1
+        }
+        if fnode < 0 || fnode >= nodes.len()
+        {
+            r> 0, false
+        }
+        // 泛型函数 / 无函数体 → 放弃（对应 Go 的 len(st.TypeParams)>0 || st.Body==nil）
+        if parser.KindAt(nodes, fnode) != parser.Kind.FnStmt
+        {
+            r> 0, false
+        }
+        val fnParams := parser.ParamsAt(nodes, fnode)
+        if idx < 0 || idx >= fnParams.len()
+        {
+            r> 0, false
+        }
+        val pname := fnParams[idx].name
+        if pname == ""
+        {
+            r> 0, false
+        }
+        val fnBody := parser.SlotAt(nodes, fnode, 1)
+        if fnBody < 0
+        {
+            r> 0, false
+        }
+        val mut sc := SpscScan {
+            varName: pname
+            loopDepth: 0
+            idents: []
+            decls: []
+            spawns: []
+            allowed: []
+            bad: false
+            sends: false
+            recvs: false
+        }
+        val mut bodyN := fnBody
+        self.spscWalkNodes(nodes, bodyN, sc)
+        if sc.bad || sc.decls.len() != 0
+        {
+            r> 0, false
+        }
+        // 全部引用必须都是 allowed（send/recv/close 的接收者）
+        val mut i := 0
+        for i < sc.idents.len()
+        {
+            if !sc.contains(sc.allowed, sc.idents[i])
+            {
+                r> 0, false
+            }
+            i = i + 1
+        }
+        if sc.sends && sc.recvs
+        {
+            r> 0, false
+        }
+        if sc.sends
+        {
+            r> 1, true
+        }
+        if sc.recvs
+        {
+            r> 2, true
+        }
+        r> 0, true
+    }
+
+    // spscIsCloneReceiver 判断 e 是否形如 `<name>.clone()`（无实参）。
+    // 对应 Go 的 `cloneReceiverOf`。
+    fn self spscIsCloneReceiver(mut nodes []parser.AstNode, e i64, name string) : bool {
+        if e < 0 || parser.KindAt(nodes, e) != parser.Kind.CallExpr
+        {
+            r> false
+        }
+        if parser.KidsAt(nodes, e).len() != 0
+        {
+            r> false
+        }
+        val fnIdx := parser.SlotAt(nodes, e, 0)
+        if fnIdx < 0 || parser.KindAt(nodes, fnIdx) != parser.Kind.InfixExpr
+        {
+            r> false
+        }
+        if parser.OpAt(nodes, fnIdx) != "."
+        {
+            r> false
+        }
+        val right := parser.SlotAt(nodes, fnIdx, 1)
+        if right < 0 || parser.KindAt(nodes, right) != parser.Kind.Identifier
+        {
+            r> false
+        }
+        if parser.NameAt(nodes, right) != "clone"
+        {
+            r> false
+        }
+        val left := parser.SlotAt(nodes, fnIdx, 0)
+        if left < 0 || parser.KindAt(nodes, left) != parser.Kind.Identifier
+        {
+            r> false
+        }
+        r> parser.NameAt(nodes, left) == name
+    }
+
+    // spscWalkNodes 递归遍历 arena 子树（对应 Go 的 walkASTNodes）。
+    //
+    // 按 Kind 分派子节点槽位——arena 各节点的槽位约定见 flatten.nsr。
+    // sc.loopDepth 在进入 for 循环体时 +1（循环内 spawn 会派生多个身份）。
+    fn self spscWalkNodes(mut nodes []parser.AstNode, n i64, mut sc SpscScan) {
+        if n < 0 || n >= nodes.len()
+        {
+            r>
+        }
+        val k := parser.KindAt(nodes, n)
+        if k == parser.Kind.NONE
+        {
+            r>
+        }
+        // ── 标识符：记录引用 ──
+        if k == parser.Kind.Identifier
+        {
+            val nm := parser.NameAt(nodes, n)
+            sc.noteIdent(nm, n)
+            r>
+        }
+        // ── 声明点：value / for 迭代变量 ──
+        if k == parser.Kind.ValStmt
+        {
+            val names := parser.NamesAt(nodes, n)
+            val mut i := 0
+            for i < names.len()
+            {
+                sc.noteDecl(names[i], n)
+                i = i + 1
+            }
+        }
+        if k == parser.Kind.ForStmt
+        {
+            val iv := parser.NameAt(nodes, n)
+            val iv2 := parser.Name2At(nodes, n)
+            sc.noteDecl(iv, n)
+            sc.noteDecl(iv2, n)
+        }
+        // ── 闭包 / select：放弃 ──
+        if k == parser.Kind.ClosureExpr || k == parser.Kind.SelectStmt
+        {
+            sc.bad = true
+            r>
+        }
+        // ── spawn：记录，且循环内出现即放弃 ──
+        if k == parser.Kind.SpawnExpr
+        {
+            sc.spawns.push(n)
+            if sc.loopDepth > 0
+            {
+                sc.bad = true
+            }
+        }
+        // ── 通道方法调用：send / recv / close 判定 ──
+        if k == parser.Kind.CallExpr
+        {
+            val fnIdx := parser.SlotAt(nodes, n, 0)
+            if fnIdx >= 0 && parser.KindAt(nodes, fnIdx) == parser.Kind.InfixExpr
+            {
+                if parser.OpAt(nodes, fnIdx) == "."
+                {
+                    val recv := parser.SlotAt(nodes, fnIdx, 0)
+                    val m := parser.SlotAt(nodes, fnIdx, 1)
+                    if recv >= 0 && m >= 0
+                    {
+                        if parser.KindAt(nodes, recv) == parser.Kind.Identifier &&
+                           parser.KindAt(nodes, m) == parser.Kind.Identifier
+                        {
+                            if parser.NameAt(nodes, recv) == sc.varName && sc.varName != ""
+                            {
+                                val method := parser.NameAt(nodes, m)
+                                val argc := parser.KidsAt(nodes, n).len()
+                                if method == "send"
+                                {
+                                    if argc == 1
+                                    {
+                                        sc.sends = true
+                                        sc.allowed.push(recv)
+                                    }
+                                    else
+                                    {
+                                        sc.bad = true
+                                    }
+                                }
+                                else if method == "recv"
+                                {
+                                    if argc == 0
+                                    {
+                                        sc.recvs = true
+                                        sc.allowed.push(recv)
+                                    }
+                                    else
+                                    {
+                                        sc.bad = true
+                                    }
+                                }
+                                else if method == "close"
+                                {
+                                    if argc == 0
+                                    {
+                                        sc.allowed.push(recv)
+                                    }
+                                    else
+                                    {
+                                        sc.bad = true
+                                    }
+                                }
+                                else
+                                {
+                                    sc.bad = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // ── 递归子节点 ──
+        // for 循环体：进入时 loopDepth +1
+        if k == parser.Kind.ForStmt
+        {
+            val saved := sc.loopDepth
+            sc.loopDepth = sc.loopDepth + 1
+            val body := parser.SlotAt(nodes, n, 4)
+            self.spscWalkNodes(nodes, body, sc)
+            sc.loopDepth = saved
+        }
+        // 单子节点槽位 a..e（按 Kind 全覆盖，见 flatten.nsr）
+        self.spscWalkSlots(nodes, n, k, sc)
+        // 列表子节点
+        val mut kids := parser.KidsAt(nodes, n)
+        val mut ki := 0
+        for ki < kids.len()
+        {
+            val mut kid := kids[ki]
+            self.spscWalkNodes(nodes, kid, sc)
+            ki = ki + 1
+        }
+        val mut kids2 := parser.Kids2At(nodes, n)
+        val mut k2 := 0
+        for k2 < kids2.len()
+        {
+            val mut kid2 := kids2[k2]
+            self.spscWalkNodes(nodes, kid2, sc)
+            k2 = k2 + 1
+        }
+    }
+
+    // spscWalkSlots 按 Kind 递归 a..e 单槽位子节点（遍历全部节点形态）。
+    fn self spscWalkSlots(mut nodes []parser.AstNode, n i64, k parser.Kind, mut sc SpscScan) {
+        // for 的槽位 d/e 已单独处理（e=body 在 loopDepth+1 下遍历），
+        // 这里只补 a=init / b=cond / c=update / d=iterExpr。
+        // 重复遍历会把同一引用记进 idents 多次，放大计数 → 误判，必须排除。
+        if k == parser.Kind.ForStmt
+        {
+            self.spscWalkSlotsRange(nodes, n, 0, 3, sc)
+            r>
+        }
+        // match：a=subject, c=wildcard；分支体在 AstCase.body（不在 kids）
+        if k == parser.Kind.MatchStmt
+        {
+            self.spscWalkSlot(nodes, n, 0, sc)
+            self.spscWalkSlot(nodes, n, 2, sc)
+            val cs := parser.CasesAt(nodes, n)
+            val mut ci := 0
+            for ci < cs.len()
+            {
+                val mut pb := cs[ci].body
+                self.spscWalkNodes(nodes, pb, sc)
+                ci = ci + 1
+            }
+            r>
+        }
+        // switch：a=subject, c=defaultBody；分支体在 AstSwitchCase.body
+        if k == parser.Kind.SwitchStmt
+        {
+            self.spscWalkSlot(nodes, n, 0, sc)
+            self.spscWalkSlot(nodes, n, 2, sc)
+            val ss := parser.SwitchCasesAt(nodes, n)
+            val mut si := 0
+            for si < ss.len()
+            {
+                val mut vals := ss[si].values
+                val mut vi := 0
+                for vi < vals.len()
+                {
+                    val mut vv := vals[vi]
+                    self.spscWalkNodes(nodes, vv, sc)
+                    vi = vi + 1
+                }
+                val mut sb := ss[si].body
+                self.spscWalkNodes(nodes, sb, sc)
+                si = si + 1
+            }
+            r>
+        }
+        // select：c=defaultBody；分支体在 AstSelectArm.body
+        if k == parser.Kind.SelectStmt
+        {
+            self.spscWalkSlot(nodes, n, 2, sc)
+            val as := parser.SelectArmsAt(nodes, n)
+            val mut ai := 0
+            for ai < as.len()
+            {
+                val mut ce := as[ai].chanExpr
+                self.spscWalkNodes(nodes, ce, sc)
+                val mut sv := as[ai].sendValue
+                if sv >= 0
+                {
+                    self.spscWalkNodes(nodes, sv, sc)
+                }
+                val mut ab := as[ai].body
+                self.spscWalkNodes(nodes, ab, sc)
+                ai = ai + 1
+            }
+            r>
+        }
+        // 其余节点：a..e 全部递归
+        self.spscWalkSlotsRange(nodes, n, 0, 4, sc)
+    }
+
+    // spscWalkSlotsRange 递归 [lo, hi] 区间的槽位。
+    fn self spscWalkSlotsRange(mut nodes []parser.AstNode, n i64, lo i64, hi i64, mut sc SpscScan) {
+        val mut s := lo
+        for s <= hi
+        {
+            self.spscWalkSlot(nodes, n, s, sc)
+            s = s + 1
+        }
+    }
+
+    // spscWalkSlot 递归单个槽位（-1 表示空槽）。
+    fn self spscWalkSlot(mut nodes []parser.AstNode, n i64, slot i64, mut sc SpscScan) {
+        val c := parser.SlotAt(nodes, n, slot)
+        if c >= 0
+        {
+            self.spscWalkNodes(nodes, c, sc)
+        }
+    }
+}

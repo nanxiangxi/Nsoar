@@ -1,0 +1,28 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §2
+// 设计要求: 全局数组并发 push 不得丢元素/破坏头（隐藏锁串行化）
+// 判定点: 两个任务各 push 3000 次，最终 len == 6000
+
+package main
+import "fmt"
+
+val mut A []i64 = []
+
+fn fill()
+{
+    val mut i := 0
+    for i < 3000
+    {
+        A.push(i)
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    scope
+    {
+        spawn fill()
+        spawn fill()
+    }
+    fmt.Println(fmt.ToString(A.len()))
+}

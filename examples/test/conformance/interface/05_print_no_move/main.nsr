@@ -1,0 +1,33 @@
+// 设计来源: docs/语言文档/01_语法/17_interface.md §3 / 05_内存管理
+// 设计要求: 打印/经接口取值不转移实参所有权（只读参数借用）
+// 判定点: 结构体连续打印三次、取字段、传参后仍可继续使用
+
+package main
+
+import "fmt"
+
+struct Account {
+    name string
+    balance i64
+}
+
+impl Account : fmt.Display {
+    fn self toString() : string {
+        r> self.name + "/" + fmt.ToString(self.balance)
+    }
+}
+
+fn show<T: fmt.Display>(value T) {
+    fmt.Println(value.toString())
+}
+
+fn main() {
+    val acc := Account { name: "alice", balance: 10 }
+    fmt.Println(acc)
+    fmt.Println(acc)
+    show(acc)
+    show(acc)
+    fmt.Println(acc.balance)
+    val copied := acc
+    fmt.Println(copied.name)
+}

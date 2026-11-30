@@ -1,0 +1,32 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4 / §3.3；01_语法/13_generics.md §6
+// 设计要求: 泛型结构体的可变参数由被调函数析构一次（特化后的析构方法）
+// 判定点: consume 返回前输出 drop z，随后输出 1 与 end；drop 只出现一次
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+    name string
+}
+
+impl<T> Box<T>
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn consume<T>(b Box<T>) : i64
+{
+    b.name = "z"
+    r> 1
+}
+
+fn main()
+{
+    val b := Box<i64>{ value: 3, name: "b" }
+    fmt.Println(fmt.ToString(consume(b)))
+    fmt.Println("end")
+}

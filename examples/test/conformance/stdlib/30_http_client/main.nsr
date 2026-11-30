@@ -1,0 +1,67 @@
+// 设计来源: Nsoar/pkg/std/http/1.0.0/http.nsr（纯 Nsoar HTTP/1.1 客户端）
+// 设计要求: 在进程内起一个最小 TCP HTTP 服务端，客户端完成 GET（Content-Length）
+//           与 POST（Transfer-Encoding: chunked）两轮，并正确解析状态/首部/正文。
+// 判定点: 请求构造、响应头解析（键小写）、Content-Length 截断、chunked 解码
+//           与挂起 I/O 组合可用；端到端不崩溃、不串包。
+
+package main
+
+import "fmt"
+import "http"
+import "net"
+import "strlib"
+
+fn handle(c net.Conn)
+{
+    val req := c.Read(65536)!
+    if strlib.Contains(req, "POST ")
+    {
+        c.Write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nposte\r\n1\r\nd\r\n0\r\n\r\n")!
+    }
+    else
+    {
+        c.Write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello-http")!
+    }
+    c.Close()
+}
+
+fn serve(l net.Listener, n i64)
+{
+    val mut i := 0
+    for i < n
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            r>
+        }
+        spawn handle(c.clone())
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val l := net.Listen(0)
+    val port := l.Port()
+    if port <= 0
+    {
+        fmt.Println("listen-failed")
+        r>
+    }
+    scope
+    {
+        spawn serve(l.clone(), 2)
+        val r, e := http.Get("http://127.0.0.1:" + fmt.ToString(port) + "/hello")!
+        fmt.Println(e == "")
+        fmt.Println(r.Status())
+        fmt.Println(r.OK())
+        fmt.Println(r.Header("Content-Type"))
+        fmt.Println(r.Body())
+
+        val p, pe := http.Post("http://127.0.0.1:" + fmt.ToString(port) + "/x", "abc", "text/plain")!
+        fmt.Println(pe == "")
+        fmt.Println(p.Status())
+        fmt.Println(p.Body())
+    }
+}

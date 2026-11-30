@@ -1,0 +1,34 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §2
+// 设计要求: 共享全局事务内不能挂起；直接对共享全局调用挂起方法必须报错
+// 判定点: G.work()! 中 work 内部 sleep，编译报“跨越挂起点”
+
+package main
+import "time"
+
+struct Job
+{
+    n i64
+}
+
+val mut G Job = Job { n: 0 }
+
+impl Job
+{
+    fn self mut work()
+    {
+        time.Sleep(1)!
+    }
+}
+
+fn run()
+{
+    G.work()!
+}
+
+fn main()
+{
+    scope
+    {
+        spawn run()
+    }
+}

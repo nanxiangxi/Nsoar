@@ -1,0 +1,39 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 8
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = call i64 @nsoar_chan_new(4, desc, c"")
+    %ch = val_decl chan_Msg, %v1561
+    %v1562 = val_ref %ch
+    %v1563 = struct.new Msg
+    struct.set %v1563, text : string, @.str.6
+    struct.set %v1563, n : i64, 1
+    <nil> = call void @nsoar_chan_send(%v1562, %v1563)
+    %v1564 = val_ref %ch
+    %v1565 = stackalloc 16
+    %v1566 = call i8* @nsoar_chan_recv_into(%v1564, %v1565)
+    %m = val_decl Option_Msg, %v1566
+    %v1567 = val_ref %m
+    %v1568 = val_ref %ok
+    %v1569 = struct.get %v1567, ok
+    br %v1569, label %bb1, label %bb2
+  bb1: [if.then]
+    %v1574 = val_ref %m
+    %v1575 = val_ref %value
+    %v1576 = struct.get %v1574, value
+    %v1577 = val_ref %text
+    %v1578 = struct.get %v1576, text
+    %v1579 = call void @fmt.Println_string(%v1578)
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v1580 = val_ref %ch
+    <nil> = call void @nsoar_chan_close(%v1580)
+    drop %m : stack
+    drop %ch : chan
+    ret void
+}
+

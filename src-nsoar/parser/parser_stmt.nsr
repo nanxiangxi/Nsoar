@@ -1,0 +1,939 @@
+// 语句解析：声明块内语句、return/break/continue/defer/unsafe/for/select/extern、if/match/switch 公共逻辑。
+package parser
+
+import (
+    "nsoar/lexer"
+)
+
+impl Parser {
+    // parseIfCommon if 语句与 if 表达式共用
+    fn self mut parseIfCommon() : Node {
+        self.nextToken() // 跳过 if
+        val cond := self.parseCondExpr()
+        val body := self.parseBlock()
+        val mut alt := Node.Empty
+        if self.curIs(lexer.TokenType.ELSE)
+        {
+            self.nextToken()
+            if self.curIs(lexer.TokenType.IF)
+            {
+                alt = self.parseIfCommon()
+            }
+            else
+            {
+                alt = self.parseBlock()
+            }
+        }
+        r> Node.If(cond, body, alt)
+    }
+    // parseMatchCommon match 语句与表达式共用
+    fn self mut parseMatchCommon() : Node {
+        self.nextToken() // 跳过 match
+        val mut subject := Node.Empty
+        if !self.curIs(lexer.TokenType.LBRACE)
+        {
+            subject = self.parseCondExpr()
+        }
+        val mut cases []Case = []
+        val mut wildcard := Node.Empty
+        val mut wildShorthand := false
+        if !self.curIs(lexer.TokenType.LBRACE)
+        {
+            self.errHere("期望 '{'")
+            r> Node.Match(subject, cases, wildcard, false)
+        }
+        val matchOpenLine := self.cur.pos.line
+        self.nextToken() // 跳过 {
+        // match 主体**仅多行**（16_enum.md §4）：'{' 后必须换行
+        if !self.curIs(lexer.TokenType.RBRACE) && self.cur.pos.line == matchOpenLine
+        {
+            self.errHere("match 块的 '{' 后必须换行")
+        }
+        val mut seenWildcard := false
+        for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.UNDERSCORE)
+            {
+                // 通配分支规则（16_enum.md §5.2）：只能出现一次，且必须最后。
+                // 重复出现时报「只能出现一次」即可，不再叠报「必须最后」
+                // （同一个 `_` 的两种说法，不重复报）。
+                val dupWildcard := seenWildcard
+                if dupWildcard
+                {
+                    self.errHere("通配分支 _ 只能出现一次")
+                }
+                seenWildcard = true
+                self.nextToken()
+                if self.curIs(lexer.TokenType.ASSIGN) && self.peekIs(lexer.TokenType.GT)
+                {
+                    val arrowLine := self.cur.pos.line
+                    self.nextToken()
+                    self.nextToken()
+                    val wildBody, isWildShort := self.parseArmBody(arrowLine)
+                    wildShorthand = isWildShort
+                    wildcard = wildBody
+                }
+                // 通配之后若还有**非通配**分支 → 违反「_ 必须放在最后」。
+                // 后面若只是重复的 `_`，由「只能出现一次」负责报，不叠报。
+                if !dupWildcard && self.nextArmIsNotWildcard()
+                {
+                    self.errHere("通配分支 _ 必须放在最后")
+                }
+                continue
+            }
+            if !self.curIs(lexer.TokenType.IDENT)
+            {
+                self.nextToken()
+                continue
+            }
+            val pattern := self.parsePattern()
+            val mut bindings []string = []
+            val mut hasBindings := false
+            if self.curIs(lexer.TokenType.LPAREN)
+            {
+                bindings = self.parseBindings()
+                hasBindings = true
+            }
+            if self.curIs(lexer.TokenType.ASSIGN) && self.peekIs(lexer.TokenType.GT)
+            {
+                val arrowLine := self.cur.pos.line
+                self.nextToken()
+                self.nextToken()
+                val body, armShorthand := self.parseArmBody(arrowLine)
+                cases.push(Case {
+                    pattern: pattern
+                    body: body
+                    bindings: bindings
+                    hasBindings: hasBindings
+                    shorthand: armShorthand
+                })
+            }
+            else
+            {
+                self.errHere("match 分支期望 '=>'")
+                self.nextToken()
+            }
+        }
+        if self.curIs(lexer.TokenType.RBRACE)
+        {
+            // match 块的 '}' 必须独占一行（有分支时，且与前一 token 同行）。
+            if (cases.len() > 0 || KindOf(wildcard) != Kind.NONE) && self.prev.pos.line == self.cur.pos.line
+            {
+                self.errHere("match 块的 '}' 必须独占一行")
+            }
+            self.nextToken()
+        }
+        r> Node.Match(subject, cases, wildcard, wildShorthand)
+    }
+    // parsePattern 解析 match 模式（Enum.Variant 或 pkg.Enum.Variant）
+    fn self mut parsePattern() : Node {
+        val mut pat := NewIdent(self.takeLit())
+        self.nextToken()
+        for self.curIs(lexer.TokenType.DOT)
+        {
+            self.nextToken()
+            if !self.curIs(lexer.TokenType.IDENT)
+            {
+                break
+            }
+            val right := NewIdent(self.takeLit())
+            self.nextToken()
+            pat = Node.Infix(pat, ".", right)
+        }
+        r> pat
+    }
+    // parseBindings 解析模式载荷绑定 (a, b) / (_, x)
+    fn self mut parseBindings() : []string {
+        val mut out []string = []
+        self.nextToken() // 跳过 (
+        if self.curIs(lexer.TokenType.RPAREN)
+        {
+            self.nextToken()
+            r> out
+        }
+        for !self.curIs(lexer.TokenType.RPAREN) && !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.COMMA)
+            {
+                self.nextToken()
+                continue
+            }
+            if self.curIs(lexer.TokenType.UNDERSCORE)
+            {
+                out.push("_")
+                self.nextToken()
+                continue
+            }
+            if self.curIs(lexer.TokenType.IDENT)
+            {
+                out.push(self.takeLit())
+                self.nextToken()
+                continue
+            }
+            self.errHere("match 绑定必须是变量名或 '_'")
+            self.nextToken()
+        }
+        if self.curIs(lexer.TokenType.RPAREN)
+        {
+            self.nextToken()
+        }
+        r> out
+    }
+    // parseArmBody 分支体：`{ ... }` 或 `表达式`（无块简写，须与 `=>` 同行）
+    // 返回 (body, shorthand)，对齐 Go parseMatchArmBody。
+    fn self mut parseArmBody(arrowLine i64) : (Node, bool) {
+        if self.curIs(lexer.TokenType.LBRACE)
+        {
+            r> self.parseBlock(), false
+        }
+        // 无块简写：必须与 `=>` 写在同一行（表达式的首个 token 行 = arrowLine）
+        if self.cur.pos.line != arrowLine
+        {
+            self.errHere("match 分支的无块简写必须与 '=>' 写在同一行")
+        }
+        val saved := self.matchShorthand
+        self.matchShorthand = true
+        val e := self.parseExpr(Lowest())
+        self.matchShorthand = saved
+        // 分支之间不能用逗号分隔
+        if self.curIs(lexer.TokenType.COMMA)
+        {
+            self.errHere("match 分支之间不能用逗号分隔")
+        }
+        val mut stmts []Node = []
+        stmts.push(Node.ExprStmt(Node.Yield(e)))
+        r> NewBlock(stmts), true
+    }
+
+    fn self mut parseSwitchCommon() : Node {
+        self.nextToken() // 跳过 switch
+        val mut subject := Node.Empty
+        if !self.curIs(lexer.TokenType.LBRACE)
+        {
+            subject = self.parseCondExpr()
+        }
+        val mut cases []SwitchCase = []
+        val mut defaultBody := Node.Empty
+        if !self.curIs(lexer.TokenType.LBRACE)
+        {
+            self.errHere("期望 '{'")
+            r> Node.Switch(subject, cases, defaultBody)
+        }
+        val openLine := self.cur.pos.line
+        self.nextToken() // 跳过 {
+        // switch 外层块布局（12_block_syntax.md）：`{` 右侧不能有内容、
+        // `}` 独占一行。整块单行（含所有 case）允许，判据是 `}` 与 `{` 同行。
+        val mut seenDefault := false
+        self.firstCaseLine = 0
+        for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.CASE)
+            {
+                self.nextToken()
+                if self.firstCaseLine == 0
+                {
+                    self.firstCaseLine = self.cur.pos.line
+                }
+                val mut vals []Node = []
+                for !self.curIs(lexer.TokenType.COLON) && !self.curIs(lexer.TokenType.EOF)
+                {
+                    if self.curIs(lexer.TokenType.COMMA)
+                    {
+                        self.nextToken()
+                        continue
+                    }
+                    vals.push(self.parseExpr(Lowest()))
+                }
+                if self.curIs(lexer.TokenType.COLON)
+                {
+                    self.nextToken()
+                }
+                val body := self.parseBlock()
+                cases.push(SwitchCase { values: vals, body: body })
+                continue
+            }
+            if self.curIs(lexer.TokenType.DEFAULT)
+            {
+                if self.firstCaseLine == 0
+                {
+                    self.firstCaseLine = self.cur.pos.line
+                }
+                if seenDefault
+                {
+                    self.errHere("switch 最多只能有一个 default 分支")
+                }
+                seenDefault = true
+                self.nextToken()
+                if self.curIs(lexer.TokenType.COLON)
+                {
+                    self.nextToken()
+                }
+                defaultBody = self.parseBlock()
+                continue
+            }
+            self.nextToken()
+        }
+        if self.curIs(lexer.TokenType.RBRACE)
+        {
+            val closeLine := self.cur.pos.line
+            if closeLine != openLine
+            {
+                // 多行：`{` 后必须换行、`}` 必须独占一行
+                if self.firstCaseLine == openLine
+                {
+                    self.errHere("switch 块的 '{' 后必须换行")
+                }
+                if self.prev.pos.line == closeLine
+                {
+                    self.errHere("switch 块的 '}' 必须独占一行")
+                }
+            }
+            self.nextToken()
+        }
+        r> Node.Switch(subject, cases, defaultBody)
+    }
+}
+// nodeChainName 点号链的名字拼接（供 nodeNameOf 使用）
+fn nodeChainName(left Node, op string, right Node) : string {
+    if op != "."
+    {
+        r> ""
+    }
+    val l := nodeNameOf(left)
+    val r := nodeNameOf(right)
+    if l == ""
+    {
+        r> r
+    }
+    if r == ""
+    {
+        r> l
+    }
+    r> l + "." + r
+}
+// nodeNameOf 取节点若是标识符/点号链则返回其文本名
+fn nodeNameOf(n Node) : string {
+    r> match n
+    {
+        Node.Ident(name) => name
+        Node.Infix(left, op, right) => nodeChainName(left, op, right)
+        _ => ""
+    }
+}
+impl Parser {
+    // isValBlock `val (` / `val mut (` —— 一次声明多个变量
+    fn self curIsValBlock() : bool {
+        if !self.curIs(lexer.TokenType.VAL)
+        {
+            r> false
+        }
+        // `val (` 或 `val mut (` 两种写法（规格 §5.4）
+        if self.peekIs(lexer.TokenType.LPAREN)
+        {
+            r> true
+        }
+        if self.peekIs(lexer.TokenType.MUT) && self.peek2Is(lexer.TokenType.LPAREN)
+        {
+            r> true
+        }
+        r> false
+    }
+    // parseExprStmt 表达式语句
+    fn self mut parseExprStmt() : Node {
+        val e := self.parseExpr(Lowest())
+        r> Node.ExprStmt(e)
+    }
+    // parseReturnStmt r> a, b
+    fn self mut parseReturnStmt() : Node {
+        self.nextToken() // 跳过 r>
+        val mut vals []Node = []
+        if !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF) &&
+           !self.curIs(lexer.TokenType.SEMICOLON)
+        {
+            if !self.stmtEndsHere()
+            {
+                vals = self.parseExprSeq(lexer.TokenType.RBRACE)
+            }
+        }
+        r> Node.Return(vals)
+    }
+    // stmtEndsHere 判断当前 token 是否已处于语句结束位置
+    fn self stmtEndsHere() : bool {
+        r> self.curIs(lexer.TokenType.RBRACE) || self.curIs(lexer.TokenType.EOF)
+    }
+    // parseBreakStmt
+    fn self mut parseBreakStmt() : Node {
+        self.nextToken()
+        r> Node.Break
+    }
+    // parseContinueStmt
+    fn self mut parseContinueStmt() : Node {
+        self.nextToken()
+        r> Node.Continue
+    }
+    // parseDeferStmt defer expr
+    fn self mut parseDeferStmt() : Node {
+        self.nextToken()
+        val e := self.parseExpr(Lowest())
+        r> Node.Defer(e)
+    }
+    // parseUnsafeStmt unsafe { ... }
+    fn self mut parseUnsafeStmt() : Node {
+        val kwPos := self.cur.pos
+        self.nextToken()
+        if !self.curIs(lexer.TokenType.LBRACE)
+        {
+            self.errAt(kwPos, "unsafe 已从 Nsoar 用户语法移除（底层能力由编译器自动生成，见 19_unsafe.md §1）")
+            r> Node.Unsafe(Node.Empty)
+        }
+        self.errAt(kwPos, "unsafe 已从 Nsoar 用户语法移除（底层能力由编译器自动生成，见 19_unsafe.md §1）")
+        val body := self.parseBlockOpt(true, "unsafe")
+        r> Node.Unsafe(body)
+    }
+    // parseForStmt for 循环（for-in / 三段式 / 条件式）
+    fn self mut parseForStmt() : Node {
+        self.nextToken() // 跳过 for
+        val mut init := Node.Empty
+        val mut cond := Node.Empty
+        val mut update := Node.Empty
+        val mut indexVar := ""
+        val mut iterVar := ""
+        val mut iterExpr := Node.Empty
+        val emptyParams []Param = []
+
+        // for-in：for v in xs / for i, v in xs / for _, v in xs
+        if self.isBindingToken() && self.peekIs(lexer.TokenType.IN)
+        {
+            iterVar = self.consumeBindingName()
+            self.nextToken() // 跳过 in
+            iterExpr = self.parseCondExpr()
+            val body := self.parseBlock()
+            r> Node.For(init, cond, update, indexVar, iterVar, iterExpr, body)
+        }
+        if self.isBindingToken() && self.peekIs(lexer.TokenType.COMMA)
+        {
+            indexVar = self.consumeBindingName()
+            self.nextToken() // 跳过 ,
+            iterVar = self.consumeBindingName()
+            if self.curIs(lexer.TokenType.IN)
+            {
+                self.nextToken()
+                iterExpr = self.parseCondExpr()
+                val body := self.parseBlock()
+                r> Node.For(init, cond, update, indexVar, iterVar, iterExpr, body)
+            }
+        }
+        // 三段式 / 条件式
+        if !self.curIs(lexer.TokenType.LBRACE)
+        {
+            // for 的初始化子句只允许**单个**变量声明（for.md §2.3）：
+            // `for val mut i := 0, i < 20, i = i + 1`。
+            // 复用 parseValStmt 会把后面的 `, cond` 当成多变量声明
+            // （`val a, b := f()` 的语法），于是条件子句被吃掉。
+            //
+            // 分流：先看这一子句是**条件式**还是**三段式初始化**。
+            // `for i < 3 { ... }`        → 条件式（init 即条件）
+            // `for i := 0, cond, upd {`  → 三段式
+            // 判据是「到 `{` 之前有没有顶层逗号」——有逗号才是三段式。
+            if !self.forHasTopComma()
+            {
+                cond = self.parseCondExpr()
+                val body0 := self.parseBlock()
+                r> Node.For(init, cond, update, indexVar, iterVar, iterExpr, body0)
+            }
+            if self.curIs(lexer.TokenType.VAL)
+            {
+                init = self.parseForValStmt()
+            }
+            else
+            {
+                // 三段式 for 的初始化必须是 val 声明（04_for.md §2.3）：
+                // `for i := 0, ...` 这种隐式声明会被当成普通表达式语句，
+                // 语义上等价于「引用未定义变量」，必须在语法阶段拒绝。
+                self.errHere("三段式 for 的初始化必须使用 val 声明")
+                init = self.parseStmt()
+            }
+            if self.curIs(lexer.TokenType.COMMA)
+            {
+                self.nextToken()
+                cond = self.parseCondExpr()
+                if !self.curIs(lexer.TokenType.COMMA)
+                {
+                    self.errHere("三段式 for 需要 init, condition, update 三段")
+                }
+                if self.curIs(lexer.TokenType.COMMA)
+                {
+                    self.nextToken()
+                    // 更新子句同样不能把结尾 `{` 当结构体字面量：
+                    // `for i := 0, i < 3, i = i + 1 { ... }`
+                    // 直接 parseStmt 会走 parseExprStmt → `=` 右侧吃到 `{`
+                    // → 报「结构体字面量期望 ':'」并把循环体吞掉。
+                    val upd := self.parseCondExpr()
+                    update = Node.ExprStmt(upd)
+                }
+            }
+            else
+            {
+                // forHasTopComma 判真是有逗号的；走到这里说明条件式已被上面处理。
+                cond = nodeOfStmt(init)
+                init = Node.Empty.clone()
+            }
+        }
+        val body := self.parseBlock()
+        r> Node.For(init, cond, update, indexVar, iterVar, iterExpr, body)
+    }
+    // parseSelectStmt select { case v := ch: {...} case ch <- v: {...} default: {...} }
+    //
+    // 分支写法（并发规范 §2.5）：
+    //   case v := ch:     接收并绑定 Option<T>
+    //   case ch <- expr:  发送
+    //   case ch:          只等待就绪
+    //   default:          无就绪通道时立即走这里
+    // selectRecvChan 从 `ch.recv()` 中拆出通道表达式（对齐 Go parseSelectStmt）。
+    // 不是 recv 调用时返回 ok=false，调用方保留原表达式。
+    fn self selectRecvChan(expr Node) : (Node, bool) {
+        match expr.clone()
+        {
+            parser.Node.Call(callee, args, typeArgs) =>
+            {
+                if args.len() != 0
+                {
+                    r> Node.Empty, false
+                }
+                match callee
+                {
+                    parser.Node.Infix(left, op, right) =>
+                    {
+                        if op == "."
+                        {
+                            match right
+                            {
+                                parser.Node.Ident(name) =>
+                                {
+                                    if name == "recv"
+                                    {
+                                        r> left, true
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        r> Node.Empty, false
+    }
+
+    // selectSendParts 从 `ch.send(v)` 中拆出 (通道, 发送值)（对齐 Go）。
+    fn self selectSendParts(expr Node) : (Node, Node, bool) {
+        match expr.clone()
+        {
+            parser.Node.Call(callee, args, typeArgs) =>
+            {
+                if args.len() != 1
+                {
+                    r> Node.Empty, Node.Empty, false
+                }
+                match callee
+                {
+                    parser.Node.Infix(left, op, right) =>
+                    {
+                        if op == "."
+                        {
+                            match right
+                            {
+                                parser.Node.Ident(name) =>
+                                {
+                                    if name == "send"
+                                    {
+                                        r> left, args[0], true
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        r> Node.Empty, Node.Empty, false
+    }
+
+    fn self mut parseSelectStmt() : Node {
+        self.nextToken() // 跳过 select
+        val mut arms []SelectArm = []
+        val mut defaultBody := Node.Empty
+        if !self.curIs(lexer.TokenType.LBRACE)
+        {
+            self.errHere("select 后期望 '{'")
+            r> Node.Select(arms, defaultBody)
+        }
+        self.nextToken() // 跳过 {
+        for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.CASE)
+            {
+                self.nextToken() // 跳过 case
+                val mut varName := ""
+                val mut chanExpr := Node.Empty
+                val mut sendValue := Node.Empty
+                // 接收：`v := ch` / `v, ok := ch`
+                if (self.curIs(lexer.TokenType.IDENT) || self.curIs(lexer.TokenType.UNDERSCORE)) &&
+                   self.peekIs(lexer.TokenType.COLON_EQ)
+                {
+                    varName = self.takeLit()
+                    self.nextToken() // 跳过 v
+                    self.nextToken() // 跳过 :=
+                    // 可选的 `, ok` 第二绑定：只消费不保留
+                    if self.curIs(lexer.TokenType.COMMA)
+                    {
+                        self.nextToken()
+                        if self.curIs(lexer.TokenType.IDENT) || self.curIs(lexer.TokenType.UNDERSCORE)
+                        {
+                            self.nextToken()
+                        }
+                    }
+                    chanExpr = self.parseExpr(Lowest())
+                    val recvChan, isRecv := self.selectRecvChan(chanExpr)
+                    if isRecv
+                    {
+                        chanExpr = recvChan
+                    }
+                }
+                else
+                {
+                    // `ch.send(v)` / `ch <- v` / `ch`
+                    val first := self.parseExpr(Lowest())
+                    val sendChan, sendVal, isSend := self.selectSendParts(first.clone())
+                    if isSend
+                    {
+                        chanExpr = sendChan
+                        sendValue = sendVal
+                    }
+                    else if self.curIs(lexer.TokenType.ARROW)
+                    {
+                        self.nextToken()
+                        sendValue = self.parseExpr(Lowest())
+                        chanExpr = first
+                    }
+                    else
+                    {
+                        chanExpr = first
+                    }
+                }
+                if self.curIs(lexer.TokenType.COLON)
+                {
+                    self.nextToken()
+                }
+                val body := self.parseBlock()
+                arms.push(SelectArm {
+                    varName: varName
+                    chanExpr: chanExpr
+                    sendValue: sendValue
+                    body: body
+                })
+                continue
+            }
+            if self.curIs(lexer.TokenType.DEFAULT)
+            {
+                self.nextToken()
+                if self.curIs(lexer.TokenType.COLON)
+                {
+                    self.nextToken()
+                }
+                defaultBody = self.parseBlock()
+                continue
+            }
+            self.stuck("select 分支期望 'case' 或 'default'")
+        }
+        if self.curIs(lexer.TokenType.RBRACE)
+        {
+            self.nextToken()
+        }
+        r> Node.Select(arms, defaultBody)
+    }
+    // parseThreadLocalStmtBody thread_local 的公共尾部
+    // isTLAs 区分 thread_local 与 thread_local_as（后者是标准库专属）。
+    fn self mut parseThreadLocalStmtBody(isTLAs bool) : Node {
+        val mut names []string = []
+        val mut types []string = []
+        val mut values []Node = []
+        val mut isMut := false
+        if self.curIs(lexer.TokenType.MUT)
+        {
+            isMut = true
+            self.nextToken()
+        }
+        if self.curIs(lexer.TokenType.IDENT) || self.curIs(lexer.TokenType.UNDERSCORE)
+        {
+            names.push(self.takeLit())
+            self.nextToken()
+        }
+        if self.isTypeStart()
+        {
+            types.push(self.parseTypeName())
+        }
+        if self.curIs(lexer.TokenType.ASSIGN) || self.curIs(lexer.TokenType.COLON_EQ)
+        {
+            self.nextToken()
+            values.push(self.parseExpr(Lowest()))
+        }
+        r> Node.Val(names, types, values, isMut, false, true, isTLAs, "")
+    }
+    // checkValInitStyle 校验 val 的初始化写法（01_val.md §1）：
+    //   - 无类型标注 → 必须用 `:=`（推断）
+    //   - 有类型标注 → 必须用 `=`（显式）
+    // 混用是语法错误，必须在解析阶段报，否则到语义层会变成「赋值给未声明变量」
+    // 之类的误导性诊断。
+    fn self mut checkValInitStyle(hasType bool, op lexer.TokenType) {
+        if !hasType && op == lexer.TokenType.ASSIGN
+        {
+            self.errHere("无类型标注的声明必须使用 ':=' 进行类型推断")
+        }
+        else if hasType && op == lexer.TokenType.COLON_EQ
+        {
+            self.errHere("显式类型初始化必须使用 '='，不能与 ':=' 混用")
+        }
+    }
+    // nextArmIsNotWildcard 当前 token 处是否紧跟一个**非通配**分支。
+    fn self nextArmIsNotWildcard() : bool {
+        if self.curIs(lexer.TokenType.RBRACE) || self.curIs(lexer.TokenType.EOF)
+        {
+            r> false
+        }
+        r> !self.curIs(lexer.TokenType.UNDERSCORE)
+    }
+    // isTypeStart 当前 token 能否开始一个类型名。
+    //
+    // 必须包含**类型关键字**（i64/i8/u8/string/f64/u8/u8…）：
+    // `val a i8 = 1` 的类型标注是关键字而不是 IDENT，
+    // 之前只认 IDENT/LBRACKET 会让类型标注被当成表达式起点。
+    fn self isTypeStart() : bool {
+        val k := self.cur.typ
+        r> k == lexer.TokenType.IDENT || k == lexer.TokenType.LBRACKET ||
+           k == lexer.TokenType.FN || isTypeKw(k)
+    }
+    // forHasTopComma 从当前位置扫到 `{`（或语句边界）之间是否存在顶层逗号。
+    //
+    // 用于区分 `for cond { }` 与 `for init, cond, upd { }`：
+    // 深度 0 的逗号是子句分隔，嵌套括号/方括号里的不算。
+    fn self forHasTopComma() : bool {
+        val mut i := self.pos - 1
+        if i < 0
+        {
+            i = 0
+        }
+        val mut depth := 0
+        for i < self.tokens.len()
+        {
+            val t := self.tokens[i].typ
+            if t == lexer.TokenType.LPAREN || t == lexer.TokenType.LBRACKET
+            {
+                depth = depth + 1
+            }
+            else if t == lexer.TokenType.RPAREN || t == lexer.TokenType.RBRACKET
+            {
+                if depth > 0
+                {
+                    depth = depth - 1
+                }
+            }
+            else if depth == 0 && t == lexer.TokenType.COMMA
+            {
+                r> true
+            }
+            else if depth == 0 && (t == lexer.TokenType.LBRACE || t == lexer.TokenType.RBRACE ||
+                                   t == lexer.TokenType.EOF)
+            {
+                r> false
+            }
+            i = i + 1
+        }
+        r> false
+    }
+    // parseForValStmt for 三段式的 `val [mut] i [T] := v` 初始化子句。
+    //
+    // 只解析**一个**变量名：与普通 val 声明的区别就在这里，普通声明允许
+    // `val a, b := f()` 的多目标解包。
+    fn self mut parseForValStmt() : Node {
+        self.nextToken() // 跳过 val
+        val mut isMut := false
+        if self.curIs(lexer.TokenType.MUT)
+        {
+            isMut = true
+            self.nextToken()
+        }
+        val mut names []string = []
+        val mut types []string = []
+        val mut values []Node = []
+        if self.curIs(lexer.TokenType.IDENT) || self.curIs(lexer.TokenType.UNDERSCORE)
+        {
+            names.push(self.takeLit())
+            self.nextToken()
+        }
+        else
+        {
+            self.stuck("for 初始化子句期望变量名")
+        }
+        // 类型标注（空格形式）
+        if self.isTypeStart()
+        {
+            types.push(self.parseTypeName())
+        }
+        if self.curIs(lexer.TokenType.COLON_EQ) || self.curIs(lexer.TokenType.ASSIGN)
+        {
+            self.checkValInitStyle(types.len() > 0, self.cur.typ)
+            self.nextToken()
+            // for 初始化子句**只解析单个值**：后面的逗号属于条件/更新子句
+            // （`for val mut i := 0, i < 20, i = i + 1`）。
+            values.push(self.parseExpr(Lowest()))
+        }
+        r> Node.Val(names, types, values, isMut, false, false, false, "")
+    }
+    // isBindingToken for-in 绑定名位置（标识符或 `_`）
+    fn self isBindingToken() : bool {
+        r> self.curIs(lexer.TokenType.IDENT) || self.curIs(lexer.TokenType.UNDERSCORE)
+    }
+    // consumeBindingName 消费一个绑定名并返回其文本
+    fn self mut consumeBindingName() : string {
+        if self.curIs(lexer.TokenType.UNDERSCORE)
+        {
+            self.nextToken()
+            r> "_"
+        }
+        val n := self.takeLit()
+        self.nextToken()
+        r> n
+    }
+}
+// nodeOfStmt 取语句内部的表达式（条件式 for 用）
+fn nodeOfStmt(s Node) : Node {
+    r> match s
+    {
+        Node.ExprStmt(e) => e
+        _ => Node.Empty
+    }
+}
+impl Parser {
+    // parseBlock 解析 { ... } 代码块（通用块布局：'{' 后换行、'}' 独占一行）
+    fn self mut parseBlock() : Node {
+        r> self.parseBlockOpt(false, "")
+    }
+    // parseBlockOpt 带布局强制的块解析。requireMulti=true（scope/try_scope/unsafe
+    // 等「仅多行」块）：即使块写成单行也强制检查 { / } 两侧布局，kind 作消息标签。
+    fn self mut parseBlockOpt(requireMulti bool, kind string) : Node {
+        if !self.curIs(lexer.TokenType.LBRACE)
+        {
+            self.errHere("期望 '{'")
+            r> NewEmptyBlock()
+        }
+        val openLine := self.cur.pos.line
+        self.nextToken() // 跳过 {
+        self.blockDepth = self.blockDepth + 1
+        // 单行块：`{ stmt }` / `{}`（12_block_syntax.md §3/§4 明确允许）。
+        // 判据是 `{` 后有内容且与 `{` 同行。单行块里语句序列用 `;` 或直接
+        // 顺序排列（`fn f() : i64 { r> 1 }` 最常见）。
+        val mut singleLine := false
+        if self.curIs(lexer.TokenType.RBRACE)
+        {
+            // 空块 `{}`：仅多行块（scope/try_scope/unsafe）即使是空块也必须
+            // `{` 换行、`}` 独占行，故在此也检查（对齐 Go parseScope 的空块规则）。
+            if requireMulti && self.cur.pos.line == openLine
+            {
+                self.errHere(kind + " 块的 '{' 后必须换行")
+            }
+            self.nextToken()
+            self.blockDepth = self.blockDepth - 1
+            r> NewBlock(self.emptyNodes())
+        }
+        if self.cur.pos.line == openLine
+        {
+            singleLine = true
+        }
+        val mut stmts []Node = []
+        val mut firstStmtLine := 0
+        for !self.curIs(lexer.TokenType.RBRACE) && !self.curIs(lexer.TokenType.EOF)
+        {
+            if self.curIs(lexer.TokenType.SEMICOLON)
+            {
+                self.rejectSemicolon()
+                continue
+            }
+            // val 块 `val (a := 1, b := 2)` 展开成多条声明（规格 §5.4）
+            if self.curIsValBlock()
+            {
+                val decls := self.parseValBlock()
+                val mut i := 0
+                for i < decls.len()
+                {
+                    stmts.push(decls[i])
+                    i = i + 1
+                }
+                continue
+            }
+            val stmtLine := self.cur.pos.line
+            val s := self.parseStmt()
+            val k := KindOf(s)
+            if k != Kind.NONE
+            {
+                if stmts.len() == 0
+                {
+                    firstStmtLine = stmtLine
+                }
+                stmts.push(s)
+                // 单行块：一条语句后就该收尾（之后的 `}` 由下面统一消费）
+                if singleLine && self.curIs(lexer.TokenType.RBRACE)
+                {
+                    break
+                }
+
+            }
+            else
+            {
+                self.synchronize()
+            }
+        }
+        self.blockDepth = self.blockDepth - 1
+        if self.curIs(lexer.TokenType.RBRACE)
+        {
+            // 布局校验（12_block_syntax.md §1，判据是**分隔符两侧**）：
+            //   - 块按 `}` 行号区分形态：`}` 与 `{` 同行 = 单行块，否则多行块。
+            //   - 多行块：`{` 右侧不能有内容（首语句必须在 `{` 的下一行）；
+            //             `}` 左侧不能有内容（末尾 token 不能在 `}` 所在行）。
+            //   - 单行块：`{` 右侧与 `}` 左侧都应有内容（空块 `{}` 除外）。
+            val closeLine := self.cur.pos.line
+            if requireMulti
+            {
+                // 仅多行块（scope/try_scope/unsafe）：无论单行多行都必须检查两侧。
+                val label := kind + " 块的"
+                if stmts.len() > 0 && firstStmtLine == openLine
+                {
+                    self.errHere(label + " '{' 后必须换行")
+                }
+                if stmts.len() > 0 && self.prev.pos.line == closeLine
+                {
+                    self.errHere(label + " '}' 必须独占一行")
+                }
+            }
+            else if closeLine != openLine
+            {
+                // 多行块
+                if stmts.len() > 0 && firstStmtLine == openLine
+                {
+                    self.errHere("多行块的 '{' 后必须换行")
+                }
+                if stmts.len() > 0 && self.prev.pos.line == closeLine
+                {
+                    self.errHere("多行块的 '}' 必须独占一行")
+                }
+            }
+            self.nextToken()
+        }
+        r> NewBlock(stmts)
+    }
+}

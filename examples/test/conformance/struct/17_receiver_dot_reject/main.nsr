@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §4
+// 设计要求: 方法接收者必须使用空格形式 `fn self Method()`，禁止点号写法
+// 判定点: fn self.get() 必须编译失败
+package main
+
+struct Point
+{
+    x i64
+}
+
+impl Point
+{
+    fn self.get() : i64
+    {
+        r> self.x
+    }
+}
+
+fn main()
+{
+}

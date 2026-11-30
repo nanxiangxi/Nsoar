@@ -1,0 +1,16 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = call i64 @nsoar_chan_new(1, c"i8", c"")
+    %ch = val_decl Chan<[]i64>, %v40
+    %v41 = arr.new i64
+    arr.set %v41, 0, 4
+    arr.set %v41, 1, 5
+    %data = val_decl []i64, %v41
+    scope_end %fn_exit pops=1 vars=[ch data]
+    ret void
+}
+

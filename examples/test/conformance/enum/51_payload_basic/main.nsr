@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1（D331）
+// 设计要求: 枚举变体可以携带载荷；match 模式按位置绑定载荷字段
+// 判定点: 构造 / 穷尽 match / 绑定变量 / 无载荷变体混用
+
+package main
+
+import "fmt"
+
+enum Shape
+{
+    Circle(radius i64)
+    Rect(w i64, h i64)
+    Empty
+}
+
+fn area(s Shape) : i64
+{
+    r> match s
+    {
+        Shape.Circle(r) => r * r * 3
+        Shape.Rect(w, h) => w * h
+        Shape.Empty => 0
+    }
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(area(Shape.Circle(3))))
+    fmt.Println(fmt.ToString(area(Shape.Rect(2, 4))))
+    fmt.Println(fmt.ToString(area(Shape.Empty)))
+}

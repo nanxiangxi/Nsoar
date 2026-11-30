@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3.3 / §8
+// 设计要求: Map 值为带自定义析构的结构体时，Map 释放对每个值调用 drop
+// 判定点: Map 长度 2；作用域结束时输出 drop a、drop b
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn main()
+{
+    val mut m map[string]Res = {}
+    m.set("a", Res{ name: "a" })
+    m.set("b", Res{ name: "b" })
+    fmt.Println(fmt.ToString(m.len()))
+    fmt.Println("end")
+}

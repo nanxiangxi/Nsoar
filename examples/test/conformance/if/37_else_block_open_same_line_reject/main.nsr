@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §4
+// 设计要求: 多行 else 块的 '{' 右侧不能有内容
+// 判定点: }else{ 后同一行写语句必须编译失败
+
+package main
+import "fmt"
+
+fn main()
+{
+    val value := -1
+    if value > 0
+    {
+        fmt.Println("a")
+    }else{ fmt.Println("b")
+    }
+}

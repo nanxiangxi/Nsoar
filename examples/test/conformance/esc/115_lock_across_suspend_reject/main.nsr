@@ -1,0 +1,38 @@
+// 设计来源: docs/语言文档/09_编译器/08_并发生命周期模型.md §6.2
+// 设计要求: 不允许持锁跨挂起点——持锁期间挂起会让另一任务永久等锁。
+// 判定点: Lock() 后未 Unlock 就 recv()!，必须编译失败
+package main
+import "fmt"
+
+struct Locker
+{
+    v i64
+}
+
+impl Locker
+{
+    fn self Lock()
+    {
+        self.v = 1
+    }
+
+    fn self Unlock()
+    {
+        self.v = 0
+    }
+}
+
+fn risky(ch Chan<i64>, l Locker)
+{
+    l.Lock()
+    val m := ch.recv()!
+    l.Unlock()
+    fmt.ToString(m.value)
+}
+
+fn main()
+{
+    val l := Locker { v: 0 }
+    val ch Chan<i64> = chan.new(1)
+    risky(ch, l)!
+}

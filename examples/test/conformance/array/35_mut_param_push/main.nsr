@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §4、§8
+// 设计要求: 函数参数是可变的局部绑定；会修改的参数传递视为移动
+// 判定点: 参数内 push 成功，返回修改后的元素与长度
+
+package main
+import "fmt"
+
+fn fill(a []i64) : i64
+{
+    assume(a.len() > 0)
+    a[0] = 7
+    a.push(8)
+    assume(a.len() > 0)
+    r> a[0] + a.len()
+}
+
+fn main()
+{
+    val mut a := [1, 2]
+    fmt.Println(fmt.ToString(fill(a)))
+}

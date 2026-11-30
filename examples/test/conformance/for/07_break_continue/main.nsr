@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §6
+// 设计要求: break 跳出当前循环；continue 跳过本次迭代
+// 判定点: 条件循环中 continue 跳过 2，break 在 5 终止
+package main
+import "fmt"
+
+fn main() {
+    val mut index := 0
+    for index < 6
+    {
+        index = index + 1
+        if index == 2
+        {
+            continue
+        }
+        if index == 5
+        {
+            break
+        }
+        fmt.Println(fmt.ToString(index))
+    }
+}

@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §2
+// 设计要求: val 块内所有条目共享不可变性
+// 判定点: 对 val 块条目重新赋值必须编译失败
+
+package main
+
+fn main() {
+    val ( alpha := 1, beta := 2 )
+    alpha = 3
+}

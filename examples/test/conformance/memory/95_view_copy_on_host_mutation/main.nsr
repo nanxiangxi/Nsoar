@@ -1,0 +1,21 @@
+// 设计来源: docs/开发流程/内存管理/设计-S6跨region与聚类.md §6（S6-3）
+// 设计要求: 宿主在视图**仍存活**时被改写，`val b := a[0]` 必须保持值语义
+//           （b 读到绑定时的副本），编译器不得把这次克隆改成零拷贝视图。
+// 判定点: 两次读取 b.x 都是 1；宿主改为 9 后 b 不变。
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+fn main()
+{
+    val mut a []P = []
+    a.push(P { x: 1 })
+    val b := a[0]
+    fmt.Println(fmt.ToString(b.x))
+    a[0].x = 9
+    fmt.Println(fmt.ToString(b.x))
+}

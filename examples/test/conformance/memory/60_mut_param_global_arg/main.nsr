@@ -1,0 +1,31 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（D309）
+// 设计要求: `mut` 实例可以是**全局变量**；全局符号本身就是地址。
+// 判定点: 标量与容器两类全局都写回成功。
+// 回归点: 全局实参曾生成非法 IR `call void @f(* %G)`（clang 报 expected type）。
+package main
+
+import "fmt"
+
+val mut G := 0
+val mut GA []i64 = []
+
+fn bump(mut n i64, k i64)
+{
+    n = n + k
+}
+
+fn pushOne(mut xs []i64)
+{
+    xs.push(1)
+}
+
+fn main()
+{
+    bump(G, 5)
+    fmt.Println(fmt.ToString(G))   // 5
+    bump(G, 7)
+    fmt.Println(fmt.ToString(G))   // 12
+    pushOne(GA)
+    pushOne(GA)
+    fmt.Println(fmt.ToString(GA.len()))   // 2
+}

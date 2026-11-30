@@ -1,0 +1,23 @@
+// 设计来源: docs/开发流程/内存管理/设计-S6跨region与聚类.md §6（S6-3）
+// 设计要求: 借用视图 `val b := a[0]` 在「宿主在 b 的最后使用之前不再被改写、
+//           b 不逃逸、宿主 origin region 包含 b 的声明作用域」时，可省略深拷贝
+//           （编译期区间包含证明；`NSOAR_REGION_ZEROCOPY=1` 时生效）。
+// 判定点: b 读取发生在宿主改写之前；无论零拷贝开关是否开启，输出一致。
+package main
+import "fmt"
+
+struct P
+{
+    x i64
+}
+
+fn main()
+{
+    val mut a []P = []
+    a.push(P { x: 1 })
+    val b := a[0]
+    fmt.Println(fmt.ToString(b.x))
+    // b 的最后使用已结束，之后改写宿主不影响 b 的观察结果。
+    a[0].x = 9
+    fmt.Println(fmt.ToString(a[0].x))
+}

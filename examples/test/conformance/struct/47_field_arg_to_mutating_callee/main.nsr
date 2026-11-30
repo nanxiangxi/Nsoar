@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §5.1
+// 设计要求: 结构体字段容器传给会修改参数的被调方时自动深拷贝，宿主不受影响
+// 判定点: 被调方 push 后长度 3；调用方 b.items 仍为 2 个元素且可读
+package main
+import "fmt"
+
+struct Box
+{
+    items []i64
+}
+
+fn eat(xs []i64) : i64
+{
+    xs.push(9)
+    r> xs.len()
+}
+
+fn main()
+{
+    val b := Box { items: [1, 2] }
+    val n := eat(b.items)
+    fmt.Println(fmt.ToString(n))
+    fmt.Println(fmt.ToString(b.items.len()))
+}

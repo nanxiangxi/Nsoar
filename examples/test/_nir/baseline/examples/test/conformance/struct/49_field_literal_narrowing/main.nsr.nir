@@ -1,0 +1,49 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = struct.new Rec
+    struct.set %v40, n, 100
+    struct.set %v40, id, 7
+    %r = val_decl i8*, %v40
+    %v41 = val_ref %r
+    %v42 = struct.get %v41, n
+    %v43 = sext %v42
+    %v44 = call string @fmt.ToString_i64(%v43)
+    %v45 = str.concat %v44, @.str.0
+    %v46 = val_ref %r
+    %v47 = struct.get %v46, id
+    %v48 = zext %v47
+    %v49 = call string @fmt.ToString_i64(%v48)
+    %v50 = str.concat %v45, %v49
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = struct.new Rec
+    struct.set %v52, n, 1
+    struct.set %v52, id, 2
+    %m = val_decl mut i8*, %v52
+    %v53 = sub 0, 100
+    %v54 = val_ref %m
+    %v55 = trunc %v53
+    struct.set %v54, n, %v55
+    %v56 = val_ref %m
+    %v57 = trunc 4000000000
+    struct.set %v56, id, %v57
+    %v58 = val_ref %m
+    %v59 = struct.get %v58, n
+    %v60 = sext %v59
+    %v61 = call string @fmt.ToString_i64(%v60)
+    %v62 = str.concat %v61, @.str.0
+    %v63 = val_ref %m
+    %v64 = struct.get %v63, id
+    %v65 = zext %v64
+    %v66 = call string @fmt.ToString_i64(%v65)
+    %v67 = str.concat %v62, %v66
+    %v68 = call void @fmt.Println_string(%v67)
+    <nil> = call void @nsoar_string_release(%v67)
+    scope_end %fn_exit pops=0 vars=[r m]
+    ret void
+}
+

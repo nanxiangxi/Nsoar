@@ -1,0 +1,34 @@
+// 设计来源: Nsoar/pkg/std/sync/1.0.0/sync.nsr（Atomic / WaitGroup）
+// 判定点: 100 个并发任务的 Atomic.Add 与 WaitGroup Add/Done 配对，最终计数恰为 100。
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+fn worker(wg sync.WaitGroup, n sync.Atomic)
+{
+    n.Add(1)
+    wg.Done()
+}
+
+fn main()
+{
+    val mut wg := sync.WaitGroup.New()
+    val mut n := sync.Atomic.New(0)
+    wg.Add(100)
+    scope
+    {
+        val mut i := 0
+        for i < 100
+        {
+            spawn worker(wg.clone(), n.clone())
+            i = i + 1
+        }
+    }
+    wg.Wait()!
+    fmt.Println(fmt.ToString(n.Load()))
+    wg.Free()
+    n.Free()
+}

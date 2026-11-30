@@ -1,0 +1,121 @@
+// Package constexpr —— Nsoar 编译期常量表达式求值
+//
+// 对应 Go 版 src/constexpr/value.go。
+//
+// 仅依赖 core 与 parser（arena 只读访问），供语义层（类型检查/循环检测）
+// 和翻译器（常量物化）共用，避免 import cycle。
+package constexpr
+
+import (
+    "nsoar/core"
+    "nsoar/parser"
+)
+
+// Kind 常量值的种类。
+//
+// 零值必须是第一个变体（enum/13_zero_value_first_variant），
+// 与 Go 的 KindInt = iota 第 0 项一致。
+enum Kind
+{
+    // KindInt 整数（按 typ 的位宽/符号解释）
+    KindInt
+    // KindFloat 浮点数
+    KindFloat
+    // KindBool 布尔
+    KindBool
+    // KindString 字符串
+    KindString
+    // KindArray 数组/切片常量
+    KindArray
+    // KindMap Map 常量（字符串键）
+    KindMap
+    // KindStruct 结构体常量
+    KindStruct
+}
+
+// FieldValue 结构体常量字段（按声明顺序）。
+struct FieldValue
+{
+    // name 字段名
+    name string
+    // value 字段值
+    value ConstValue
+}
+
+// ConstValue 一个带类型的编译期常量值。
+//
+// 对应 Go 的 constexpr.ConstValue。复合值用平行数组承载（Go 用 []ConstValue）：
+// 递归类型 `ConstValue` 直接内联 `[]ConstValue` 在 Nsoar 里是合法的（切片元素在堆上），
+// 与 core.DataType 的 elem/key/value 同一手法。
+struct ConstValue
+{
+    // kind 常量种类
+    kind Kind
+    // typ 常量类型（core.DataType）。空表示未知。
+    typ []core.DataType
+
+    // ival 整数值（kind == KindInt 时有效，按 typ 的位宽/符号解释）
+    ival i64
+    // big 超出 i64 范围的整数字面量原始十进制串（D377）。
+    //
+    // 128 位常量（如 i128 全局常量）装不进 i64，用该字段保真传递，
+    // 空表示用 ival。否则全局 128 位常量会静默丢值成 0。
+    big string
+    // fval 浮点值（kind == KindFloat）
+    fval f64
+    // bval 布尔值（kind == KindBool）
+    bval bool
+    // sval 字符串值（kind == KindString）
+    sval string
+
+    // elems 数组元素（kind == KindArray）
+    elems []ConstValue
+    // keys Map 键（kind == KindMap，字符串键）
+    keys []ConstValue
+    // vals Map 值（kind == KindMap）
+    vals []ConstValue
+    // name 结构体类型名（kind == KindStruct）
+    name string
+    // fields 结构体字段（kind == KindStruct，按声明顺序）
+    fields []FieldValue
+}
+
+// Error 常量表达式诊断（带源码位置）。
+//
+// 对应 Go 的 constexpr.Error。Nsoar 用错误组（`!E` + `r>` 返回）表达失败，
+// 所以这里只保留数据；调用方从 `(ConstValue, ConstErr)` 元组取。
+struct ConstErr
+{
+    // pos 出错位置
+    pos parser.Pos
+    // msg 人类可读的消息
+    msg string
+}
+
+// Ok 构造「无错误」。
+fn Ok() : ConstErr {
+    r> ConstErr { pos: parser.Pos { file: "", line: 0, column: 0 }, msg: "" }
+}
+
+// Err 构造一条带位置的诊断。
+fn Err(pos parser.Pos, msg string) : ConstErr {
+    r> ConstErr { pos: pos, msg: msg }
+}
+
+// Failed 是否是一条真错误（msg 非空）。
+fn Failed(e ConstErr) : bool {
+    r> e.msg != ""
+}
+
+// PosOf 取表达式位置（对应 Go 的 constexpr.Pos；节点 < 0 返回零位置）。
+fn PosOf(mut nodes []parser.AstNode, e i64) : parser.Pos {
+    if e < 0 || e >= nodes.len()
+    {
+        r> parser.Pos { file: "", line: 0, column: 0 }
+    }
+    r> parser.Pos {
+        file: ""
+        line: parser.LineAt(nodes, e)
+        column: parser.ColAt(nodes, e)
+    }
+}

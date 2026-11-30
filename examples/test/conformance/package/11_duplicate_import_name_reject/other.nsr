@@ -1,0 +1,7 @@
+package main
+import "pkgdemo/d2/dup"
+
+fn Other() : i64
+{
+    r> dup.Two()
+}

@@ -1,0 +1,21 @@
+// S8 字符串 L1 回归：Map 下标读取 `m[新建字符串]` 的键是临时拥有引用。
+//
+// get/has/del/set 都会在借用键后释放新建键；下标读取路径漏了这一步
+// （实测 stdlib/13 的 5 万次 `m[ToString(j)]` 每次泄漏一份字符串）。
+// 现在 translator 的 Map 下标读取同样发射 disposeFreshStringKey。
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[string]i64 = {}
+    m.set("a", 1)
+    val mut acc := i64(0)
+    val mut i := i64(0)
+    for i < 1000000
+    {
+        acc = acc + m["k" + fmt.ToString(i % 10)]
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(acc))
+}

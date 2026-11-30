@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §3.4/§6.2
+// 设计要求: 不同枚举类型之间不兼容，不能比较
+// 判定点: 编译失败，报告比较运算要求相同类型
+
+package main
+
+enum Color { Red, Green }
+enum Direction { Up, Down }
+
+fn main()
+{
+    val c := Color.Red
+    val d := Direction.Up
+    if c == d
+    {
+    }
+}

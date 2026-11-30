@@ -1,0 +1,12 @@
+package main
+import "fmt"
+import "nsoar/toolchain"
+
+fn main()
+{
+    fmt.Println("A")
+    fmt.Println("ver=[" + toolchain.ParseClangVersion("Ubuntu clang version 18.1.3") + "]")
+    fmt.Println("B")
+    fmt.Println("suffix=" + toolchain.ExeSuffix())
+    fmt.Println("C")
+}

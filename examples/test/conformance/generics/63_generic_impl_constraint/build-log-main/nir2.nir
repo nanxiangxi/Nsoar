@@ -1,0 +1,16 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 7
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v1561 = struct.new Box<i64>
+    struct.set %v1561, v : i64, 7
+    %b = val_decl Box<i64>, %v1561
+    %v1572 = val_ref %b
+    %v1573 = call string @Box_i64.show(%v1572)
+    %v1574 = call void @fmt.Println_string(%v1573)
+    drop %b : struct
+    ret void
+}
+

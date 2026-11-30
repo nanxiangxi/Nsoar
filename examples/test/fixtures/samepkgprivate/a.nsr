@@ -1,0 +1,7 @@
+package samepkgprivate
+
+// 本文件私有枚举：其他文件不可见
+enum secret
+{
+    Hidden
+}

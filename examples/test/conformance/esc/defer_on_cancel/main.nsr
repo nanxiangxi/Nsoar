@@ -1,0 +1,36 @@
+// 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §10.30（D255）
+// 设计要求: states 后端取消任务时，挂起点前注册的 defer 必须执行
+// 判定点: 被取消的任务执行了 defer，主任务统计到 1
+
+package main
+
+import (
+    "fmt"
+    "sync"
+    "time"
+)
+
+val mut gCleaned sync.Atomic
+
+fn report() {
+    gCleaned.Add(1)
+}
+
+// victim 挂起很久等待被取消；取消时 defer 应执行。
+fn victim() {
+    defer report()
+    time.Sleep(5000)!
+}
+
+fn main() {
+    gCleaned = sync.Atomic.New(0)
+
+    try_scope {
+        val t := spawn victim()
+        time.Sleep(50)!
+        t.cancel()
+    }
+
+    time.Sleep(100)!
+    fmt.Println(fmt.ToString(gCleaned.Load()))
+}

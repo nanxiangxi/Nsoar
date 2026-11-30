@@ -1,0 +1,26 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.2
+// 设计要求: Task<T> 结果支持 bool：闭包零扩展打包 i64，等待侧 trunc 还原
+// 判定点: spawn 返回 true / false，wait()! 读回原值
+
+package main
+import "fmt"
+
+fn yes() : bool
+{
+    r> true
+}
+
+fn no() : bool
+{
+    r> false
+}
+
+fn main()
+{
+    scope {
+        val t1 := spawn yes()
+        fmt.Println(fmt.ToString(t1.wait()!))
+        val t2 := spawn no()
+        fmt.Println(fmt.ToString(t2.wait()!))
+    }
+}

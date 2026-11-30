@@ -1,0 +1,57 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3（逃逸与所有权转移）
+// 设计要求: 区域继承函数（返回字面量的函数）的返回值本体在调用方 arena 帧里；
+//           把它赋给结构体字段时，字段会持有独立所有权并在覆盖/收尾时 free，
+//           因此必须自动晋升为堆副本。
+// 判定点: `self.cur = mk("z")` 反复覆盖字段，旧值按字段描述释放、新值独立
+//         （D339 前：字段析构在 arena 内存上 free，ASan bad-free / 段错误）。
+package main
+
+import "fmt"
+
+struct Pos
+{
+    file string
+    line i64
+}
+
+struct T
+{
+    pos Pos
+}
+
+struct Holder
+{
+    cur T
+    prev T
+}
+
+fn mkPos(s string) : Pos
+{
+    r> Pos { file: s, line: 1 }
+}
+
+fn mkT(s string) : T
+{
+    r> T { pos: Pos { file: s, line: 2 } }
+}
+
+impl Holder
+{
+    fn self mut advance() {
+        self.prev = self.cur.clone()
+        self.cur = mkT("second").clone()
+    }
+}
+
+fn main()
+{
+    val mut h := Holder { cur: mkT("first"), prev: mkT("zero") }
+    fmt.Println(h.cur.pos.file + " " + h.prev.pos.file)
+    h.advance()
+    fmt.Println(h.cur.pos.file + " " + h.prev.pos.file)
+    // 再覆盖一次：旧字段必须被正确释放，新值仍是独立副本
+    h.cur = mkT("third")
+    fmt.Println(h.cur.pos.file)
+    h.cur = mkT("fourth")
+    fmt.Println(h.cur.pos.file)
+}

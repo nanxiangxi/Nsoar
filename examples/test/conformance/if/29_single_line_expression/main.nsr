@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §3、§4
+// 设计要求: 单行块也可作为 if 表达式分支
+// 判定点: 单行 y> 分支正常产出值
+
+package main
+import "fmt"
+
+fn main()
+{
+    val r := if true { y> 1 } else { y> 2 }
+    fmt.Println(fmt.ToString(r))
+}

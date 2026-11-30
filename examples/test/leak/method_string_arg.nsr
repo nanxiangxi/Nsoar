@@ -1,0 +1,33 @@
+// 方法返回字符串（含泛型特化方法）作为只读实参：ARC ABI 归调用方所有，
+// 调用返回后必须 release。曾因翻译层把方法一律按别名 → 每轮泄漏一个串。
+package main
+import "fmt"
+
+struct Box<T>
+{
+    v T
+}
+
+impl<T> Box<T>
+{
+    fn self show() : string
+    {
+        r> fmt.ToString(self.v) + "!"
+    }
+}
+
+fn sink(s string)
+{
+}
+
+fn main()
+{
+    val b := Box<i64> { v: 7 }
+    val mut i i64 = 0
+    for i < 500000
+    {
+        sink(b.show())
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(i))
+}

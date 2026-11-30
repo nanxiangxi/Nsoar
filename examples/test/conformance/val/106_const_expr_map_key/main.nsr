@@ -1,0 +1,14 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §5
+// 设计要求: Map 键位置的常量表达式也按键类型窄化
+// 判定点: map[i8]i8 的字面量键 / get / set 都接受常量表达式
+
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[i8]i8 = {1 + 1: 7 + 8}
+    fmt.Println(fmt.ToString(m.get(1 + 1)))
+    m.set(2 + 1, 20 + 1)
+    fmt.Println(fmt.ToString(m.get(3)))
+}

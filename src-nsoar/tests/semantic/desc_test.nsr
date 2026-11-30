@@ -1,0 +1,60 @@
+package main
+
+import "fmt"
+import "nsoar/core"
+import "nsoar/semantic"
+
+fn eq(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got '" + got + "' want '" + want + "'")
+    r> 1
+}
+
+fn main()
+{
+    val mut fails := 0
+    // i64 → "i"
+    val mut d := semantic.NewDescBuilder()
+    val d1, _ := d.DropDescOfType(core.Prim(core.Kind.I64))
+    fails = fails + eq("i64", d1, "i")
+    val mut d2b := semantic.NewDescBuilder()
+    val d2, _ := d2b.DropDescOfType(core.Prim(core.Kind.String))
+    fails = fails + eq("string", d2, "s")
+    // []i64 → "ai"
+    val arrT := core.NewArray(core.Prim(core.Kind.I64))
+    val mut d3b := semantic.NewDescBuilder()
+    val d3, _ := d3b.DropDescOfType(arrT)
+    fails = fails + eq("slice", d3, "ai")
+    // // struct P { a string, b i64 } → 顶层 "@0-"，表片段 "S2si"
+    // val pf := core.NewStruct("P", [core.StructField { name: "a", typ: core.Prim(core.Kind.String), exported: true, index: 0 }, core.StructField { name: "b", typ: core.Prim(core.Kind.I64), exported: true, index: 1 }])
+    // val mut db := semantic.NewDescBuilder()
+    // val ddesc, dtab := db.DropDescOfType(pf)
+    // fails = fails + eq("struct_desc", ddesc, "@0-")
+    // fails = fails + eq("struct_tab", dtab, "S2si")
+    // // enum E { None, Some(v i64) } → "T2-2-0-1-i"
+    // val ef := core.NewEnum("E", [core.EnumVariant { name: "None", index: 0, fields: [] }, core.EnumVariant { name: "Some", index: 1, fields: [core.StructField { name: "v", typ: core.Prim(core.Kind.I64), exported: true, index: 0 }] }])
+    // val mut de := semantic.NewDescBuilder()
+    // val edesc, _ := de.DropDescOfType(ef)
+    // fails = fails + eq("enum_desc", edesc, "@0-")
+    // 最小 struct: P { a string } → "S1s"
+    val pf := core.NewStruct("T", [core.StructField { name: "a", typ: core.Prim(core.Kind.String), exported: true, index: 0 }])
+    val mut db := semantic.NewDescBuilder()
+    val ddesc, dtab := db.DropDescOfType(pf)
+    fails = fails + eq("struct1_desc", ddesc, "@0-")
+    fails = fails + eq("struct1_tab", dtab, "S1s")
+    fmt.Println("---")
+
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

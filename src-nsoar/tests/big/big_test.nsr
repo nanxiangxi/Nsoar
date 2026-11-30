@@ -1,0 +1,134 @@
+// big 包单元测试：任意精度整数。
+//
+// 覆盖 SetString / String / Add / Sub / Mul / Quo / Rem / Cmp / IsInt64 / Int64 / Neg。
+package main
+
+import (
+    "fmt"
+    "big"
+)
+
+fn ok(name string, cond bool) : i64
+{
+    if cond
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name)
+    r> 1
+}
+
+fn eqStr(name string, got string, want string) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got [" + got + "] want [" + want + "]")
+    r> 1
+}
+
+fn eqI64(name string, got i64, want i64) : i64
+{
+    if got == want
+    {
+        fmt.Println("PASS " + name)
+        r> 0
+    }
+    fmt.Println("FAIL " + name + ": got " + fmt.ToString(got) + " want " + fmt.ToString(want))
+    r> 1
+}
+
+// parse 解析十进制串，失败时返回零值（测试里配合 eqStr 能看出问题）。
+fn parse(s string) : big.Int {
+    val v, ok := big.SetString(s)
+    if !ok
+    {
+        fmt.Println("  解析失败: " + s)
+    }
+    r> v
+}
+
+fn main()
+{
+    val mut fails := 0
+
+    // ── SetString / String 往返 ──────────────────────────────────────
+    fails = fails + eqStr("str:0", big.String(parse("0")), "0")
+    fails = fails + eqStr("str:1", big.String(parse("1")), "1")
+    fails = fails + eqStr("str:42", big.String(parse("42")), "42")
+    fails = fails + eqStr("str:neg", big.String(parse("-123")), "-123")
+    fails = fails + eqStr("str:big", big.String(parse("170141183460469231731687303715884105727")), "170141183460469231731687303715884105727")
+    fails = fails + eqStr("str:bigNeg", big.String(parse("-170141183460469231731687303715884105728")), "-170141183460469231731687303715884105728")
+
+    // ── 非法输入 ────────────────────────────────────────────────────
+    val v1, ok1 := big.SetString("12a")
+    fails = fails + ok("str:拒绝含字母", !ok1)
+    val v2, ok2 := big.SetString("")
+    fails = fails + ok("str:拒绝空串", !ok2)
+    val v3, ok3 := big.SetString("-")
+    fails = fails + ok("str:拒绝只有负号", !ok3)
+
+    // ── NewInt / Int64 / IsInt64 ────────────────────────────────────
+    fails = fails + eqI64("newint:0", big.Int64(big.NewInt(0)), 0)
+    fails = fails + eqI64("newint:42", big.Int64(big.NewInt(42)), 42)
+    fails = fails + eqI64("newint:neg", big.Int64(big.NewInt(-42)), -42)
+    fails = fails + ok("isint64:小", big.IsInt64(parse("42")))
+    fails = fails + ok("isint64:i64max", big.IsInt64(parse("9223372036854775807")))
+    fails = fails + ok("isint64:i64min", big.IsInt64(parse("-9223372036854775808")))
+    fails = fails + ok("isint64:超i64", !big.IsInt64(parse("170141183460469231731687303715884105727")))
+
+    // ── Add ─────────────────────────────────────────────────────────
+    fails = fails + eqStr("add:1+2", big.String(big.Add(parse("1"), parse("2"))), "3")
+    fails = fails + eqStr("add:进位", big.String(big.Add(parse("999999999999999999999"), parse("1"))), "1000000000000000000000")
+    fails = fails + eqStr("add:负数", big.String(big.Add(parse("-5"), parse("3"))), "-2")
+    fails = fails + eqStr("add:负数抵消", big.String(big.Add(parse("-5"), parse("5"))), "0")
+    fails = fails + eqStr("add:大数", big.String(big.Add(parse("170141183460469231731687303715884105727"), parse("1"))), "170141183460469231731687303715884105728")
+
+    // ── Sub ─────────────────────────────────────────────────────────
+    fails = fails + eqStr("sub:1-2", big.String(big.Sub(parse("1"), parse("2"))), "-1")
+    fails = fails + eqStr("sub:借位", big.String(big.Sub(parse("1000000000000000000000"), parse("1"))), "999999999999999999999")
+    fails = fails + eqStr("sub:负负", big.String(big.Sub(parse("-3"), parse("-5"))), "2")
+
+    // ── Mul ─────────────────────────────────────────────────────────
+    fails = fails + eqStr("mul:3*4", big.String(big.Mul(parse("3"), parse("4"))), "12")
+    fails = fails + eqStr("mul:0", big.String(big.Mul(parse("0"), parse("999"))), "0")
+    fails = fails + eqStr("mul:负", big.String(big.Mul(parse("-6"), parse("7"))), "-42")
+    fails = fails + eqStr("mul:大数平方", big.String(big.Mul(parse("1000000000000"), parse("1000000000000"))), "1000000000000000000000000")
+
+    // ── Quo / Rem ───────────────────────────────────────────────────
+    fails = fails + eqStr("quo:7/2", big.String(big.Quo(parse("7"), parse("2"))), "3")
+    fails = fails + eqStr("rem:7%2", big.String(big.Rem(parse("7"), parse("2"))), "1")
+    fails = fails + eqStr("quo:负", big.String(big.Quo(parse("-7"), parse("2"))), "-3")
+    fails = fails + eqStr("rem:负", big.String(big.Rem(parse("-7"), parse("2"))), "-1")
+    fails = fails + eqStr("quo:大数", big.String(big.Quo(parse("170141183460469231731687303715884105727"), parse("2"))), "85070591730234615865843651857942052863")
+
+    // ── Cmp ─────────────────────────────────────────────────────────
+    fails = fails + eqI64("cmp:相等", big.Cmp(parse("5"), parse("5")), 0)
+    fails = fails + eqI64("cmp:小", big.Cmp(parse("3"), parse("5")), -1)
+    fails = fails + eqI64("cmp:大", big.Cmp(parse("7"), parse("5")), 1)
+    fails = fails + eqI64("cmp:负", big.Cmp(parse("-3"), parse("5")), -1)
+    fails = fails + eqI64("cmp:大数", big.Cmp(parse("170141183460469231731687303715884105727"), parse("170141183460469231731687303715884105726")), 1)
+
+    // ── Sign / Neg / IsZero ─────────────────────────────────────────
+    fails = fails + eqI64("sign:0", big.Sign(parse("0")), 0)
+    fails = fails + eqI64("sign:pos", big.Sign(parse("9")), 1)
+    fails = fails + eqI64("sign:neg", big.Sign(parse("-9")), -1)
+    fails = fails + eqStr("neg:5", big.String(big.Neg(parse("5"))), "-5")
+    fails = fails + eqStr("neg:-5", big.String(big.Neg(parse("-5"))), "5")
+    fails = fails + eqStr("neg:0", big.String(big.Neg(parse("0"))), "0")
+    fails = fails + ok("iszero:0", big.IsZero(parse("0")))
+    fails = fails + ok("iszero:非0", !big.IsZero(parse("1")))
+
+    fmt.Println("---")
+    if fails == 0
+    {
+        fmt.Println("ALL PASS")
+    }
+    else
+    {
+        fmt.Println(fmt.ToString(fails) + " FAILED")
+    }
+}

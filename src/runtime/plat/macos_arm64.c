@@ -1,0 +1,107 @@
+/* ============================================================================
+ * Nsoar 平台桩 —— macOS / Apple Silicon（aarch64）
+ *
+ * 职责与 Linux 版一致：睡眠、CPU 计数、线程 id、内核等待队列。
+ *
+ * macOS 没有 futex。可用的等价物有两档：
+ *   ① `__ulock_wait` / `__ulock_wake`（libSystem 私有但 ABI 稳定，
+ *      被 libc++ 的 std::atomic::wait 使用）——精确、便宜；
+ *   ② `pthread_cond_t`——公开 API，但每把锁要一个 condvar。
+ * 这里用 ①：Nsoar 的等待点是裸 8 字节槽，没有配套的 condvar 可用。
+ *
+ * `__ulock_wait(operation, addr, value, timeout_us)` 的 operation：
+ *   UL_COMPARE_AND_WAIT | ULF_NO_ERRNO = 0x01000000 | 0x00000000
+ * 返回：0 = 被唤醒，-ETIMEDOUT = 超时，-EINTR = 被信号打断。
+ *
+ * 线程 id：pthread_mach_thread_np(pthread_self()) 拿 mach thread port，
+ * 用作「当前线程的唯一标识」（只用于调度器判断同核，不参与系统调用）。
+ * ============================================================================ */
+
+#include <stdint.h>
+
+/* 不依赖系统头（D316）：这些桩要在 sysroot 不完整时也能编译。
+ * timespec / errno 值 / mach 函数声明都是稳定的 ABI。 */
+struct nsoar_timespec {
+    long tv_sec;
+    long tv_nsec;
+};
+#define NSOAR_EINTR 4
+#define NSOAR_EALREADY 37
+
+extern int nanosleep(const struct nsoar_timespec *req, struct nsoar_timespec *rem);
+extern long sysconf(int name);
+extern void *pthread_self(void);
+extern unsigned int mach_thread_self(void);
+extern int *__error(void);
+#define errno (*__error())
+#define _SC_NPROCESSORS_ONLN 58
+
+/* libSystem 的 ulock 原语（未在公开头文件中声明，但 ABI 自 10.12 起稳定） */
+extern int __ulock_wait(uint32_t op, void *addr, uint64_t value, uint32_t timeout_us);
+extern int __ulock_wake(uint32_t op, void *addr, uint64_t wake_value);
+
+#define UL_COMPARE_AND_WAIT 1
+#define UL_COMPARE_AND_WAIT64 5
+#define UL_UNFAIR_LOCK64_SHARED 7
+#define ULF_NO_ERRNO 0x01000000
+#define ULOCK_WAKE_WAKE_ONE 0x00000100
+#define ULOCK_WAKE_WAKE_ALL 0x00000200
+
+/* 64 位比较等待（Nsoar 的等待槽是 8 字节） */
+#define OP_WAIT64 (UL_COMPARE_AND_WAIT64 | ULF_NO_ERRNO)
+
+long long nsoar_plat_sleep(long long ms) {
+    if (ms <= 0) {
+        return 0;
+    }
+    struct nsoar_timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
+    /* nanosleep 被信号打断时按剩余时间重试 */
+    while (nanosleep(&ts, &ts) == -1 && errno == NSOAR_EINTR) {
+    }
+    return 0;
+}
+
+long long nsoar_plat_cpu_count(void) {
+    long c = sysconf(_SC_NPROCESSORS_ONLN);
+    return c > 0 ? c : 1;
+}
+
+long long nsoar_plat_tid(void) {
+    /* mach thread port 转成整数：同一线程恒定，不同线程不同 */
+    return (long)(uintptr_t)mach_thread_self();
+}
+
+long long nsoar_plat_futex(void *addr, long long op, long long val, long long timeout_ms) {
+    if (op == 0 /* FUTEX_WAIT */) {
+        uint32_t us = timeout_ms < 0 ? 0 : (uint32_t)(timeout_ms * 1000);
+        int r = __ulock_wait(OP_WAIT64, addr, (uint64_t)val, us);
+        return r < 0 ? -errno : 0;
+    }
+    int count = val <= 0 ? 0x7FFFFFFF : (int)val;
+    __ulock_wake(OP_WAIT64 | (count == 0x7FFFFFFF ? ULOCK_WAKE_WAKE_ALL
+                                                  : ULOCK_WAKE_WAKE_ONE),
+                 addr, 0);
+    return 0;
+}
+
+long long nsoar_plat_wait(void *addr, long long expect) {
+    int r = __ulock_wait(OP_WAIT64, addr, (uint64_t)expect, 0);
+    /* 0 = 被唤醒；-EINTR/-EALREADY 也视为「值已改变」，返回 1 */
+    return r >= 0 || errno == NSOAR_EINTR || errno == NSOAR_EALREADY;
+}
+
+long long nsoar_plat_wait_timeout(void *addr, long long expect, long long ms) {
+    if (ms <= 0) {
+        return nsoar_plat_wait(addr, expect);
+    }
+    uint32_t us = (uint32_t)(ms * 1000);
+    int r = __ulock_wait(OP_WAIT64, addr, (uint64_t)expect, us);
+    return r >= 0;
+}
+
+void nsoar_plat_wake(void *addr, long long n) {
+    uint32_t op = OP_WAIT64 | (n <= 0 ? ULOCK_WAKE_WAKE_ALL : ULOCK_WAKE_WAKE_ONE);
+    __ulock_wake(op, addr, 0);
+}

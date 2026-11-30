@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §9.1、19_unsafe.md §8
+// 设计要求: 同一 extern 变量跨包重复声明、签名一致时静默接受；
+//           MAL 落地后访问外部全局无需 unsafe 标记
+// 判定点: 编译通过并读到 555
+package main
+import "fmt"
+import "gextvar/lib"
+
+extern val g_shared_ext i64
+
+fn main()
+{
+    fmt.Println(fmt.ToString(lib.ReadShared()))
+}

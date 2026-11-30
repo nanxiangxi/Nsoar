@@ -1,0 +1,40 @@
+package main
+import "fmt"
+import "os"
+import "strlib"
+import "time"
+
+fn producer(ch Chan<i64>, count i64) {
+    val mut index := 0
+    for index < count {
+        ch.send(index)!
+        index = index + 1
+    }
+    ch.close()
+}
+
+fn consumer(ch Chan<i64>) : i64 {
+    val mut sum := 0
+    for {
+        val msg := ch.recv()!
+        if !msg.ok { break }
+        sum = sum + msg.value
+    }
+    r> sum
+}
+
+fn main() {
+    val count := strlib.ToInt(os.Arg(1))
+    val ch Chan<i64> = chan.new(1024)
+    // 微秒计时：NowMs 只有 15.6ms 桶，百万条消息会落在 0~1 个桶里。
+    val begin := time.NowUs()
+    val mut sum := 0
+    scope {
+        val prod := spawn producer(ch.clone(), count)
+        val cons := spawn consumer(ch.clone())
+        prod.wait()!
+        sum = cons.wait()!
+    }
+    val elapsed := (time.NowUs() - begin) / 1000
+    fmt.Println(fmt.Sprintf3("n={} ms={} sum={}", count, elapsed, sum))
+}

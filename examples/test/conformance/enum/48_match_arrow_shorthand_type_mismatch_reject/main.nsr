@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5.5
+// 设计要求: 无块简写的产出值遵循与 `y>` 相同的类型一致性规则
+// 判定点: 分支返回值类型不一致 → 编译错误
+
+package main
+
+enum Color
+{
+    Red
+    Green
+}
+
+fn main()
+{
+    val c := Color.Red
+    val x := match c
+    {
+        Color.Red => 1
+        Color.Green => "s"
+    }
+}

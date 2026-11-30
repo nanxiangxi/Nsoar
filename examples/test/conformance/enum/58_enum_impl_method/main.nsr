@@ -1,0 +1,74 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1 / 07_struct.md（D332）
+// 设计要求: 枚举支持 impl 方法；方法可返回 bool、字符串与枚举本身；
+//           带载荷枚举同样可挂方法并链式调用
+// 判定点: 返回值不再退化成 void；返回枚举的方法可继续调用方法
+
+package main
+
+import "fmt"
+
+enum Dir
+{
+    Up
+    Down
+}
+
+impl Dir
+{
+    fn self flip() : Dir
+    {
+        match self
+        {
+            Dir.Up => { r> Dir.Down }
+            Dir.Down => { r> Dir.Up }
+        }
+    }
+    fn self label() : string
+    {
+        match self
+        {
+            Dir.Up => { r> "up" }
+            Dir.Down => { r> "down" }
+        }
+    }
+    fn self isUp() : bool
+    {
+        r> self == Dir.Up
+    }
+}
+
+enum Shape
+{
+    Circle(r i64)
+    None
+}
+
+impl Shape
+{
+    fn self area() : i64
+    {
+        r> match self
+        {
+            Shape.Circle(rad) => rad * rad * 3
+            Shape.None => 0
+        }
+    }
+}
+
+fn main()
+{
+    val d := Dir.Up
+    fmt.Println(d.label())
+    val f := d.flip()
+    fmt.Println(f.label())
+    fmt.Println(fmt.ToString(d.isUp()))
+    fmt.Println(fmt.ToString(dirIsUp(f)))
+
+    fmt.Println(fmt.ToString(Shape.Circle(3).area()))
+    fmt.Println(fmt.ToString(Shape.None.area()))
+}
+
+fn dirIsUp(d Dir) : bool
+{
+    r> d.isUp()
+}

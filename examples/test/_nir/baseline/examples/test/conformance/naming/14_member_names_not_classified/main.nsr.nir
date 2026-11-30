@@ -1,0 +1,33 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define i64 @compute(i64 %Upper_Param, i64 %lower_param) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v45 = val_ref %Upper_Param
+    %v46 = val_ref %lower_param
+    %v47 = add %v45, %v46
+    %Local_Var = val_decl i64, %v47
+    %v48 = val_ref %Local_Var
+    scope_end %fn_exit pops=0 vars=[Local_Var]
+    ret %v48
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v49 = struct.new Item
+    struct.set %v49, Bad_Field, 7
+    struct.set %v49, lower_field, 8
+    %item = val_decl i8*, %v49
+    %v50 = val_ref %item
+    %v51 = call i64 @Item.Get_Value(%v50)
+    %v52 = call i64 @compute(1, 2)
+    %v53 = add %v51, %v52
+    %v54 = call string @fmt.ToString_i64(%v53)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    scope_end %fn_exit pops=0 vars=[item]
+    ret void
+}
+

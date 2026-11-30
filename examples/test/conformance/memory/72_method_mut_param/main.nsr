@@ -1,0 +1,43 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（mut 参数与 fn self mut）
+// 设计要求: 方法的 mut 形参按引用传递，与普通函数同一套规则；
+//           实参可为变量、结构体字段、数组元素。效果表下标必须与调用点
+//           一致（方法为接收者前置一格），否则被调方签名 T* 与实参值不匹配。
+// 判定点: 变量实参 3+7=10；字段实参 +5=15；数组元素实参 +2=17
+package main
+import "fmt"
+
+struct Acc
+{
+    v i64
+}
+
+impl Acc
+{
+    fn self mut add(mut d i64)
+    {
+        self.v = self.v + d
+    }
+}
+
+struct Holder
+{
+    a Acc
+}
+
+fn main()
+{
+    val mut x := Acc { v: 3 }
+    val mut step := 7
+    x.add(step)
+    fmt.Println(fmt.ToString(x.v))
+
+    val mut h := Holder { a: Acc { v: 10 } }
+    val mut five := 5
+    h.a.add(five)
+    fmt.Println(fmt.ToString(h.a.v))
+
+    val mut xs := []Acc{Acc { v: 15 }}
+    val mut two := 2
+    xs[0].add(two)
+    fmt.Println(fmt.ToString(xs[0].v))
+}

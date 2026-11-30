@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §3
+// 设计要求: else 分支结束即释放该分支的局部变量
+// 判定点: 进入 else 分支并输出 drop c，再输出 after else
+package main
+import "fmt"
+
+struct Res
+{
+    name string
+}
+
+impl Res
+{
+    fn self mut drop()
+    {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn side() : bool
+{
+    fmt.Println("side")
+    r> false
+}
+
+fn main()
+{
+    if side() {
+        val b := Res{ name: "b" }
+    } else {
+        val c := Res{ name: "c" }
+    }
+    fmt.Println("after else")
+}

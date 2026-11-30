@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md
+// 设计要求: 算术优先级与左结合
+// 判定点: * 高于 +；同级左结合；括号优先
+
+package main
+import "fmt"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(1 + 2 * 3))
+    fmt.Println(fmt.ToString((1 + 2) * 3))
+    fmt.Println(fmt.ToString(10 - 3 - 2))
+    fmt.Println(fmt.ToString(2 * 3 % 4))
+}

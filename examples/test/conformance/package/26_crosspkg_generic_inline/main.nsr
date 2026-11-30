@@ -1,0 +1,15 @@
+// 设计来源: 自举实验 D327
+// 设计要求: 跨包泛型函数作为另一个泛型调用的实参时，返回类型能推断
+// 判定点: 编译通过且输出 42 / hi（此前报「无法推断类型参数 T」）
+package main
+import "fmt"
+import "gxinline/lib"
+
+fn main()
+{
+    val b := lib.Wrap(42)
+    fmt.Println(fmt.ToString(lib.Unwrap(b)))
+
+    val s := lib.Wrap("hi")
+    fmt.Println(lib.Unwrap(s))
+}

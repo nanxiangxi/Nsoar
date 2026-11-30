@@ -1,0 +1,9 @@
+// 判定点: 模块名前缀导入项目内部包
+package main
+import "fmt"
+import "pkgdemo/mathx"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(mathx.Add(2, 3)))
+}

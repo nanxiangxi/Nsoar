@@ -1,0 +1,34 @@
+// 设计来源: docs/语言文档/01_语法/06_switch.md §1
+// 设计要求: 窄整数 subject 按声明类型比较
+// 判定点: i8 / i16 subject 与整数 case 正确匹配
+
+package main
+import "fmt"
+
+fn main()
+{
+    val a i8 = 1
+    switch a
+    {
+        case 1:
+        {
+            fmt.Println("i8-one")
+        }
+        default:
+        {
+            fmt.Println("i8-other")
+        }
+    }
+    val b i16 = 2
+    switch b
+    {
+        case 2:
+        {
+            fmt.Println("i16-two")
+        }
+        default:
+        {
+            fmt.Println("i16-other")
+        }
+    }
+}

@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §4
+// 设计要求: Map.values() 深克隆容器值，覆盖写不影响快照
+// 判定点: m.set 覆盖 a 后，快照里 a 的元素仍为 2
+package main
+import "fmt"
+
+fn main()
+{
+    val mut m map[string][]i64 = {}
+    m.set("a", []i64{1, 2})
+    m.set("b", []i64{3})
+    val vals := m.values()
+    m.set("a", []i64{9})
+    m.del("b")
+    assume(vals.len() > 0)
+    assume(vals[0].len() > 1)
+    fmt.Println(fmt.ToString(vals[0][1]))
+    assume(vals.len() > 1)
+    assume(vals[1].len() > 0)
+    fmt.Println(fmt.ToString(vals[1][0]))
+}

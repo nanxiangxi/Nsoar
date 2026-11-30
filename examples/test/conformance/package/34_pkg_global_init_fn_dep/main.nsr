@@ -1,0 +1,12 @@
+// 设计来源: docs/开发流程/设计-全局状态与语言能力收尾.md §3
+// 设计要求: 导入包的全局初始化同样穿透函数体
+// 判定点: libx 的 A 经 readB 读取后声明的 B，主程序读到 42
+
+package main
+import "fmt"
+import "pkginitx/libx"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(libx.A))
+}

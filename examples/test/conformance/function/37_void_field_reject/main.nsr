@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §1（2026-10-27 用户确认）
+// 设计要求: 源码禁止 void 类型，结构体字段也不能写 void
+// 判定点: struct S { x void } 编译失败
+
+package main
+
+struct S
+{
+    x void
+}
+
+fn main()
+{
+}

@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §1、§3
+// 设计要求: for { ... } 无限循环；break 跳出当前循环
+// 判定点: 计数到 3 时 break，循环终止
+package main
+import "fmt"
+
+fn main() {
+    val mut count := 0
+    for
+    {
+        count = count + 1
+        if count == 3
+        {
+            break
+        }
+    }
+    fmt.Println(fmt.ToString(count))
+}

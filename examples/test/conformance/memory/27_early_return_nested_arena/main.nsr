@@ -1,0 +1,25 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §5
+// 设计要求: 循环 + if 内提前返回的局部数组所有权交接正确
+// 判定点: pick(5) 在 i=2 返回 [2,3]，输出 3
+package main
+import "fmt"
+
+fn pick(n i64) : []i64
+{
+    val mut i := 0
+    for i < n
+    {
+        if i == 2 {
+            r> []i64{ i, i + 1 }
+        }
+        i = i + 1
+    }
+    r> []i64{0}
+}
+
+fn main()
+{
+    val a := pick(5)
+    assume(a.len() > 1)
+    fmt.Println(fmt.ToString(a[1]))
+}

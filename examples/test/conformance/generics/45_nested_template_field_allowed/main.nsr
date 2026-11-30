@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9
+// 设计要求: 拒绝的是类型实参嵌套；泛型字段内部引用类型参数（Box<T>）必须允许
+// 判定点: Wrap<i64> { inner Box<i64> } 正常编译并输出 7
+
+package main
+import "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+struct Wrap<T>
+{
+    inner Box<T>
+}
+
+fn main()
+{
+    val w Wrap<i64> = Wrap<i64> { inner: Box<i64> { value: 7 } }
+    fmt.Println(fmt.ToString(w.inner.value))
+}

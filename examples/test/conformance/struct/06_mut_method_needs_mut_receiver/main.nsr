@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §3.1、§4
+// 设计要求: 可变方法（fn self mut）需要一个可变的接收者绑定
+// 判定点: 在 val（不可变）变量上调用可变方法必须编译失败
+package main
+
+struct Point
+{
+    x i64
+}
+
+impl Point
+{
+    fn self mut set(v i64)
+    {
+        self.x = v
+    }
+}
+
+fn main()
+{
+    val p := Point { x: 1 }
+    p.set(5)
+}

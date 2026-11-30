@@ -1,0 +1,109 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 12
+
+define string @label(i64 %c) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %__match_result_1561 = val_decl mut string
+    %v1562 = val_ref %c
+    %v1563 = icmp eq %v1562, 0
+    br %v1563, label %bb2, label %bb5
+  bb1: [match.merge]
+    %v1566 = val_ref %__match_result_1561
+    ret %v1566
+  bb2: [match.case.0]
+    write %__match_result_1561, @.str.6
+    br label %bb1
+  bb3: [match.case.1]
+    write %__match_result_1561, @.str.7
+    br label %bb1
+  bb4: [match.case.2]
+    write %__match_result_1561, @.str.8
+    br label %bb1
+  bb5: [match.cmp.1]
+    %v1564 = icmp eq %v1562, 1
+    br %v1564, label %bb3, label %bb6
+  bb6: [match.cmp.2]
+    %v1565 = icmp eq %v1562, 2
+    br %v1565, label %bb4, label %bb1
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %c = val_decl i64, 1
+    %v1571 = val_ref %c
+    %v1572 = call string @label(%v1571)
+    %v1573 = call void @fmt.Println_string(%v1572)
+    <nil> = call void @nsoar_string_release(%v1572)
+    %__match_result_1574 = val_decl mut string
+    %v1575 = val_ref %c
+    %v1576 = icmp eq %v1575, 0
+    br %v1576, label %bb2, label %bb3
+  bb1: [match.merge]
+    %v1577 = val_ref %__match_result_1574
+    %v1578 = call void @fmt.Println_string(%v1577)
+    <nil> = call void @nsoar_string_release(%v1577)
+    %__match_result_1579 = val_decl mut Point
+    %v1580 = val_ref %c
+    %v1581 = icmp eq %v1580, 0
+    br %v1581, label %bb5, label %bb6
+  bb2: [match.case.0]
+    write %__match_result_1574, @.str.10
+    br label %bb1
+  bb3: [match.wildcard]
+    write %__match_result_1574, @.str.11
+    br label %bb1
+  bb4: [match.merge]
+    %v1584 = val_ref %__match_result_1579
+    %p = val_decl Point, %v1584
+    %v1587 = val_ref %p
+    %v1588 = val_ref %x
+    %v1589 = struct.get %v1587, x
+    %v1590 = call string @fmt.ToString_i64(%v1589)
+    %v1591 = call void @fmt.Println_string(%v1590)
+    <nil> = call void @nsoar_string_release(%v1590)
+    %__match_result_1592 = val_decl mut i64, 0
+    %v1593 = val_ref %c
+    %v1594 = icmp eq %v1593, 0
+    br %v1594, label %bb8, label %bb11
+  bb5: [match.case.0]
+    %v1582 = struct.new Point
+    struct.set %v1582, x : i64, 1
+    struct.set %v1582, y : i64, 2
+    write %__match_result_1579, %v1582
+    br label %bb4
+  bb6: [match.wildcard]
+    %v1583 = struct.new Point
+    struct.set %v1583, x : i64, 9
+    struct.set %v1583, y : i64, 9
+    write %__match_result_1579, %v1583
+    br label %bb4
+  bb7: [match.merge]
+    %v1598 = val_ref %__match_result_1592
+    %n = val_decl i64, %v1598
+    %v1599 = val_ref %n
+    %v1600 = call string @fmt.ToString_i64(%v1599)
+    %v1601 = call void @fmt.Println_string(%v1600)
+    <nil> = call void @nsoar_string_release(%v1600)
+    drop %p : struct
+    ret void
+  bb8: [match.case.0]
+    write %__match_result_1592, 1
+    br label %bb7
+  bb9: [match.case.1]
+    %k = val_decl i64, 2
+    %v1597 = val_ref %k
+    write %__match_result_1592, %v1597
+    br label %bb7
+  bb10: [match.case.2]
+    write %__match_result_1592, 3
+    br label %bb7
+  bb11: [match.cmp.1]
+    %v1595 = icmp eq %v1593, 1
+    br %v1595, label %bb9, label %bb12
+  bb12: [match.cmp.2]
+    %v1596 = icmp eq %v1593, 2
+    br %v1596, label %bb10, label %bb7
+}
+

@@ -1,0 +1,20 @@
+package lib
+
+import "fmt"
+
+// 跨包泛型结构体 + 自定义析构：验证 drop marker 按规范包名对齐（lib.Res_i64.drop）
+
+struct Res<T> {
+    value T
+    name  string
+}
+
+impl<T> Res<T> {
+    fn self mut drop() {
+        fmt.Println("drop " + self.name)
+    }
+}
+
+fn Make<T>(value T, name string) : Res<T> {
+    r> Res<T> { value: value, name: name }
+}
