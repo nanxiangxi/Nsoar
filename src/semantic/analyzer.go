@@ -594,6 +594,15 @@ func (a *Analyzer) collectFnDecl(stmt *parser.FnStmt) {
 	// 但类型参数规则（§8.1 未使用）必须在声明处检查。
 	if len(stmt.TypeParams) > 0 {
 		a.checkGenericDeclarations(stmt)
+		if a.RecordTypes {
+			for _, tp := range stmt.TypeParams {
+				if tp.Name == nil || tp.Constraint == nil {
+					continue
+				}
+				a.declFacts.recordTypeParam(stmt.Name.Value, tp.Name.Value,
+					tp.Constraint.Value, a.currentPkg, stmt.GetPos())
+			}
+		}
 		// 错误组名不涉及类型参数：调用处（!>/未消费检查）必须能看到它，
 		// 否则泛型函数与错误处理的组合会被误报「未声明错误类型」。
 		if stmt.ErrorType != nil {
@@ -754,6 +763,15 @@ func (a *Analyzer) registerStructShell(stmt *parser.StructStmt) {
 			File:       a.currentFile,
 			Pos:        stmt.GetPos(),
 			Instances:  make(map[string]*Symbol),
+		}
+		if a.RecordTypes {
+			for _, tp := range stmt.TypeParams {
+				if tp.Name == nil || tp.Constraint == nil {
+					continue
+				}
+				a.declFacts.recordTypeParam(tmplName, tp.Name.Value,
+					tp.Constraint.Value, a.currentPkg, stmt.GetPos())
+			}
 		}
 		a.declareTypeSymbol(&Symbol{
 			Name:          name,

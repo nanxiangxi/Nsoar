@@ -39,12 +39,17 @@ type funcInfo struct {
 }
 
 type projectTypes struct {
-	Types map[string]*typeInfo
-	Funcs map[string]*funcInfo
+	Types       map[string]*typeInfo
+	Funcs       map[string]*funcInfo
+	Constraints map[string]string // 类型参数名 → 约束接口名
 }
 
 func newProjectTypes() *projectTypes {
-	return &projectTypes{Types: map[string]*typeInfo{}, Funcs: map[string]*funcInfo{}}
+	return &projectTypes{
+		Types:       map[string]*typeInfo{},
+		Funcs:       map[string]*funcInfo{},
+		Constraints: map[string]string{},
+	}
 }
 
 func (pt *projectTypes) typeOf(name string) *typeInfo {
@@ -62,6 +67,29 @@ func (pt *projectTypes) members(name string) []memberInfo {
 	out := append([]memberInfo{}, t.Fields...)
 	out = append(out, t.Methods...)
 	return out
+}
+
+// allMembers 先查具体类型，再按类型参数约束查接口方法。
+func (pt *projectTypes) allMembers(name string) []memberInfo {
+	ms := pt.members(name)
+	if len(ms) > 0 {
+		return ms
+	}
+	return pt.constraintMembers(name)
+}
+
+// constraintMembers 按类型参数约束返回接口方法（T: Display → Display 方法）。
+func (pt *projectTypes) constraintMembers(name string) []memberInfo {
+	iface := pt.Constraints[name]
+	if iface == "" {
+		if i := strings.LastIndexByte(name, '.'); i > 0 {
+			iface = pt.Constraints[name[i+1:]]
+		}
+	}
+	if iface == "" {
+		return nil
+	}
+	return pt.members(normalizeTypeName(iface))
 }
 
 // buildTypeIndex 从目录内 AST 收集结构体字段、impl 方法、函数签名。
@@ -252,18 +280,10 @@ func findMember(pt *projectTypes, typeName, member string) *memberInfo {
 	if pt == nil {
 		return nil
 	}
-	t := pt.typeOf(typeName)
-	if t == nil {
-		return nil
-	}
-	for i := range t.Fields {
-		if t.Fields[i].Name == member {
-			return &t.Fields[i]
-		}
-	}
-	for i := range t.Methods {
-		if t.Methods[i].Name == member {
-			return &t.Methods[i]
+	all := pt.allMembers(typeName)
+	for i := range all {
+		if all[i].Name == member {
+			return &all[i]
 		}
 	}
 	return nil
@@ -386,6 +406,14 @@ func factKey(file string, line, col int) string {
 func normalizeTypeName(s string) string {
 	s = strings.TrimPrefix(s, "struct ")
 	s = strings.TrimPrefix(s, "enum ")
+	// 泛型实例 "pkg.Box<i64>" 的限定前缀在 '<' 之前，需单独剥离；
+	// 当前面的条件（不含 <>{}[]）只覆盖普通限定名。
+	if i := strings.IndexByte(s, '<'); i >= 0 {
+		if dot := strings.LastIndexByte(s[:i], '.'); dot >= 0 {
+			return s[dot+1:]
+		}
+		return s
+	}
 	if i := strings.LastIndexByte(s, '.'); i >= 0 && !strings.ContainsAny(s, "[]{}<>") {
 		s = s[i+1:]
 	}
@@ -447,6 +475,25 @@ func applyDeclFacts(pt *projectTypes, facts *semantic.DeclFacts, dir string) {
 				})
 			}
 		}
+	}
+	for name, it := range facts.Interfaces {
+		if !factInDir(it.Pos.File, dir) {
+			continue
+		}
+		t := pt.ensureType(normalizeTypeName(name))
+		t.Methods = nil
+		for _, m := range it.Methods {
+			t.Methods = append(t.Methods, memberInfo{
+				Name:   m.Name,
+				Kind:   2, // Method
+				Params: semanticParams(m.Params),
+				Type:   normalizeTypeName(m.Return),
+				Sym:    symbolFromPos(m.Name, m.Pos, 2),
+			})
+		}
+	}
+	for key, iface := range facts.Constraints {
+		pt.Constraints[shortDeclName(key)] = normalizeTypeName(iface)
 	}
 	for name, ff := range facts.Funcs {
 		if !factInDir(ff.Pos.File, dir) {

@@ -1099,6 +1099,7 @@ func (a *Analyzer) analyzeInterface(stmt *parser.InterfaceStmt) {
 	exportLevel := getExportLevel(name)
 
 	// 注册接口方法（用于后续 impl 检查）
+	var facts []DeclFactFunc
 	for _, method := range stmt.Methods {
 		if method.Name == nil {
 			continue
@@ -1106,12 +1107,18 @@ func (a *Analyzer) analyzeInterface(stmt *parser.InterfaceStmt) {
 
 		// 构建方法类型
 		var paramTypes []*core.Type
+		var factParams []DeclFactParam
 		for _, p := range method.Params {
 			t := ResolveTypeName(p.Type.Value, a.st)
 			if t == nil {
 				t = core.I64Type
 			}
 			paramTypes = append(paramTypes, t)
+			pn := ""
+			if p.Name != nil {
+				pn = p.Name.Value
+			}
+			factParams = append(factParams, DeclFactParam{Name: pn, Type: t.String()})
 		}
 
 		retType := core.VoidType
@@ -1121,6 +1128,14 @@ func (a *Analyzer) analyzeInterface(stmt *parser.InterfaceStmt) {
 				retType = t
 			}
 		}
+		ret := ""
+		if retType != core.VoidType {
+			ret = retType.String()
+		}
+		facts = append(facts, DeclFactFunc{
+			Name: method.Name.Value, Params: factParams,
+			Return: ret, Pos: method.Name.GetPos(), IsMethod: true,
+		})
 
 		methodType := core.NewFuncType(paramTypes, retType)
 		fullName := name + "." + method.Name.Value
@@ -1131,6 +1146,9 @@ func (a *Analyzer) analyzeInterface(stmt *parser.InterfaceStmt) {
 			Type:        methodType,
 			ExportLevel: exportLevel,
 		})
+	}
+	if a.RecordTypes {
+		a.declFacts.recordInterface(stmt, facts, a.currentPkg)
 	}
 }
 

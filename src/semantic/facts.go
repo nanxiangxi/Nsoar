@@ -44,14 +44,25 @@ type DeclFactType struct {
 //
 // 正常编译不填充（RecordTypes 关闭），零额外开销。
 type DeclFacts struct {
-	Types map[string]*DeclFactType
-	Funcs map[string]*DeclFactFunc
+	Types       map[string]*DeclFactType
+	Funcs       map[string]*DeclFactFunc
+	Interfaces  map[string]*DeclFactInterface
+	Constraints map[string]string // "owner.typeParam" → 约束接口名
+}
+
+// DeclFactInterface 接口的语义签名事实（用于约束/动态类型查询）。
+type DeclFactInterface struct {
+	Name    string
+	Methods []DeclFactFunc
+	Pos     core.SourcePos
 }
 
 func newDeclFacts() *DeclFacts {
 	return &DeclFacts{
-		Types: map[string]*DeclFactType{},
-		Funcs: map[string]*DeclFactFunc{},
+		Types:       map[string]*DeclFactType{},
+		Funcs:       map[string]*DeclFactFunc{},
+		Interfaces:  map[string]*DeclFactInterface{},
+		Constraints: map[string]string{},
 	}
 }
 
@@ -149,4 +160,77 @@ func (d *DeclFacts) recordStruct(stmt *parser.StructStmt, sym *Symbol, pkg strin
 			Pos:  f.Name.GetPos(),
 		})
 	}
+}
+
+// recordInterface 记录接口方法的解析签名；约束检查与 LSP 成员补全共用。
+func (d *DeclFacts) recordInterface(stmt *parser.InterfaceStmt, methods []DeclFactFunc, pkg string) {
+	if d == nil || stmt == nil || stmt.Name == nil {
+		return
+	}
+	name := stmt.Name.Value
+	if pkg != "" && !strings.HasPrefix(name, pkg+".") {
+		name = pkg + "." + name
+	}
+	it := d.Interfaces[name]
+	if it == nil {
+		it = &DeclFactInterface{Name: name, Pos: stmt.GetPos()}
+		d.Interfaces[name] = it
+	}
+	it.Methods = append(it.Methods, methods...)
+}
+
+// recordGenericStruct 记录泛型实例的具体字段/方法签名。
+func (d *DeclFacts) recordGenericStruct(canonical string, fields []core.StructField, declFields []parser.StructFieldDef, pos core.SourcePos, pkg string) {
+	if d == nil || canonical == "" {
+		return
+	}
+	if pkg != "" && !strings.HasPrefix(canonical, pkg+".") {
+		canonical = pkg + "." + canonical
+	}
+	t := d.ensureType(canonical, pos)
+	if len(t.Fields) > 0 {
+		return
+	}
+	for i, f := range fields {
+		if i >= len(declFields) {
+			break
+		}
+		typ := ""
+		if f.Type != nil {
+			typ = f.Type.String()
+		}
+		p := declFields[i].Name.GetPos()
+		t.Fields = append(t.Fields, DeclFactMember{Name: f.Name, Type: typ, Pos: p})
+	}
+}
+
+// recordGenericMethod 记录泛型实例方法的解析签名。
+func (d *DeclFacts) recordGenericMethod(owner, name string, params []DeclFactParam, ret string, pos core.SourcePos, pkg string) {
+	if d == nil || owner == "" || name == "" {
+		return
+	}
+	if pkg != "" && !strings.HasPrefix(owner, pkg+".") {
+		owner = pkg + "." + owner
+	}
+	t := d.ensureType(owner, pos)
+	for i := range t.Methods {
+		if t.Methods[i].Name == name {
+			return
+		}
+	}
+	t.Methods = append(t.Methods, DeclFactFunc{
+		Name: name, Params: params, Return: ret, Pos: pos, IsMethod: true,
+	})
+}
+
+// recordTypeParam 记录泛型类型参数的约束接口，供 LSP 解析 T 的成员。
+func (d *DeclFacts) recordTypeParam(owner, param, constraint, pkg string, pos core.SourcePos) {
+	if d == nil || owner == "" || param == "" || constraint == "" {
+		return
+	}
+	key := owner + "." + param
+	if pkg != "" && !strings.HasPrefix(key, pkg+".") {
+		key = pkg + "." + key
+	}
+	d.Constraints[key] = constraint
 }

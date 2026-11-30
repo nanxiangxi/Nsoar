@@ -237,7 +237,7 @@ func (s *server) handle(req *rpcRequest) bool {
 			root := findProjectRoot(path)
 			if qual, prefix, ok := memberContext(text, p.Position.Line, p.Position.Character); ok {
 				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root), s.typeFact); isVar {
-					ms := s.typeIndexFor(root).members(typ)
+					ms := s.typeIndexFor(root).allMembers(typ)
 					if len(ms) > 0 {
 						s.reply(req.ID, map[string]any{"isIncomplete": false, "items": memberItems(ms, prefix)})
 						break

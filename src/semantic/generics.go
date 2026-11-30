@@ -249,6 +249,9 @@ func (a *Analyzer) instantiateGenericStruct(tmpl *GenericStructTemplate, args []
 		})
 	}
 	structType.Fields = fields
+	if a.RecordTypes {
+		a.declFacts.recordGenericStruct(canonical, fields, tmpl.Decl.Fields, tmpl.Pos, tmpl.Pkg)
+	}
 
 	// 泛型 impl 块的方法：为具体类型注册签名符号。
 	// 允许同一结构体拆分为多个 impl 块（方法名重复已在声明阶段拒绝），
@@ -449,10 +452,11 @@ func (a *Analyzer) registerGenericMethodSymbol(impl *parser.ImplStmt, method *pa
 			}
 		}
 	}
-	if sym := a.st.Resolve(fullName); sym != nil {
+	if sym := a.st.Resolve(fullName); sym != nil && !a.RecordTypes {
 		return
 	}
 	var paramTypes []*core.Type
+	var factParams []DeclFactParam
 	for _, p := range method.Params {
 		t := core.I64Type
 		if p.Type != nil {
@@ -461,12 +465,27 @@ func (a *Analyzer) registerGenericMethodSymbol(impl *parser.ImplStmt, method *pa
 			}
 		}
 		paramTypes = append(paramTypes, t)
+		pn := ""
+		if p.Name != nil {
+			pn = p.Name.Value
+		}
+		factParams = append(factParams, DeclFactParam{Name: pn, Type: t.String()})
 	}
 	retType := core.VoidType
 	if len(method.ReturnTypes) == 1 {
 		if t := ResolveTypeName(method.ReturnTypes[0].Value, a.st); t != nil {
 			retType = t
 		}
+	}
+	if a.RecordTypes {
+		ret := ""
+		if retType != core.VoidType {
+			ret = retType.String()
+		}
+		a.declFacts.recordGenericMethod(canonical, method.Name.Value, factParams, ret, method.GetPos(), "")
+	}
+	if sym := a.st.Resolve(fullName); sym != nil {
+		return
 	}
 	if len(method.ReturnTypes) > 1 {
 		var multi []*core.Type
