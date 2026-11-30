@@ -6,8 +6,10 @@ import (
 	"strconv"
 	"strings"
 
+	"Nsoar/core"
 	"Nsoar/lexer"
 	"Nsoar/parser"
+	"Nsoar/semantic"
 )
 
 type memberInfo struct {
@@ -409,4 +411,96 @@ func factNear(lookup func(string, int, int) string, file string, line, col, span
 		}
 	}
 	return ""
+}
+
+// applyDeclFacts 把编译器语义声明事实覆盖到 AST 类型索引：
+// 字段类型、方法/函数签名使用解析后的类型串，位置取语义事实。
+func applyDeclFacts(pt *projectTypes, facts *semantic.DeclFacts, dir string) {
+	if pt == nil || facts == nil {
+		return
+	}
+	for name, tf := range facts.Types {
+		if !factInDir(tf.Pos.File, dir) {
+			continue
+		}
+		t := pt.ensureType(normalizeTypeName(name))
+		if len(tf.Fields) > 0 {
+			t.Fields = nil
+			for _, f := range tf.Fields {
+				t.Fields = append(t.Fields, memberInfo{
+					Name: f.Name,
+					Kind: 5, // Field
+					Type: normalizeTypeName(f.Type),
+					Sym:  symbolFromPos(f.Name, f.Pos, 5),
+				})
+			}
+		}
+		if len(tf.Methods) > 0 {
+			t.Methods = nil
+			for _, m := range tf.Methods {
+				t.Methods = append(t.Methods, memberInfo{
+					Name:   m.Name,
+					Kind:   2, // Method
+					Params: semanticParams(m.Params),
+					Type:   normalizeTypeName(m.Return),
+					Sym:    symbolFromPos(m.Name, m.Pos, 2),
+				})
+			}
+		}
+	}
+	for name, ff := range facts.Funcs {
+		if !factInDir(ff.Pos.File, dir) {
+			continue
+		}
+		fi := &funcInfo{
+			Name:       shortDeclName(name),
+			ReturnType: normalizeTypeName(ff.Return),
+			Params:     semanticParams(ff.Params),
+			Sym:        symbolFromPos(shortDeclName(name), ff.Pos, 3),
+		}
+		pt.Funcs[fi.Name] = fi
+	}
+}
+
+func semanticParams(params []semantic.DeclFactParam) []paramInfo {
+	out := make([]paramInfo, 0, len(params))
+	for _, p := range params {
+		out = append(out, paramInfo{Name: p.Name, Type: normalizeTypeName(p.Type)})
+	}
+	return out
+}
+
+func symbolFromPos(name string, pos core.SourcePos, kind int) Symbol {
+	return Symbol{
+		Name: name, Kind: kind, File: pos.File,
+		Line: pos.Line, Col: pos.Column,
+	}
+}
+
+func shortDeclName(name string) string {
+	if i := strings.LastIndexByte(name, '.'); i > 0 {
+		return name[i+1:]
+	}
+	return name
+}
+
+// factInDir 判断事实声明是否属于目录（标准库/依赖目录可能带版本层）。
+func factInDir(file, dir string) bool {
+	if file == "" || dir == "" {
+		return false
+	}
+	if samePath(filepath.Dir(file), dir) {
+		return true
+	}
+	// 版本目录：事实文件在 dir 的直接子目录里。
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() && samePath(filepath.Dir(file), filepath.Join(dir, e.Name())) {
+			return true
+		}
+	}
+	return false
 }

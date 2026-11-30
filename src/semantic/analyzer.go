@@ -41,6 +41,8 @@ type Analyzer struct {
 	// 仅 LSP 等项目级工具打开；正常编译保持关闭。
 	RecordTypes bool
 	exprTypes   map[core.SourcePos]string
+	// declFacts 语义声明事实（结构体字段/函数签名），仅 RecordTypes 时填充。
+	declFacts *DeclFacts
 	// pkgParseErrFiles 包内文件路径 → 该文件解析时已有语法错误。
 	// 语法错误恢复会留下 nil 子节点；语义分析按完整 AST 直线访问子节点，
 	// 对这类文件跳过函数体/初始化式分析（诊断已由 parser 报告，构建必失败）。
@@ -230,6 +232,7 @@ func NewAnalyzer(filePath string) *Analyzer {
 		pkgFileASTs:          make(map[string]*parser.Program),
 		maySuspendCache:      make(map[string]bool),
 		exprTypes:            make(map[core.SourcePos]string),
+		declFacts:            newDeclFacts(),
 		multiReturns:         make(map[string][]*core.Type),
 		suspendVisiting:      make(map[string]bool),
 		namingChecked:        make(map[string]bool),
@@ -682,6 +685,9 @@ func (a *Analyzer) collectFnDecl(stmt *parser.FnStmt) {
 		Pkg:         a.currentPkg,
 		Pos:         stmt.GetPos(),
 	})
+	if a.RecordTypes {
+		a.declFacts.recordFunc(stmt, paramTypes, retType, a.currentPkg)
+	}
 
 	// 存储错误类型（联合错误类型 `!A !B` 以 '|' 连接存储，规范 §4.4）
 	if stmt.ErrorType != nil {
@@ -808,6 +814,9 @@ func (a *Analyzer) collectStructDecl(stmt *parser.StructStmt) {
 		})
 	}
 	sym.Type.Fields = fields
+	if a.RecordTypes {
+		a.declFacts.recordStruct(stmt, sym, a.currentPkg)
+	}
 }
 
 // checkStructFieldTypes 校验结构体字段类型均已定义。
@@ -1008,4 +1017,12 @@ func (a *Analyzer) ExprTypes() map[core.SourcePos]string {
 		return map[core.SourcePos]string{}
 	}
 	return a.exprTypes
+}
+
+// DeclFacts 返回 RecordTypes 模式下记录的声明事实。
+func (a *Analyzer) DeclFacts() *DeclFacts {
+	if a.declFacts == nil {
+		return newDeclFacts()
+	}
+	return a.declFacts
 }

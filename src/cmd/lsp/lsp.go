@@ -22,6 +22,7 @@ import (
 	"Nsoar/core"
 	"Nsoar/lexer"
 	"Nsoar/parser"
+	"Nsoar/semantic"
 )
 
 // Command implements registry.Command.
@@ -39,15 +40,16 @@ func (c *Command) Run(args []string) error {
 }
 
 type server struct {
-	in      *bufio.Reader
-	out     io.Writer
-	docs    map[string]string
-	indexes map[string]*projectIndex
-	facts   map[string]string
-	types   map[string]*projectTypes
-	mu      sync.Mutex
-	execMu  sync.Mutex
-	diagSeq map[string]int
+	in        *bufio.Reader
+	out       io.Writer
+	docs      map[string]string
+	indexes   map[string]*projectIndex
+	facts     map[string]string
+	declFacts *semantic.DeclFacts
+	types     map[string]*projectTypes
+	mu        sync.Mutex
+	execMu    sync.Mutex
+	diagSeq   map[string]int
 }
 
 func newServer(in io.Reader, out io.Writer) *server {
@@ -231,6 +233,7 @@ func (s *server) handle(req *rpcRequest) bool {
 		if json.Unmarshal(req.Params, &p) == nil {
 			path := uriPath(p.TextDocument.URI)
 			text := s.documentText(p.TextDocument.URI, path)
+			s.ensureFacts(path)
 			root := findProjectRoot(path)
 			if qual, prefix, ok := memberContext(text, p.Position.Line, p.Position.Character); ok {
 				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root), s.typeFact); isVar {
@@ -257,6 +260,7 @@ func (s *server) handle(req *rpcRequest) bool {
 		if json.Unmarshal(req.Params, &p) == nil {
 			path := uriPath(p.TextDocument.URI)
 			text := s.documentText(p.TextDocument.URI, path)
+			s.ensureFacts(path)
 			word, _ := wordAt(text, p.Position.Line, p.Position.Character)
 			if word == "" {
 				s.reply(req.ID, nil)
@@ -304,6 +308,7 @@ func (s *server) handle(req *rpcRequest) bool {
 			path := uriPath(p.TextDocument.URI)
 			text := s.documentText(p.TextDocument.URI, path)
 			qual, name, active, ok := signatureContext(text, p.Position.Line, p.Position.Character)
+			s.ensureFacts(path)
 			if !ok {
 				s.reply(req.ID, nil)
 				break
@@ -424,6 +429,14 @@ func (s *server) typeIndexFor(dir string) *projectTypes {
 		return pt
 	}
 	pt := buildTypeIndex(dir)
+	// 语义声明事实优先：字段/方法/函数签名使用编译器解析后的类型；
+	// AST 索引提供声明位置与事实未覆盖（如语法错误）时的回退。
+	s.mu.Lock()
+	facts := s.declFacts
+	s.mu.Unlock()
+	if facts != nil {
+		applyDeclFacts(pt, facts, dir)
+	}
 	s.types[dir] = pt
 	return pt
 }
@@ -515,15 +528,17 @@ func (s *server) projectDiagnostics(uri string) []map[string]any {
 	start := filepath.Dir(path)
 	var diags []core.Diagnostic
 	var facts map[core.SourcePos]string
+	var decls *semantic.DeclFacts
 	func() {
 		defer func() { _ = recover() }()
-		diags, facts, _ = build.DiagnoseProjectFacts(start, build.Options{})
+		diags, facts, decls, _ = build.DiagnoseProjectFacts(start, build.Options{})
 	}()
 	if len(facts) > 0 {
 		s.mu.Lock()
 		for pos, typ := range facts {
 			s.facts[factKey(pos.File, pos.Line, pos.Column)] = typ
 		}
+		s.declFacts = decls
 		s.mu.Unlock()
 	}
 	out := []map[string]any{}
@@ -630,13 +645,15 @@ func (s *server) ensureFacts(path string) {
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
 	var facts map[core.SourcePos]string
+	var decls *semantic.DeclFacts
 	func() {
 		defer func() { _ = recover() }()
-		_, facts, _ = build.DiagnoseProjectFacts(findProjectRoot(path), build.Options{})
+		_, facts, decls, _ = build.DiagnoseProjectFacts(findProjectRoot(path), build.Options{})
 	}()
 	s.mu.Lock()
 	for pos, typ := range facts {
 		s.facts[factKey(pos.File, pos.Line, pos.Column)] = typ
 	}
+	s.declFacts = decls
 	s.mu.Unlock()
 }

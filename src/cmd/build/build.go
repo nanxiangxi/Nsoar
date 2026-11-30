@@ -225,12 +225,12 @@ func withCrossHint(platform *codegen.TargetPlatform, err error) error {
 // DiagnoseProject 只做项目加载、解析与语义分析，返回结构化诊断。
 // 供 LSP 等项目级工具使用；不进入 NIR/代码生成。
 func DiagnoseProject(startDir string, opts Options) ([]core.Diagnostic, error) {
-	diags, _, err := DiagnoseProjectFacts(startDir, opts)
+	diags, _, _, err := DiagnoseProjectFacts(startDir, opts)
 	return diags, err
 }
 
-// DiagnoseProjectFacts 同 DiagnoseProject，额外返回表达式类型表。
-func DiagnoseProjectFacts(startDir string, opts Options) ([]core.Diagnostic, map[core.SourcePos]string, error) {
+// DiagnoseProjectFacts 同 DiagnoseProject，额外返回表达式类型表与声明事实。
+func DiagnoseProjectFacts(startDir string, opts Options) ([]core.Diagnostic, map[core.SourcePos]string, *semantic.DeclFacts, error) {
 	opts.DiagnoseOnly = true
 	opts.RecordTypes = true
 	prevQuiet := diagnoseQuiet
@@ -238,9 +238,9 @@ func DiagnoseProjectFacts(startDir string, opts Options) ([]core.Diagnostic, map
 	defer func() { diagnoseQuiet = prevQuiet }()
 	res, err := CompileProject(startDir, opts)
 	if res == nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return res.Diagnostics, res.ExprTypes, err
+	return res.Diagnostics, res.ExprTypes, res.DeclFacts, err
 }
 
 func CompileProject(startDir string, opts Options) (*CompileResult, error) {
@@ -598,6 +598,8 @@ type CompileResult struct {
 	Diagnostics []core.Diagnostic
 	// ExprTypes 仅 RecordTypes 模式填充：表达式位置 → 类型串。
 	ExprTypes map[core.SourcePos]string
+	// DeclFacts 仅 RecordTypes 模式填充：语义声明事实（字段/签名）。
+	DeclFacts *semantic.DeclFacts
 }
 
 // logConfig 日志配置
@@ -1088,6 +1090,7 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 		}
 		if analyzer != nil {
 			res.ExprTypes = analyzer.ExprTypes()
+			res.DeclFacts = analyzer.DeclFacts()
 		}
 		return res, nil
 	}
@@ -2177,6 +2180,7 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	}
 	if analyzer != nil && cfg.recordTypes {
 		res.ExprTypes = analyzer.ExprTypes()
+		res.DeclFacts = analyzer.DeclFacts()
 	}
 	return res, nil
 }
