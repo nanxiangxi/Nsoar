@@ -630,3 +630,17 @@ nsoar run main.nsr -- --flag x # `--` 之后的参数传给程序
 编译失败时原样打印编译器诊断并以非零码退出；程序非零退出时 `nsoar run`
 透传程序的退出码，不额外加 `错误:` 前缀。`run` 不接受 `-o/--output`
 （产物始终在临时目录）。
+
+## 11. CI 双平台矩阵
+
+GitHub Actions（`.github/workflows/ci.yml`）在 Ubuntu 24.04 与 Windows 2022 上并行执行：
+
+| Job | 内容 |
+|---|---|
+| `go-<os>` | `go build ./...` / `go test ./...` / `go vet ./...` |
+| `nsoar-<os>` | 从源码构建编译器 → `nsoar std` → 全量 conformance |
+| Linux 额外 | conformance `--asan` |
+
+CI 使用系统 LLVM（Linux apt 安装 clang/lld/llvm；Windows 用 MSVC x64 环境并确保
+clang/llvm-ar 可用），以 `NSOAR_NATIVE=0` 关闭 `-march=native`，保持不同 runner
+之间的可复现性。Windows 走 MSVC 目标（`windows-amd64`），不依赖随附 mingw 工具链。

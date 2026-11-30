@@ -31,6 +31,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     env:
       # CI 不针对 runner CPU 做 -march=native，保持可复现。
       NSOAR_NATIVE: "0"
@@ -65,6 +66,8 @@ jobs:
         run: |
           if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
             choco install llvm -y --no-progress
+            $llvmBin = "C:\Program Files\LLVM\bin"
+            if (Test-Path $llvmBin) { "$llvmBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
           }
           clang --version
           llvm-ar --version
