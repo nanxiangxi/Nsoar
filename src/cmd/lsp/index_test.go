@@ -199,3 +199,19 @@ func TestSignatureContext(t *testing.T) {
 		t.Fatalf("plain sig=%q,%d,%v", n2, a2, ok2)
 	}
 }
+
+func TestShorthandMatchScope(t *testing.T) {
+	dir := t.TempDir()
+	src := "package main\n\nenum E\n{\n    A(x i64)\n}\n\nfn main()\n{\n    val e := E.A(1)\n    match e\n    {\n        E.A(x) => x\n    }\n    val x = 2\n}\n"
+	f := filepath.Join(dir, "m.nsr")
+	os.WriteFile(f, []byte(src), 0644)
+	edits := renameEdits(dir, f, src, 12, 12, "v")
+	ch, _ := edits["changes"].(map[string][]map[string]any)
+	total := 0
+	for _, es := range ch {
+		total += len(es)
+	}
+	if total != 2 {
+		t.Fatalf("shorthand match rename expected 2, got %d: %v", total, edits)
+	}
+}

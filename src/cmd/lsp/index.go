@@ -528,9 +528,10 @@ func collectLocalDecls(tokens []lexer.Token, depths []int, prog *parser.Program)
 }
 
 type astScope struct {
-	names []*parser.Identifier
-	types []string
-	body  *parser.BlockStmt
+	shorthand bool
+	names     []*parser.Identifier
+	types     []string
+	body      *parser.BlockStmt
 }
 
 // collectAstScopes 用反射遍历 AST，收集参数、for 变量、match 绑定的作用域。
@@ -558,10 +559,10 @@ func walkAST(v reflect.Value, out *[]astScope) {
 		if v.CanInterface() {
 			switch n := v.Interface().(type) {
 			case parser.MatchCase:
-				addMatchScope(n.Bindings, n.Body, out)
+				addMatchScope(n.Bindings, n.Body, n.Shorthand, out)
 			case *parser.MatchCase:
 				if n != nil {
-					addMatchScope(n.Bindings, n.Body, out)
+					addMatchScope(n.Bindings, n.Body, n.Shorthand, out)
 				}
 			case *parser.FnStmt:
 				if n != nil && n.Body != nil {
@@ -617,12 +618,12 @@ func addParamScope(params []parser.Param, body *parser.BlockStmt, out *[]astScop
 	*out = append(*out, astScope{names: names, types: types, body: body})
 }
 
-func addMatchScope(names []*parser.Identifier, body *parser.BlockStmt, out *[]astScope) {
+func addMatchScope(names []*parser.Identifier, body *parser.BlockStmt, shorthand bool, out *[]astScope) {
 	if body == nil || len(names) == 0 {
 		return
 	}
 	types := make([]string, len(names))
-	*out = append(*out, astScope{names: names, types: types, body: body})
+	*out = append(*out, astScope{names: names, types: types, body: body, shorthand: shorthand})
 }
 
 // tokenAtPos 找指定行列的 IDENT token。
@@ -656,6 +657,27 @@ func blockRange(tokens []lexer.Token, depths []int, from int) (int, int) {
 	return open, len(tokens) - 1
 }
 
+// shorthandEnd 简写 match 分支 `Pat(x) => expr` 的绑定作用域到本行结尾，
+// 避免泄漏到后续 case；跨行表达式回退到外层块末尾。
+func shorthandEnd(tokens []lexer.Token, declIdx, fallback int) int {
+	arrow := -1
+	for k := declIdx + 1; k+1 < len(tokens); k++ {
+		if tokens[k].Type == lexer.ASSIGN && tokens[k+1].Type == lexer.GT {
+			arrow = k
+			break
+		}
+	}
+	if arrow < 0 {
+		return fallback
+	}
+	for k := arrow + 2; k < len(tokens); k++ {
+		if tokens[k].NewlineAfter {
+			return k + 1
+		}
+	}
+	return fallback
+}
+
 // appendAstDecls 把 AST 作用域转换为 token 区间声明。
 func appendAstDecls(out []localDecl, tokens []lexer.Token, depths []int, prog *parser.Program) []localDecl {
 	for _, sc := range collectAstScopes(prog) {
@@ -667,7 +689,12 @@ func appendAstDecls(out []localDecl, tokens []lexer.Token, depths []int, prog *p
 			if di < 0 {
 				continue
 			}
-			_, end := blockRange(tokens, depths, di)
+			var end int
+			if sc.shorthand {
+				end = shorthandEnd(tokens, di, len(tokens)-1)
+			} else {
+				_, end = blockRange(tokens, depths, di)
+			}
 			if end < 0 {
 				continue
 			}
