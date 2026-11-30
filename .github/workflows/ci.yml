@@ -24,23 +24,76 @@ jobs:
       - run: go test ./...
       - run: go vet ./...
 
-  nsoar-linux:
-    name: nsoar-std-conformance-linux
-    runs-on: ubuntu-24.04
+  nsoar-platform:
+    name: nsoar-${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    env:
+      # CI 不针对 runner CPU 做 -march=native，保持可复现。
+      NSOAR_NATIVE: "0"
+    defaults:
+      run:
+        working-directory: src
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: src/go.mod
-      - name: Install LLVM
+
+      - name: Install LLVM (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld llvm
+          clang --version
+          llvm-ar --version
+
+      - name: Setup MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Ensure LLVM (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+          }
+          clang --version
+          llvm-ar --version
+
       - name: Build compiler
         run: |
-          cd src
-          go build -o ../Nsoar/bin/nsoar .
+          mkdir -p ../Nsoar/bin
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            go build -o ../Nsoar/bin/nsoar.exe .
+          else
+            go build -o ../Nsoar/bin/nsoar .
+          fi
+
       - name: Build stdlib
-        run: ./Nsoar/bin/nsoar std
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ../Nsoar/bin/nsoar.exe std
+          else
+            ../Nsoar/bin/nsoar std
+          fi
+
       - name: Conformance
-        run: ./Nsoar/bin/nsoar test examples/test/conformance
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ../Nsoar/bin/nsoar.exe test ../examples/test/conformance
+          else
+            ../Nsoar/bin/nsoar test ../examples/test/conformance
+          fi
+
+      - name: Conformance ASan (Linux)
+        if: runner.os == 'Linux'
+        run: ../Nsoar/bin/nsoar test --asan ../examples/test/conformance
