@@ -10,10 +10,11 @@ import (
 )
 
 type memberInfo struct {
-	Name string
-	Kind int
-	Sym  Symbol
-	Type string
+	Params []paramInfo
+	Name   string
+	Kind   int
+	Sym    Symbol
+	Type   string
 }
 
 type typeInfo struct {
@@ -28,9 +29,10 @@ type paramInfo struct {
 }
 
 type funcInfo struct {
-	Name   string
-	Params []paramInfo
-	Sym    Symbol
+	ReturnType string
+	Name       string
+	Params     []paramInfo
+	Sym        Symbol
 }
 
 type projectTypes struct {
@@ -116,7 +118,7 @@ func buildTypeIndex(dir string) *projectTypes {
 						continue
 					}
 					t.Methods = append(t.Methods, memberInfo{
-						Name: m.Name.Value, Kind: 2, // Method
+						Name: m.Name.Value, Kind: 2, Params: paramsOf(m.Params), // Method
 						Sym: Symbol{Name: m.Name.Value, Kind: 2, File: path,
 							Line: m.Name.Pos.Line, Col: m.Name.Pos.Column},
 					})
@@ -125,19 +127,10 @@ func buildTypeIndex(dir string) *projectTypes {
 				if n.Name == nil || n.Receiver != nil {
 					continue
 				}
-				fi := &funcInfo{Name: n.Name.Value}
+				fi := &funcInfo{Name: n.Name.Value, ReturnType: returnTypeOf(n)}
 				fi.Sym = Symbol{Name: n.Name.Value, Kind: 3, File: path,
 					Line: n.Name.Pos.Line, Col: n.Name.Pos.Column}
-				for _, p := range n.Params {
-					if p.Name == nil {
-						continue
-					}
-					typ := ""
-					if p.Type != nil {
-						typ = p.Type.Value
-					}
-					fi.Params = append(fi.Params, paramInfo{Name: p.Name.Value, Type: typ})
-				}
+				fi.Params = paramsOf(n.Params)
 				pt.Funcs[fi.Name] = fi
 			}
 		}
@@ -181,7 +174,7 @@ func qualifierPos(text string, line, char int) (string, int, bool) {
 }
 
 // localQualifierType 解析 `qual.` 中 qual 的局部声明类型。
-func localQualifierType(text, file string, line, char int) (string, string, bool) {
+func localQualifierType(text, file string, line, char int, pt *projectTypes) (string, string, bool) {
 	qual, qcol, ok := qualifierPos(text, line, char)
 	if !ok {
 		return "", "", false
@@ -198,7 +191,35 @@ func localQualifierType(text, file string, line, char int) (string, string, bool
 	if li < 0 {
 		return "", "", false
 	}
-	return qual, decls[li].typ, decls[li].typ != ""
+	typ := decls[li].typ
+	if typ == "" {
+		typ = inferCallReturn(tokens, decls[li].declIdx, pt)
+	}
+	return qual, typ, typ != ""
+}
+
+// inferCallReturn 从 `val x := f(...)` 的 f 返回类型推断 x 的类型；
+// 也支持 `val x := Type.New(...)` 这类静态构造。
+func inferCallReturn(tokens []lexer.Token, nameIdx int, pt *projectTypes) string {
+	if pt == nil || nameIdx+2 >= len(tokens) || tokens[nameIdx+1].Type != lexer.COLON_EQ {
+		return ""
+	}
+	k := nameIdx + 2
+	if tokens[k].Type != lexer.IDENT {
+		return ""
+	}
+	if k+1 < len(tokens) && tokens[k+1].Type == lexer.DOT {
+		if k+2 < len(tokens) && tokens[k+2].Type == lexer.IDENT {
+			return tokens[k].Literal
+		}
+		return ""
+	}
+	if k+1 < len(tokens) && tokens[k+1].Type == lexer.LPAREN {
+		if fi := findFunc(pt, tokens[k].Literal); fi != nil {
+			return fi.ReturnType
+		}
+	}
+	return ""
 }
 
 func memberItems(ms []memberInfo, prefix string) []map[string]any {
@@ -319,4 +340,26 @@ func findFunc(pt *projectTypes, name string) *funcInfo {
 		return nil
 	}
 	return pt.Funcs[name]
+}
+
+func paramsOf(params []parser.Param) []paramInfo {
+	var out []paramInfo
+	for _, p := range params {
+		if p.Name == nil {
+			continue
+		}
+		typ := ""
+		if p.Type != nil {
+			typ = p.Type.Value
+		}
+		out = append(out, paramInfo{Name: p.Name.Value, Type: typ})
+	}
+	return out
+}
+
+func returnTypeOf(fn *parser.FnStmt) string {
+	if fn == nil || len(fn.ReturnTypes) == 0 || fn.ReturnTypes[0] == nil {
+		return ""
+	}
+	return fn.ReturnTypes[0].Value
 }

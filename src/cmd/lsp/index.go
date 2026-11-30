@@ -487,7 +487,7 @@ func inferValType(tokens []lexer.Token, nameIdx int) string {
 		return ""
 	}
 	next := tokens[k+1].Type
-	if next == lexer.DOT || next == lexer.LBRACE || next == lexer.LPAREN {
+	if next == lexer.DOT || next == lexer.LBRACE {
 		return tokens[k].Literal
 	}
 	return ""

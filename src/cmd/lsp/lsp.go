@@ -231,7 +231,7 @@ func (s *server) handle(req *rpcRequest) bool {
 			text := s.documentText(p.TextDocument.URI, path)
 			root := findProjectRoot(path)
 			if qual, prefix, ok := memberContext(text, p.Position.Line, p.Position.Character); ok {
-				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character); isVar {
+				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root)); isVar {
 					ms := s.typeIndexFor(root).members(typ)
 					if len(ms) > 0 {
 						s.reply(req.ID, map[string]any{"isIncomplete": false, "items": memberItems(ms, prefix)})
@@ -263,7 +263,7 @@ func (s *server) handle(req *rpcRequest) bool {
 			root := findProjectRoot(path)
 			var sym *Symbol
 			if qual, ok := qualifiedNameAt(text, p.Position.Line, p.Position.Character); ok {
-				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character); isVar {
+				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root)); isVar {
 					if m := findMember(s.typeIndexFor(root), typ, word); m != nil {
 						s.reply(req.ID, map[string]any{
 							"uri": pathToURI(m.Sym.File),
@@ -307,22 +307,31 @@ func (s *server) handle(req *rpcRequest) bool {
 				break
 			}
 			root := findProjectRoot(path)
-			var fi *funcInfo
+			var params []paramInfo
 			if qual != "" {
-				if ip, found := importsOf(text, path)[qual]; found {
-					if dir := packageDir(root, ip); dir != "" {
-						fi = findFunc(s.typeIndexFor(dir), name)
+				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character, s.typeIndexFor(root)); isVar {
+					if m := findMember(s.typeIndexFor(root), typ, name); m != nil {
+						params = m.Params
 					}
 				}
-			} else {
-				fi = findFunc(s.typeIndexFor(root), name)
+				if params == nil {
+					if ip, found := importsOf(text, path)[qual]; found {
+						if dir := packageDir(root, ip); dir != "" {
+							if fi := findFunc(s.typeIndexFor(dir), name); fi != nil {
+								params = fi.Params
+							}
+						}
+					}
+				}
+			} else if fi := findFunc(s.typeIndexFor(root), name); fi != nil {
+				params = fi.Params
 			}
-			if fi == nil {
+			if params == nil {
 				s.reply(req.ID, nil)
 				break
 			}
 			var labels []string
-			for _, prm := range fi.Params {
+			for _, prm := range params {
 				if prm.Type != "" {
 					labels = append(labels, prm.Name+" "+prm.Type)
 				} else {

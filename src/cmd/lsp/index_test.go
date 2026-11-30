@@ -182,7 +182,7 @@ func TestTypeIndexAndLocalMemberType(t *testing.T) {
 	use := "package main\n\nfn main()\n{\n    val p Point\n    p.\n}\n"
 	uf := filepath.Join(dir, "u.nsr")
 	os.WriteFile(uf, []byte(use), 0644)
-	_, typ, ok := localQualifierType(use, uf, 5, 6)
+	_, typ, ok := localQualifierType(use, uf, 5, 6, pt)
 	if !ok || typ != "Point" {
 		t.Fatalf("localQualifierType=%q,%v", typ, ok)
 	}
@@ -213,5 +213,25 @@ func TestShorthandMatchScope(t *testing.T) {
 	}
 	if total != 2 {
 		t.Fatalf("shorthand match rename expected 2, got %d: %v", total, edits)
+	}
+}
+
+func TestReturnTypeInferenceAndMethodSignature(t *testing.T) {
+	dir := t.TempDir()
+	src := "package main\n\nstruct Point\n{\n    x i64\n}\n\nimpl Point\n{\n    fn self Sum(extra i64) i64\n    {\n        r> self.x + extra\n    }\n}\n\nfn NewPoint() : Point\n{\n    r> Point { x: 1 }\n}\n"
+	os.WriteFile(filepath.Join(dir, "p.nsr"), []byte(src), 0644)
+	pt := buildTypeIndex(dir)
+	if m := findMember(pt, "Point", "Sum"); m == nil || len(m.Params) != 1 || m.Params[0].Name != "extra" {
+		t.Fatalf("method params: %+v", m)
+	}
+	if fi := findFunc(pt, "NewPoint"); fi == nil || fi.ReturnType != "Point" {
+		t.Fatalf("return type: %+v", fi)
+	}
+	use := "package main\n\nfn main()\n{\n    val p := NewPoint()\n    p.\n}\n"
+	uf := filepath.Join(dir, "u.nsr")
+	os.WriteFile(uf, []byte(use), 0644)
+	_, typ, ok := localQualifierType(use, uf, 5, 6, pt)
+	if !ok || typ != "Point" {
+		t.Fatalf("inferred type=%q,%v", typ, ok)
 	}
 }
