@@ -44,3 +44,33 @@ func TestProjectIndexDefinitionAndCompletion(t *testing.T) {
 		t.Fatalf("helper missing from completions: %v", items)
 	}
 }
+
+func TestImportsAndMemberContext(t *testing.T) {
+	text := "package main\n\nimport \"fmt\"\nimport f \"strlib\"\n\nfn main()\n{\n    fmt.Pri\n}\n"
+	imps := importsOf(text, "x.nsr")
+	if imps["fmt"] != "fmt" || imps["f"] != "strlib" {
+		t.Fatalf("imports=%v", imps)
+	}
+	q, p, ok := memberContext(text, 7, 11)
+	if !ok || q != "fmt" || p != "Pri" {
+		t.Fatalf("memberContext=%q,%q,%v", q, p, ok)
+	}
+	q2, ok2 := qualifiedNameAt(text, 7, 9) // Println 中间
+	if !ok2 || q2 != "fmt" {
+		t.Fatalf("qualifiedNameAt=%q,%v", q2, ok2)
+	}
+}
+
+func TestPackageDirInternalAndReferences(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.MkdirAll(filepath.Join(dir, "sub"), 0755)
+	os.WriteFile(filepath.Join(dir, "a.nsr"), []byte("package main\n\nfn helper() {\n}\n\nfn main() {\n    helper()\n}\n"), 0644)
+	if got := packageDir(dir, "demo/sub"); got != filepath.Join(dir, "sub") {
+		t.Fatalf("packageDir=%s", got)
+	}
+	locs := findReferences(dir, "helper")
+	if len(locs) != 2 {
+		t.Fatalf("references=%d %v", len(locs), locs)
+	}
+}

@@ -159,6 +159,7 @@ func (s *server) handle(req *rpcRequest) bool {
 				"textDocumentSync":   1, // 1 = Full
 				"positionEncoding":   "utf-16",
 				"definitionProvider": true,
+				"referencesProvider": true,
 				"completionProvider": map[string]any{
 					"resolveProvider":   false,
 					"triggerCharacters": []string{".", ":"},
@@ -217,9 +218,18 @@ func (s *server) handle(req *rpcRequest) bool {
 		if json.Unmarshal(req.Params, &p) == nil {
 			path := uriPath(p.TextDocument.URI)
 			text := s.documentText(p.TextDocument.URI, path)
+			root := findProjectRoot(path)
+			if qual, prefix, ok := memberContext(text, p.Position.Line, p.Position.Character); ok {
+				if ip, found := importsOf(text, path)[qual]; found {
+					if dir := packageDir(root, ip); dir != "" {
+						items := s.dirIndex(dir).memberCompletions(prefix)
+						s.reply(req.ID, map[string]any{"isIncomplete": false, "items": items})
+						break
+					}
+				}
+			}
 			prefix := completionPrefix(text, p.Position.Line, p.Position.Character)
-			idx := s.indexFor(path)
-			items := idx.completions(text, prefix)
+			items := s.indexFor(path).completions(text, prefix)
 			s.reply(req.ID, map[string]any{"isIncomplete": false, "items": items})
 		}
 	case "textDocument/definition":
@@ -227,12 +237,23 @@ func (s *server) handle(req *rpcRequest) bool {
 		if json.Unmarshal(req.Params, &p) == nil {
 			path := uriPath(p.TextDocument.URI)
 			text := s.documentText(p.TextDocument.URI, path)
-			word, start := wordAt(text, p.Position.Line, p.Position.Character)
+			word, _ := wordAt(text, p.Position.Line, p.Position.Character)
 			if word == "" {
 				s.reply(req.ID, nil)
 				break
 			}
-			sym := s.indexFor(path).findDefinition(word, path, p.Position.Line+1)
+			root := findProjectRoot(path)
+			var sym *Symbol
+			if qual, ok := qualifiedNameAt(text, p.Position.Line, p.Position.Character); ok {
+				if ip, found := importsOf(text, path)[qual]; found {
+					if dir := packageDir(root, ip); dir != "" {
+						sym = s.dirIndex(dir).findDefinition(word, path, p.Position.Line+1)
+					}
+				}
+			}
+			if sym == nil {
+				sym = s.indexFor(path).findDefinition(word, path, p.Position.Line+1)
+			}
 			if sym == nil {
 				s.reply(req.ID, nil)
 				break
@@ -244,7 +265,23 @@ func (s *server) handle(req *rpcRequest) bool {
 					"end":   map[string]any{"line": sym.Line - 1, "character": sym.Col - 1 + len(word)},
 				},
 			})
-			_ = start
+		}
+	case "textDocument/references":
+		var p positionParams
+		if json.Unmarshal(req.Params, &p) == nil {
+			path := uriPath(p.TextDocument.URI)
+			text := s.documentText(p.TextDocument.URI, path)
+			word, _ := wordAt(text, p.Position.Line, p.Position.Character)
+			if word == "" {
+				s.reply(req.ID, []map[string]any{})
+				break
+			}
+			root := findProjectRoot(path)
+			locs := findReferences(root, word)
+			if locs == nil {
+				locs = []map[string]any{}
+			}
+			s.reply(req.ID, locs)
 		}
 	case "textDocument/didClose":
 		var p struct {
@@ -270,6 +307,16 @@ func (s *server) indexFor(path string) *projectIndex {
 	}
 	idx := buildProjectIndex(root)
 	s.indexes[root] = idx
+	return idx
+}
+
+// dirIndex 为任意包目录（标准库/依赖/内部包）建立并缓存索引。
+func (s *server) dirIndex(dir string) *projectIndex {
+	if idx, ok := s.indexes[dir]; ok {
+		return idx
+	}
+	idx := buildProjectIndex(dir)
+	s.indexes[dir] = idx
 	return idx
 }
 
