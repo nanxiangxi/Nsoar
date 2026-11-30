@@ -259,5 +259,6 @@ checksum = "sha256:..."
   别名导入归一化到规范包名）；仍不支持泛型 impl 的接口一致性校验与
   跨包泛型结构体上的类型参数约束校验。
 - 远程依赖仅支持 `github.com/owner/repo`（codeload zip，tag 或 main/master）；
-  无通用 registry、私有源、校验签名或传递依赖自动解析。
+  会递归读取依赖自身的 `nsoar.mod` 拉取传递依赖，同一路径出现不同版本时
+  报冲突（不做 SAT 求解）。无通用 registry、私有源或校验签名。
 - 标准库目录为 `pkg/std`（安装布局：`bin/` 编译器 + `pkg/` 包）。
