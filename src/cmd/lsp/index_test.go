@@ -164,3 +164,38 @@ func TestRenameParamAndForAndMatch(t *testing.T) {
 		t.Fatalf("match rename expected 2, got %d: %v", total, edits)
 	}
 }
+
+func TestTypeIndexAndLocalMemberType(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	src := "package main\n\nstruct Point\n{\n    x i64\n    y i64\n}\n\nimpl Point\n{\n    fn self Sum() i64\n    {\n        r> self.x + self.y\n    }\n}\n"
+	os.WriteFile(filepath.Join(dir, "p.nsr"), []byte(src), 0644)
+	pt := buildTypeIndex(dir)
+	ms := pt.members("Point")
+	if len(ms) != 3 {
+		t.Fatalf("Point members=%d %v", len(ms), ms)
+	}
+	if findMember(pt, "Point", "Sum") == nil || findMember(pt, "Point", "x") == nil {
+		t.Fatal("missing field/method in type index")
+	}
+
+	use := "package main\n\nfn main()\n{\n    val p Point\n    p.\n}\n"
+	uf := filepath.Join(dir, "u.nsr")
+	os.WriteFile(uf, []byte(use), 0644)
+	_, typ, ok := localQualifierType(use, uf, 5, 6)
+	if !ok || typ != "Point" {
+		t.Fatalf("localQualifierType=%q,%v", typ, ok)
+	}
+}
+
+func TestSignatureContext(t *testing.T) {
+	text := "fmt.Println(a, b)\n"
+	qual, name, active, ok := signatureContext(text, 0, 16) // b 前
+	if !ok || qual != "fmt" || name != "Println" || active != 1 {
+		t.Fatalf("sig=%q,%q,%d,%v", qual, name, active, ok)
+	}
+	_, n2, a2, ok2 := signatureContext("helper(1, 2)", 0, 11)
+	if !ok2 || n2 != "helper" || a2 != 1 {
+		t.Fatalf("plain sig=%q,%d,%v", n2, a2, ok2)
+	}
+}

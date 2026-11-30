@@ -1,0 +1,322 @@
+package lsp
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+
+	"Nsoar/lexer"
+	"Nsoar/parser"
+)
+
+type memberInfo struct {
+	Name string
+	Kind int
+	Sym  Symbol
+	Type string
+}
+
+type typeInfo struct {
+	Name    string
+	Fields  []memberInfo
+	Methods []memberInfo
+}
+
+type paramInfo struct {
+	Name string
+	Type string
+}
+
+type funcInfo struct {
+	Name   string
+	Params []paramInfo
+	Sym    Symbol
+}
+
+type projectTypes struct {
+	Types map[string]*typeInfo
+	Funcs map[string]*funcInfo
+}
+
+func newProjectTypes() *projectTypes {
+	return &projectTypes{Types: map[string]*typeInfo{}, Funcs: map[string]*funcInfo{}}
+}
+
+func (pt *projectTypes) typeOf(name string) *typeInfo {
+	if t, ok := pt.Types[name]; ok {
+		return t
+	}
+	return nil
+}
+
+func (pt *projectTypes) members(name string) []memberInfo {
+	t := pt.typeOf(name)
+	if t == nil {
+		return nil
+	}
+	out := append([]memberInfo{}, t.Fields...)
+	out = append(out, t.Methods...)
+	return out
+}
+
+// buildTypeIndex 从目录内 AST 收集结构体字段、impl 方法、函数签名。
+func buildTypeIndex(dir string) *projectTypes {
+	pt := newProjectTypes()
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "pkg", "llvm", "node_modules", "build-log-main":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".nsr") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		prog, _ := parser.Parse(lexer.Tokenize(string(data), path), path)
+		if prog == nil {
+			return nil
+		}
+		for _, st := range prog.Stmts {
+			switch n := st.(type) {
+			case *parser.StructStmt:
+				if n.Name == nil {
+					continue
+				}
+				t := pt.ensureType(n.Name.Value)
+				for _, f := range n.Fields {
+					if f.Name == nil {
+						continue
+					}
+					typ := ""
+					if f.Type != nil {
+						typ = f.Type.Value
+					}
+					t.Fields = append(t.Fields, memberInfo{
+						Name: f.Name.Value, Kind: 5, // Field
+						Type: typ,
+						Sym: Symbol{Name: f.Name.Value, Kind: 5, File: path,
+							Line: f.Name.Pos.Line, Col: f.Name.Pos.Column},
+					})
+				}
+			case *parser.ImplStmt:
+				if n.StructName == nil {
+					continue
+				}
+				t := pt.ensureType(n.StructName.Value)
+				for _, m := range n.Methods {
+					if m.Name == nil {
+						continue
+					}
+					t.Methods = append(t.Methods, memberInfo{
+						Name: m.Name.Value, Kind: 2, // Method
+						Sym: Symbol{Name: m.Name.Value, Kind: 2, File: path,
+							Line: m.Name.Pos.Line, Col: m.Name.Pos.Column},
+					})
+				}
+			case *parser.FnStmt:
+				if n.Name == nil || n.Receiver != nil {
+					continue
+				}
+				fi := &funcInfo{Name: n.Name.Value}
+				fi.Sym = Symbol{Name: n.Name.Value, Kind: 3, File: path,
+					Line: n.Name.Pos.Line, Col: n.Name.Pos.Column}
+				for _, p := range n.Params {
+					if p.Name == nil {
+						continue
+					}
+					typ := ""
+					if p.Type != nil {
+						typ = p.Type.Value
+					}
+					fi.Params = append(fi.Params, paramInfo{Name: p.Name.Value, Type: typ})
+				}
+				pt.Funcs[fi.Name] = fi
+			}
+		}
+		return nil
+	})
+	return pt
+}
+
+func (pt *projectTypes) ensureType(name string) *typeInfo {
+	if t, ok := pt.Types[name]; ok {
+		return t
+	}
+	t := &typeInfo{Name: name}
+	pt.Types[name] = t
+	return t
+}
+
+// qualifierPos 返回光标前 `qual.` 的 qual 与起始列（0-based）。
+func qualifierPos(text string, line, char int) (string, int, bool) {
+	prefix := completionPrefix(text, line, char)
+	lines := strings.Split(text, "\n")
+	if line < 0 || line >= len(lines) {
+		return "", 0, false
+	}
+	s := lines[line]
+	if char > len(s) {
+		char = len(s)
+	}
+	dot := char - len(prefix) - 1
+	if dot < 0 || s[dot] != '.' {
+		return "", 0, false
+	}
+	start := dot
+	for start > 0 && isIdentByte(s[start-1]) {
+		start--
+	}
+	if start == dot {
+		return "", 0, false
+	}
+	return s[start:dot], start, true
+}
+
+// localQualifierType 解析 `qual.` 中 qual 的局部声明类型。
+func localQualifierType(text, file string, line, char int) (string, string, bool) {
+	qual, qcol, ok := qualifierPos(text, line, char)
+	if !ok {
+		return "", "", false
+	}
+	tokens := lexer.Tokenize(text, file)
+	idx := tokenIndexAt(tokens, line, qcol)
+	if idx < 0 || tokens[idx].Literal != qual {
+		return "", "", false
+	}
+	depths := tokenDepths(tokens)
+	prog, _ := parser.Parse(tokens, file)
+	decls := collectLocalDecls(tokens, depths, prog)
+	li := resolveLocal(tokens, depths, decls, idx)
+	if li < 0 {
+		return "", "", false
+	}
+	return qual, decls[li].typ, decls[li].typ != ""
+}
+
+func memberItems(ms []memberInfo, prefix string) []map[string]any {
+	var out []map[string]any
+	for _, m := range ms {
+		if prefix != "" && !strings.HasPrefix(m.Name, prefix) {
+			continue
+		}
+		out = append(out, map[string]any{"label": m.Name, "kind": m.Kind})
+	}
+	return out
+}
+
+func findMember(pt *projectTypes, typeName, member string) *memberInfo {
+	if pt == nil {
+		return nil
+	}
+	t := pt.typeOf(typeName)
+	if t == nil {
+		return nil
+	}
+	for i := range t.Fields {
+		if t.Fields[i].Name == member {
+			return &t.Fields[i]
+		}
+	}
+	for i := range t.Methods {
+		if t.Methods[i].Name == member {
+			return &t.Methods[i]
+		}
+	}
+	return nil
+}
+
+// byteOffset 把 LSP 行/列转为字节偏移（ASCII 近似；标识符场景足够）。
+func byteOffset(text string, line, char int) int {
+	lines := strings.Split(text, "\n")
+	if line < 0 || line >= len(lines) {
+		return len(text)
+	}
+	off := 0
+	for i := 0; i < line; i++ {
+		off += len(lines[i]) + 1
+	}
+	if char > len(lines[line]) {
+		char = len(lines[line])
+	}
+	return off + char
+}
+
+// signatureContext 找光标所在的调用：返回限定名（可空）、函数名、活动参数下标。
+func signatureContext(text string, line, char int) (string, string, int, bool) {
+	off := byteOffset(text, line, char)
+	depth := 0
+	open := -1
+	for i := off - 1; i >= 0; i-- {
+		switch text[i] {
+		case ')':
+			depth++
+		case '(':
+			if depth == 0 {
+				open = i
+			} else {
+				depth--
+			}
+		}
+		if open >= 0 {
+			break
+		}
+	}
+	if open < 0 {
+		return "", "", 0, false
+	}
+	// 活动参数：括号内顶层逗号数。
+	active := 0
+	d := 0
+	for i := open + 1; i < off; i++ {
+		switch text[i] {
+		case '(', '[', '{':
+			d++
+		case ')', ']', '}':
+			if d > 0 {
+				d--
+			}
+		case ',':
+			if d == 0 {
+				active++
+			}
+		}
+	}
+	// 函数名（支持 qual.name）。
+	j := open - 1
+	for j >= 0 && (text[j] == ' ' || text[j] == '\t') {
+		j--
+	}
+	end := j + 1
+	for j >= 0 && isIdentByte(text[j]) {
+		j--
+	}
+	name := text[j+1 : end]
+	if name == "" {
+		return "", "", 0, false
+	}
+	qual := ""
+	if j >= 0 && text[j] == '.' {
+		qend := j
+		j--
+		for j >= 0 && isIdentByte(text[j]) {
+			j--
+		}
+		qual = text[j+1 : qend]
+	}
+	return qual, name, active, true
+}
+
+func findFunc(pt *projectTypes, name string) *funcInfo {
+	if pt == nil {
+		return nil
+	}
+	return pt.Funcs[name]
+}

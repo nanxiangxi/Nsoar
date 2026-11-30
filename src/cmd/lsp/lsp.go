@@ -43,6 +43,7 @@ type server struct {
 	out     io.Writer
 	docs    map[string]string
 	indexes map[string]*projectIndex
+	types   map[string]*projectTypes
 	mu      sync.Mutex
 	execMu  sync.Mutex
 	diagSeq map[string]int
@@ -54,6 +55,7 @@ func newServer(in io.Reader, out io.Writer) *server {
 		out:     out,
 		docs:    map[string]string{},
 		indexes: map[string]*projectIndex{},
+		types:   map[string]*projectTypes{},
 		diagSeq: map[string]int{},
 	}
 }
@@ -229,6 +231,13 @@ func (s *server) handle(req *rpcRequest) bool {
 			text := s.documentText(p.TextDocument.URI, path)
 			root := findProjectRoot(path)
 			if qual, prefix, ok := memberContext(text, p.Position.Line, p.Position.Character); ok {
+				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character); isVar {
+					ms := s.typeIndexFor(root).members(typ)
+					if len(ms) > 0 {
+						s.reply(req.ID, map[string]any{"isIncomplete": false, "items": memberItems(ms, prefix)})
+						break
+					}
+				}
 				if ip, found := importsOf(text, path)[qual]; found {
 					if dir := packageDir(root, ip); dir != "" {
 						items := s.dirIndex(dir).memberCompletions(prefix)
@@ -254,6 +263,18 @@ func (s *server) handle(req *rpcRequest) bool {
 			root := findProjectRoot(path)
 			var sym *Symbol
 			if qual, ok := qualifiedNameAt(text, p.Position.Line, p.Position.Character); ok {
+				if _, typ, isVar := localQualifierType(text, path, p.Position.Line, p.Position.Character); isVar {
+					if m := findMember(s.typeIndexFor(root), typ, word); m != nil {
+						s.reply(req.ID, map[string]any{
+							"uri": pathToURI(m.Sym.File),
+							"range": map[string]any{
+								"start": map[string]any{"line": m.Sym.Line - 1, "character": m.Sym.Col - 1},
+								"end":   map[string]any{"line": m.Sym.Line - 1, "character": m.Sym.Col - 1 + len(word)},
+							},
+						})
+						break
+					}
+				}
 				if ip, found := importsOf(text, path)[qual]; found {
 					if dir := packageDir(root, ip); dir != "" {
 						sym = s.dirIndex(dir).findDefinition(word, path, p.Position.Line+1)
@@ -273,6 +294,53 @@ func (s *server) handle(req *rpcRequest) bool {
 					"start": map[string]any{"line": sym.Line - 1, "character": sym.Col - 1},
 					"end":   map[string]any{"line": sym.Line - 1, "character": sym.Col - 1 + len(word)},
 				},
+			})
+		}
+	case "textDocument/signatureHelp":
+		var p positionParams
+		if json.Unmarshal(req.Params, &p) == nil {
+			path := uriPath(p.TextDocument.URI)
+			text := s.documentText(p.TextDocument.URI, path)
+			qual, name, active, ok := signatureContext(text, p.Position.Line, p.Position.Character)
+			if !ok {
+				s.reply(req.ID, nil)
+				break
+			}
+			root := findProjectRoot(path)
+			var fi *funcInfo
+			if qual != "" {
+				if ip, found := importsOf(text, path)[qual]; found {
+					if dir := packageDir(root, ip); dir != "" {
+						fi = findFunc(s.typeIndexFor(dir), name)
+					}
+				}
+			} else {
+				fi = findFunc(s.typeIndexFor(root), name)
+			}
+			if fi == nil {
+				s.reply(req.ID, nil)
+				break
+			}
+			var labels []string
+			for _, prm := range fi.Params {
+				if prm.Type != "" {
+					labels = append(labels, prm.Name+" "+prm.Type)
+				} else {
+					labels = append(labels, prm.Name)
+				}
+			}
+			paramsOut := make([]map[string]any, 0, len(labels))
+			for _, l := range labels {
+				paramsOut = append(paramsOut, map[string]any{"label": l})
+			}
+			sigLabel := name + "(" + strings.Join(labels, ", ") + ")"
+			s.reply(req.ID, map[string]any{
+				"signatures": []map[string]any{{
+					"label":      sigLabel,
+					"parameters": paramsOut,
+				}},
+				"activeSignature": 0,
+				"activeParameter": active,
 			})
 		}
 	case "textDocument/references":
@@ -339,6 +407,16 @@ func (s *server) dirIndex(dir string) *projectIndex {
 	return idx
 }
 
+// typeIndexFor 返回项目/包的类型索引（结构体字段、impl 方法、函数签名）。
+func (s *server) typeIndexFor(dir string) *projectTypes {
+	if pt, ok := s.types[dir]; ok {
+		return pt
+	}
+	pt := buildTypeIndex(dir)
+	s.types[dir] = pt
+	return pt
+}
+
 func (s *server) documentText(uri, path string) string {
 	if t, ok := s.docs[uri]; ok {
 		return t
@@ -353,7 +431,9 @@ func (s *server) documentText(uri, path string) string {
 
 func (s *server) invalidateIndex(path string) {
 	if path != "" {
-		delete(s.indexes, findProjectRoot(path))
+		root := findProjectRoot(path)
+		delete(s.indexes, root)
+		delete(s.types, root)
 	}
 }
 

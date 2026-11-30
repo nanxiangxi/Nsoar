@@ -444,6 +444,7 @@ type localDecl struct {
 	declIdx int
 	endIdx  int
 	depth   int
+	typ     string
 }
 
 // tokenDepths 返回每个 token 之前的块深度；`}` 取外层深度。
@@ -466,6 +467,32 @@ func tokenDepths(tokens []lexer.Token) []int {
 }
 
 // collectLocalDecls 收集 `val`/`mut` 声明及其块作用域。
+// inferValType 从声明后的 token 推断简单类型：
+//
+//	val p Point            → Point
+//	val p := Point{...}    → Point
+//	val e := E.A(...)      → E
+func inferValType(tokens []lexer.Token, nameIdx int) string {
+	if nameIdx+1 >= len(tokens) {
+		return ""
+	}
+	if tokens[nameIdx+1].Type == lexer.IDENT {
+		return tokens[nameIdx+1].Literal
+	}
+	if tokens[nameIdx+1].Type != lexer.COLON_EQ || nameIdx+2 >= len(tokens) {
+		return ""
+	}
+	k := nameIdx + 2
+	if tokens[k].Type != lexer.IDENT || k+1 >= len(tokens) {
+		return ""
+	}
+	next := tokens[k+1].Type
+	if next == lexer.DOT || next == lexer.LBRACE || next == lexer.LPAREN {
+		return tokens[k].Literal
+	}
+	return ""
+}
+
 func collectLocalDecls(tokens []lexer.Token, depths []int, prog *parser.Program) []localDecl {
 	var out []localDecl
 	for i, t := range tokens {
@@ -481,6 +508,7 @@ func collectLocalDecls(tokens []lexer.Token, depths []int, prog *parser.Program)
 				break
 			}
 			decl := localDecl{name: tokens[j].Literal, declIdx: j, depth: depths[j], endIdx: len(tokens)}
+			decl.typ = inferValType(tokens, j)
 			for k := j + 1; k < len(tokens); k++ {
 				if depths[k] < decl.depth {
 					decl.endIdx = k
@@ -501,6 +529,7 @@ func collectLocalDecls(tokens []lexer.Token, depths []int, prog *parser.Program)
 
 type astScope struct {
 	names []*parser.Identifier
+	types []string
 	body  *parser.BlockStmt
 }
 
@@ -536,30 +565,25 @@ func walkAST(v reflect.Value, out *[]astScope) {
 				}
 			case *parser.FnStmt:
 				if n != nil && n.Body != nil {
-					var names []*parser.Identifier
-					for _, p := range n.Params {
-						names = append(names, p.Name)
-					}
-					*out = append(*out, astScope{names: names, body: n.Body})
+					addParamScope(n.Params, n.Body, out)
 				}
 			case *parser.ClosureExpr:
 				if n != nil && n.Body != nil {
-					var names []*parser.Identifier
-					for _, p := range n.Params {
-						names = append(names, p.Name)
-					}
-					*out = append(*out, astScope{names: names, body: n.Body})
+					addParamScope(n.Params, n.Body, out)
 				}
 			case *parser.ForStmt:
 				if n != nil && n.Body != nil {
 					var names []*parser.Identifier
+					var types []string
 					if n.IndexVar != nil {
 						names = append(names, n.IndexVar)
+						types = append(types, "")
 					}
 					if n.IterVar != nil {
 						names = append(names, n.IterVar)
+						types = append(types, "")
 					}
-					*out = append(*out, astScope{names: names, body: n.Body})
+					*out = append(*out, astScope{names: names, types: types, body: n.Body})
 				}
 			}
 		}
@@ -579,11 +603,26 @@ func walkAST(v reflect.Value, out *[]astScope) {
 	}
 }
 
+func addParamScope(params []parser.Param, body *parser.BlockStmt, out *[]astScope) {
+	var names []*parser.Identifier
+	var types []string
+	for _, p := range params {
+		names = append(names, p.Name)
+		typ := ""
+		if p.Type != nil {
+			typ = p.Type.Value
+		}
+		types = append(types, typ)
+	}
+	*out = append(*out, astScope{names: names, types: types, body: body})
+}
+
 func addMatchScope(names []*parser.Identifier, body *parser.BlockStmt, out *[]astScope) {
 	if body == nil || len(names) == 0 {
 		return
 	}
-	*out = append(*out, astScope{names: names, body: body})
+	types := make([]string, len(names))
+	*out = append(*out, astScope{names: names, types: types, body: body})
 }
 
 // tokenAtPos 找指定行列的 IDENT token。
@@ -620,7 +659,7 @@ func blockRange(tokens []lexer.Token, depths []int, from int) (int, int) {
 // appendAstDecls 把 AST 作用域转换为 token 区间声明。
 func appendAstDecls(out []localDecl, tokens []lexer.Token, depths []int, prog *parser.Program) []localDecl {
 	for _, sc := range collectAstScopes(prog) {
-		for _, id := range sc.names {
+		for i, id := range sc.names {
 			if id == nil || id.Value == "_" || id.Value == "" {
 				continue
 			}
@@ -632,8 +671,12 @@ func appendAstDecls(out []localDecl, tokens []lexer.Token, depths []int, prog *p
 			if end < 0 {
 				continue
 			}
+			typ := ""
+			if i < len(sc.types) {
+				typ = sc.types[i]
+			}
 			out = append(out, localDecl{
-				name: id.Value, declIdx: di, endIdx: end, depth: depths[di],
+				name: id.Value, declIdx: di, endIdx: end, depth: depths[di], typ: typ,
 			})
 		}
 	}

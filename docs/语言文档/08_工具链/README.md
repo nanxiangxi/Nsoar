@@ -22,18 +22,20 @@ nsoar version | help
 最小 LSP 3.17 服务器（stdio JSON-RPC，无第三方依赖）：
 
 - `initialize` → 能力：`textDocumentSync: Full`（1）、UTF-16 位置、
-  `definitionProvider`、`completionProvider`、`referencesProvider`、`renameProvider`
+  `definitionProvider`、`completionProvider`、`referencesProvider`、`renameProvider`、
+  `signatureHelpProvider`
 - `textDocument/didOpen` / `didSave` → 词法/语法诊断 + **项目语义诊断**
   （调用 `build.DiagnoseProject`，不进入代码生成）
 - 诊断**异步 + 150ms 防抖**：序号过期结果丢弃，不阻塞编辑器
 - `textDocument/didChange` → 只跑词法/语法诊断（保持编辑低延迟）
 - `textDocument/completion` → 当前文档标识符 + 项目声明 + 关键字；
-  `qual.` 后补全导入包成员（标准库/平级包/`pkg/deps`）
-- `textDocument/definition` → 同文件/项目内声明，以及 `fmt.Println` 等导入包成员
+  `qual.` 后补全导入包成员；**局部变量类型已知时补全结构体字段与 impl 方法**
+- `textDocument/definition` → 同文件/项目内声明、导入包成员、结构体字段/方法
 - `textDocument/references` → **作用域感知**：局部 `val` 只返回同一绑定，
   全局名排除被局部遮蔽的出现
-- `textDocument/rename` → 返回 WorkspaceEdit；局部 `val` 按块作用域遮蔽，
-  顶层/函数/类型名跨项目重命名
+- `textDocument/rename` → 返回 WorkspaceEdit；局部 `val`/参数/for/match 绑定
+  按块作用域遮蔽，顶层/函数/类型名跨项目重命名
+- `textDocument/signatureHelp` → 项目/导入包函数的参数标签与活动参数
 - `textDocument/didClose` → 清空诊断
 - `shutdown` / `exit`
 
@@ -48,9 +50,10 @@ nsoar version | help
 ```
 
 局部作用域已覆盖：`val` 声明、函数/闭包参数、`for`/`for-in` 变量、
-`match` 载荷绑定与 `val` 遮蔽。仍不支持类型感知的成员补全、方法接收者
-推断、签名帮助；个别简写 `match` 分支的绑定作用域按块近似。语义诊断
-虽异步，但大项目首次计算仍有延迟。
+`match` 载荷绑定与遮蔽。类型索引目前是**原型**：只从显式类型标注
+（`val p Point`）、结构体字面量（`Point{...}`）、枚举构造（`E.A(...)`）
+与参数类型推断局部变量；函数返回值/泛型/接口/字段链式类型尚未推断。
+个别简写 `match` 分支的绑定作用域按块近似。
 
 ## 1.2 nsoar fmt
 
