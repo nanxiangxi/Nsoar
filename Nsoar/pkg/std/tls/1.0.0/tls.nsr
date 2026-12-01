@@ -20,6 +20,8 @@ intrinsic fn __tls_write(h i64, data string, len i64) : i64
 intrinsic fn __tls_close(h i64)
 intrinsic fn __tls_free(h i64)
 intrinsic fn __tls_last_error(h i64) : string
+intrinsic fn __tls_set_read_timeout(h i64, ms i64)
+intrinsic fn __tls_timed_out(h i64) : i64
 intrinsic fn __tls_available() : i64
 
 // TLSConn 一条 TLS 连接。
@@ -41,6 +43,16 @@ impl TLSConn {
     // Read 读取最多 max 字节解密明文；空串 = EOF/错误。挂起点。
     fn self Read(max i64) : string {
         r> __tls_read(self.h, max)!
+    }
+
+    // SetReadTimeout 读超时（毫秒；0 = 不超时）；超时后 Read 返回空串。
+    fn self SetReadTimeout(ms i64) {
+        __tls_set_read_timeout(self.h, ms)
+    }
+
+    // TimedOut 最近一次 Read 是否因超时返回
+    fn self TimedOut() : bool {
+        r> __tls_timed_out(self.h) == 1
     }
 
     // ReadErr 兼容旧 API：返回最近错误（不再有独立 stderr 流）。

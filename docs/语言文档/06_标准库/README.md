@@ -423,7 +423,7 @@ TLS 需要独立 TLS 库或外部进程桥接。
 | `http.Do(method, url, headers map[string]string, body)` | 任意方法/自定义首部 |
 | `http.DoTimeout(..., timeoutMs)` | 同 Do，响应读超时（0 = 不超时） |
 | `http.GetTimeout(url, timeoutMs)` | 带读超时的 GET |
-| `http.PostTimeout(url, body, contentType, timeoutMs)` | 带读超时的 POST（https 暂不生效） |
+| `http.PostTimeout(url, body, contentType, timeoutMs)` | 带读超时的 POST（http/https 均生效） |
 | `http.DoInsecure(/*同上*/)` / `GetInsecure(url)` / `PostInsecure(...)` | https 跳过证书验证（自签/内网原型） |
 | `http.ReadRequest(conn, maxBody) : (Request, bool)` | 服务端读取请求（头 + Content-Length 正文） |
 | `http.WriteResponse(conn, resp)` | 服务端写响应（自动 Content-Length/Connection: close） |
@@ -453,7 +453,8 @@ Content-Length 与 `Transfer-Encoding: chunked`、64MB 响应上限、`Connectio
 因此不提供 handler 回调式 Serve。`ServerConn` 支持 keep-alive 与 chunked 请求体；
 单次 `ReadRequest` 支持 Content-Length 请求体。
 支持 `http://` 与 `https://`（平台 TLS，`Get` 验证证书；自签用 `*Insecure` 变体）。
-不支持（能力边界）：自动重定向、代理、连接复用、HTTP/2；https 的 `DoTimeout` 暂不生效（TLS 读无超时）。
+自动跟随最多 5 次重定向（301/302 + POST 与 303 改为 GET；307/308 保持方法与正文）。
+不支持（能力边界）：代理、连接复用、HTTP/2；跨域重定向会保留调用方首部（无凭据管理）。
 
 ---
 
@@ -567,6 +568,7 @@ val d, ok := base64.Decode("Zm9vYmFy")     // "foobar", true
 | `TLSConn.Write(data) : i64` | 写明文（挂起，需 `!`）；返回字节数，-1 失败 |
 | `TLSConn.Read(max) : string` | 读解密明文（挂起，需 `!`）；空串 = EOF/错误 |
 | `TLSConn.LastError() : string` / `ReadErr(max)` | 最近一次失败原因（`ReadErr` 为兼容别名） |
+| `TLSConn.SetReadTimeout(ms)` / `TimedOut()` | 读超时（0 = 不超时）/ 最近一次 Read 是否超时 |
 | `TLSConn.Close()` / `Kill()` | 发送 close_notify 并关闭 / 立即关闭（均幂等） |
 
 ```nsr
@@ -584,7 +586,7 @@ if c.Valid() {
 `CERT_CHAIN_POLICY_SSL` 校验主机名（含 SAN/通配符）；失败返回
 `Valid()==false`，原因见 `LastError`。自签证书必须使用 `ConnectInsecure`。
 
-边界：**只有客户端**（无 `tls.Listen`）；无读超时；Linux 需要系统安装
+边界：**只有客户端**（无 `tls.Listen`）；Linux 需要系统安装
 OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）。
 
 ---
@@ -597,7 +599,7 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
   UTF-8 码点级操作用 `RuneCount` / `RuneAt`（返回 `(码点, 下一字节位置)`）/
   `FromRune`（码点 → 字符串）。字符串本身不按码点切分，需要码点视图时显式用后者。
 - `io` 提供标准流、引用计数 `io.File`，以及 `BufReader` / `BufWriter`（显式缓冲）。
-- JSON 数字统一 `f64`；HTTP 客户端支持 https（平台 TLS，自签用 Insecure 变体），不支持重定向/连接复用/HTTP/2。
+- JSON 数字统一 `f64`；HTTP 客户端支持 https（平台 TLS，自签用 Insecure 变体）与自动重定向（≤5 次），不支持代理/连接复用/HTTP/2。
 - 正则、哈希（`hash`/`hex`）、128 位大整数（`big`）、时间格式化、JSON、HTTP 均已提供。
 
 ## 符合性用例
@@ -639,5 +641,7 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `53_tls_bridge` | 平台原生 TLS：握手 + HTTPS 往返（自签，ConnectInsecure） |
 | `56_tls_verify_reject` | Connect 默认验证拒绝自签证书，LastError 非空 |
 | `57_http_https` | https:// 走平台 TLS；GetInsecure 成功、默认 Get 拒绝自签 |
+| `58_tls_read_timeout` | TLS SetReadTimeout 快速返回空串并置 TimedOut |
+| `59_http_redirect` | 302 + Location 自动跟随（≤5 次） |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

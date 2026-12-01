@@ -479,6 +479,11 @@ fn finishTLS(conn tls.TLSConn, method string, host string, port i64, path string
         val chunk := conn.Read(65536)!
         if chunk.len() == 0
         {
+            if conn.TimedOut()
+            {
+                conn.Close()
+                r> emptyResponse(), "读超时"
+            }
             break
         }
         b.Push(chunk)
@@ -495,7 +500,7 @@ fn finishTLS(conn tls.TLSConn, method string, host string, port i64, path string
 
 // doTLSWithTimeout https 分支：insecure=true 时跳过证书验证。
 // 注意：TLS 连接暂不支持读超时（timeoutMs 忽略）。
-fn doTLSWithTimeout(method string, url string, headers map[string]string, body string, insecure bool) : (Response, string)
+fn doTLSWithTimeout(method string, url string, headers map[string]string, body string, insecure bool, timeoutMs i64) : (Response, string)
 {
     val host, port, path, uerr := parseURL(url)
     if uerr.len() > 0
@@ -509,6 +514,10 @@ fn doTLSWithTimeout(method string, url string, headers map[string]string, body s
         {
             r> emptyResponse(), "TLS 连接失败: " + conn.LastError()
         }
+        if timeoutMs > 0
+        {
+            conn.SetReadTimeout(timeoutMs)
+        }
         val r1, e1 := finishTLS(conn, method, host, port, path, headers, body)!
         r> r1, e1
     }
@@ -517,31 +526,138 @@ fn doTLSWithTimeout(method string, url string, headers map[string]string, body s
     {
         r> emptyResponse(), "TLS 连接失败: " + conn.LastError()
     }
+    if timeoutMs > 0
+    {
+        conn.SetReadTimeout(timeoutMs)
+    }
     val r2, e2 := finishTLS(conn, method, host, port, path, headers, body)!
     r> r2, e2
+}
+
+// isRedirectStatus 是否 3xx 且带 Location 的重定向状态。
+fn isRedirectStatus(st i64) : bool
+{
+    if st == 301 { r> true }
+    if st == 302 { r> true }
+    if st == 303 { r> true }
+    if st == 307 { r> true }
+    if st == 308 { r> true }
+    r> false
+}
+
+// resolveLocation 把 Location（绝对 / 站内绝对路径 / 相对路径）解析成绝对 URL。
+fn resolveLocation(base string, loc string) : string
+{
+    if strlib.StartsWith(loc, "http://") || strlib.StartsWith(loc, "https://")
+    {
+        r> loc
+    }
+    val sep := strlib.Index(base, "://")
+    if sep < 0
+    {
+        r> loc
+    }
+    val prefix := strlib.SubStr(base, 0, sep + 3)
+    val rest := strlib.SubStr(base, sep + 3, base.len() - sep - 3)
+    val slash := strlib.IndexByte(rest, 47)
+    val mut authority := rest
+    val mut path := "/"
+    if slash >= 0
+    {
+        authority = strlib.SubStr(rest, 0, slash)
+        path = strlib.SubStr(rest, slash, rest.len() - slash)
+    }
+    if strlib.StartsWith(loc, "/")
+    {
+        r> prefix + authority + loc
+    }
+    val q := strlib.IndexByte(path, 63)
+    if q >= 0
+    {
+        path = strlib.SubStr(path, 0, q)
+    }
+    val h := strlib.IndexByte(path, 35)
+    if h >= 0
+    {
+        path = strlib.SubStr(path, 0, h)
+    }
+    val last := strlib.LastIndexByte(path, 47)
+    val mut dir := "/"
+    if last >= 0
+    {
+        dir = strlib.SubStr(path, 0, last + 1)
+    }
+    r> prefix + authority + dir + loc
+}
+
+// doOnce 执行单次请求（不跟随重定向）。
+fn doOnce(method string, url string, headers map[string]string, body string, timeoutMs i64, insecure bool) : (Response, string)
+{
+    if strlib.StartsWith(url, "https://")
+    {
+        val r, e := doTLSWithTimeout(method, url, headers, body, insecure, timeoutMs)!
+        r> r, e
+    }
+    val r, e := doPlain(method, url, headers, body, timeoutMs)!
+    r> r, e
+}
+
+// doFollow 跟随最多 5 次重定向。
+// 301/302 + POST、303 改为 GET 且丢掉正文；307/308 保持方法与正文。
+fn doFollow(method string, url string, headers map[string]string, body string, timeoutMs i64, insecure bool) : (Response, string)
+{
+    val mut curURL := url
+    val mut curMethod := method
+    val mut curBody := body
+    val mut hops := i64(0)
+    for true
+    {
+        val resp, err := doOnce(curMethod, curURL, headers, curBody, timeoutMs, insecure)!
+        if err.len() > 0
+        {
+            r> resp, err
+        }
+        val st := resp.Status()
+        if !isRedirectStatus(st)
+        {
+            r> resp, ""
+        }
+        val loc := resp.Header("Location")
+        if loc.len() == 0
+        {
+            r> resp, ""
+        }
+        if hops >= 5
+        {
+            r> emptyResponse(), "重定向次数过多"
+        }
+        hops = hops + 1
+        curURL = resolveLocation(curURL, loc)
+        if st == 303 || ((st == 301 || st == 302) && curMethod == "POST")
+        {
+            curMethod = "GET"
+            curBody = ""
+        }
+    }
+    r> emptyResponse(), "重定向失败"
 }
 
 // Do 发起一次 HTTP 请求。headers 可为空 map；err 非空表示请求未完成。
 fn Do(method string, url string, headers map[string]string, body string) : (Response, string)
 {
-    val resp, err := doWithTimeout(method, url, headers, body, 0)!
+    val resp, err := doFollow(method, url, headers, body, 0, false)!
     r> resp, err
 }
 
 // DoTimeout 同 Do，但读响应最多等待 timeoutMs 毫秒（0 = 不超时）。
 fn DoTimeout(method string, url string, headers map[string]string, body string, timeoutMs i64) : (Response, string)
 {
-    val resp, err := doWithTimeout(method, url, headers, body, timeoutMs)!
+    val resp, err := doFollow(method, url, headers, body, timeoutMs, false)!
     r> resp, err
 }
 
-fn doWithTimeout(method string, url string, headers map[string]string, body string, timeoutMs i64) : (Response, string)
+fn doPlain(method string, url string, headers map[string]string, body string, timeoutMs i64) : (Response, string)
 {
-    if strlib.StartsWith(url, "https://")
-    {
-        val tr, te := doTLSWithTimeout(method, url, headers, body, false)!
-        r> tr, te
-    }
     val host, port, path, uerr := parseURL(url)
     if uerr.len() > 0
     {
@@ -1151,13 +1267,15 @@ impl ServerConn
 // DoInsecure 同 Do，但 https 跳过证书验证（自签/内网原型）。
 fn DoInsecure(method string, url string, headers map[string]string, body string) : (Response, string)
 {
-    if strlib.StartsWith(url, "https://")
-    {
-        val ir, ie := doTLSWithTimeout(method, url, headers, body, true)!
-        r> ir, ie
-    }
-    val wr, we := doWithTimeout(method, url, headers, body, 0)!
-    r> wr, we
+    val resp, err := doFollow(method, url, headers, body, 0, true)!
+    r> resp, err
+}
+
+// DoTimeoutInsecure 同 DoTimeout，但 https 跳过证书验证。
+fn DoTimeoutInsecure(method string, url string, headers map[string]string, body string, timeoutMs i64) : (Response, string)
+{
+    val resp, err := doFollow(method, url, headers, body, timeoutMs, true)!
+    r> resp, err
 }
 
 // GetInsecure 同 Get，https 跳过证书验证。

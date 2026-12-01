@@ -1,0 +1,81 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §tls
+// 判定点: SetReadTimeout 让 TLS Read 在无数据时快速返回空串并置 TimedOut。
+package main
+
+import (
+    "fmt"
+    "net"
+    "os"
+    "tls"
+    "time"
+)
+
+fn main()
+{
+    if !tls.Available()
+    {
+        fmt.Println("tls=skip")
+        r>
+    }
+    val keyPath := os.CreateTemp("nsoar_tls_key3")
+    val certPath := os.CreateTemp("nsoar_tls_cert3")
+    val gen := os.StartProcessArgv("openssl", [
+        "req"
+        "-x509"
+        "-newkey"
+        "rsa:2048"
+        "-nodes"
+        "-keyout"
+        keyPath
+        "-out"
+        certPath
+        "-subj"
+        "/CN=localhost"
+        "-days"
+        "1"
+    ])
+    if gen.Wait() != 0
+    {
+        fmt.Println("cert=false")
+        r>
+    }
+    val l := net.Listen(0)
+    val port := l.Port()
+    l.Close()
+    // 不带 -www：完成握手后保持连接、不发送应用数据
+    val srv := os.StartProcessArgv("openssl", [
+        "s_server"
+        "-accept"
+        fmt.ToString(port)
+        "-cert"
+        certPath
+        "-key"
+        keyPath
+        "-www"
+        "-quiet"
+    ])
+    if !srv.Valid()
+    {
+        fmt.Println("server=false")
+        r>
+    }
+    time.Sleep(1000)!
+
+    val c := tls.ConnectInsecure("localhost", port)!
+    fmt.Println("connected=" + fmt.ToString(c.Valid()))
+    if c.Valid()
+    {
+        c.SetReadTimeout(200)
+        val t0 := time.NowMs()
+        val s := c.Read(1024)!
+        val ms := time.SinceMs(t0)
+        fmt.Println("empty=" + fmt.ToString(s.len() == 0))
+        fmt.Println("timeout=" + fmt.ToString(c.TimedOut()))
+        fmt.Println("fast=" + fmt.ToString(ms < 2000))
+        c.Close()
+    }
+    srv.Kill()
+    srv.Wait()
+    os.RemoveFile(keyPath)
+    os.RemoveFile(certPath)
+}

@@ -1,0 +1,57 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §http
+// 判定点: 302 + Location 自动跟随，最终返回 200 与目标正文。
+package main
+
+import (
+    "fmt"
+    "http"
+    "net"
+)
+
+fn serve(l net.Listener)
+{
+    val mut i := 0
+    for i < 2
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            r>
+        }
+        val req, ok := http.ReadRequest(c, 1048576)!
+        if ok
+        {
+            if req.Path() == "/start"
+            {
+                val r := http.SetHeader(http.NewResponse(302, ""), "Location", "/final")
+                http.WriteResponse(c, r)!
+            }
+            else
+            {
+                http.WriteResponse(c, http.NewResponse(200, "done"))!
+            }
+        }
+        c.Close()
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val l := net.Listen(0)
+    val port := l.Port()
+    if port <= 0
+    {
+        fmt.Println("listen-failed")
+        r>
+    }
+    val base := "http://127.0.0.1:" + fmt.ToString(port)
+    scope
+    {
+        spawn serve(l.clone())
+        val resp, err := http.Get(base + "/start")!
+        fmt.Println("err=" + fmt.ToString(err == ""))
+        fmt.Println("status=" + fmt.ToString(resp.Status()))
+        fmt.Println("body=" + resp.Body())
+    }
+}

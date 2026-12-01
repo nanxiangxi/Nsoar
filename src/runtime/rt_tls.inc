@@ -26,6 +26,8 @@ typedef struct NsoarTls {
     unsigned long long magic;
     volatile long long closed;
     char err[256];
+    long long read_timeout_ms;
+    volatile int last_timed_out;
 #ifdef _WIN32
     SOCKET sock;
     CredHandle cred;
@@ -684,6 +686,20 @@ static void nsoar_tls_read_job(void* p) {
     NsoarTlsReadArgs* a = (NsoarTlsReadArgs*)p;
     NsoarTls* t = nsoar_tls_of(a->handle);
     if (!t || t->closed) return;
+    t->last_timed_out = 0;
+#ifdef _WIN32
+    int buffered = t->dec_pos < t->dec_len;
+#else
+    int buffered = 0;
+#endif
+    if (!buffered && t->read_timeout_ms > 0) {
+        int wr = nsoar_net_wait_readable(t->sock, t->read_timeout_ms);
+        if (wr == 0) {
+            t->last_timed_out = 1;
+            return;
+        }
+        if (wr < 0) return;
+    }
     long long cap = a->max;
     if (cap <= 0) cap = 65536;
     if (cap > (1 << 20)) cap = 1 << 20;
@@ -886,4 +902,18 @@ long long nsoar_tls_available(void) {
 #else
     return tls_posix_load();
 #endif
+}
+
+/* 设置读超时（毫秒；0 = 不超时）。下次 Read 生效。 */
+void nsoar_tls_set_read_timeout(long long handle, long long ms) {
+    NsoarTls* t = nsoar_tls_of(handle);
+    if (!t) return;
+    t->read_timeout_ms = ms > 0 ? ms : 0;
+}
+
+/* 最近一次 Read 是否因超时返回。 */
+long long nsoar_tls_timed_out(long long handle) {
+    NsoarTls* t = nsoar_tls_of(handle);
+    if (!t) return 0;
+    return t->last_timed_out ? 1 : 0;
 }
