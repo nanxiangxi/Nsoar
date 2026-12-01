@@ -244,7 +244,11 @@ func (p *Parser) parseProgram() (*Program, *core.Diagnostics) {
 			p.diags.Error(p.curToken.Pos, "期望包名")
 		}
 	} else {
-		p.diags.Error(p.curToken.Pos, "每个源文件必须包含 package 声明")
+		if p.curIs(lexer.ILLEGAL) {
+			p.diags.Error(p.curToken.Pos, "源文件开头是非法输入：%s", p.curToken.Literal)
+		} else {
+			p.diags.Error(p.curToken.Pos, "每个源文件必须包含 package 声明")
+		}
 	}
 
 	// 解析顶层语句
@@ -257,6 +261,14 @@ func (p *Parser) parseProgram() (*Program, *core.Diagnostics) {
 		}
 		if p.curIs(lexer.SEMICOLON) {
 			p.rejectSemicolon()
+			continue
+		}
+		if p.curIs(lexer.PACKAGE) {
+			p.diags.Error(p.curToken.Pos, "包声明只能出现一次（每个文件一个 package）")
+			p.nextToken() // 跳过 package
+			if p.curIs(lexer.IDENT) || isKeyword(p.curToken.Type) {
+				p.nextToken()
+			}
 			continue
 		}
 		stmts := p.parseStmtMulti()

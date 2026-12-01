@@ -2,13 +2,20 @@ package lexer
 
 import (
 	"Nsoar/core"
+	"fmt"
 	"strconv"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
 // Tokenize 将源代码字符串切分为 Token 序列
 func Tokenize(input string, filePath string) []Token {
+	// UTF-8 BOM：Windows 编辑器常见。它不是语言的一部分，直接跳过，
+	// 否则首个 token 是 ILLEGAL，用户只会看到「缺少 package 声明」。
+	if strings.HasPrefix(input, "\uFEFF") {
+		input = input[len("\uFEFF"):]
+	}
 	l := &lexer{
 		input:    input,
 		filePath: filePath,
@@ -126,7 +133,10 @@ func (l *lexer) nextToken() Token {
 	// 检测当前 token 之后是否有换行
 	hasNewline := l.peekNewline()
 
-	if l.ch == 0 {
+	// NUL 字节与真正的文件结束都用 ch==0 表示；只有位置到达输入末尾
+	// 才是 EOF，否则 0x00 必须作为非法字符进入诊断（否则二进制文件
+	// 会被当成空文件报「缺少 package 声明」）。
+	if l.ch == 0 && l.position >= len(l.input) {
 		return Token{Type: EOF, Pos: pos, NewlineAfter: hasNewline}
 	}
 
@@ -301,10 +311,20 @@ func (l *lexer) nextToken() Token {
 		return l.readNumber(pos, hasNewline)
 	}
 
-	// 未知字符
+	// 未知字符：区分非法 UTF-8 字节与控制字符，避免用户只看到
+	// 「缺少 package 声明」这类无关级联诊断。
 	ch := l.ch
+	size := l.chSize
+	lit := string(ch)
+	if ch == utf8.RuneError && size == 1 && l.position < len(l.input) {
+		lit = fmt.Sprintf("非法字节 0x%02X", l.input[l.position])
+	} else if ch == 0 {
+		lit = "非法字符 0x00（NUL）"
+	} else if !unicode.IsPrint(ch) {
+		lit = fmt.Sprintf("非法字符 U+%04X", ch)
+	}
 	l.readChar()
-	return Token{Type: ILLEGAL, Literal: string(ch), Pos: pos, NewlineAfter: hasNewline}
+	return Token{Type: ILLEGAL, Literal: lit, Pos: pos, NewlineAfter: hasNewline}
 }
 
 // readIdentifierOrKeyword 读取标识符或关键字

@@ -1241,7 +1241,16 @@ func (a *Analyzer) resolveFuncSym(name string) *Symbol {
 	if a == nil || a.st == nil {
 		return nil
 	}
-	if sym := a.st.Resolve(name); sym != nil {
+	// 这是编译器内部的元数据查找（取函数签名用于继承/drop 判定与返回
+	// 摘要），不是源码里的跨文件访问。此时 activeFile 可能停留在上一次
+	// 分析的任意文件（尤其 finalizeReturnSummaries 的遍历），直接用
+	// Resolve 会把被查函数误报成「本文件私有被跨文件访问」——实测多文件
+	// 项目中 fn main 被这样误报。查符号期间临时关掉可见性诊断。
+	saved := a.st.suppressFilePrivate
+	a.st.SetSuppressFilePrivate(true)
+	sym := a.st.Resolve(name)
+	a.st.SetSuppressFilePrivate(saved)
+	if sym != nil {
 		return sym
 	}
 	// 后缀匹配：跨包函数在全局作用域登记为 `pkg.Func`
