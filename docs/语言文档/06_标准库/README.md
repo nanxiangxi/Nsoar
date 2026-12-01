@@ -429,6 +429,7 @@ TLS 需要独立 TLS 库或外部进程桥接。
 | `http.WriteResponse(conn, resp)` | 服务端写响应（自动 Content-Length/Connection: close） |
 | `http.NewResponse(status, body)` / `SetHeader(resp, k, v)` | 构造响应 / 设置首部 |
 | `http.ServeFile(conn, path)` | 读文件并写出（扩展名 Content-Type；缺失 404） |
+| `http.ReadRequestTLS(conn, maxBody)` / `WriteResponseTLS(conn, resp)` / `ServeFileTLS(conn, path)` | TLS 连接上的同一组服务端原语（HTTPS） |
 | `http.ServerConn.New(c)` | 可复用连接：`ReadRequest` / `WriteResponse` / `KeepAlive` / `Close` |
 | `Response.Status() : i64` | 状态码（0 = 建立响应前失败） |
 | `Response.OK() : bool` | 2xx |
@@ -569,6 +570,10 @@ val d, ok := base64.Decode("Zm9vYmFy")     // "foobar", true
 | `TLSConn.Read(max) : string` | 读解密明文（挂起，需 `!`）；空串 = EOF/错误 |
 | `TLSConn.LastError() : string` / `ReadErr(max)` | 最近一次失败原因（`ReadErr` 为兼容别名） |
 | `TLSConn.SetReadTimeout(ms)` / `TimedOut()` | 读超时（0 = 不超时）/ 最近一次 Read 是否超时 |
+| `tls.Listen(port, cert.pem, key.pem)` | /**POSIX** 服务端监听（Accept 需 `!`） |
+| `tls.ListenPFX(port, cert.pfx, password)` | /**Windows** PKCS#12 服务端监听 |
+| `TLSListener.Accept() : TLSConn` | 等待并完成服务端握手 |
+| `TLSListener.Port()` / `Close()` / `drop` | 端口 / 关闭（幂等） |
 | `TLSConn.Close()` / `Kill()` | 发送 close_notify 并关闭 / 立即关闭（均幂等） |
 
 ```nsr
@@ -586,7 +591,8 @@ if c.Valid() {
 `CERT_CHAIN_POLICY_SSL` 校验主机名（含 SAN/通配符）；失败返回
 `Valid()==false`，原因见 `LastError`。自签证书必须使用 `ConnectInsecure`。
 
-边界：**只有客户端**（无 `tls.Listen`）；Linux 需要系统安装
+服务端：Windows 用 PKCS#12（`ListenPFX`），POSIX 用 PEM（`Listen`）；
+暂不提供 TLS 版 `http.ServerConn`（keep-alive）。Linux 需要系统安装
 OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）。
 
 ---
@@ -594,7 +600,7 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 ## 当前限制
 
 - 没有变参：格式化与连接类函数用固定数量参数的变体（`Sprintf`/`Sprintf2`/`Sprintf3`）。
-- `net` 提供 TCP 与 UDP 原型；`tls` 是平台原生客户端（SChannel / dlopen OpenSSL），无 `tls.Listen` 服务端。
+- `net` 提供 TCP 与 UDP 原型；`tls` 是平台原生客户端 + 服务端（Windows PKCS#12 / SChannel；POSIX PEM / OpenSSL），无 TLS 版 keep-alive `ServerConn`。
 - **字节与码点两套 API**：`Len` / `At` / `SubStr` 按**字节**操作（下标是字节偏移）；
   UTF-8 码点级操作用 `RuneCount` / `RuneAt`（返回 `(码点, 下一字节位置)`）/
   `FromRune`（码点 → 字符串）。字符串本身不按码点切分，需要码点视图时显式用后者。
@@ -643,5 +649,6 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `57_http_https` | https:// 走平台 TLS；GetInsecure 成功、默认 Get 拒绝自签 |
 | `58_tls_read_timeout` | TLS SetReadTimeout 快速返回空串并置 TimedOut |
 | `59_http_redirect` | 302 + Location 自动跟随（≤5 次） |
+| `60_tls_server_https` | tls.Listen/Accept 服务端握手 + ReadRequestTLS/WriteResponseTLS（外部 s_client 验对端） |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

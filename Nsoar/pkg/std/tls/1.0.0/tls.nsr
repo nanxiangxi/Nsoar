@@ -23,6 +23,10 @@ intrinsic fn __tls_last_error(h i64) : string
 intrinsic fn __tls_set_read_timeout(h i64, ms i64)
 intrinsic fn __tls_timed_out(h i64) : i64
 intrinsic fn __tls_available() : i64
+intrinsic fn __tls_listen(port i64, cert string, key string, password string) : i64
+intrinsic fn __tls_listen_port(h i64) : i64
+intrinsic fn __tls_accept(h i64) : i64
+intrinsic fn __tls_listen_close(h i64)
 
 // TLSConn 一条 TLS 连接。
 struct TLSConn {
@@ -30,6 +34,16 @@ struct TLSConn {
 }
 
 impl TLSConn {
+    // Handle 裸句柄（仅用于与运行时原语交互；不转移所有权）
+    fn self Handle() : i64 {
+        r> self.h
+    }
+
+
+    fn From(h i64) : TLSConn {
+        r> TLSConn { h: h }
+    }
+
     // Valid 握手是否成功
     fn self Valid() : bool {
         r> self.h != 0
@@ -100,4 +114,69 @@ fn ConnectInsecure(host string, port i64) : TLSConn {
 // Available 当前平台是否具备 TLS 运行库。
 fn Available() : bool {
     r> __tls_available() == 1
+}
+
+// ============================================================================
+// 服务端（TLSListener）
+//
+// Windows：ListenPFX(port, .pfx, password)；Listen 在 Windows 不可用。
+// POSIX  ：Listen(port, cert.pem, key.pem)。
+// Accept 是挂起点（accept + 握手在 I/O 池）。
+// ============================================================================
+struct TLSListener {
+    h i64
+}
+
+impl TLSListener {
+    fn self Valid() : bool {
+        r> self.h != 0
+    }
+
+    // Port 实际监听端口（Listen(0) 由内核分配）
+    fn self Port() : i64 {
+        r> __tls_listen_port(self.h)
+    }
+
+    // Accept 等待并完成一次服务端握手；失败返回 h==0 的 TLSConn
+    fn self Accept() : TLSConn {
+        r> TLSConn { h: __tls_accept(self.h)! }
+    }
+
+    fn self mut Close() {
+        __tls_listen_close(self.h)
+        self.h = i64(0)
+    }
+
+    fn self mut drop() {
+        __tls_listen_close(self.h)
+        self.h = i64(0)
+    }
+}
+
+// Listen 用 PEM 证书/私钥监听（POSIX；Windows 请用 ListenPFX）。
+fn Listen(port i64, certFile string, keyFile string) : TLSListener {
+    r> TLSListener { h: __tls_listen(port, certFile, keyFile, "") }
+}
+
+// ListenPFX 用 PKCS#12 监听（Windows）。password 为空表示无密码。
+fn ListenPFX(port i64, pfxFile string, password string) : TLSListener {
+    r> TLSListener { h: __tls_listen(port, pfxFile, "", password) }
+}
+
+// --- 服务端/底层便捷函数（http 服务端内部使用；不接管句柄所有权） ---
+fn ReadHandle(h i64, max i64) : string {
+    r> __tls_read(h, max)!
+}
+
+fn WriteHandle(h i64, data string, len i64) : i64 {
+    r> __tls_write(h, data, len)!
+}
+
+fn CloseHandle(h i64) {
+    __tls_close(h)
+}
+
+// ListenError 最近一次 Listen/ListenPFX 失败的全局错误。
+fn ListenError() : string {
+    r> __tls_last_error(0)
 }

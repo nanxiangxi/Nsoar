@@ -1,0 +1,120 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §tls / §http
+// 判定点: tls.Listen + Accept 服务端握手；http.ReadRequestTLS/WriteResponseTLS
+//         在 TLS 连接上完成一次 HTTPS 请求/响应（外部 openssl s_client 验对端）。
+package main
+
+import (
+    "fmt"
+    "http"
+    "os"
+    "strlib"
+    "time"
+    "tls"
+)
+
+fn main()
+{
+    if !tls.Available()
+    {
+        fmt.Println("tls=skip")
+        r>
+    }
+    val keyPath := os.CreateTemp("nsoar_srv_key")
+    val certPath := os.CreateTemp("nsoar_srv_cert")
+    val gen := os.StartProcessArgv("openssl", [
+        "req"
+        "-x509"
+        "-newkey"
+        "rsa:2048"
+        "-nodes"
+        "-keyout"
+        keyPath
+        "-out"
+        certPath
+        "-subj"
+        "/CN=localhost"
+        "-days"
+        "1"
+    ])
+    if gen.Wait() != 0
+    {
+        fmt.Println("cert=false")
+        r>
+    }
+    val pfxPath := os.CreateTemp("nsoar_srv_pfx")
+    if os.IsWindows()
+    {
+        val pfx := os.StartProcessArgv("openssl", [
+            "pkcs12"
+            "-export"
+            "-out"
+            pfxPath
+            "-inkey"
+            keyPath
+            "-in"
+            certPath
+            "-passout"
+            "pass:"
+        ])
+        if pfx.Wait() != 0
+        {
+            fmt.Println("pfx=false")
+            r>
+        }
+    }
+
+    val mut l := tls.Listen(0, certPath, keyPath)
+    if os.IsWindows()
+    {
+        l = tls.ListenPFX(0, pfxPath, "")
+    }
+    fmt.Println("listen=" + fmt.ToString(l.Valid()))
+    if !l.Valid()
+    {
+        fmt.Println("listener-error=" + tls.ListenError())
+        r>
+    }
+    val port := l.Port()
+    val client := os.StartProcessArgv("openssl", [
+        "s_client"
+        "-quiet"
+        "-connect"
+        "127.0.0.1:" + fmt.ToString(port)
+        "-servername"
+        "localhost"
+    ])
+    if !client.Valid()
+    {
+        fmt.Println("client=false")
+        l.Close()
+        r>
+    }
+    val s := l.Accept()!
+    fmt.Println("accepted=" + fmt.ToString(s.Valid()))
+    if s.Valid()
+    {
+        client.Write("GET /hello HTTP/1.0\r\nHost: localhost\r\n\r\n")!
+        val req, ok := http.ReadRequestTLS(s, 1048576)!
+        fmt.Println("request=" + fmt.ToString(ok) + ":" + req.Path())
+        http.WriteResponseTLS(s, http.NewResponse(200, "https-ok"))!
+        s.Close()
+    }
+    val mut b := strlib.NewBuilder()
+    for true
+    {
+        val chunk := client.Read(65536)!
+        if chunk.len() == 0
+        {
+            break
+        }
+        b.Push(chunk)
+    }
+    val resp := b.Build()
+    fmt.Println("resp=" + fmt.ToString(strlib.Contains(resp, "200") && strlib.Contains(resp, "https-ok")))
+    client.Kill()
+    client.Wait()
+    l.Close()
+    os.RemoveFile(keyPath)
+    os.RemoveFile(certPath)
+    os.RemoveFile(pfxPath)
+}
