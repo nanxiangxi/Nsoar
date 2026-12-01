@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/已知限制总览.md §4（跨包同名结构体）
+// 判定点: 两个包的同名结构体布局互不串用（a.Conn.x=7、b.Conn.y=8）。
+package main
+import "fmt"
+import pa "dupdem/a"
+import pb "dupdem/b"
+
+fn main()
+{
+    val ca := pa.Conn { x: 7 }
+    val cb := pb.Conn { y: 8 }
+    fmt.Println(fmt.ToString(ca.Write()))
+    fmt.Println(fmt.ToString(cb.Read()))
+}

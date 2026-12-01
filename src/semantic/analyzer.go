@@ -455,16 +455,18 @@ func (a *Analyzer) collectStmt(stmt parser.Stmt) {
 			if method.Name == nil {
 				continue
 			}
-			fullName := s.StructName.Value + "." + method.Name.Value
+			// 方法 key 必须带所属包：跨包同名结构体（net.Conn / tls.Conn）
+			// 不能共用裸名 `Conn.Write`。
+			fullName := methodKeyForName(a.methodPkg(), s.StructName.Value, method.Name.Value)
 			// 记录 fn drop 声明：仅含自定义析构的句柄类型允许自定义 fn clone
 			if method.Name.Value == "drop" {
 				a.structDropDecls[s.StructName.Value] = true
 			}
 			// 同一结构体的方法名不能重复（含跨多个 impl 块）
-			key := a.currentPkg + "." + fullName
+			key := fullName
 			if prev, exists := a.methodDecls[key]; exists {
 				a.diags.Error(method.GetPos(), "方法 '%s' 重复定义（首次定义于 %s）",
-					fullName, prev.String())
+					s.StructName.Value+"."+method.Name.Value, prev.String())
 			} else {
 				a.methodDecls[key] = method.GetPos()
 			}
@@ -734,6 +736,9 @@ func (a *Analyzer) registerStructShell(stmt *parser.StructStmt) {
 	name := stmt.Name.Value
 	// 记录声明包：desc 表 key 必须带包名（跨包同名类型会撞 @N 索引）
 	declPkg := a.currentPkg
+	if declPkg == "" {
+		declPkg = a.methodPkg()
+	}
 
 	// 泛型结构体：只登记模板，字段类型在实例化时解析（规范 §3.2/§4.4）
 	if len(stmt.TypeParams) > 0 {
@@ -929,6 +934,7 @@ func (a *Analyzer) collectEnumDecl(stmt *parser.EnumStmt) {
 	}
 
 	enumType := core.NewEnumType(name, variants)
+	enumType.Pkg = a.methodPkg()
 	exportLevel := getExportLevel(name)
 
 	a.declareTypeSymbol(&Symbol{
@@ -1019,6 +1025,7 @@ func (a *Analyzer) collectErrorDecl(stmt *parser.ErrorStmt) {
 	}
 
 	errType := core.NewEnumType(name, tags)
+	errType.Pkg = a.methodPkg()
 	exportLevel := getExportLevel(name)
 
 	a.declareTypeSymbol(&Symbol{
@@ -1043,4 +1050,20 @@ func (a *Analyzer) DeclFacts() *DeclFacts {
 		return newDeclFacts()
 	}
 	return a.declFacts
+}
+
+// methodPkg 方法所属的包标识。
+//
+// 主程序（package main）的 a.currentPkg 故意为空（避免短包名遮蔽），
+// 但方法/类型仍需要一个稳定命名空间：否则 `struct Conn` 的方法符号是
+// 裸 `Conn_Write`，与导入的 net.Conn.Write 在链接期撞车。这里主程序
+// 统一用 "main" 作为方法命名空间。
+func (a *Analyzer) methodPkg() string {
+	if a.currentPkg != "" {
+		return a.currentPkg
+	}
+	if a.program != nil && a.program.PackageName == "main" {
+		return "main"
+	}
+	return ""
 }

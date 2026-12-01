@@ -1215,10 +1215,10 @@ func (a *Analyzer) analyzeSpawnExpr(e *parser.SpawnExpr) {
 		// （本体是栈值、句柄需按库的 clone 语义复制），静默跨界会释放别人的句柄
 		// 或 free 非堆内存。安全方向是编译期明确拒绝，并指路。
 		if at := InferExprType(arg, a.st); at != nil {
-			if at.Kind == core.TypeStruct && a.structDropper(at.Name) != "" {
+			if at.Kind == core.TypeStruct && a.structDropper(descKeyOf(at)) != "" {
 				// 允许：arg 形式为 <expr>.clone() 且该类型提供了 fn clone(self)
 				// → 翻译器调用用户克隆，任务持有独立的一份所有权。
-				if !a.isUserCloneCall(arg, at.Name) {
+				if !a.isUserCloneCall(arg, descKeyOf(at)) {
 					a.diags.Error(arg.GetPos(),
 						"类型 '%s' 带自定义析构，不能直接跨任务传递；请用 .clone()（需类型实现 fn clone(self)），或改传句柄（int）", at.Name)
 					continue

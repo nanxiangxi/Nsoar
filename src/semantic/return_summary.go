@@ -456,7 +456,7 @@ func (a *Analyzer) IsFuncInherited(funcName string) bool {
 	// 帧，跨任务捕获后随帧回滚而悬垂（sync/05 实测「无效句柄」）。
 	if def := a.fnAstForName(funcName); def != nil && def.stmt != nil && len(def.stmt.ReturnTypes) == 1 {
 		if t := ResolveTypeName(def.stmt.ReturnTypes[0].Value, a.st); t != nil &&
-			t.Kind == core.TypeStruct && a.structDropper(t.Name) != "" {
+			t.Kind == core.TypeStruct && a.structDropper(descKeyOf(t)) != "" {
 			return false
 		}
 	}

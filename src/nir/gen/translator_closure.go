@@ -91,7 +91,7 @@ func (t *Translator) captureCopiesByValue(typ string) bool {
 	if strings.HasPrefix(typ, "task_") {
 		return false
 	}
-	if t.structDropper != nil && t.structDropper(shortName(typ)) != "" {
+	if t.structDropper != nil && t.structDropper(typ) != "" {
 		return false
 	}
 	if _, ok := t.valueStructSize(typ); ok {
@@ -603,8 +603,7 @@ func (t *Translator) namedFunctionValue(name string) (string, *nir.Function) {
 	if fn := t.module.GetFunction(name); fn != nil {
 		return name, fn
 	}
-	if t.currentPkg != "" {
-		cand := t.resolveQualifiedFunc(name)
+	if cand := t.resolveQualifiedFunc(name); cand != "" && cand != name {
 		if fn := t.module.GetFunction(cand); fn != nil {
 			return cand, fn
 		}

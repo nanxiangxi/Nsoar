@@ -1457,10 +1457,29 @@ func (t *Translator) pkgPrefixes() []string {
 
 // userCloneFn 取该类型注册的用户克隆函数名（pkg.Struct.clone）；空串表示未提供
 func (t *Translator) userCloneFn(structName string) string {
-	if t.structDropper == nil || structName == "" || t.structDropper(shortName(structName)) == "" {
+	if t.structDropper == nil || structName == "" {
 		return ""
 	}
 	short := shortName(structName)
+	// 本包声明的类型只能用自己的 clone：导入包里的同名类型（net.Conn）
+	// 不得被误绑（方法符号已按包限定，裸名遍历会串到别的包）。
+	if t.ownStructs[short] {
+		if t.structDropper(short) == "" {
+			return ""
+		}
+		if t.currentPkg != "" {
+			if fn := t.module.GetFunction(t.currentPkg + "." + short + ".clone"); fn != nil {
+				return t.currentPkg + "." + short + ".clone"
+			}
+		}
+		if fn := t.module.GetFunction(short + ".clone"); fn != nil {
+			return short + ".clone"
+		}
+		return ""
+	}
+	if t.structDropper(short) == "" {
+		return ""
+	}
 	for _, pkg := range t.pkgPrefixes() {
 		if fn := t.module.GetFunction(pkg + "." + short + ".clone"); fn != nil {
 			return pkg + "." + short + ".clone"
@@ -1478,6 +1497,20 @@ func (t *Translator) userDropperOf(nirType string) string {
 		return ""
 	}
 	short := shortName(nirType)
+	if t.ownStructs[short] {
+		if t.structDropper(short) == "" {
+			return ""
+		}
+		if t.currentPkg != "" {
+			if fn := t.module.GetFunction(t.currentPkg + "." + short + ".drop"); fn != nil {
+				return t.currentPkg + "." + short + ".drop"
+			}
+		}
+		if fn := t.module.GetFunction(short + ".drop"); fn != nil {
+			return short + ".drop"
+		}
+		return ""
+	}
 	if t.structDropper(short) == "" {
 		return ""
 	}
@@ -1930,4 +1963,99 @@ var alwaysInlineRuntimeFns = map[string]bool{
 	"nsoar_region_release":  true, // 作用域结束（region.release，O(1) 水位回退）
 	"nsoar_region_mark":     true, // 作用域开始（region.mark）
 	"nsoar_region_transfer": true, // 返回值尾段移交（region.transfer）
+}
+
+// methodPkg 方法符号所属的包标识（与语义层 Analyzer.methodPkg 对齐）。
+// 主程序（package main）的 currentPkg 为空，但方法必须放进 "main"
+// 命名空间，否则与导入包的同名结构体方法在链接期撞车。
+func (t *Translator) methodPkg() string {
+	if t.currentPkg != "" {
+		return t.currentPkg
+	}
+	return "main"
+}
+
+// structKeyOf 把 NIR 裸结构体名还原成语义层析构/克隆表的 key（pkg.Type）。
+func (t *Translator) structKeyOf(name string) string {
+	if name == "" || strings.Contains(name, ".") {
+		return name
+	}
+	short := shortName(name)
+	if pkg := t.structPkg[short]; pkg != "" {
+		return pkg + "." + short
+	}
+	return name
+}
+
+// resolvedReceiverMatches ResolvedFunc 是否属于当前接收者类型。
+//
+// 泛型函数体在单态化时复用同一 AST 节点，ResolvedFunc 可能是上一次
+// 特化（或语义层针对接口约束）留下的名字；若与本次 varType 不符，
+// 必须回退到 `varType.method` 重新解析（否则 `fmt.Println<string>` 会
+// 调用 `main.Item.toString`）。
+func resolvedReceiverMatches(resolved, varType string) bool {
+	if resolved == "" || varType == "" {
+		return false
+	}
+	i := strings.LastIndexByte(resolved, '.')
+	if i <= 0 {
+		return false
+	}
+	owner := resolved[:i]
+	ownerShort := owner
+	if j := strings.LastIndexByte(owner, '.'); j >= 0 {
+		ownerShort = owner[j+1:]
+	}
+	if ownerShort == shortName(varType) {
+		return true
+	}
+	// 别名/包限定的接收者写法：`g.Point` 与 `Point` 视为同型。
+	if strings.Contains(varType, ".") && shortName(varType) == ownerShort {
+		return true
+	}
+	return false
+}
+
+// useResolvedFunc 是否信任语义层的 ResolvedFunc。
+//
+// 泛型特化会在单态化窗口内翻译共享函数体：ResolvedFunc 可能来自另一
+// 次特化（接口约束方法被解析成某个具体实现）。此时只在接收者类型与
+// ResolvedFunc 的 owner 一致时才采用；直接调用（非特化窗口）始终信任
+// 语义解析（枚举的 NIR 类型可能已退化成 i64，不能用短名比较）。
+func (t *Translator) useResolvedFunc(resolved, varType string) bool {
+	if resolved == "" || strings.Contains(varType, "<") {
+		return false
+	}
+	if resolvedReceiverMatches(resolved, varType) {
+		return true
+	}
+	// 枚举的 NIR 类型会退化成 i64（标签编码）：接收者类型串与
+	// owner 短名对不上，但 ResolvedFunc 来自语义层的精确解析。
+	if isNumericNIRType(varType) {
+		i := strings.LastIndexByte(resolved, '.')
+		if i > 0 && t.isEnumOwnerName(resolved[:i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// isEnumOwnerName 判断 ResolvedFunc 的 owner（pkg.Type）是否是枚举类型。
+func (t *Translator) isEnumOwnerName(owner string) bool {
+	for _, name := range []string{owner, shortName(owner)} {
+		_, isEnum := t.structFieldIndices[name]
+		_, isStruct := t.structFields[name]
+		if isEnum && !isStruct {
+			return true
+		}
+	}
+	return false
+}
+
+func isNumericNIRType(typ string) bool {
+	switch typ {
+	case "i1", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128":
+		return true
+	}
+	return false
 }

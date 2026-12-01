@@ -561,7 +561,7 @@ func (a *Analyzer) isMoveType(t *core.Type) bool {
 	//
 	// 析构是「资源必须唯一释放」的信号——它与字符串 ARC、容器所有权一样，
 	// 都让类型进入 move 世界。
-	if t.Kind == core.TypeStruct && a.structDropper(t.Name) != "" {
+	if t.Kind == core.TypeStruct && a.structDropper(descKeyOf(t)) != "" {
 
 		return true
 	}
@@ -630,7 +630,7 @@ func (a *Analyzer) analyzeDotAccess(expr *parser.InfixExpr) {
 				// 方法作为一等值：
 				//   变量接收者 obj.method → 绑定接收者的方法值；
 				//   类型名 Type.method → 仅静态方法（Receiver == nil）。
-				methodName := sym.Type.Name + "." + right.Value
+				methodName := methodKeyOf(sym.Type, right.Value)
 				if entry := a.fnAsts[methodName]; entry != nil && entry.stmt != nil {
 					if sym.Kind == SymStruct {
 						if entry.stmt.Receiver == nil {
@@ -638,7 +638,7 @@ func (a *Analyzer) analyzeDotAccess(expr *parser.InfixExpr) {
 							return
 						}
 						a.diags.Error(expr.GetPos(),
-							"实例方法 '%s' 需要接收者（请写 obj.%s）", methodName, right.Value)
+							"实例方法 '%s' 需要接收者（请写 obj.%s）", sym.Type.Name+"."+right.Value, right.Value)
 						return
 					}
 					if entry.stmt.Receiver != nil {
@@ -650,7 +650,7 @@ func (a *Analyzer) analyzeDotAccess(expr *parser.InfixExpr) {
 					}
 					a.diags.Error(expr.GetPos(),
 						"静态方法 '%s' 需要通过类型名取值（%s.%s）",
-						methodName, sym.Type.Name, right.Value)
+						sym.Type.Name+"."+right.Value, sym.Type.Name, right.Value)
 					return
 				}
 				a.diags.Error(expr.GetPos(), "结构体 '%s' 没有字段 '%s'", sym.Type.Name, right.Value)
@@ -1690,6 +1690,27 @@ func descKeyOf(t *core.Type) string {
 		return t.Pkg + "." + t.Name
 	}
 	return t.Name
+}
+
+// methodKeyOf 方法在符号表/效果表/释放表中的唯一 key。
+//
+// 与 descKeyOf 同因：不同包可以有同名结构体（`net.Conn` / `tls.Conn`），
+// 裸 `Conn.Write` 会让后加载包的方法覆盖先加载包的方法——实测用户自定义
+// `Conn.Write` 被解析成 `net.Conn.Write`（参数数量诊断、运行期执行 net 的
+// 实现）。方法 key 必须携带类型所属包名。
+func methodKeyOf(t *core.Type, method string) string {
+	if t == nil {
+		return method
+	}
+	return descKeyOf(t) + "." + method
+}
+
+// methodKeyForName 按「类型名 + 当前包」构造方法 key（注册路径没有 *core.Type）。
+func methodKeyForName(pkg, typeName, method string) string {
+	if pkg != "" {
+		return pkg + "." + typeName + "." + method
+	}
+	return typeName + "." + method
 }
 
 // rejectWideSlotElement 拒绝「单字槽容器」承载 128 位元素（D378）。

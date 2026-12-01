@@ -767,7 +767,7 @@ func InferDotAccess(expr *parser.InfixExpr, st *SymbolTable) *core.Type {
 		}
 		// 方法作为一等值：obj.method → 绑定接收者后的函数类型。
 		// 符号表里方法的函数类型不含 self（接收者是调用点隐式实参）。
-		if sym := st.Resolve(leftType.Name + "." + right.Value); sym != nil &&
+		if sym := st.Resolve(methodKeyOf(leftType, right.Value)); sym != nil &&
 			sym.Kind == SymFunction && sym.Type != nil && sym.Type.Kind == core.TypeFunc {
 			return sym.Type
 		}
@@ -1136,8 +1136,9 @@ func InferCallType(expr *parser.CallExpr, st *SymbolTable) *core.Type {
 			if _, isIdent := infix.Left.(*parser.Identifier); !isIdent {
 				if recvType := InferExprType(infix.Left, st); recvType != nil &&
 					(recvType.Kind == core.TypeStruct || recvType.Kind == core.TypeEnum) {
-					if sym := st.Resolve(recvType.Name + "." + right.Value); sym != nil &&
+					if sym := st.Resolve(methodKeyOf(recvType, right.Value)); sym != nil &&
 						sym.Type != nil && sym.Type.Kind == core.TypeFunc {
+						expr.ResolvedFunc = methodKeyOf(recvType, right.Value)
 						return sym.Type.ReturnType
 					}
 				}
@@ -1174,9 +1175,10 @@ func InferCallType(expr *parser.CallExpr, st *SymbolTable) *core.Type {
 				// void（调用点拿不到值，生成非法 IR）。
 				if leftSym != nil && leftSym.Type != nil &&
 					(leftSym.Type.Kind == core.TypeStruct || leftSym.Type.Kind == core.TypeEnum) {
-					methodName := leftSym.Type.Name + "." + right.Value
+					methodName := methodKeyOf(leftSym.Type, right.Value)
 					if sym := st.Resolve(methodName); sym != nil && sym.Type != nil {
 						if sym.Type.Kind == core.TypeFunc {
+							expr.ResolvedFunc = methodName
 							return sym.Type.ReturnType
 						}
 					}
@@ -1186,8 +1188,9 @@ func InferCallType(expr *parser.CallExpr, st *SymbolTable) *core.Type {
 				// 上面的 leftSym 分支覆盖不到。）
 				if recvType := InferExprType(infix.Left, st); recvType != nil &&
 					(recvType.Kind == core.TypeStruct || recvType.Kind == core.TypeEnum) {
-					if sym := st.Resolve(recvType.Name + "." + right.Value); sym != nil &&
+					if sym := st.Resolve(methodKeyOf(recvType, right.Value)); sym != nil &&
 						sym.Type != nil && sym.Type.Kind == core.TypeFunc {
+						expr.ResolvedFunc = methodKeyOf(recvType, right.Value)
 						return sym.Type.ReturnType
 					}
 				}

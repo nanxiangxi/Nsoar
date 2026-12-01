@@ -484,7 +484,7 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 		// 独占，直接转移不克隆。移动类型结构体按 move 语义也不克隆。
 		if initVal != nil && i < len(stmt.Values) && stmt.Values[i] != nil {
 			if _, isStruct := t.structFields[typ]; isStruct && !t.isMoveStructNIR(typ) &&
-				(t.structDropper == nil || t.structDropper(shortName(typ)) == "") {
+				(t.structDropper == nil || t.structDropper(typ) == "") {
 				// 借用视图 + 宿主只读 → 语义层已判定与宿主同寿命，不再克隆
 				// （否则与上一条借用视图克隆叠加成两次深拷贝，trees 10x）。
 				borrowedView := t.isBorrowedElemExpr(stmt.Values[i]) &&
@@ -527,7 +527,7 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 		// 释放这份堆本体——调用点据此记录。
 		if !rootInline {
 			if _, isStruct := t.structFields[typ]; isStruct && !t.isMoveStructNIR(typ) &&
-				t.structDropper(shortName(typ)) == "" {
+				t.structDropper(typ) == "" {
 				if m := t.markers.Get(name.GetID()); m != nil && m.IsMoved &&
 					m.Ownership == semantic.OwnOnHeap {
 					t.heapMovedValueStructs[t.curFnName+"@"+t.resolveVarName(name.Value)] = typ

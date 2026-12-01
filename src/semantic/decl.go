@@ -102,7 +102,7 @@ func (a *Analyzer) typeIsLinear(t *core.Type) bool {
 		return true
 	}
 	if t.Kind == core.TypeStruct && t.Name != "" {
-		if a.structDropper(t.Name) != "" {
+		if a.structDropper(descKeyOf(t)) != "" {
 			return true
 		}
 	}
@@ -135,7 +135,7 @@ func (a *Analyzer) declareVar(name string, nodeID core.NodeID, pos core.SourcePo
 	//   - 从被 move 的源绑定（move 语义：同一本体改由接收方释放；源已堆分配）；
 	//   - if/switch/match 表达式产值（y> 路径对值结构体臂值统一物化堆副本）。
 	if initEx != nil && valType != nil && valType.Kind == core.TypeStruct {
-		isDropper := a.structDropper(valType.Name) != ""
+		isDropper := a.structDropper(descKeyOf(valType)) != ""
 		isValueStruct := !isDropper && !a.isMoveType(valType)
 		st := a.bc.GetVariableState(name)
 		switch ex := initEx.(type) {
@@ -263,7 +263,7 @@ func (a *Analyzer) declareVar(name string, nodeID core.NodeID, pos core.SourcePo
 
 	// ---- 5. 用户自定义析构（约定 impl 里的 fn drop）----
 	if valType != nil && valType.Kind == core.TypeStruct {
-		if dropper := a.structDropper(valType.Name); dropper != "" {
+		if dropper := a.structDropper(descKeyOf(valType)); dropper != "" {
 			if m := a.markers.GetOrCreate(nodeID); m != nil {
 				m.DropperFn = dropper
 			}
@@ -353,7 +353,7 @@ func (a *Analyzer) declareMutParam(p *parser.Param, paramType *core.Type, funcNa
 	// 若走下方 isScalarOnlyStruct 提前 return，被调方就不会调用用户 drop，
 	// 也不释放本体——`memory/16` 里 `val b := a` 之后两个名字共享一个本体，
 	// 调用方作用域结束时对同一个本体调用两次 drop。
-	if paramType.Kind == core.TypeStruct && a.structDropper(paramType.Name) != "" {
+	if paramType.Kind == core.TypeStruct && a.structDropper(descKeyOf(paramType)) != "" {
 		// 不 return：落入下方正常登记（含 DropperFn）
 	} else if paramType.Kind == core.TypeStruct && isScalarOnlyStruct(paramType) {
 		// 纯标量结构体（所有字段都是确定的标量类型、无析构）：被调方不拥有
@@ -393,7 +393,7 @@ func (a *Analyzer) declareMutParam(p *parser.Param, paramType *core.Type, funcNa
 		m.FuncName = funcName // drop 展开按函数过滤
 	}
 	if paramType.Kind == core.TypeStruct {
-		if dropper := a.structDropper(paramType.Name); dropper != "" {
+		if dropper := a.structDropper(descKeyOf(paramType)); dropper != "" {
 			if m := a.markers.GetOrCreate(p.Name.GetID()); m != nil {
 				m.DropperFn = dropper
 			}

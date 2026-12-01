@@ -927,16 +927,8 @@ func (a *Analyzer) structDropper(structName string) string {
 	if a == nil || structName == "" {
 		return ""
 	}
-	if fn, ok := a.structDroppers[structName]; ok {
-		return fn
-	}
-	// 限定名（sync.Semaphore）→ 按短名兜底
-	if idx := strings.LastIndex(structName, "."); idx >= 0 {
-		if fn, ok := a.structDroppers[structName[idx+1:]]; ok {
-			return fn
-		}
-	}
-	return ""
+	// 必须用完整 key（pkg.Type）查：短名会让导入包的同名类型互相命中。
+	return a.structDroppers[structName]
 }
 
 // DroppersByID 返回「drop 函数 ID（FNV-1a，16 位十六进制）→ 函数名」。
@@ -1014,15 +1006,8 @@ func (a *Analyzer) structCloner(structName string) string {
 	if a == nil || structName == "" {
 		return ""
 	}
-	if fn, ok := a.structCloners[structName]; ok {
-		return fn
-	}
-	if idx := strings.LastIndex(structName, "."); idx >= 0 {
-		if fn, ok := a.structCloners[structName[idx+1:]]; ok {
-			return fn
-		}
-	}
-	return ""
+	// 必须用完整 key（pkg.Type）查（同 structDropper）。
+	return a.structCloners[structName]
 }
 
 // StructDroppersGet 导出「结构体名 → 析构函数名」查表函数给翻译器
@@ -1054,7 +1039,11 @@ func (a *Analyzer) registerStructCloner(structName, pkgPrefix, methodName string
 	} else {
 		full = structName + "." + methodName
 	}
-	a.structCloners[structName] = full
+	key := structName
+	if pkgPrefix != "" {
+		key = pkgPrefix + "." + structName
+	}
+	a.structCloners[key] = full
 }
 
 // registerStructDropper 记录某结构体的析构函数（pkg 限定名用于生成的调用名）
@@ -1070,7 +1059,11 @@ func (a *Analyzer) registerStructDropper(structName, pkgPrefix, methodName strin
 	} else {
 		full = structName + "." + methodName
 	}
-	a.structDroppers[structName] = full
+	key := structName
+	if pkgPrefix != "" {
+		key = pkgPrefix + "." + structName
+	}
+	a.structDroppers[key] = full
 }
 
 // IsFuncInherited 判断函数是否区域继承（退出不回收 arena 帧）
@@ -1127,7 +1120,7 @@ func (a *Analyzer) fnAstForName(name string) *fnEntry {
 		if i := strings.LastIndexByte(name, '.'); i >= 0 {
 			recv, method := name[:i], name[i+1:]
 			if sym := a.st.Resolve(recv); sym != nil && sym.Type != nil && sym.Type.Name != "" {
-				if e := a.fnAsts[sym.Type.Name+"."+method]; e != nil {
+				if e := a.fnAsts[methodKeyOf(sym.Type, method)]; e != nil {
 					return e
 				}
 			}
@@ -1365,7 +1358,7 @@ func (a *Analyzer) analyzeImpl(stmt *parser.ImplStmt) {
 		// `rs[0].bump(10)` 直接段错误。泛型（generics.go）与跨包
 		// （packageload.go）路径早已这样登记，主程序路径漏了。
 		if stmt.StructName != nil && method.Name != nil {
-			key := stmt.StructName.Value + "." + method.Name.Value
+			key := methodKeyForName(a.methodPkg(), stmt.StructName.Value, method.Name.Value)
 			if _, exists := a.fnAsts[key]; !exists {
 				a.fnAsts[key] = &fnEntry{stmt: method}
 			}
@@ -1379,12 +1372,12 @@ func (a *Analyzer) analyzeImpl(stmt *parser.ImplStmt) {
 				a.diags.Error(method.GetPos(),
 					"普通结构体的 '.clone()' 由编译器内置深拷贝，不能定义 'fn self clone()'")
 			} else {
-				a.registerStructCloner(stmt.StructName.Value, "", "clone")
+				a.registerStructCloner(stmt.StructName.Value, a.methodPkg(), "clone")
 			}
 		}
 		// 约定：impl 中名为 drop 的方法 = 该类型的析构函数
 		if stmt.StructName != nil && method.Name != nil && method.Name.Value == "drop" {
-			a.registerStructDropper(stmt.StructName.Value, "", "drop")
+			a.registerStructDropper(stmt.StructName.Value, a.methodPkg(), "drop")
 			// 析构在作用域收尾处同步执行，不得挂起（否则收尾点成为隐藏挂起点）
 			if blocksSuspend(a, method) {
 				a.diags.Error(method.GetPos(), "析构函数 'drop' 不得包含挂起点（作用域收尾是同步路径）")

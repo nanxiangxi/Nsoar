@@ -478,6 +478,25 @@ func (t *Translator) resolveStructKey(typeName string) string {
 	if _, ok := t.structFieldIndices[typeName]; ok {
 		return typeName
 	}
+	// 包内短名优先解析到 currentPkg（多包同名类型时裸名键会被覆盖）。
+	if t.currentPkg != "" && !strings.Contains(typeName, ".") {
+		q := t.currentPkg + "." + typeName
+		if _, ok := t.structFields[q]; ok {
+			return q
+		}
+		if _, ok := t.structFieldIndices[q]; ok {
+			return q
+		}
+	}
+	// 短名 → 包限定 NIR 类型名（结构体按 pkg.Type 登记）。
+	if mapped, ok := t.typeNames[typeName]; ok && mapped != typeName {
+		if _, ok := t.structFields[mapped]; ok {
+			return mapped
+		}
+		if _, ok := t.structFieldIndices[mapped]; ok {
+			return mapped
+		}
+	}
 	// 包限定类型名（`nir.Function`、`lib.Box`）：structFields/structFieldIndices
 	// 按短名登记（`Function`/`Box`）。推断得到的类型串可能保留包前缀，
 	// 直接查落空 → 字段类型退化为 i64 → 链式访问（`f.blocks[0].instrs`）崩溃。

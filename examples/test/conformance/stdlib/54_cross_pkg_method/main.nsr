@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/已知限制总览.md §1.1
+// 判定点: 主程序 `struct Conn` 与导入包 net.Conn 同名时，方法符号不冲突。
+package main
+
+import (
+    "fmt"
+    "net"
+)
+
+struct Conn {
+    v i64
+}
+
+impl Conn {
+    fn self Write() : i64 {
+        r> self.v
+    }
+}
+
+fn main()
+{
+    val c := Conn { v: 7 }
+    fmt.Println(c.Write())
+    val l := net.Listen(0)
+    fmt.Println(l.Port() > 0)
+    l.Close()
+}

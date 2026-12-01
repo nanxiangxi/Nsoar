@@ -153,10 +153,10 @@ func (w *effectWalker) methodReceiverEffect(recv parser.Expr, method string) (Pa
 	}
 	if t := recvT; t != nil && (t.Kind == core.TypeStruct || t.Kind == core.TypeEnum) && t.Name != "" {
 		base := splitTypeArgsForEffect(t.Name)
-		if e, ok := w.a.methodRecvEffect[base+"."+method]; ok {
+		if e, ok := w.a.methodRecvEffect[methodKeyOf(t, method)]; ok {
 			return e, true
 		}
-		if e, ok := w.a.methodRecvEffect[t.Name+"."+method]; ok {
+		if e, ok := w.a.methodRecvEffect[methodKeyForName(t.Pkg, splitTypeArgsForEffect(t.Name), method)]; ok {
 			return e, true
 		}
 		// 泛型 impl（`impl<T> Box<T> { fn show }`）的登记键可能带类型实参
@@ -388,7 +388,7 @@ func (w *effectWalker) paramIsValueStruct() bool {
 		// 带用户析构的结构体是移动类型（isMoveType 已修）。效果分析早于
 		// impl 收集完成时析构表可能还是空的，再按 AST 登记名兜底探测
 		// `Type.drop`（否则带析构的 string 字段结构体被误判为值类型）。
-		if w.a.structDropper(t.Name) != "" {
+		if w.a.structDropper(descKeyOf(t)) != "" {
 			return false
 		}
 		for key := range w.a.fnAsts {

@@ -228,7 +228,7 @@ func (t *Translator) emitDropOldValue(block *nir.BasicBlock, name string) {
 	if _, isArena := t.arenaDescs[name]; isArena {
 		return // 被调方帧值：随 arena 帧回收
 	}
-	if t.structDropper != nil && t.structDropper(shortName(typ)) != "" {
+	if t.structDropper != nil && t.structDropper(typ) != "" {
 		return // 资源包装按身份共享，不在此处释放（sync.*）
 	}
 	if _, szOK := t.valueStructSize(typ); szOK && t.stackVarNames[name] {
@@ -366,7 +366,7 @@ func (t *Translator) translateAssignExpr(fn *nir.Function, block *nir.BasicBlock
 			// 接收方是**堆本体**（会被 drop）时成立；栈本体的值结构体变量
 			// 作用域收尾不释放堆本体，直接转移会泄漏（memory/02 实测）。
 			if _, isStruct := t.structFields[dst]; isStruct && !t.isMoveStructNIR(dst) &&
-				(t.structDropper == nil || t.structDropper(shortName(dst)) == "") {
+				(t.structDropper == nil || t.structDropper(dst) == "") {
 				if !t.isFreshStructExpr(expr.Right) {
 					// 纯值结构体按值复制到**栈槽**（InlineCopy，ARC 感知）；深克隆
 					// 出的是没有 drop 的堆本体 → 每轮赋值泄漏一份（实测 `q = p`）。

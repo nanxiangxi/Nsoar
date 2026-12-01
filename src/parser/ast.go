@@ -396,6 +396,10 @@ type CallExpr struct {
 	MultiReturns []string
 	// MultiError 由语义层回填：该多返回值调用同时声明了错误组。
 	MultiError bool
+	// ResolvedFunc 由语义层回填：方法调用解析到的**包限定**目标名
+	// （`pkg.Type.method`）。跨包同名类型的方法必须靠它区分；
+	// NIR 翻译优先使用，避免仅凭裸类型名再次解析到别的包。
+	ResolvedFunc string
 }
 
 // ClosureExpr 闭包/lambda 表达式

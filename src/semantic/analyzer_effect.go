@@ -25,7 +25,7 @@ func (a *Analyzer) callMaySuspend(call *parser.CallExpr) bool {
 			case core.TypeChan:
 				return right.Value == "send" || right.Value == "recv"
 			case core.TypeStruct:
-				return a.fnMaySuspend(recvType.Name + "." + right.Value)
+				return a.fnMaySuspend(methodKeyOf(recvType, right.Value))
 			}
 		}
 		if left, ok := infix.Left.(*parser.Identifier); ok {
@@ -348,7 +348,7 @@ func (a *Analyzer) dotAccessIsMethod(expr *parser.InfixExpr) bool {
 			return false // 字段优先
 		}
 	}
-	_, ok = a.fnAsts[typeName+"."+right.Value]
+	_, ok = a.fnAsts[methodKeyOf(leftType, right.Value)]
 	return ok
 }
 
@@ -450,7 +450,7 @@ func (a *Analyzer) calleeErrorType(name string, call *parser.CallExpr) string {
 	if infix, ok := call.Func.(*parser.InfixExpr); ok && infix.Operator == "." {
 		if right, ok := infix.Right.(*parser.Identifier); ok {
 			if recvType := InferExprType(infix.Left, a.st); recvType != nil && recvType.Name != "" {
-				if t, ok := a.funcErrorTypes[recvType.Name+"."+right.Value]; ok {
+				if t, ok := a.funcErrorTypes[methodKeyOf(recvType, right.Value)]; ok {
 					return t
 				}
 			}

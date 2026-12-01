@@ -113,6 +113,14 @@ func (d *DeclFacts) recordFunc(stmt *parser.FnStmt, paramTypes []*core.Type, ret
 		// 因为 `fn self` 语法的 Receiver.TypeName 是字面量 "self"。
 		if i := strings.LastIndexByte(f.Name, '.'); i > 0 {
 			owner = f.Name[:i]
+			// 方法名现携带命名空间（主程序为 "main.Type.method"，包内为
+			// "pkg.Type.method"）。owner 只保留类型部分，交给 qualify 统一
+			// 决定是否补包前缀，避免 "main.main.Point" 这类双前缀。
+			if pkg == "" {
+				owner = strings.TrimPrefix(owner, "main.")
+			} else {
+				owner = strings.TrimPrefix(owner, pkg+".")
+			}
 			f.Name = f.Name[i+1:]
 		} else if stmt.Receiver.TypeName != nil && stmt.Receiver.TypeName.Value != "self" {
 			owner = stmt.Receiver.TypeName.Value

@@ -588,16 +588,16 @@ func (a *Analyzer) registerPackageFileDecls(pkgName, canonicalPkg, nsrFile strin
 			if method.Name == nil {
 				continue
 			}
-			shortKey := structName + "." + method.Name.Value
+			shortKey := methodKeyForName(pkgName, structName, method.Name.Value)
 			// 记录 fn drop 声明：仅含自定义析构的句柄类型允许自定义 fn clone
 			if method.Name.Value == "drop" {
 				a.structDropDecls[structName] = true
 			}
 			// 同一结构体的方法名不能重复（含跨多个 impl 块/多个文件）
-			key := pkgName + "." + shortKey
+			key := shortKey
 			if prev, exists := a.methodDecls[key]; exists {
 				a.diags.Error(method.GetPos(), "方法 '%s' 重复定义（首次定义于 %s）",
-					shortKey, prev.String())
+					structName+"."+method.Name.Value, prev.String())
 			} else {
 				a.methodDecls[key] = method.GetPos()
 			}

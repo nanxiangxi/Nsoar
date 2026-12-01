@@ -135,7 +135,7 @@ func (t *Translator) translateExpr(fn *nir.Function, block *nir.BasicBlock, expr
 			// （ValueHeapBody），栈副本会被错误 free。
 			if _, isStruct := t.structFields[ctx.Typ]; isStruct &&
 				!t.isMoveStructNIR(ctx.Typ) && !t.isFreshStructExpr(e.Value) &&
-				(t.structDropper == nil || t.structDropper(shortName(ctx.Typ)) == "") {
+				(t.structDropper == nil || t.structDropper(ctx.Typ) == "") {
 				if dt := t.cloneTypeFor(ctx.Typ); !descIsLazy(dt) {
 					val = t.emitArenaClone(block, val, arenaDesc{Type: dt})
 				}

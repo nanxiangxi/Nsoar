@@ -1570,7 +1570,7 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 		// 句柄会悬垂（实测 `spawn(wg.clone())` 运行期「同步原语：无效句柄」）。
 		// 同理它的捕获释放会 free 本体，只有静态/堆本体才能 free。
 		hasDropper := fn.ReturnType != "" && t.structDropper != nil &&
-			t.structDropper(shortName(fn.ReturnType)) != ""
+			t.structDropper(fn.ReturnType) != ""
 		switch stmt.Values[0].(type) {
 		case *parser.StructLit, *parser.ArrayLit, *parser.MapLit:
 			if !hasDropper {
@@ -1642,7 +1642,7 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 	// 会把错误索引/成功值槽打乱（实测 esc/103 的 `%tmp.4` ptr vs i16）。
 	if fn.ErrorType == "" {
 		if _, isStruct := t.structFields[fn.ReturnType]; isStruct && !t.isMoveStructNIR(fn.ReturnType) &&
-			(t.structDropper == nil || t.structDropper(shortName(fn.ReturnType)) == "") &&
+			(t.structDropper == nil || t.structDropper(fn.ReturnType) == "") &&
 			!t.isFreshStructExpr(stmt.Values[0]) && !t.isFreshEnumValueExpr(stmt.Values[0]) &&
 			// 字段/下标是借用视图：adjustFieldReturnValue 已经按源所有权
 			// 「搬移（置零源字段）或深拷贝」处理，这里再克隆会多一份

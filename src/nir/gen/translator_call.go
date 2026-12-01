@@ -1147,7 +1147,7 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 				recvType := t.inferTypeFromExprWithContext(infix.Left)
 				elem := arrayElemNIRType(recvType)
 				if _, isStruct := t.structFields[elem]; isArrayNIRType(recvType) && isStruct && !t.isMoveStructNIR(elem) &&
-					(t.structDropper == nil || t.structDropper(shortName(elem)) == "") {
+					(t.structDropper == nil || t.structDropper(elem) == "") {
 					// 字面量 / 调用结果（含显式 `.clone()`）已是新建对象，所有权
 					// 直接转移；再克隆一次只会多出一份**永不释放**的内层副本
 					// （实测 `xs.push(q.clone())` → 两次 clone_desc，S7-R4 抓到）。
@@ -1472,6 +1472,15 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 				varType = chainRecvType // 链式接收者：用推断类型，不污染 varTypes
 			}
 			funcName = varType + "." + rightName
+			// 语义层已解析出包限定的方法目标时优先使用：跨包同名结构体
+			// （net.Conn / tls.Conn）仅凭裸类型名无法区分。
+			// 泛型接收者（`Box<i64>`）仍走下面的特化路径。
+			if t.useResolvedFunc(expr.ResolvedFunc, varType) {
+				funcName = expr.ResolvedFunc
+				if resolved := t.resolveQualifiedFunc(funcName); resolved != "" {
+					funcName = resolved
+				}
+			}
 
 			// 检查是否是泛型类型的方法调用
 			baseName, typeArgs := parseGenericName(varType)
@@ -1486,6 +1495,13 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 			}
 
 			// 如果简单名称不存在，尝试包限定名称
+			if t.module.GetFunction(funcName) == nil {
+				// 本包方法在定义时带包前缀（pkg.Type.method）；接收者类型是
+				// 本包结构体时先试本包限定名（主程序命名空间为 "main"）。
+				if q := t.methodPkg() + "." + funcName; t.module.GetFunction(q) != nil {
+					funcName = q
+				}
+			}
 			if t.module.GetFunction(funcName) == nil {
 				// 遍历已加载的包，查找匹配的函数
 				for importPath := range t.loadedPkgs {
@@ -1732,7 +1748,7 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 					// 带用户析构的结构体也不栈分配（临时值仍需调用用户 drop，
 					// 走堆 + desc 析构才能配对）。
 					ln := t.structLitLookupName(sl)
-					hasDropper := t.structDropper != nil && t.structDropper(shortName(ln)) != ""
+					hasDropper := t.structDropper != nil && t.structDropper(ln) != ""
 					if !t.isHandleType(ln) && !hasDropper {
 						if v := t.translateStructLitStack(fn, block, sl); v != nil {
 							argVal = v
@@ -1924,7 +1940,7 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 			if _, ok := arg.(*parser.Identifier); ok {
 				argType := t.inferTypeFromExprWithContext(arg)
 				if _, isStruct := t.structFields[argType]; isStruct && !t.isMoveStructNIR(argType) {
-					if dropper := t.structDropper(shortName(argType)); dropper == "" {
+					if dropper := t.structDropper(argType); dropper == "" {
 						readonly := t.isReadOnlyParam != nil && t.isReadOnlyParam(effectName, i)
 						if !readonly {
 							// 纯值结构体：按值复制到栈槽（InlineCopy，ARC 感知），
@@ -1952,7 +1968,7 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 				sk = argType
 			}
 			if _, isStruct := t.structFields[sk]; isStruct && !t.isMoveStructNIR(sk) &&
-				t.structDropper(shortName(sk)) == "" {
+				t.structDropper(sk) == "" {
 				var dispose nir.Value
 				switch ex := arg.(type) {
 				case *parser.Identifier:

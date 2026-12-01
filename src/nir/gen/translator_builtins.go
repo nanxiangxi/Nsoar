@@ -175,6 +175,13 @@ func (t *Translator) resolveQualifiedFunc(name string) string {
 			return cand
 		}
 	}
+	// 主程序（currentPkg 为空）的方法/关联函数定义在 "main" 命名空间
+	// （Type.method → main.Type.method），静态调用 Point.New 必须补前缀。
+	if t.currentPkg == "" {
+		if cand := t.methodPkg() + "." + name; t.module.GetFunction(cand) != nil {
+			return cand
+		}
+	}
 	for importPath := range t.loadedPkgs {
 		pkg := packageNameFromPath(importPath)
 		cand := pkg + "." + name
@@ -198,6 +205,18 @@ func (t *Translator) mapPackageAlias(name string) string {
 }
 
 func (t *Translator) inferCallReturnType(expr *parser.CallExpr) string {
+	// 语义层已解析出包限定的方法目标：直接查其签名。
+	// 跨包同名类型（net.Conn / tls.Conn）与「本包方法带包前缀」都依赖它，
+	// 否则仅凭裸 `Type.method` 查不到 → 返回类型退化成 void（非法 IR）。
+	if expr.ResolvedFunc != "" {
+		name := expr.ResolvedFunc
+		if resolved := t.resolveQualifiedFunc(name); resolved != "" {
+			name = resolved
+		}
+		if fn := t.module.GetFunction(name); fn != nil {
+			return fn.ReturnType
+		}
+	}
 	// 枚举变体构造器（D331）：Shape.Circle(3) → 标签结构体类型
 	if enumName, _, ok := t.enumCtorOf(expr); ok {
 		return enumTaggedTypeName(enumName)
@@ -549,6 +568,11 @@ func (t *Translator) inferCallReturnType(expr *parser.CallExpr) string {
 				}
 			}
 			// 如果简单名称不存在，尝试包限定名称
+			if t.module.GetFunction(funcName) == nil {
+				if q := t.methodPkg() + "." + funcName; t.module.GetFunction(q) != nil {
+					funcName = q
+				}
+			}
 			if t.module.GetFunction(funcName) == nil {
 				for importPath := range t.loadedPkgs {
 					pkgName := importPath
@@ -1164,7 +1188,7 @@ func (t *Translator) stackStructBodySize(typ string) int64 {
 	}
 	// 带用户析构的结构体一律堆本体（语义层同样定型 OwnOnHeap）：用户 drop
 	// 之后由降低层 free 本体，栈表示会让 drop 无本体可释放/无法配对。
-	if t.structDropper != nil && t.structDropper(shortName(typ)) != "" {
+	if t.structDropper != nil && t.structDropper(typ) != "" {
 		return 0
 	}
 	fields, ok := t.structFields[typ]
@@ -1192,7 +1216,7 @@ func (t *Translator) translateStructLitStack(fn *nir.Function, block *nir.BasicB
 	lookupName := t.structLitLookupName(expr)
 	// 带用户析构的结构体是资源包装：本体可能被返回/捕获到帧外，必须在
 	// 静态/堆（struct.new），不能放栈（返回栈本体 → 调用方读到复用栈槽）。
-	if t.structDropper != nil && t.structDropper(shortName(lookupName)) != "" {
+	if t.structDropper != nil && t.structDropper(lookupName) != "" {
 		return nil
 	}
 

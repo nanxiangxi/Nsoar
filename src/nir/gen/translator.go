@@ -291,6 +291,13 @@ type Translator struct {
 	modName string // 当前模块名（来自 nsoar.mod）
 	// 已加载的包（避免重复加载）
 	loadedPkgs     map[string]bool
+	// ownStructs 本程序（当前正在编译的包）声明的结构体短名。
+	// 析构/克隆查找必须先认这个集合：导入包里可能有同名结构体（net.Conn），
+	// 裸名遍历会把本包 `Conn` 的析构错绑到导入包上（实测 exit 段错误）。
+	ownStructs map[string]bool
+	// structPkg NIR 结构体短名 → 定义包（用于把裸类型名还原成
+	// `pkg.Type` 查析构/克隆表；同名时后注册者胜）。
+	structPkg map[string]string
 	loadedPkgNames map[string]bool
 
 	// extern 函数声明（文档 01_语法/20_extern.md）：源码名 → 链接符号名。
@@ -838,6 +845,8 @@ func Translate(program *parser.Program, sourceFile string,
 		closureBorrowParams:   make(map[string]bool),
 		structLitTypeNames:    make(map[*parser.StructLit]string),
 		loadedPkgs:            make(map[string]bool),
+		ownStructs:            make(map[string]bool),
+		structPkg:             make(map[string]string),
 		loadedPkgNames:        make(map[string]bool),
 		externFuncs:           make(map[string]bool),
 		pkgAliasTargets:       make(map[string]string),
@@ -880,6 +889,16 @@ func Translate(program *parser.Program, sourceFile string,
 		if opt != nil {
 			opt(t)
 		}
+	}
+	// 语义层的析构/克隆表按 pkg.Type 登记；NIR 类型串是裸短名，
+	// 回调前先还原包限定 key（跨包同名结构体必须区分）。
+	if t.structDropper != nil {
+		orig := t.structDropper
+		t.structDropper = func(name string) string { return orig(t.structKeyOf(name)) }
+	}
+	if t.structCloner != nil {
+		orig := t.structCloner
+		t.structCloner = func(name string) string { return orig(t.structKeyOf(name)) }
 	}
 
 	// 主源文件路径（调试信息）
@@ -966,6 +985,8 @@ func Translate(program *parser.Program, sourceFile string,
 				}
 				t.structFields[s.Name.Value] = fields
 				t.structFieldIndices[s.Name.Value] = fieldIndices
+				t.ownStructs[s.Name.Value] = true
+				t.structPkg[s.Name.Value] = t.methodPkg()
 			}
 		case *parser.EnumStmt:
 			// 泛型枚举（D380）：登记为模板（genericEnums），不在此处用未替换的
@@ -1069,11 +1090,11 @@ func Translate(program *parser.Program, sourceFile string,
 				continue
 			}
 
-			// 注册 impl 块中的方法（使用全名：Type.Method）
+			// 注册 impl 块中的方法（全名：NIR 类型名.方法）
 			structName := s.StructName.Value
 			baseName, _ := parseGenericName(structName)
 			for _, method := range s.Methods {
-				fullName := baseName + "." + method.Name.Value
+				fullName := t.methodPkg() + "." + baseName + "." + method.Name.Value
 				origName := method.Name.Value
 				method.Name = &parser.Identifier{Value: fullName}
 				// 修正接收者类型：self → 实际结构体类型
@@ -1125,9 +1146,9 @@ func Translate(program *parser.Program, sourceFile string,
 			if len(s.TypeParams) > 0 || strings.Contains(s.StructName.Value, "<") {
 				continue
 			}
-			// 翻译 impl 块中的方法（使用全名：Type.Method）
+			// 翻译 impl 块中的方法（全名：pkg.Type.method）
 			for _, method := range s.Methods {
-				fullName := s.StructName.Value + "." + method.Name.Value
+				fullName := t.methodPkg() + "." + s.StructName.Value + "." + method.Name.Value
 				origName := method.Name.Value
 				method.Name = &parser.Identifier{Value: fullName}
 				// 修正接收者类型：self → 实际结构体类型

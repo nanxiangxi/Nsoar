@@ -874,7 +874,7 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 				// 用户 `fn clone(self)` 是类型自己的克隆方法（规范 §4.5），
 				// 不是跨界修饰符，位置不受限。
 				isUserClone := right.Value == "clone" && recvType != nil &&
-					recvType.Kind == core.TypeStruct && a.structCloner(recvType.Name) != ""
+					recvType.Kind == core.TypeStruct && a.structCloner(descKeyOf(recvType)) != ""
 				// recvType 为 nil：类型尚未解析（如包内 impl 早于字段类型回填），
 				// 无法区分用户 clone 与内置修饰符，不做位置判定。
 				if recvType != nil && !isChanHandleOp && !isUserClone && a.crossModifierAllowed == 0 &&
@@ -886,7 +886,7 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 				// 调用方 arena 帧中的结构体 → 给调用节点打 OwnInCalleeRegion 标记，
 				// 跨边界（spawn/通道）时翻译器据此克隆到堆，任务侧再按析构释放。
 				if right.Value == "clone" && recvType != nil && recvType.Kind == core.TypeStruct &&
-					a.structDropper(recvType.Name) != "" && a.structCloner(recvType.Name) != "" {
+					a.structDropper(descKeyOf(recvType)) != "" && a.structCloner(descKeyOf(recvType)) != "" {
 					m := a.markers.GetOrCreate(expr.GetID())
 					m.Ownership = OwnInCalleeRegion
 					m.OwnershipSet = true
@@ -955,7 +955,7 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 						default:
 							// 用户方法的接收者可变（self mut）同样会写穿宿主。
 							if rt := InferExprType(infix.Left, a.st); rt != nil {
-								if entry := a.fnAsts[rt.Name+"."+right.Value]; entry != nil &&
+								if entry := a.fnAsts[methodKeyOf(rt, right.Value)]; entry != nil &&
 									entry.stmt != nil && entry.stmt.Receiver != nil && entry.stmt.Receiver.IsMut {
 									a.diags.Error(expr.GetPos(),
 										"借用视图 '%s' 不能调用可变方法 '%s'；请使用 .clone() 获得独立副本",
@@ -988,7 +988,7 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 			if right, ok := infix.Right.(*parser.Identifier); ok {
 				if recv := InferExprType(infix.Left, a.st); recv != nil &&
 					(recv.Kind == core.TypeStruct || recv.Kind == core.TypeEnum) && recv.Name != "" {
-					effectName = recv.Name + "." + right.Value
+					effectName = methodKeyOf(recv, right.Value)
 				}
 			}
 		}
@@ -1228,10 +1228,12 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 							funcType = sym.Type
 						}
 					}
-				} else if leftSym != nil && leftSym.Type != nil && leftSym.Type.Kind == core.TypeStruct {
+				} else if leftSym != nil && leftSym.Type != nil &&
+					(leftSym.Type.Kind == core.TypeStruct || leftSym.Type.Kind == core.TypeEnum) {
 					// 方法调用: instance.method() 或静态调用: Type.method()
-					methodName := leftSym.Type.Name + "." + right.Value
+					methodName := methodKeyOf(leftSym.Type, right.Value)
 					if sym := a.st.Resolve(methodName); sym != nil && sym.Type != nil {
+						expr.ResolvedFunc = methodName
 						funcType = sym.Type
 						// 左侧是「值」（变量/常量）时，接收者由 translator 作为隐式首实参
 						// 传入；左侧是类型名（Point.new()）则为静态调用，实参全显式。
@@ -1259,7 +1261,7 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 			a.trackLockCall(infix.Left, right.Value)
 			if recvType := InferExprType(infix.Left, a.st); recvType != nil &&
 				recvType.Kind == core.TypeStruct {
-				methodName := recvType.Name + "." + right.Value
+				methodName := methodKeyOf(recvType, right.Value)
 				if entry, ok := a.fnAsts[methodName]; ok && entry.stmt != nil &&
 					entry.stmt.Receiver != nil && entry.stmt.Receiver.IsMut {
 					a.checkMutReceiver(infix.Left, right.Value, expr.GetPos())

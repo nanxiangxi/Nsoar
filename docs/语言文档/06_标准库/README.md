@@ -626,3 +626,4 @@ if c.Valid() {
 | `51_os_process` | StartProcess 读 stdout / 写 stdin / Wait 退出码 |
 | `52_os_argv_mode` | StartProcessArgv 参数数组启动、FileMode/Stat.mode 一致 |
 | `53_tls_bridge` | openssl s_client 桥接：TLS 握手 + HTTPS 往返（无 openssl 时 skip） |
+| `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |

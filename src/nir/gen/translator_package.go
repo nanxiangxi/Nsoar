@@ -281,9 +281,16 @@ func (t *Translator) registerPackageTypes(pkgName, visibleName string, f package
 			}
 			t.structFields[s.Name.Value] = fields
 			t.structFieldIndices[s.Name.Value] = fieldIndices
-			t.typeNames[pkgName+"."+s.Name.Value] = s.Name.Value
+			// 跨包引用一律写限定名（pkg.Type / alias.Type）：登记一份**独立的**
+			// 包限定布局键，避免两个包的同名结构体共享 structFields 短名键。
+			// 包自身翻译仍用短名（加载期间短名键属于当前包）。
+			qualified := pkgName + "." + s.Name.Value
+			t.structFields[qualified] = fields
+			t.structFieldIndices[qualified] = fieldIndices
+			t.typeNames[pkgName+"."+s.Name.Value] = qualified
+			t.structPkg[s.Name.Value] = pkgName
 			if aliased {
-				t.typeNames[visibleName+"."+s.Name.Value] = s.Name.Value
+				t.typeNames[visibleName+"."+s.Name.Value] = qualified
 			}
 		case *parser.EnumStmt:
 			if s.Name == nil {

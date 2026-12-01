@@ -90,12 +90,12 @@ func (a *Analyzer) dropTypeOf(t *core.Type) *core.DropType {
 		return &core.DropType{Kind: core.DescScalar, FragID: -1}
 	}
 	if t.Kind == core.TypeStruct {
-		if drop := a.structDropper(t.Name); drop != "" {
+		if drop := a.structDropper(descKeyOf(t)); drop != "" {
 			inner := a.structDropType(t)
 			return &core.DropType{
 				Kind: core.DescUser, FragID: -1, Handle: dropTypeHandle(t),
 				DropperID: DropperID(drop),
-				ClonerID:  clonerID(a.structCloner(t.Name)),
+				ClonerID:  clonerID(a.structCloner(descKeyOf(t))),
 				Inner:     inner,
 			}
 		}
@@ -208,7 +208,7 @@ func (a *Analyzer) structDropType(t *core.Type) *core.DropType {
 	// 降低层会被当成内联槽，本体无人释放。
 	if t.HeapBody || strings.HasPrefix(t.Name, "Option_") {
 		node.Pooled = true
-	} else if a.structDropper(t.Name) == "" && a.structCloner(t.Name) == "" {
+	} else if a.structDropper(descKeyOf(t)) == "" && a.structCloner(descKeyOf(t)) == "" {
 		if sz, ok := inlineValueSize(t, map[*core.Type]bool{}); ok {
 			node.Inline = true
 			node.Size = sz
