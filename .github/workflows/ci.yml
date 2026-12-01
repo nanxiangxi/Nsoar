@@ -50,9 +50,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm
+          sudo apt-get install -y clang lld llvm openssl
           clang --version
           llvm-ar --version
+          openssl version
 
       - name: Setup MSVC (Windows)
         if: runner.os == 'Windows'
@@ -71,6 +72,17 @@ jobs:
           }
           clang --version
           llvm-ar --version
+
+      - name: Ensure OpenSSL (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command openssl -ErrorAction SilentlyContinue)) {
+            choco install openssl -y --no-progress
+            $sslBin = "C:\Program Files\OpenSSL-Win64\bin"
+            if (Test-Path $sslBin) { "$sslBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          }
+          openssl version
 
       - name: Build compiler
         run: |
