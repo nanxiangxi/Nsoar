@@ -347,10 +347,10 @@ func (p *TargetPlatform) GetLinkerFlags() []string {
 	switch p.OS {
 	case "windows":
 		if strings.Contains(p.Triple, "msvc") {
-			return []string{"-lkernel32", "-lws2_32", "-lshell32",
+			return []string{"-lkernel32", "-lws2_32", "-lshell32", "-lsecur32", "-lcrypt32",
 				"-Wl,/stack:" + strconv.Itoa(stackBytes)}
 		}
-		return []string{"-lkernel32", "-lws2_32", "-lshell32",
+		return []string{"-lkernel32", "-lws2_32", "-lshell32", "-lsecur32", "-lcrypt32",
 			"-Wl,--stack," + strconv.Itoa(stackBytes)}
 	case "linux", "freebsd", "netbsd", "openbsd", "dragonfly", "solaris":
 		return []string{"-lc", "-lm"}

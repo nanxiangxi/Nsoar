@@ -1,79 +1,91 @@
 package tls
 
-import (
-    "fmt"
-    "os"
-)
-
 // ============================================================================
-// tls 标准库 — 基于外部 openssl s_client 的 TLS 桥接（原型）
+// tls 标准库 — 平台原生 TLS 客户端
 //
-// **外部依赖**：需要 PATH 中有 openssl。运行时启动
-//   openssl s_client -quiet -connect <host>:<port> -servername <host>
-// 通过 stdin/stdout 管道收发明文，TLS 由 openssl 负责。
+// Windows：SChannel（系统自带，无需额外安装）
+// Linux/macOS：运行时 dlopen libssl/libcrypto（不依赖开发包头文件）
 //
-// 边界：不做证书验证策略（沿用 s_client 默认）；无读超时；Close 会等待
-// openssl 退出。正式 TLS 应由平台层（SChannel/OpenSSL C API）实现。
+// 句柄是 i64（运行时对象，magic 校验）。Connect/Read/Write 是挂起点：
+// 阻塞网络 I/O 交给 I/O 线程池，任务挂起而不占住 worker（与 net 一致）。
+//
+// 证书验证：Connect 走平台默认信任链并校验主机名；ConnectInsecure 跳过
+// 验证（仅用于自签测试/内网原型）。LastError 返回最近一次失败原因。
 // ============================================================================
 
-// Conn 一条 TLS 连接（底层是 openssl 子进程）。
+// --- 平台原语（src/runtime/rt_tls.inc） ---
+intrinsic fn __tls_connect(host string, port i64, verify i64) : i64
+intrinsic fn __tls_read(h i64, max i64) : string
+intrinsic fn __tls_write(h i64, data string, len i64) : i64
+intrinsic fn __tls_close(h i64)
+intrinsic fn __tls_free(h i64)
+intrinsic fn __tls_last_error(h i64) : string
+intrinsic fn __tls_available() : i64
+
+// TLSConn 一条 TLS 连接。
 struct TLSConn {
-    p os.Process
+    h i64
 }
 
 impl TLSConn {
-    // Valid openssl 是否成功启动
+    // Valid 握手是否成功
     fn self Valid() : bool {
-        r> self.p.Valid()
+        r> self.h != 0
     }
 
-    // Write 写入 TLS 连接（明文），返回字节数；-1 失败
+    // Write 写入明文，返回字节数；-1 失败。挂起点。
     fn self Write(data string) : i64 {
-        r> self.p.Write(data)!
+        r> __tls_write(self.h, data, data.len())!
     }
 
-    // Read 读取最多 max 字节解密后的明文；空串 = EOF/错误
+    // Read 读取最多 max 字节解密明文；空串 = EOF/错误。挂起点。
     fn self Read(max i64) : string {
-        r> self.p.Read(max)!
+        r> __tls_read(self.h, max)!
     }
 
-    // ReadErr 读取 openssl stderr（握手/证书诊断）
+    // ReadErr 兼容旧 API：返回最近错误（不再有独立 stderr 流）。
     fn self ReadErr(max i64) : string {
-        r> self.p.ReadErr(max)!
+        r> __tls_last_error(self.h)
     }
 
-    // Close 关闭写端并等待 openssl 退出（服务端已关闭时不会长时间阻塞）
+    // LastError 最近一次失败原因（空串 = 无错误）
+    fn self LastError() : string {
+        r> __tls_last_error(self.h)
+    }
+
+    // Close 发送 close_notify 并关闭；幂等
     fn self Close() {
-        self.p.CloseStdin()
-        self.p.Wait()
+        __tls_close(self.h)
     }
 
-    // Kill 强杀（用于服务端保持连接等场景）
+    // Kill 立即关闭（不等待对端）
     fn self Kill() {
-        self.p.Kill()
+        __tls_close(self.h)
+    }
+
+    fn self mut Free() {
+        __tls_free(self.h)
+        self.h = 0
     }
 
     fn self mut drop() {
-        self.p.Free()
+        __tls_free(self.h)
+        self.h = 0
     }
 }
 
 // Connect 建立到 host:port 的 TLS 连接（host 同时用于 SNI）。
-// openssl 不在 PATH 时返回 Valid()==false 的 Conn。
+// 验证服务器证书链与主机名；失败返回 Valid()==false，原因见 LastError。
 fn Connect(host string, port i64) : TLSConn {
-    val p := os.StartProcessArgv("openssl", [
-        "s_client"
-        "-quiet"
-        "-connect"
-        host + ":" + fmt.ToString(port)
-        "-servername"
-        host
-    ])
-    r> TLSConn { p: p }
+    r> TLSConn { h: __tls_connect(host, port, 1)! }
 }
 
-// Available 外部 openssl 是否可用。
+// ConnectInsecure 同上，但跳过证书验证（自签/内网原型）。
+fn ConnectInsecure(host string, port i64) : TLSConn {
+    r> TLSConn { h: __tls_connect(host, port, 0)! }
+}
+
+// Available 当前平台是否具备 TLS 运行库。
 fn Available() : bool {
-    val _, code := os.ExecCapture("openssl version")
-    r> code == 0
+    r> __tls_available() == 1
 }

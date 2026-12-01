@@ -1,0 +1,889 @@
+/* ============================================================================
+ * TLS 客户端运行时（平台原生）
+ *
+ * Windows：SChannel（secur32 + crypt32，系统自带）
+ * POSIX  ：dlopen 动态加载 libssl/libcrypto（不依赖编译期开发包头文件）
+ *
+ * 句柄生命周期与 net 一致：magic 校验、closed、Close 幂等。
+ * connect/read/write 是挂起点：任务上下文卸载到 I/O 线程池；无栈后端
+ * 用堆上 job/args 挂起并在恢复时重入（与 net / os.Process 同型）。
+ * printf 错误只写入句柄的 last_error，不打印。
+ * ========================================================================== */
+
+#ifdef _WIN32
+#define SECURITY_WIN32
+#include <security.h>
+#include <schannel.h>
+#include <wincrypt.h>
+#include <wchar.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#define NSOAR_TLS_MAGIC 0x4E53544C53ULL /* "NSTLS" */
+
+typedef struct NsoarTls {
+    unsigned long long magic;
+    volatile long long closed;
+    char err[256];
+#ifdef _WIN32
+    SOCKET sock;
+    CredHandle cred;
+    CtxtHandle ctx;
+    int cred_ok;
+    int ctx_ok;
+    SecPkgContext_StreamSizes sizes;
+    char* enc; /* 加密记录缓冲 */
+    long long enc_len;
+    long long enc_cap;
+    char* dec; /* 解密后待读数据 */
+    long long dec_len;
+    long long dec_pos;
+#else
+    int sock;
+    void* ssl;
+    void* ctx;
+#endif
+} NsoarTls;
+
+static char g_tls_last_error[256];
+
+static void nsoar_tls_set_global_error(const char* msg) {
+    if (!msg) msg = "";
+    snprintf(g_tls_last_error, sizeof(g_tls_last_error), "%s", msg);
+}
+
+static NsoarTls* nsoar_tls_of(long long h) {
+    NsoarTls* t = (NsoarTls*)(intptr_t)h;
+    if (!t || t->magic != NSOAR_TLS_MAGIC) return NULL;
+    return t;
+}
+
+static void nsoar_tls_set_error(NsoarTls* t, const char* msg) {
+    if (!t) {
+        nsoar_tls_set_global_error(msg);
+        return;
+    }
+    snprintf(t->err, sizeof(t->err), "%s", msg ? msg : "");
+}
+
+/* 阻塞写满 */
+#ifdef _WIN32
+static int tls_send_all(SOCKET fd, const char* data, long long len) {
+    long long off = 0;
+    while (off < len) {
+        int n = send(fd, data + off, (int)(len - off), 0);
+        if (n <= 0) return -1;
+        off += n;
+    }
+    return 0;
+}
+#else
+static int tls_send_all(int fd, const char* data, long long len) {
+    long long off = 0;
+    while (off < len) {
+        ssize_t n = send(fd, data + off, (size_t)(len - off), 0);
+        if (n <= 0) return -1;
+        off += n;
+    }
+    return 0;
+}
+#endif
+
+/* ---- TCP 连接（平台无关部分） ---- */
+typedef struct {
+    const char* host;
+    long long port;
+    long long verify;
+    long long out; /* NsoarTls* */
+} NsoarTlsConnectArgs;
+
+#ifdef _WIN32
+
+static int tls_tcp_connect(const char* host, long long port, SOCKET* out_fd) {
+    nsoar_net_ensure();
+    char portstr[16];
+    snprintf(portstr, sizeof(portstr), "%lld", port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = NULL;
+    if (getaddrinfo(host, portstr, &hints, &res) != 0 || !res) return -1;
+    int ok = -1;
+    for (struct addrinfo* it = res; it; it = it->ai_next) {
+        SOCKET fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (fd == INVALID_SOCKET) continue;
+        if (connect(fd, it->ai_addr, (int)it->ai_addrlen) == 0) {
+            *out_fd = fd;
+            ok = 0;
+            break;
+        }
+        closesocket(fd);
+    }
+    freeaddrinfo(res);
+    return ok;
+}
+
+/* 主机名与证书 SAN/CN 匹配（verify=1 时调用）。 */
+static int tls_win_verify_cert(PCCERT_CONTEXT cert, const char* host, char* err, size_t errcap) {
+    CERT_CHAIN_PARA cp;
+    memset(&cp, 0, sizeof(cp));
+    cp.cbSize = sizeof(cp);
+    /* 允许 AIA 拉取中间证书；吊销检查交给系统默认（不主动在线查询）。 */
+    DWORD flags = 0;
+    PCCERT_CHAIN_CONTEXT chain = NULL;
+    if (!CertGetCertificateChain(NULL, cert, NULL, NULL, &cp, flags, NULL, &chain) || !chain) {
+        snprintf(err, errcap, "证书链构建失败");
+        return -1;
+    }
+    wchar_t whost[256];
+    MultiByteToWideChar(CP_UTF8, 0, host, -1, whost, 256);
+    SSL_EXTRA_CERT_CHAIN_POLICY_PARA extra;
+    memset(&extra, 0, sizeof(extra));
+    extra.cbSize = sizeof(extra);
+    extra.dwAuthType = AUTHTYPE_SERVER;
+    extra.pwszServerName = whost;
+    CERT_CHAIN_POLICY_PARA pp;
+    memset(&pp, 0, sizeof(pp));
+    pp.cbSize = sizeof(pp);
+    pp.pvExtraPolicyPara = &extra;
+    CERT_CHAIN_POLICY_STATUS ps;
+    memset(&ps, 0, sizeof(ps));
+    ps.cbSize = sizeof(ps);
+    BOOL ok = CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &pp, &ps);
+    CertFreeCertificateChain(chain);
+    if (!ok || ps.dwError != 0) {
+        snprintf(err, errcap, "证书验证失败: 0x%lx", (unsigned long)ps.dwError);
+        return -1;
+    }
+    return 0;
+}
+
+static int tls_win_handshake(NsoarTls* t, const char* host, long long verify) {
+    SCHANNEL_CRED sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.dwVersion = SCHANNEL_CRED_VERSION;
+    /* 始终由应用做证书验证：SChannel 自动验证会触发链缓存/吊销查询，
+     * 离线环境可能长时间阻塞 I/O worker。这里统一手动验证。 */
+    sc.dwFlags = SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK;
+    TimeStamp ts;
+    SECURITY_STATUS ss = AcquireCredentialsHandleA(NULL, (SEC_CHAR*)UNISP_NAME_A,
+        SECPKG_CRED_OUTBOUND, NULL, &sc, NULL, NULL, &t->cred, &ts);
+    if (ss != SEC_E_OK) {
+        snprintf(t->err, sizeof(t->err), "AcquireCredentialsHandle 失败: 0x%lx", (unsigned long)ss);
+        return -1;
+    }
+    t->cred_ok = 1;
+
+    DWORD req = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT |
+                ISC_REQ_CONFIDENTIALITY | ISC_REQ_EXTENDED_ERROR |
+                ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM;
+    req |= ISC_REQ_MANUAL_CRED_VALIDATION;
+
+    char* enc = (char*)malloc(32768);
+    if (!enc) return -1;
+    long long enc_len = 0;
+    SecBuffer inb[2];
+    SecBufferDesc indesc;
+    SecBuffer outb;
+    SecBufferDesc outdesc;
+    int first = 1;
+    for (;;) {
+        memset(inb, 0, sizeof(inb));
+        if (!first && enc_len > 0) {
+            inb[0].BufferType = SECBUFFER_TOKEN;
+            inb[0].pvBuffer = enc;
+            inb[0].cbBuffer = (unsigned long)enc_len;
+            inb[1].BufferType = SECBUFFER_EMPTY;
+            indesc.ulVersion = SECBUFFER_VERSION;
+            indesc.cBuffers = 2;
+            indesc.pBuffers = inb;
+        }
+        memset(&outb, 0, sizeof(outb));
+        outdesc.ulVersion = SECBUFFER_VERSION;
+        outdesc.cBuffers = 1;
+        outdesc.pBuffers = &outb;
+        DWORD outflags = 0;
+        ss = InitializeSecurityContextA(&t->cred, first ? NULL : &t->ctx, (SEC_CHAR*)host,
+            req, 0, SECURITY_NATIVE_DREP, first ? NULL : &indesc, 0, &t->ctx,
+            &outdesc, &outflags, &ts);
+        if (outb.cbBuffer && outb.pvBuffer) {
+            if (tls_send_all(t->sock, (const char*)outb.pvBuffer, (long long)outb.cbBuffer) != 0) {
+                FreeContextBuffer(outb.pvBuffer);
+                free(enc);
+                snprintf(t->err, sizeof(t->err), "TLS 握手发送失败");
+                return -1;
+            }
+            FreeContextBuffer(outb.pvBuffer);
+        }
+        long long extra = 0;
+        if (!first && inb[1].BufferType == SECBUFFER_EXTRA && inb[1].cbBuffer > 0)
+            extra = (long long)inb[1].cbBuffer;
+        first = 0;
+        if (ss == SEC_E_OK) {
+            t->ctx_ok = 1;
+            if (extra > 0 && extra <= enc_len) {
+                memmove(enc, enc + enc_len - extra, (size_t)extra);
+                enc_len = extra;
+            } else {
+                enc_len = 0;
+            }
+            break;
+        }
+        if (ss == SEC_E_INCOMPLETE_MESSAGE) {
+            if (enc_len >= 32768) {
+                free(enc);
+                snprintf(t->err, sizeof(t->err), "TLS 握手记录过大");
+                return -1;
+            }
+            int n = recv(t->sock, enc + enc_len, (int)(32768 - enc_len), 0);
+            if (n <= 0) {
+                free(enc);
+                snprintf(t->err, sizeof(t->err), "TLS 握手连接中断");
+                return -1;
+            }
+            enc_len += n;
+            continue;
+        }
+        if (ss == SEC_I_CONTINUE_NEEDED || ss == SEC_I_INCOMPLETE_CREDENTIALS) {
+            if (extra > 0 && extra <= enc_len) {
+                memmove(enc, enc + enc_len - extra, (size_t)extra);
+                enc_len = extra;
+            } else {
+                enc_len = 0;
+            }
+            if (enc_len == 0) {
+                int n = recv(t->sock, enc, 32768, 0);
+                if (n <= 0) {
+                    free(enc);
+                    snprintf(t->err, sizeof(t->err), "TLS 握手连接中断");
+                    return -1;
+                }
+                enc_len = n;
+            }
+            continue;
+        }
+        free(enc);
+        snprintf(t->err, sizeof(t->err), "TLS 握手失败: 0x%lx", (unsigned long)ss);
+        return -1;
+    }
+
+    /* 握手完成：若缓冲里还有应用数据（SECBUFFER_EXTRA），后续 Decrypt 处理 */
+    QueryContextAttributes(&t->ctx, SECPKG_ATTR_STREAM_SIZES, &t->sizes);
+
+    if (verify) {
+        PCCERT_CONTEXT cert = NULL;
+        if (QueryContextAttributes(&t->ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &cert) != SEC_E_OK || !cert) {
+            free(enc);
+            snprintf(t->err, sizeof(t->err), "无法获取服务器证书");
+            return -1;
+        }
+        int vrc = tls_win_verify_cert(cert, host, t->err, sizeof(t->err));
+        CertFreeCertificateContext(cert);
+        if (vrc != 0) {
+            free(enc);
+            return -1;
+        }
+    }
+
+    t->enc = enc;
+    t->enc_len = enc_len;
+    t->enc_cap = 32768;
+    t->dec = (char*)malloc(32768);
+    t->dec_len = 0;
+    t->dec_pos = 0;
+    return 0;
+}
+
+/* 从 SChannel 流读取解密数据到 t->dec；返回 >0 字节数，0 = EOF，-1 错误 */
+static long long tls_win_fill(NsoarTls* t) {
+    while (t->dec_pos >= t->dec_len) {
+        if (t->enc_len == 0) {
+            int n = recv(t->sock, t->enc, (int)t->enc_cap, 0);
+            if (n == 0) return 0;
+            if (n < 0) {
+                snprintf(t->err, sizeof(t->err), "TLS 读取失败");
+                return -1;
+            }
+            t->enc_len = n;
+        }
+        SecBuffer bufs[4];
+        memset(bufs, 0, sizeof(bufs));
+        bufs[0].BufferType = SECBUFFER_DATA;
+        bufs[0].pvBuffer = t->enc;
+        bufs[0].cbBuffer = (unsigned long)t->enc_len;
+        bufs[1].BufferType = SECBUFFER_EMPTY;
+        bufs[2].BufferType = SECBUFFER_EMPTY;
+        bufs[3].BufferType = SECBUFFER_EMPTY;
+        SecBufferDesc desc;
+        desc.ulVersion = SECBUFFER_VERSION;
+        desc.cBuffers = 4;
+        desc.pBuffers = bufs;
+        SECURITY_STATUS ss = DecryptMessage(&t->ctx, &desc, 0, NULL);
+        if (ss == SEC_E_INCOMPLETE_MESSAGE) {
+            if (t->enc_len >= t->enc_cap) {
+                snprintf(t->err, sizeof(t->err), "TLS 记录过大");
+                return -1;
+            }
+            int n = recv(t->sock, t->enc + t->enc_len, (int)(t->enc_cap - t->enc_len), 0);
+            if (n == 0) return 0;
+            if (n < 0) {
+                snprintf(t->err, sizeof(t->err), "TLS 读取失败");
+                return -1;
+            }
+            t->enc_len += n;
+            continue;
+        }
+        if (ss == SEC_I_CONTEXT_EXPIRED) return 0;
+        if (ss != SEC_E_OK) {
+            snprintf(t->err, sizeof(t->err), "TLS 解密失败: 0x%lx", (unsigned long)ss);
+            return -1;
+        }
+        /* 数据缓冲 */
+        long long dlen = 0;
+        const char* dptr = NULL;
+        char* extra = NULL;
+        long long extra_len = 0;
+        for (int i = 0; i < 4; i++) {
+            if (bufs[i].BufferType == SECBUFFER_DATA && bufs[i].cbBuffer > 0) {
+                dptr = (const char*)bufs[i].pvBuffer;
+                dlen = (long long)bufs[i].cbBuffer;
+            } else if (bufs[i].BufferType == SECBUFFER_EXTRA && bufs[i].cbBuffer > 0) {
+                extra = (char*)bufs[i].pvBuffer;
+                extra_len = (long long)bufs[i].cbBuffer;
+            }
+        }
+        if (dlen > t->dec_pos) {
+            if (dlen > 32768) dlen = 32768;
+            memcpy(t->dec, dptr, (size_t)dlen);
+            t->dec_len = dlen;
+            t->dec_pos = 0;
+        }
+        if (extra && extra_len > 0) {
+            memmove(t->enc, extra, (size_t)extra_len);
+            t->enc_len = extra_len;
+        } else {
+            t->enc_len = 0;
+        }
+        if (t->dec_len > 0) break;
+    }
+    return t->dec_len - t->dec_pos;
+}
+
+static long long tls_win_write(NsoarTls* t, const char* data, long long len) {
+    long long total = 0;
+    long long chunk = (long long)t->sizes.cbMaximumMessage;
+    if (chunk <= 0) chunk = 4096;
+    while (total < len) {
+        long long n = len - total;
+        if (n > chunk) n = chunk;
+        long long need = (long long)t->sizes.cbHeader + n + (long long)t->sizes.cbTrailer;
+        char* buf = (char*)malloc((size_t)need);
+        if (!buf) return total > 0 ? total : -1;
+        SecBuffer bufs[3];
+        memset(bufs, 0, sizeof(bufs));
+        bufs[0].BufferType = SECBUFFER_STREAM_HEADER;
+        bufs[0].pvBuffer = buf;
+        bufs[0].cbBuffer = t->sizes.cbHeader;
+        bufs[1].BufferType = SECBUFFER_DATA;
+        bufs[1].pvBuffer = buf + t->sizes.cbHeader;
+        bufs[1].cbBuffer = (unsigned long)n;
+        memcpy(bufs[1].pvBuffer, data + total, (size_t)n);
+        bufs[2].BufferType = SECBUFFER_STREAM_TRAILER;
+        bufs[2].pvBuffer = buf + t->sizes.cbHeader + n;
+        bufs[2].cbBuffer = t->sizes.cbTrailer;
+        SecBufferDesc desc;
+        desc.ulVersion = SECBUFFER_VERSION;
+        desc.cBuffers = 3;
+        desc.pBuffers = bufs;
+        SECURITY_STATUS ss = EncryptMessage(&t->ctx, 0, &desc, 0);
+        if (ss != SEC_E_OK) {
+            free(buf);
+            snprintf(t->err, sizeof(t->err), "TLS 加密失败: 0x%lx", (unsigned long)ss);
+            return total > 0 ? total : -1;
+        }
+        long long sendlen = (long long)bufs[0].cbBuffer + bufs[1].cbBuffer + bufs[2].cbBuffer;
+        int rc = tls_send_all(t->sock, buf, sendlen);
+        free(buf);
+        if (rc != 0) {
+            snprintf(t->err, sizeof(t->err), "TLS 写入失败");
+            return total > 0 ? total : -1;
+        }
+        total += n;
+    }
+    return total;
+}
+
+#else /* POSIX：dlopen OpenSSL */
+
+typedef void* (*fn_tls_method)(void);
+typedef void* (*fn_ctx_new)(const void*);
+typedef void (*fn_ctx_free)(void*);
+typedef void (*fn_ctx_verify)(void*, int, void*);
+typedef int (*fn_ctx_default_paths)(void*);
+typedef void* (*fn_ssl_new)(void*);
+typedef void (*fn_ssl_free)(void*);
+typedef int (*fn_ssl_set_fd)(void*, int);
+typedef long (*fn_ssl_ctrl)(void*, int, long, void*);
+typedef int (*fn_ssl_set1_host)(void*, const char*);
+typedef int (*fn_ssl_connect)(void*);
+typedef int (*fn_ssl_read)(void*, void*, int);
+typedef int (*fn_ssl_write)(void*, const void*, int);
+typedef int (*fn_ssl_shutdown)(void*);
+typedef int (*fn_ssl_get_error)(const void*, int);
+typedef unsigned long (*fn_err_get_error)(void);
+typedef void (*fn_err_string)(unsigned long, char*, size_t);
+
+typedef struct {
+    void* libssl;
+    void* libcrypto;
+    fn_tls_method TLS_client_method;
+    fn_ctx_new SSL_CTX_new;
+    fn_ctx_free SSL_CTX_free;
+    fn_ctx_verify SSL_CTX_set_verify;
+    fn_ctx_default_paths SSL_CTX_set_default_verify_paths;
+    fn_ssl_new SSL_new;
+    fn_ssl_free SSL_free;
+    fn_ssl_set_fd SSL_set_fd;
+    fn_ssl_ctrl SSL_ctrl;
+    fn_ssl_set1_host SSL_set1_host;
+    fn_ssl_connect SSL_connect;
+    fn_ssl_read SSL_read;
+    fn_ssl_write SSL_write;
+    fn_ssl_shutdown SSL_shutdown;
+    fn_ssl_get_error SSL_get_error;
+    fn_err_get_error ERR_get_error;
+    fn_err_string ERR_error_string_n;
+    int ready;
+    int tried;
+} NsoarTlsOpenSSL;
+
+static NsoarTlsOpenSSL g_ossl;
+static void* g_ossl_handle_ssl;
+static void* g_ossl_handle_crypto;
+
+#define SSL_CTRL_SET_TLSEXT_HOSTNAME 55
+#define TLSEXT_NAMETYPE_host_name 0
+
+static int tls_posix_load(void) {
+    if (g_ossl.tried) return g_ossl.ready;
+    g_ossl.tried = 1;
+    const char* ssl_names[] = {"libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.dylib", NULL};
+    const char* crypto_names[] = {"libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so", "libcrypto.dylib", NULL};
+    for (int i = 0; ssl_names[i] && !g_ossl_handle_ssl; i++)
+        g_ossl_handle_ssl = dlopen(ssl_names[i], RTLD_NOW | RTLD_LOCAL);
+    for (int i = 0; crypto_names[i] && !g_ossl_handle_crypto; i++)
+        g_ossl_handle_crypto = dlopen(crypto_names[i], RTLD_NOW | RTLD_LOCAL);
+    if (!g_ossl_handle_ssl || !g_ossl_handle_crypto) return 0;
+#define TLS_SYM(field, name) g_ossl.field = (void*)dlsym(g_ossl_handle_ssl, name)
+    TLS_SYM(TLS_client_method, "TLS_client_method");
+    TLS_SYM(SSL_CTX_new, "SSL_CTX_new");
+    TLS_SYM(SSL_CTX_free, "SSL_CTX_free");
+    TLS_SYM(SSL_CTX_set_verify, "SSL_CTX_set_verify");
+    TLS_SYM(SSL_CTX_set_default_verify_paths, "SSL_CTX_set_default_verify_paths");
+    TLS_SYM(SSL_new, "SSL_new");
+    TLS_SYM(SSL_free, "SSL_free");
+    TLS_SYM(SSL_set_fd, "SSL_set_fd");
+    TLS_SYM(SSL_ctrl, "SSL_ctrl");
+    TLS_SYM(SSL_connect, "SSL_connect");
+    TLS_SYM(SSL_read, "SSL_read");
+    TLS_SYM(SSL_write, "SSL_write");
+    TLS_SYM(SSL_shutdown, "SSL_shutdown");
+    TLS_SYM(SSL_get_error, "SSL_get_error");
+#undef TLS_SYM
+    g_ossl.SSL_set1_host = (void*)dlsym(g_ossl_handle_ssl, "SSL_set1_host");
+    g_ossl.ERR_get_error = (void*)dlsym(g_ossl_handle_crypto, "ERR_get_error");
+    g_ossl.ERR_error_string_n = (void*)dlsym(g_ossl_handle_crypto, "ERR_error_string_n");
+    if (!g_ossl.TLS_client_method || !g_ossl.SSL_CTX_new || !g_ossl.SSL_new ||
+        !g_ossl.SSL_set_fd || !g_ossl.SSL_connect || !g_ossl.SSL_read ||
+        !g_ossl.SSL_write || !g_ossl.SSL_free || !g_ossl.SSL_CTX_free) {
+        return 0;
+    }
+    g_ossl.ready = 1;
+    return 1;
+}
+
+static void tls_posix_err(NsoarTls* t, const char* prefix) {
+    char detail[200] = "";
+    if (g_ossl.ERR_error_string_n && g_ossl.ERR_get_error) {
+        unsigned long e = g_ossl.ERR_get_error();
+        if (e) g_ossl.ERR_error_string_n(e, detail, sizeof(detail));
+    }
+    if (detail[0]) snprintf(t->err, sizeof(t->err), "%s: %s", prefix, detail);
+    else snprintf(t->err, sizeof(t->err), "%s", prefix);
+}
+
+static int tls_tcp_connect(const char* host, long long port, int* out_fd) {
+    char portstr[16];
+    snprintf(portstr, sizeof(portstr), "%lld", port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = NULL;
+    if (getaddrinfo(host, portstr, &hints, &res) != 0 || !res) return -1;
+    int ok = -1;
+    for (struct addrinfo* it = res; it; it = it->ai_next) {
+        int fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, it->ai_addr, (int)it->ai_addrlen) == 0) {
+            *out_fd = fd;
+            ok = 0;
+            break;
+        }
+        close(fd);
+    }
+    freeaddrinfo(res);
+    return ok;
+}
+
+static int tls_posix_handshake(NsoarTls* t, const char* host, long long verify) {
+    if (!tls_posix_load()) {
+        snprintf(t->err, sizeof(t->err), "无法加载 libssl（缺少 OpenSSL 运行库）");
+        return -1;
+    }
+    t->ctx = g_ossl.SSL_CTX_new(g_ossl.TLS_client_method());
+    if (!t->ctx) {
+        tls_posix_err(t, "SSL_CTX_new 失败");
+        return -1;
+    }
+    if (g_ossl.SSL_CTX_set_default_verify_paths) g_ossl.SSL_CTX_set_default_verify_paths(t->ctx);
+    if (g_ossl.SSL_CTX_set_verify) g_ossl.SSL_CTX_set_verify(t->ctx, verify ? 1 : 0, NULL);
+    t->ssl = g_ossl.SSL_new(t->ctx);
+    if (!t->ssl) {
+        tls_posix_err(t, "SSL_new 失败");
+        return -1;
+    }
+    g_ossl.SSL_set_fd(t->ssl, t->sock);
+    if (g_ossl.SSL_ctrl) {
+        void* h = (void*)host;
+        g_ossl.SSL_ctrl(t->ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name, h);
+    }
+    if (verify && g_ossl.SSL_set1_host) g_ossl.SSL_set1_host(t->ssl, host);
+    if (g_ossl.SSL_connect(t->ssl) <= 0) {
+        tls_posix_err(t, "TLS 握手失败");
+        return -1;
+    }
+    return 0;
+}
+
+#endif
+
+/* ---- 连接作业（两平台共用外壳） ---- */
+static void tls_free_handle(NsoarTls* t);
+static NsoarTls* tls_connect_blocking(const char* host, long long port, long long verify) {
+    NsoarTls* t = (NsoarTls*)calloc(1, sizeof(NsoarTls));
+    if (!t) return NULL;
+    t->magic = NSOAR_TLS_MAGIC;
+#ifdef _WIN32
+    t->sock = INVALID_SOCKET;
+#else
+    t->sock = -1;
+#endif
+    if (!host || port <= 0 || port > 65535) {
+        nsoar_tls_set_global_error("无效的 TLS 目标");
+        tls_free_handle(t);
+        return NULL;
+    }
+#ifdef _WIN32
+    SOCKET fd = INVALID_SOCKET;
+    if (tls_tcp_connect(host, port, &fd) != 0) {
+        nsoar_tls_set_global_error("TCP 连接失败");
+        tls_free_handle(t);
+        return NULL;
+    }
+    t->sock = fd;
+    if (tls_win_handshake(t, host, verify) != 0) {
+        nsoar_tls_set_global_error(t->err);
+        tls_free_handle(t);
+        return NULL;
+    }
+#else
+    int fd = -1;
+    if (tls_tcp_connect(host, port, &fd) != 0) {
+        nsoar_tls_set_error(t, "TCP 连接失败");
+        return t;
+    }
+    t->sock = fd;
+    if (tls_posix_handshake(t, host, verify) != 0) {
+        nsoar_tls_set_global_error(t->err);
+        tls_free_handle(t);
+        return NULL;
+    }
+#endif
+    return t;
+}
+
+static void tls_free_handle(NsoarTls* t) {
+    if (!t) return;
+#ifdef _WIN32
+    if (t->ctx_ok) DeleteSecurityContext(&t->ctx);
+    if (t->cred_ok) FreeCredentialsHandle(&t->cred);
+    if (t->sock != INVALID_SOCKET) closesocket(t->sock);
+    free(t->enc);
+    free(t->dec);
+#else
+    if (t->ssl && g_ossl.SSL_free) g_ossl.SSL_free(t->ssl);
+    if (t->ctx && g_ossl.SSL_CTX_free) g_ossl.SSL_CTX_free(t->ctx);
+    if (t->sock >= 0) close(t->sock);
+#endif
+    t->magic = 0;
+    free(t);
+}
+
+static void nsoar_tls_connect_job(void* p) {
+    NsoarTlsConnectArgs* a = (NsoarTlsConnectArgs*)p;
+    NsoarTls* t = tls_connect_blocking(a->host, a->port, a->verify);
+    if (t && t->err[0]) nsoar_tls_set_global_error(t->err);
+    a->out = (long long)(intptr_t)t;
+}
+
+long long nsoar_tls_connect(const char* host, long long port, long long verify) {
+    NsoarTask* self = t_cur_task;
+    if (self && self->stateless) {
+        if (self->io_job) {
+            NsoarTlsConnectArgs* a = (NsoarTlsConnectArgs*)self->io_arg;
+            long long out = a->out;
+            free(a);
+            free(self->io_job);
+            self->io_job = NULL;
+            self->io_arg = NULL;
+            return out;
+        }
+        NsoarTlsConnectArgs* a = (NsoarTlsConnectArgs*)calloc(1, sizeof(*a));
+        NsoarIoJob* job = (NsoarIoJob*)calloc(1, sizeof(*job));
+        if (!a || !job) nsoar_panic("tls.Connect: 参数分配失败");
+        a->host = host;
+        a->port = port;
+        a->verify = verify;
+        a->out = 0;
+        job->fn = nsoar_tls_connect_job;
+        job->arg = a;
+        job->task = self;
+        nsoar_io_offload_st(self, job, a);
+        return 0; /* 挂起；恢复后重入取结果 */
+    }
+    NsoarTlsConnectArgs a;
+    a.host = host;
+    a.port = port;
+    a.verify = verify;
+    a.out = 0;
+    nsoar_io_offload(nsoar_tls_connect_job, &a);
+    return a.out;
+}
+
+/* ---- 读 ---- */
+typedef struct {
+    long long handle;
+    long long max;
+    char* out; /* nsoar_string_new 结果；NULL = EOF/错误 */
+} NsoarTlsReadArgs;
+
+static void nsoar_tls_read_job(void* p) {
+    NsoarTlsReadArgs* a = (NsoarTlsReadArgs*)p;
+    NsoarTls* t = nsoar_tls_of(a->handle);
+    if (!t || t->closed) return;
+    long long cap = a->max;
+    if (cap <= 0) cap = 65536;
+    if (cap > (1 << 20)) cap = 1 << 20;
+#ifdef _WIN32
+    long long have = tls_win_fill(t);
+    if (have <= 0) return;
+    long long n = have < cap ? have : cap;
+    a->out = nsoar_string_new(t->dec + t->dec_pos, n);
+    t->dec_pos += n;
+#else
+    char* buf = (char*)malloc((size_t)cap);
+    if (!buf) return;
+    int n = g_ossl.SSL_read(t->ssl, buf, (int)cap);
+    if (n > 0) a->out = nsoar_string_new(buf, n);
+    else if (g_ossl.SSL_get_error) {
+        int e = g_ossl.SSL_get_error(t->ssl, n);
+        if (e != 6 /* SSL_ERROR_ZERO_RETURN */) tls_posix_err(t, "TLS 读取失败");
+    }
+    free(buf);
+#endif
+}
+
+char* nsoar_tls_read(long long handle, long long max) {
+    NsoarTls* t = nsoar_tls_of(handle);
+    if (!t || t->closed) return nsoar_string_new("", 0);
+    NsoarTask* self = t_cur_task;
+    if (self && self->stateless) {
+        if (self->io_job) {
+            NsoarTlsReadArgs* a = (NsoarTlsReadArgs*)self->io_arg;
+            char* out = a->out;
+            free(a);
+            free(self->io_job);
+            self->io_job = NULL;
+            self->io_arg = NULL;
+            if (!out) return nsoar_string_new("", 0);
+            return out;
+        }
+        NsoarTlsReadArgs* a = (NsoarTlsReadArgs*)calloc(1, sizeof(*a));
+        NsoarIoJob* job = (NsoarIoJob*)calloc(1, sizeof(*job));
+        if (!a || !job) nsoar_panic("tls.Read: 参数分配失败");
+        a->handle = handle;
+        a->max = max;
+        job->fn = nsoar_tls_read_job;
+        job->arg = a;
+        job->task = self;
+        nsoar_io_offload_st(self, job, a);
+        return nsoar_string_new("", 0);
+    }
+    NsoarTlsReadArgs a;
+    a.handle = handle;
+    a.max = max;
+    a.out = NULL;
+    nsoar_io_offload(nsoar_tls_read_job, &a);
+    if (!a.out) return nsoar_string_new("", 0);
+    return a.out;
+}
+
+/* ---- 写 ---- */
+typedef struct {
+    long long handle;
+    char* data;
+    long long len;
+    long long out;
+} NsoarTlsWriteArgs;
+
+static void nsoar_tls_write_job(void* p) {
+    NsoarTlsWriteArgs* a = (NsoarTlsWriteArgs*)p;
+    NsoarTls* t = nsoar_tls_of(a->handle);
+    a->out = -1;
+    if (!t || t->closed) return;
+#ifdef _WIN32
+    a->out = tls_win_write(t, a->data, a->len);
+#else
+    long long total = 0;
+    while (total < a->len) {
+        long long n = a->len - total;
+        if (n > 1 << 20) n = 1 << 20;
+        int w = g_ossl.SSL_write(t->ssl, a->data + total, (int)n);
+        if (w <= 0) {
+            tls_posix_err(t, "TLS 写入失败");
+            break;
+        }
+        total += w;
+    }
+    if (total > 0 || a->len == 0) a->out = total;
+#endif
+}
+
+long long nsoar_tls_write(long long handle, const char* data, long long len) {
+    NsoarTls* t = nsoar_tls_of(handle);
+    if (!t || t->closed || !data || len < 0) return -1;
+    if (len == 0) return 0;
+    NsoarTask* self = t_cur_task;
+    if (self && self->stateless) {
+        if (self->io_job) {
+            NsoarTlsWriteArgs* a = (NsoarTlsWriteArgs*)self->io_arg;
+            long long out = a->out;
+            free(a->data);
+            free(a);
+            free(self->io_job);
+            self->io_job = NULL;
+            self->io_arg = NULL;
+            return out;
+        }
+        NsoarTlsWriteArgs* a = (NsoarTlsWriteArgs*)calloc(1, sizeof(*a));
+        NsoarIoJob* job = (NsoarIoJob*)calloc(1, sizeof(*job));
+        char* copy = (char*)malloc((size_t)len);
+        if (!a || !job || !copy) nsoar_panic("tls.Write: 参数分配失败");
+        memcpy(copy, data, (size_t)len);
+        a->handle = handle;
+        a->data = copy;
+        a->len = len;
+        a->out = -1;
+        job->fn = nsoar_tls_write_job;
+        job->arg = a;
+        job->task = self;
+        nsoar_io_offload_st(self, job, a);
+        return 0;
+    }
+    NsoarTlsWriteArgs a;
+    a.handle = handle;
+    a.data = (char*)data;
+    a.len = len;
+    a.out = -1;
+    nsoar_io_offload(nsoar_tls_write_job, &a);
+    return a.out;
+}
+
+/* 关闭：幂等；释放上下文与 socket */
+void nsoar_tls_close(long long handle) {
+    NsoarTls* t = nsoar_tls_of(handle);
+    if (!t) return;
+    if (t->closed) return;
+    t->closed = 1;
+#ifdef _WIN32
+    if (t->ctx_ok) {
+        DWORD dw;
+        SecBuffer outb;
+        memset(&outb, 0, sizeof(outb));
+        outb.BufferType = SECBUFFER_TOKEN;
+        SecBufferDesc desc;
+        desc.ulVersion = SECBUFFER_VERSION;
+        desc.cBuffers = 1;
+        desc.pBuffers = &outb;
+        ApplyControlToken(&t->ctx, &desc);
+        DWORD req = ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM;
+        DWORD flags = 0;
+        TimeStamp ts;
+        InitializeSecurityContextA(&t->cred, &t->ctx, NULL, req, 0, SECURITY_NATIVE_DREP,
+            NULL, 0, &t->ctx, &desc, &flags, &ts);
+        if (outb.pvBuffer) {
+            int n = send(t->sock, (const char*)outb.pvBuffer, (int)outb.cbBuffer, 0);
+            (void)n;
+            FreeContextBuffer(outb.pvBuffer);
+        }
+    }
+    if (t->ctx_ok) DeleteSecurityContext(&t->ctx);
+    if (t->cred_ok) FreeCredentialsHandle(&t->cred);
+    if (t->sock != INVALID_SOCKET) {
+        shutdown(t->sock, SD_BOTH);
+        closesocket(t->sock);
+    }
+#else
+    if (t->ssl) {
+        if (g_ossl.SSL_shutdown) g_ossl.SSL_shutdown(t->ssl);
+        g_ossl.SSL_free(t->ssl);
+        t->ssl = NULL;
+    }
+    if (t->ctx) {
+        g_ossl.SSL_CTX_free(t->ctx);
+        t->ctx = NULL;
+    }
+    if (t->sock >= 0) {
+        shutdown(t->sock, SHUT_RDWR);
+        close(t->sock);
+        t->sock = -1;
+    }
+#endif
+}
+
+/* 释放句柄（close + free）；drop 用 */
+void nsoar_tls_free(long long handle) {
+    NsoarTls* t = nsoar_tls_of(handle);
+    if (!t) return;
+    nsoar_tls_close(handle);
+    t->magic = 0;
+    free(t);
+}
+
+/* 最近错误（句柄不存在时返回进程级最近错误） */
+char* nsoar_tls_last_error(long long handle) {
+    NsoarTls* t = nsoar_tls_of(handle);
+    if (t && t->err[0]) return nsoar_string_new(t->err, (long long)strlen(t->err));
+    return nsoar_string_new(g_tls_last_error, (long long)strlen(g_tls_last_error));
+}
+
+long long nsoar_tls_available(void) {
+#ifdef _WIN32
+    return 1;
+#else
+    return tls_posix_load();
+#endif
+}

@@ -40,7 +40,9 @@ func (a *Analyzer) callMaySuspend(call *parser.CallExpr) bool {
 			id.Value == "__net_write" || id.Value == "__net_connect" ||
 			id.Value == "__net_udp_sendto" || id.Value == "__net_udp_recv" ||
 			id.Value == "__os_proc_read" || id.Value == "__os_proc_read_err" ||
-			id.Value == "__os_proc_write" {
+			id.Value == "__os_proc_write" ||
+			id.Value == "__tls_connect" || id.Value == "__tls_read" ||
+			id.Value == "__tls_write" {
 			return true
 		}
 		return a.fnMaySuspend(id.Value)

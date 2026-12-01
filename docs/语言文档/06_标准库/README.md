@@ -552,36 +552,45 @@ val d, ok := base64.Decode("Zm9vYmFy")     // "foobar", true
 
 ## tls
 
-基于外部 `openssl s_client` 的 TLS 桥接（原型）；需要 `PATH` 中有 `openssl`。
+平台原生 TLS **客户端**：Windows 使用 SChannel（系统自带）；Linux/macOS
+运行时 `dlopen` 加载 libssl/libcrypto（无需开发包头文件）。外部 `openssl`
+命令不再是依赖（用例仍用它启动测试服务端）。
 
 | API | 说明 |
 |---|---|
-| `tls.Available() : bool` | 外部 openssl 是否可用 |
-| `tls.Connect(host, port) : TLSConn` | 启动 `s_client` 建立 TLS（host 同时用于 SNI） |
-| `TLSConn.Valid() : bool` | 是否成功启动 |
-| `TLSConn.Write(data) : i64` | 写明文，返回字节数 |
-| `TLSConn.Read(max) : string` | 读解密明文；空串 = EOF/错误 |
-| `TLSConn.ReadErr(max) : string` | 读 openssl stderr（握手/证书诊断） |
-| `TLSConn.Close()` / `Kill()` | 关闭写端并等待 / 强杀 |
+| `tls.Available() : bool` | 当前平台是否具备 TLS 运行库 |
+| `tls.Connect(host, port) : TLSConn` | 建立 TLS（host 用于 SNI）；验证链与主机名；挂起，需 `!` |
+| `tls.ConnectInsecure(host, port) : TLSConn` | 同上但跳过证书验证（自签/内网） |
+| `TLSConn.Valid() : bool` | 握手是否成功 |
+| `TLSConn.Write(data) : i64` | 写明文（挂起，需 `!`）；返回字节数，-1 失败 |
+| `TLSConn.Read(max) : string` | 读解密明文（挂起，需 `!`）；空串 = EOF/错误 |
+| `TLSConn.LastError() : string` / `ReadErr(max)` | 最近一次失败原因（`ReadErr` 为兼容别名） |
+| `TLSConn.Close()` / `Kill()` | 发送 close_notify 并关闭 / 立即关闭（均幂等） |
 
 ```nsr
-val c := tls.Connect("example.com", 443)
+val c := tls.Connect("example.com", 443)!
 if c.Valid() {
-    c.Write("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")
-    val body := c.Read(65536)
+    c.Write("GET / HTTP/1.0\r\nHost: example.com\r\nConnection: close\r\n\r\n")!
+    val body := c.Read(65536)!
     c.Close()
+} else {
+    fmt.Println(c.LastError())
 }
 ```
 
-边界：证书验证沿用 `s_client` 默认（自签证书只告警）；无读超时；`Close`
-会等待 openssl 退出。正式实现应改由平台层（SChannel/OpenSSL C API）提供。
+验证语义：`Connect` 使用系统信任根验证证书链，并在 Windows 上通过
+`CERT_CHAIN_POLICY_SSL` 校验主机名（含 SAN/通配符）；失败返回
+`Valid()==false`，原因见 `LastError`。自签证书必须使用 `ConnectInsecure`。
+
+边界：**只有客户端**（无 `tls.Listen`）；无读超时；Linux 需要系统安装
+OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）。
 
 ---
 
 ## 当前限制
 
 - 没有变参：格式化与连接类函数用固定数量参数的变体（`Sprintf`/`Sprintf2`/`Sprintf3`）。
-- `net` 提供 TCP 与 UDP 原型；TLS 由 `tls` 包通过外部 openssl 进程桥接（原型）。
+- `net` 提供 TCP 与 UDP 原型；`tls` 是平台原生客户端（SChannel / dlopen OpenSSL），无 `tls.Listen` 服务端。
 - **字节与码点两套 API**：`Len` / `At` / `SubStr` 按**字节**操作（下标是字节偏移）；
   UTF-8 码点级操作用 `RuneCount` / `RuneAt`（返回 `(码点, 下一字节位置)`）/
   `FromRune`（码点 → 字符串）。字符串本身不按码点切分，需要码点视图时显式用后者。
@@ -626,6 +635,7 @@ if c.Valid() {
 | `50_http_keepalive` | ServerConn：keep-alive 双请求 + chunked 请求体 |
 | `51_os_process` | StartProcess 读 stdout / 写 stdin / Wait 退出码 |
 | `52_os_argv_mode` | StartProcessArgv 参数数组启动、FileMode/Stat.mode 一致 |
-| `53_tls_bridge` | openssl s_client 桥接：TLS 握手 + HTTPS 往返（无 openssl 时 skip） |
+| `53_tls_bridge` | 平台原生 TLS：握手 + HTTPS 往返（自签，ConnectInsecure） |
+| `56_tls_verify_reject` | Connect 默认验证拒绝自签证书，LastError 非空 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

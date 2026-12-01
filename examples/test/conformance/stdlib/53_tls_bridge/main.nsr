@@ -64,7 +64,7 @@ fn main()
     }
     time.Sleep(1000)!
 
-    val c := tls.Connect("localhost", port)
+    val c := tls.ConnectInsecure("localhost", port)!
     fmt.Println("spawn=" + fmt.ToString(c.Valid()))
     c.Write("GET / HTTP/1.0\r\nConnection: close\r\n\r\n")!
     val mut b := strlib.NewBuilder()

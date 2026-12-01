@@ -223,6 +223,7 @@ void nsoar_panic(const char* msg);
 #include "rt_io.inc"
 #include "rt_chan.inc"
 #include "rt_net.inc"
+#include "rt_tls.inc"
 #include "rt_sync.inc"
 #include "rt_misc.inc"
 #include "rt_unsafe.inc"
