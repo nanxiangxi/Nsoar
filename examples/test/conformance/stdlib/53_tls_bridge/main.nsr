@@ -1,0 +1,88 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §tls
+// 判定点: 通过 openssl s_client 桥接完成 TLS 握手与 HTTP 往返。
+// 依赖: PATH 中的 openssl（不可用时输出 tls=skip）。
+package main
+
+import (
+    "fmt"
+    "net"
+    "os"
+    "strlib"
+    "tls"
+    "time"
+)
+
+fn main()
+{
+    if !tls.Available()
+    {
+        fmt.Println("tls=skip")
+        r>
+    }
+    // 自签证书在临时目录生成，避免依赖用例工作目录。
+    val keyPath := os.CreateTemp("nsoar_tls_key")
+    val certPath := os.CreateTemp("nsoar_tls_cert")
+    val gen := os.StartProcessArgv("openssl", [
+        "req"
+        "-x509"
+        "-newkey"
+        "rsa:2048"
+        "-nodes"
+        "-keyout"
+        keyPath
+        "-out"
+        certPath
+        "-subj"
+        "/CN=localhost"
+        "-days"
+        "1"
+    ])
+    if gen.Wait() != 0
+    {
+        fmt.Println("cert=false")
+        r>
+    }
+
+    val l := net.Listen(0)
+    val port := l.Port()
+    l.Close()
+    val srv := os.StartProcessArgv("openssl", [
+        "s_server"
+        "-accept"
+        fmt.ToString(port)
+        "-cert"
+        certPath
+        "-key"
+        keyPath
+        "-www"
+        "-quiet"
+    ])
+    if !srv.Valid()
+    {
+        fmt.Println("server=false")
+        r>
+    }
+    time.Sleep(1000)!
+
+    val c := tls.Connect("localhost", port)
+    fmt.Println("spawn=" + fmt.ToString(c.Valid()))
+    c.Write("GET / HTTP/1.0\r\nConnection: close\r\n\r\n")
+    val mut b := strlib.NewBuilder()
+    for true
+    {
+        val s := c.Read(65536)
+        if s.len() == 0
+        {
+            break
+        }
+        b.Push(s)
+    }
+    val resp := b.Build()
+    fmt.Println("http=" + fmt.ToString(strlib.Contains(resp, "200")))
+    fmt.Println("proto=" + fmt.ToString(strlib.Contains(resp, "HTTP/")))
+    c.Close()
+    srv.Kill()
+    srv.Wait()
+    os.RemoveFile(keyPath)
+    os.RemoveFile(certPath)
+}

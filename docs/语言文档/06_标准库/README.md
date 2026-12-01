@@ -28,6 +28,7 @@ import "strlib"
 | [`base64`](#base64) | RFC 4648 base64（标准 / URL 安全，带/不带填充） |
 | [`big`](#big) | 任意精度十进制整数 |
 | [`builtins`](#builtins) | 字符串/整数底层内置函数 |
+| [`tls`](#tls) | TLS 桥接（openssl s_client，外部依赖） |
 
 > 约定：**变更型函数（排序、原地修改）按所有权转移调用**——把变量传入后
 > 该变量不可再使用，使用返回值即可。只读函数（`len`、查找、Map 等）借用参数，
@@ -548,10 +549,38 @@ val d, ok := base64.Decode("Zm9vYmFy")     // "foobar", true
 
 ---
 
+## tls
+
+基于外部 `openssl s_client` 的 TLS 桥接（原型）；需要 `PATH` 中有 `openssl`。
+
+| API | 说明 |
+|---|---|
+| `tls.Available() : bool` | 外部 openssl 是否可用 |
+| `tls.Connect(host, port) : TLSConn` | 启动 `s_client` 建立 TLS（host 同时用于 SNI） |
+| `TLSConn.Valid() : bool` | 是否成功启动 |
+| `TLSConn.Write(data) : i64` | 写明文，返回字节数 |
+| `TLSConn.Read(max) : string` | 读解密明文；空串 = EOF/错误 |
+| `TLSConn.ReadErr(max) : string` | 读 openssl stderr（握手/证书诊断） |
+| `TLSConn.Close()` / `Kill()` | 关闭写端并等待 / 强杀 |
+
+```nsr
+val c := tls.Connect("example.com", 443)
+if c.Valid() {
+    c.Write("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+    val body := c.Read(65536)
+    c.Close()
+}
+```
+
+边界：证书验证沿用 `s_client` 默认（自签证书只告警）；无读超时；`Close`
+会等待 openssl 退出。正式实现应改由平台层（SChannel/OpenSSL C API）提供。
+
+---
+
 ## 当前限制
 
 - 没有变参：格式化与连接类函数用固定数量参数的变体（`Sprintf`/`Sprintf2`/`Sprintf3`）。
-- `net` 提供 TCP 与 UDP 原型；无 TLS（TLS 需外部库或进程桥接）。
+- `net` 提供 TCP 与 UDP 原型；TLS 由 `tls` 包通过外部 openssl 进程桥接（原型）。
 - **字节与码点两套 API**：`Len` / `At` / `SubStr` 按**字节**操作（下标是字节偏移）；
   UTF-8 码点级操作用 `RuneCount` / `RuneAt`（返回 `(码点, 下一字节位置)`）/
   `FromRune`（码点 → 字符串）。字符串本身不按码点切分，需要码点视图时显式用后者。
@@ -596,3 +625,4 @@ val d, ok := base64.Decode("Zm9vYmFy")     // "foobar", true
 | `50_http_keepalive` | ServerConn：keep-alive 双请求 + chunked 请求体 |
 | `51_os_process` | StartProcess 读 stdout / 写 stdin / Wait 退出码 |
 | `52_os_argv_mode` | StartProcessArgv 参数数组启动、FileMode/Stat.mode 一致 |
+| `53_tls_bridge` | openssl s_client 桥接：TLS 握手 + HTTPS 往返（无 openssl 时 skip） |

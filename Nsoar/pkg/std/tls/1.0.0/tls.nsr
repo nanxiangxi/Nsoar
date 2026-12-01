@@ -1,0 +1,79 @@
+package tls
+
+import (
+    "fmt"
+    "os"
+)
+
+// ============================================================================
+// tls 标准库 — 基于外部 openssl s_client 的 TLS 桥接（原型）
+//
+// **外部依赖**：需要 PATH 中有 openssl。运行时启动
+//   openssl s_client -quiet -connect <host>:<port> -servername <host>
+// 通过 stdin/stdout 管道收发明文，TLS 由 openssl 负责。
+//
+// 边界：不做证书验证策略（沿用 s_client 默认）；无读超时；Close 会等待
+// openssl 退出。正式 TLS 应由平台层（SChannel/OpenSSL C API）实现。
+// ============================================================================
+
+// Conn 一条 TLS 连接（底层是 openssl 子进程）。
+struct TLSConn {
+    p os.Process
+}
+
+impl TLSConn {
+    // Valid openssl 是否成功启动
+    fn self Valid() : bool {
+        r> self.p.Valid()
+    }
+
+    // Write 写入 TLS 连接（明文），返回字节数；-1 失败
+    fn self Write(data string) : i64 {
+        r> self.p.Write(data)
+    }
+
+    // Read 读取最多 max 字节解密后的明文；空串 = EOF/错误
+    fn self Read(max i64) : string {
+        r> self.p.Read(max)
+    }
+
+    // ReadErr 读取 openssl stderr（握手/证书诊断）
+    fn self ReadErr(max i64) : string {
+        r> self.p.ReadErr(max)
+    }
+
+    // Close 关闭写端并等待 openssl 退出（服务端已关闭时不会长时间阻塞）
+    fn self Close() {
+        self.p.CloseStdin()
+        self.p.Wait()
+    }
+
+    // Kill 强杀（用于服务端保持连接等场景）
+    fn self Kill() {
+        self.p.Kill()
+    }
+
+    fn self mut drop() {
+        self.p.Free()
+    }
+}
+
+// Connect 建立到 host:port 的 TLS 连接（host 同时用于 SNI）。
+// openssl 不在 PATH 时返回 Valid()==false 的 Conn。
+fn Connect(host string, port i64) : TLSConn {
+    val p := os.StartProcessArgv("openssl", [
+        "s_client"
+        "-quiet"
+        "-connect"
+        host + ":" + fmt.ToString(port)
+        "-servername"
+        host
+    ])
+    r> TLSConn { p: p }
+}
+
+// Available 外部 openssl 是否可用。
+fn Available() : bool {
+    val _, code := os.ExecCapture("openssl version")
+    r> code == 0
+}
