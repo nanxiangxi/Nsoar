@@ -188,12 +188,13 @@ fmt.Println(r.ReadLine())
 | `os.Exit(code)` | 结束进程 |
 | `os.StartProcess(cmd) : Process` | 启动子进程（shell 语义；stdin/stdout/stderr 管道） |
 | `os.StartProcessArgv(exe, args) : Process` | 不经 shell 启动（argv 数组，args 不含 argv[0]） |
-| `Process.Write(data) : i64` / `CloseStdin()` | 写子进程 stdin / 关闭 |
-| `Process.Read(max)` / `ReadErr(max) : string` | 读 stdout / stderr（阻塞；空串 EOF） |
+| `Process.Write(data) : i64` / `CloseStdin()` | 写子进程 stdin（**挂起**，需 `!`）/ 关闭 |
+| `Process.Read(max)` / `ReadErr(max) : string` | 读 stdout / stderr（**挂起**，需 `!`；空串 EOF） |
 | `Process.Wait() : i64` / `Kill()` / `Free()` | 退出码 / 强杀 / 释放 |
 
-管道读写是**阻塞**调用：应先循环读 stdout/stderr 再 `Wait`，否则子进程写满
-管道会死锁。`Process` 不提供 `clone`，跨任务使用需调用方自行同步。
+管道读写是挂起 I/O（交给 I/O 线程池，任务不占住 worker），调用需写 `!`。
+仍应先循环读 stdout/stderr 再 `Wait`，否则子进程写满管道会死锁。
+`Process` 不提供 `clone`，跨任务使用需调用方自行同步。
 
 ```nsr
 fn main() {
@@ -627,3 +628,4 @@ if c.Valid() {
 | `52_os_argv_mode` | StartProcessArgv 参数数组启动、FileMode/Stat.mode 一致 |
 | `53_tls_bridge` | openssl s_client 桥接：TLS 握手 + HTTPS 往返（无 openssl 时 skip） |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
+| `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

@@ -13,7 +13,7 @@ fn readAll(p os.Process) : string
     val mut b := strlib.NewBuilder()
     for true
     {
-        val s := p.Read(65536)
+        val s := p.Read(65536)!
         if s.len() == 0
         {
             break
@@ -27,7 +27,7 @@ fn main()
 {
     val p := os.StartProcess("echo hello")
     fmt.Println("spawn=" + fmt.ToString(p.Valid()))
-    val out := readAll(p)
+    val out := readAll(p)!
     fmt.Println("echo=" + fmt.ToString(strlib.Contains(out, "hello")))
     fmt.Println("exit=" + fmt.ToString(p.Wait()))
 
@@ -37,9 +37,9 @@ fn main()
         cmd = "findstr ."
     }
     val p2 := os.StartProcess(cmd)
-    p2.Write("ping\n")
+    p2.Write("ping\n")!
     p2.CloseStdin()
-    val out2 := readAll(p2)
+    val out2 := readAll(p2)!
     fmt.Println("stdin=" + fmt.ToString(strlib.Contains(out2, "ping")))
     fmt.Println("exit2=" + fmt.ToString(p2.Wait()))
 }

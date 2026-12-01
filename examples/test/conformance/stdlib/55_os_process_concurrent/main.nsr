@@ -1,0 +1,50 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §os
+// 判定点: 多个并发任务的子进程管道读写走挂起 I/O，互不阻塞、结果正确。
+package main
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+)
+
+fn worker(id i64) : string
+{
+    val mut exe := "/bin/echo"
+    val mut args []string = [fmt.ToString(id)]
+    if os.IsWindows()
+    {
+        exe = "cmd.exe"
+        args = ["/c", "echo", fmt.ToString(id)]
+    }
+    val p := os.StartProcessArgv(exe, args)
+    val mut b := strlib.NewBuilder()
+    for true
+    {
+        val s := p.Read(4096)!
+        if s.len() == 0
+        {
+            break
+        }
+        b.Push(s)
+    }
+    p.Wait()
+    r> strlib.Trim(b.Build())
+}
+
+fn main()
+{
+    val mut ts []Task<string> = []
+    val mut i := 0
+    for i < 4
+    {
+        ts.push(spawn worker(i64(i)))
+        i = i + 1
+    }
+    val mut k := 0
+    for k < ts.len()
+    {
+        fmt.Println(ts[k].wait()!)
+        k = k + 1
+    }
+}

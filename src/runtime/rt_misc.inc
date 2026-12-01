@@ -820,72 +820,159 @@ long long nsoar_os_proc_start(const char* cmd) {
     return (long long)(intptr_t)p;
 }
 
-/* 写入子进程 stdin；返回写入字节数，-1 失败/已关闭。 */
-long long nsoar_os_proc_write(long long h, const char* data, long long len) {
-    NsoarProc* p = nsoar_proc_of(h);
-    if (!p || !p->stdin_open || !data || len < 0) return -1;
+/* 子进程管道 I/O：任务上下文交给 I/O 线程池；无栈后端在堆上保存
+ * job/args 并挂起，恢复后重入取结果（与 net.Read / os.ReadFile 同型）。
+ * 直接在当前 worker 上 read/write 会占住线程，多个子进程并发时拖住调度器。 */
+
 #ifdef _WIN32
+typedef HANDLE NsoarProcPipe;
+static long long nsoar_proc_pipe_read(NsoarProcPipe fd, char* buf, long long cap) {
+    DWORD got = 0;
+    if (fd == NULL || !ReadFile(fd, buf, (DWORD)cap, &got, NULL)) return -1;
+    return (long long)got;
+}
+static long long nsoar_proc_pipe_write(NsoarProcPipe fd, const char* data, long long len) {
     DWORD written = 0;
-    if (!WriteFile(p->in_w, data, (DWORD)len, &written, NULL)) return -1;
+    if (fd == NULL || !WriteFile(fd, data, (DWORD)len, &written, NULL)) return -1;
     return (long long)written;
+}
 #else
-    ssize_t n = write(p->in_w, data, (size_t)len);
+typedef int NsoarProcPipe;
+static long long nsoar_proc_pipe_read(NsoarProcPipe fd, char* buf, long long cap) {
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, buf, (size_t)cap);
     return (long long)n;
+}
+static long long nsoar_proc_pipe_write(NsoarProcPipe fd, const char* data, long long len) {
+    if (fd < 0) return -1;
+    ssize_t n = write(fd, data, (size_t)len);
+    return (long long)n;
+}
 #endif
+
+typedef struct {
+    NsoarProcPipe pipe;
+    long long cap;
+    char* out; /* nsoar_string_new 结果；NULL = EOF/错误 */
+} NsoarProcReadArgs;
+
+static void nsoar_os_proc_read_job(void* p) {
+    NsoarProcReadArgs* a = (NsoarProcReadArgs*)p;
+    long long cap = a->cap;
+    if (cap <= 0) cap = 65536;
+    if (cap > (1 << 20)) cap = 1 << 20;
+    char* buf = (char*)malloc((size_t)cap);
+    if (!buf) return;
+    long long n = nsoar_proc_pipe_read(a->pipe, buf, cap);
+    if (n > 0) a->out = nsoar_string_new(buf, n);
+    free(buf);
 }
 
-/* 从子进程 stdout 读最多 max 字节；空串 = EOF/错误。 */
+static char* nsoar_os_proc_read_pipe(NsoarProcPipe pipe, long long max) {
+    long long cap = max;
+    if (cap <= 0) cap = 65536;
+    if (cap > (1 << 20)) cap = 1 << 20;
+    NsoarTask* self = t_cur_task;
+    if (self && self->stateless) {
+        if (self->io_job) {
+            NsoarProcReadArgs* a = (NsoarProcReadArgs*)self->io_arg;
+            char* out = a->out;
+            free(a);
+            free(self->io_job);
+            self->io_job = NULL;
+            self->io_arg = NULL;
+            if (!out) return nsoar_string_new("", 0);
+            return out;
+        }
+        NsoarProcReadArgs* a = (NsoarProcReadArgs*)calloc(1, sizeof(*a));
+        NsoarIoJob* job = (NsoarIoJob*)calloc(1, sizeof(*job));
+        if (!a || !job) nsoar_panic("os.Process: 读取参数分配失败");
+        a->pipe = pipe;
+        a->cap = cap;
+        job->fn = nsoar_os_proc_read_job;
+        job->arg = a;
+        job->task = self;
+        nsoar_io_offload_st(self, job, a);
+        return nsoar_string_new("", 0); /* 挂起；恢复后重入取结果 */
+    }
+    NsoarProcReadArgs a;
+    a.pipe = pipe;
+    a.cap = cap;
+    a.out = NULL;
+    nsoar_io_offload(nsoar_os_proc_read_job, &a);
+    if (!a.out) return nsoar_string_new("", 0);
+    return a.out;
+}
+
 char* nsoar_os_proc_read(long long h, long long max) {
     NsoarProc* p = nsoar_proc_of(h);
     if (!p) return nsoar_string_new("", 0);
-    long long cap = max;
-    if (cap <= 0) cap = 65536;
-    if (cap > (1 << 20)) cap = 1 << 20;
-    char* buf = (char*)malloc((size_t)cap);
-    if (!buf) return nsoar_string_new("", 0);
-    long long n = 0;
-#ifdef _WIN32
-    DWORD got = 0;
-    if (ReadFile(p->out_r, buf, (DWORD)cap, &got, NULL)) n = (long long)got;
-#else
-    ssize_t r = read(p->out_r, buf, (size_t)cap);
-    if (r > 0) n = (long long)r;
-#endif
-    if (n <= 0) {
-        free(buf);
-        return nsoar_string_new("", 0);
-    }
-    char* s = nsoar_string_new(buf, n);
-    free(buf);
-    return s;
+    return nsoar_os_proc_read_pipe(p->out_r, max);
 }
 
-/* 从子进程 stderr 读最多 max 字节；空串 = EOF/错误。 */
 char* nsoar_os_proc_read_err(long long h, long long max) {
     NsoarProc* p = nsoar_proc_of(h);
     if (!p) return nsoar_string_new("", 0);
-    long long cap = max;
-    if (cap <= 0) cap = 65536;
-    if (cap > (1 << 20)) cap = 1 << 20;
-    char* buf = (char*)malloc((size_t)cap);
-    if (!buf) return nsoar_string_new("", 0);
-    long long n = 0;
-#ifdef _WIN32
-    DWORD got = 0;
-    if (ReadFile(p->err_r, buf, (DWORD)cap, &got, NULL)) n = (long long)got;
-#else
-    ssize_t r = read(p->err_r, buf, (size_t)cap);
-    if (r > 0) n = (long long)r;
-#endif
-    if (n <= 0) {
-        free(buf);
-        return nsoar_string_new("", 0);
-    }
-    char* s = nsoar_string_new(buf, n);
-    free(buf);
-    return s;
+    return nsoar_os_proc_read_pipe(p->err_r, max);
 }
 
+typedef struct {
+    NsoarProcPipe pipe;
+    char* data;    /* 无栈模式：堆副本；同步模式：指向调用者数据 */
+    long long len;
+    long long out; /* 已写字节数；<0 失败 */
+} NsoarProcWriteArgs;
+
+static void nsoar_os_proc_write_job(void* p) {
+    NsoarProcWriteArgs* a = (NsoarProcWriteArgs*)p;
+    long long total = 0;
+    while (total < a->len) {
+        long long n = nsoar_proc_pipe_write(a->pipe, a->data + total, a->len - total);
+        if (n <= 0) break;
+        total += n;
+    }
+    a->out = (a->len == 0) ? 0 : (total > 0 ? total : -1);
+}
+
+long long nsoar_os_proc_write(long long h, const char* data, long long len) {
+    NsoarProc* p = nsoar_proc_of(h);
+    if (!p || !p->stdin_open || !data || len < 0) return -1;
+    if (len == 0) return 0;
+    NsoarTask* self = t_cur_task;
+    if (self && self->stateless) {
+        if (self->io_job) {
+            NsoarProcWriteArgs* a = (NsoarProcWriteArgs*)self->io_arg;
+            long long out = a->out;
+            free(a->data);
+            free(a);
+            free(self->io_job);
+            self->io_job = NULL;
+            self->io_arg = NULL;
+            return out;
+        }
+        NsoarProcWriteArgs* a = (NsoarProcWriteArgs*)calloc(1, sizeof(*a));
+        NsoarIoJob* job = (NsoarIoJob*)calloc(1, sizeof(*job));
+        char* copy = (char*)malloc((size_t)len);
+        if (!a || !job || !copy) nsoar_panic("os.Process: 写入参数分配失败");
+        memcpy(copy, data, (size_t)len);
+        a->pipe = p->in_w;
+        a->data = copy;
+        a->len = len;
+        a->out = -1;
+        job->fn = nsoar_os_proc_write_job;
+        job->arg = a;
+        job->task = self;
+        nsoar_io_offload_st(self, job, a);
+        return 0; /* 挂起；恢复后重入取结果 */
+    }
+    NsoarProcWriteArgs a;
+    a.pipe = p->in_w;
+    a.data = (char*)data;
+    a.len = len;
+    a.out = -1;
+    nsoar_io_offload(nsoar_os_proc_write_job, &a);
+    return a.out;
+}
 /* 关闭 stdin（子进程看到 EOF）。重复调用安全。 */
 void nsoar_os_proc_close_stdin(long long h) {
     NsoarProc* p = nsoar_proc_of(h);

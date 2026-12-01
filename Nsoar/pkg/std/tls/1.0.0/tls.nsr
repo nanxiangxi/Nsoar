@@ -29,17 +29,17 @@ impl TLSConn {
 
     // Write 写入 TLS 连接（明文），返回字节数；-1 失败
     fn self Write(data string) : i64 {
-        r> self.p.Write(data)
+        r> self.p.Write(data)!
     }
 
     // Read 读取最多 max 字节解密后的明文；空串 = EOF/错误
     fn self Read(max i64) : string {
-        r> self.p.Read(max)
+        r> self.p.Read(max)!
     }
 
     // ReadErr 读取 openssl stderr（握手/证书诊断）
     fn self ReadErr(max i64) : string {
-        r> self.p.ReadErr(max)
+        r> self.p.ReadErr(max)!
     }
 
     // Close 关闭写端并等待 openssl 退出（服务端已关闭时不会长时间阻塞）

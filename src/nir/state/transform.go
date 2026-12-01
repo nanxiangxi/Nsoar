@@ -305,6 +305,7 @@ func netSuspend(call *nir.CallInst) bool {
 	name := call.Func
 	for _, suf := range []string{"__net_read", "__net_write", "__net_accept", "__net_connect",
 		"__net_udp_sendto", "__net_udp_recv",
+		"__os_proc_read", "__os_proc_read_err", "__os_proc_write",
 		"nsoar_net_read", "nsoar_net_write", "nsoar_net_accept", "nsoar_net_connect"} {
 		if name == suf || strings.HasSuffix(name, "."+suf) {
 			return true

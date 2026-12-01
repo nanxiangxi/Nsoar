@@ -13,7 +13,7 @@ fn readAll(p os.Process) : string
     val mut b := strlib.NewBuilder()
     for true
     {
-        val s := p.Read(65536)
+        val s := p.Read(65536)!
         if s.len() == 0
         {
             break
@@ -34,7 +34,7 @@ fn main()
     }
     val p := os.StartProcessArgv(exe, args)
     fmt.Println("spawn=" + fmt.ToString(p.Valid()))
-    val out := readAll(p)
+    val out := readAll(p)!
     fmt.Println("argv=" + fmt.ToString(strlib.Contains(out, "argv-ok")))
     fmt.Println("exit=" + fmt.ToString(p.Wait()))
 

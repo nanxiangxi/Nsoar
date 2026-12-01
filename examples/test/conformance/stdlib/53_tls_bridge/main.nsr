@@ -66,11 +66,11 @@ fn main()
 
     val c := tls.Connect("localhost", port)
     fmt.Println("spawn=" + fmt.ToString(c.Valid()))
-    c.Write("GET / HTTP/1.0\r\nConnection: close\r\n\r\n")
+    c.Write("GET / HTTP/1.0\r\nConnection: close\r\n\r\n")!
     val mut b := strlib.NewBuilder()
     for true
     {
-        val s := c.Read(65536)
+        val s := c.Read(65536)!
         if s.len() == 0
         {
             break

@@ -38,7 +38,9 @@ func (a *Analyzer) callMaySuspend(call *parser.CallExpr) bool {
 		if id.Value == "__sleep_ms" || id.Value == "__park_wait" ||
 			id.Value == "__net_accept" || id.Value == "__net_read" ||
 			id.Value == "__net_write" || id.Value == "__net_connect" ||
-			id.Value == "__net_udp_sendto" || id.Value == "__net_udp_recv" {
+			id.Value == "__net_udp_sendto" || id.Value == "__net_udp_recv" ||
+			id.Value == "__os_proc_read" || id.Value == "__os_proc_read_err" ||
+			id.Value == "__os_proc_write" {
 			return true
 		}
 		return a.fnMaySuspend(id.Value)
