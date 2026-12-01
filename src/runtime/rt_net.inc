@@ -104,6 +104,9 @@ typedef struct NsoarNetHandle {
     long long read_timeout_ms;
     long long write_timeout_ms;
     volatile int last_timed_out; /* 最近一次 Read/Write 是否因超时返回 */
+    int is_udp;                  /* 1 = UDP 数据报句柄 */
+    unsigned int last_peer_addr; /* UDP 最近对端 IPv4（主机序点分数值，如 0x7F000001） */
+    int last_peer_port;          /* UDP 最近对端端口（主机序） */
 } NsoarNetHandle;
 
 /* ---- NsoarNetHandle 布局（供 Nsoar 侧实现句柄生命周期，D248） ----
@@ -1204,4 +1207,194 @@ long long nsoar_net_connect(const char* host, long long port) {
     nsoar_io_offload(nsoar_net_connect_job, &a);
     if (!a.ok || a.fd == NSOAR_SOCK_INVALID) return 0;
     return nsoar_net_wrap_conn(a.fd);
+}
+
+/* ============================================================================
+ * UDP 数据报（原型）
+ *
+ * 与 TCP 句柄共用 NsoarNetHandle 的生命周期（magic/refcount/close/timeout），
+ * is_udp=1 区分。sendto/recvfrom 的 sockaddr 布局留在 C；对端地址以
+ * 「主机序点分数值 + 主机序端口」保存，供 Nsoar 侧格式化为字符串。
+ *
+ * recv 通过 I/O 线程池执行（阻塞 worker 线程，原型阶段可接受）；带超时时
+ * 先 select 等待可读，避免永久阻塞。
+ * ============================================================================ */
+
+long long nsoar_net_udp_bind(long long port) {
+    nsoar_net_ensure();
+    NsoarSock fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd == NSOAR_SOCK_INVALID) nsoar_panic("net.ListenUDP: socket 创建失败");
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((unsigned short)port);
+    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+#ifdef _WIN32
+        closesocket(fd);
+#else
+        close(fd);
+#endif
+        nsoar_panic("net.ListenUDP: 绑定端口失败（被占用或权限不足）");
+    }
+    NsoarNetHandle* h = (NsoarNetHandle*)calloc(1, sizeof(NsoarNetHandle));
+    if (!h) nsoar_panic("net.ListenUDP: 句柄分配失败");
+    h->magic = NSOAR_NET_MAGIC;
+    h->fd = fd;
+    h->is_listener = 0;
+    h->is_udp = 1;
+    h->refcount = 1;
+    return (long long)(intptr_t)h;
+}
+
+/* 已绑定端口（0 表示失败）。 */
+long long nsoar_net_udp_port(long long handle) {
+    NsoarNetHandle* h = nsoar_net_check(handle, "net.Udp.Port: 无效句柄");
+    struct sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    if (getsockname(h->fd, (struct sockaddr*)&addr, &len) != 0) return 0;
+    return (long long)ntohs(addr.sin_port);
+}
+
+typedef struct {
+    NsoarSock fd;
+    const char* data;
+    long long len;
+    const char* host;
+    long long port;
+    long long sent; /* >=0 已写；<0 出错 */
+} NsoarUdpSendArgs;
+
+static void nsoar_net_udp_send_job(void* p) {
+    NsoarUdpSendArgs* a = (NsoarUdpSendArgs*)p;
+    a->sent = -1;
+    char portstr[16];
+    snprintf(portstr, sizeof(portstr), "%lld", a->port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    struct addrinfo* res = NULL;
+    if (getaddrinfo(a->host, portstr, &hints, &res) != 0 || !res) return;
+    for (struct addrinfo* it = res; it; it = it->ai_next) {
+        int n = sendto(a->fd, a->data, (int)a->len, 0, it->ai_addr, (int)it->ai_addrlen);
+        if (n >= 0) {
+            a->sent = n;
+            break;
+        }
+    }
+    freeaddrinfo(res);
+}
+
+/* 发送一个数据报，返回写入字节数；<0 = 出错。 */
+long long nsoar_net_udp_sendto(long long handle, const char* host, long long port, const char* data, long long len) {
+    NsoarNetHandle* h = nsoar_net_check(handle, "net.Udp.SendTo: 无效句柄");
+    if (h->closed || !host || !data || len < 0) return -1;
+    if (port <= 0 || port > 65535) return -1;
+    NsoarUdpSendArgs a;
+    a.fd = h->fd;
+    a.data = data;
+    a.len = len;
+    a.host = host;
+    a.port = port;
+    a.sent = -1;
+    nsoar_io_offload(nsoar_net_udp_send_job, &a);
+    return a.sent;
+}
+
+typedef struct {
+    NsoarSock fd;
+    long long max;
+    long long timeout_ms;
+    char* out; /* nsoar_string_new 分配；NULL = 超时/出错 */
+    int timed_out;
+    unsigned int peer_addr;
+    int peer_port;
+} NsoarUdpRecvArgs;
+
+static int nsoar_net_udp_wait_readable(NsoarSock fd, long long ms) {
+    if (ms <= 0) return 1;
+    for (;;) {
+        fd_set rs;
+        FD_ZERO(&rs);
+        FD_SET(fd, &rs);
+        struct timeval tv;
+        tv.tv_sec = (long)(ms / 1000);
+        tv.tv_usec = (long)((ms % 1000) * 1000);
+#ifdef _WIN32
+        int rc = select(0, &rs, NULL, NULL, &tv);
+#else
+        int rc = select(fd + 1, &rs, NULL, NULL, &tv);
+#endif
+        if (rc > 0) return 1;
+        if (rc == 0) return 0;
+#ifdef EINTR
+        if (nsoar_net_errno() == EINTR) continue;
+#endif
+        return -1;
+    }
+}
+
+static void nsoar_net_udp_recv_job(void* p) {
+    NsoarUdpRecvArgs* a = (NsoarUdpRecvArgs*)p;
+    a->out = NULL;
+    a->timed_out = 0;
+    long long max = a->max;
+    if (max <= 0) max = 65536;
+    if (max > 1 << 20) max = 1 << 20;
+    if (a->timeout_ms > 0) {
+        int wr = nsoar_net_udp_wait_readable(a->fd, a->timeout_ms);
+        if (wr == 0) {
+            a->timed_out = 1;
+            return;
+        }
+        if (wr < 0) return;
+    }
+    char* buf = (char*)malloc((size_t)max);
+    if (!buf) return;
+    struct sockaddr_in from;
+    socklen_t fromlen = sizeof(from);
+    int n = recvfrom(a->fd, buf, (int)max, 0, (struct sockaddr*)&from, &fromlen);
+    if (n > 0) {
+        a->out = nsoar_string_new(buf, (long long)n);
+        a->peer_addr = ntohl(from.sin_addr.s_addr);
+        a->peer_port = (int)ntohs(from.sin_port);
+    } else if (n < 0 && nsoar_net_errno_is_timeout(nsoar_net_errno())) {
+        a->timed_out = 1;
+    }
+    free(buf);
+}
+
+/* 接收一个数据报；空串 = 超时/出错（用 TimedOut 区分超时）。 */
+char* nsoar_net_udp_recv(long long handle, long long max) {
+    NsoarNetHandle* h = nsoar_net_check(handle, "net.Udp.ReadFrom: 无效句柄");
+    if (h->closed) return nsoar_string_new("", 0);
+    h->last_timed_out = 0;
+    NsoarUdpRecvArgs a;
+    a.fd = h->fd;
+    a.max = max;
+    a.timeout_ms = h->read_timeout_ms;
+    a.out = NULL;
+    a.timed_out = 0;
+    a.peer_addr = 0;
+    a.peer_port = 0;
+    nsoar_io_offload(nsoar_net_udp_recv_job, &a);
+    if (a.timed_out) h->last_timed_out = 1;
+    h->last_peer_addr = a.peer_addr;
+    h->last_peer_port = a.peer_port;
+    if (!a.out) return nsoar_string_new("", 0);
+    return a.out;
+}
+
+/* 最近一次 ReadFrom 的对端 IPv4（主机序点分数值）；无则 0。 */
+long long nsoar_net_udp_peer_addr(long long handle) {
+    NsoarNetHandle* h = nsoar_net_check(handle, "net.Udp.PeerAddr: 无效句柄");
+    return (long long)h->last_peer_addr;
+}
+
+long long nsoar_net_udp_peer_port(long long handle) {
+    NsoarNetHandle* h = nsoar_net_check(handle, "net.Udp.PeerPort: 无效句柄");
+    return (long long)h->last_peer_port;
 }

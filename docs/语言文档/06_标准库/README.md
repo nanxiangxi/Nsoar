@@ -387,11 +387,17 @@ fmt.Println(collections.Reduce(doubled, fn(a i64, b i64) : i64 { r> a + b }, 0))
 | `Conn.Write(data) : i64` / `WriteLine(data) : i64` | 写 |
 | `Conn.SetReadTimeout(ms)` / `SetWriteTimeout(ms)` / `TimedOut()` | 超时 |
 | `Conn.Valid() : bool` / `Close()` | 状态 / 关闭 |
+| `net.ListenUDP(port) : Udp` | 绑定 UDP 端口（0 = 内核分配） |
+| `Udp.SendTo(host, port, data) : i64` | 发送数据报（挂起；返回字节数，<0 失败） |
+| `Udp.ReadFrom(max) : (string, bool)` | 接收数据报；`ok=false` 为超时/错误 |
+| `Udp.PeerAddr()` / `PeerPort()` | 最近数据报对端 IPv4 / 端口 |
+| `Udp.SetReadTimeout(ms)` / `TimedOut()` / `Port()` | 超时 / 端口 |
 
-`Conn` / `Listener` 是带析构的句柄：作用域结束自动关闭；跨任务传递需 `.clone()`。
+`Conn` / `Listener` / `Udp` 是带析构的句柄：作用域结束自动关闭；跨任务传递需 `.clone()`。
 
-协议边界：`net` **只有 TCP**（无 TLS、无 UDP）。TLS 需要独立 TLS 库；
-UDP 需要运行时平台层新增数据报路径，属后续能力扩展。
+协议边界：`net` 提供 TCP 与 **UDP 原型**（IPv4；`recvfrom` 在 I/O 线程池阻塞，
+带超时用 `select`）；无 TLS、无 IPv6 UDP、无 `recvfrom` 零长度数据报区分。
+TLS 需要独立 TLS 库或外部进程桥接。
 
 ---
 

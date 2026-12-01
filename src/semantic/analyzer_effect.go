@@ -37,7 +37,8 @@ func (a *Analyzer) callMaySuspend(call *parser.CallExpr) bool {
 		// 运行时挂起点内建：time.Sleep / __sleep_ms / 同步原语等待
 		if id.Value == "__sleep_ms" || id.Value == "__park_wait" ||
 			id.Value == "__net_accept" || id.Value == "__net_read" ||
-			id.Value == "__net_write" || id.Value == "__net_connect" {
+			id.Value == "__net_write" || id.Value == "__net_connect" ||
+			id.Value == "__net_udp_sendto" || id.Value == "__net_udp_recv" {
 			return true
 		}
 		return a.fnMaySuspend(id.Value)

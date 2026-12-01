@@ -1,0 +1,35 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §net（UDP）
+// 判定点: UDP 双向收发、PeerAddr/PeerPort、读超时与 TimedOut。
+package main
+
+import (
+    "fmt"
+    "net"
+)
+
+fn main()
+{
+    val a := net.ListenUDP(0)
+    val b := net.ListenUDP(0)
+    if a.Port() <= 0 || b.Port() <= 0
+    {
+        fmt.Println("bind-failed")
+        r>
+    }
+    val n := a.SendTo("127.0.0.1", b.Port(), "ping")!
+    fmt.Println("sent=" + fmt.ToString(n == 4))
+
+    val data, ok := b.ReadFrom(1024)!
+    fmt.Println("recv=" + fmt.ToString(ok) + ":" + data)
+    fmt.Println("peer=" + b.PeerAddr() + ":" + fmt.ToString(b.PeerPort() == a.Port()))
+
+    b.SendTo("127.0.0.1", a.Port(), "pong")!
+    val data2, ok2 := a.ReadFrom(1024)!
+    fmt.Println("recv2=" + fmt.ToString(ok2) + ":" + data2)
+
+    b.SetReadTimeout(50)
+    val data3, ok3 := b.ReadFrom(64)!
+    fmt.Println("timeout=" + fmt.ToString(!ok3 && data3.len() == 0) + ":" + fmt.ToString(b.TimedOut()))
+    a.Close()
+    b.Close()
+}
