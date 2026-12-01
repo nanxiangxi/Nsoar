@@ -22,6 +22,7 @@ import "fmt"
 import "net"
 import "os"
 import "strlib"
+import "tls"
 
 struct Response
 {
@@ -85,11 +86,21 @@ fn emptyResponse() : Response
 // parseURL 拆分 http://host[:port]/path。返回 (host, port, path, error)。
 fn parseURL(url string) : (string, i64, string, string)
 {
-    if !strlib.StartsWith(url, "http://")
+    val mut rest := ""
+    val mut port := i64(80)
+    if strlib.StartsWith(url, "https://")
     {
-        r> "", 0, "", "仅支持 http:// URL（https/TLS 未内置）"
+        rest = strlib.SubStr(url, 8, url.len() - 8)
+        port = 443
     }
-    val rest := strlib.SubStr(url, 7, url.len() - 7)
+    else if strlib.StartsWith(url, "http://")
+    {
+        rest = strlib.SubStr(url, 7, url.len() - 7)
+    }
+    else
+    {
+        r> "", 0, "", "仅支持 http:// 或 https:// URL"
+    }
     if rest.len() == 0
     {
         r> "", 0, "", "URL 缺少主机名"
@@ -107,7 +118,6 @@ fn parseURL(url string) : (string, i64, string, string)
         r> "", 0, "", "URL 缺少主机名"
     }
     val mut host := hostport
-    val mut port := i64(80)
     if strlib.StartsWith(hostport, "[")
     {
         val closeBracket := strlib.IndexByte(hostport, 93)
@@ -436,6 +446,81 @@ fn writeAll(conn net.Conn, data string) : i64
     r> off
 }
 
+// writeAllTLS 同 writeAll，用于 TLS 连接。
+fn writeAllTLS(conn tls.TLSConn, data string) : i64
+{
+    val total := strlib.Len(data)
+    val mut off := i64(0)
+    for off < total
+    {
+        val n := conn.Write(strlib.SubStr(data, off, total - off))!
+        if n <= 0
+        {
+            r> off
+        }
+        off = off + n
+    }
+    r> off
+}
+
+// finishTLS 在已建立的 TLS 连接上发送请求并读完响应。
+fn finishTLS(conn tls.TLSConn, method string, host string, port i64, path string, headers map[string]string, body string) : (Response, string)
+{
+    val req := buildRequest(method, host, port, path, headers, body)
+    val written := writeAllTLS(conn, req)!
+    if written < strlib.Len(req)
+    {
+        conn.Close()
+        r> emptyResponse(), "请求写入不完整"
+    }
+    val mut b := strlib.NewBuilder()
+    for true
+    {
+        val chunk := conn.Read(65536)!
+        if chunk.len() == 0
+        {
+            break
+        }
+        b.Push(chunk)
+        if b.Size() > 67108864
+        {
+            conn.Close()
+            r> emptyResponse(), "响应超过 64MB 上限"
+        }
+    }
+    conn.Close()
+    val resp, perr := parseResponse(b.Build())
+    r> resp, perr
+}
+
+// doTLSWithTimeout https 分支：insecure=true 时跳过证书验证。
+// 注意：TLS 连接暂不支持读超时（timeoutMs 忽略）。
+fn doTLSWithTimeout(method string, url string, headers map[string]string, body string, insecure bool) : (Response, string)
+{
+    val host, port, path, uerr := parseURL(url)
+    if uerr.len() > 0
+    {
+        r> emptyResponse(), uerr
+    }
+    if insecure
+    {
+        val conn := tls.ConnectInsecure(host, port)!
+        if !conn.Valid()
+        {
+            r> emptyResponse(), "TLS 连接失败: " + conn.LastError()
+        }
+        val r1, e1 := finishTLS(conn, method, host, port, path, headers, body)!
+        r> r1, e1
+    }
+    val conn := tls.Connect(host, port)!
+    if !conn.Valid()
+    {
+        r> emptyResponse(), "TLS 连接失败: " + conn.LastError()
+    }
+    val r2, e2 := finishTLS(conn, method, host, port, path, headers, body)!
+    r> r2, e2
+}
+
 // Do 发起一次 HTTP 请求。headers 可为空 map；err 非空表示请求未完成。
 fn Do(method string, url string, headers map[string]string, body string) : (Response, string)
 {
@@ -452,6 +537,11 @@ fn DoTimeout(method string, url string, headers map[string]string, body string, 
 
 fn doWithTimeout(method string, url string, headers map[string]string, body string, timeoutMs i64) : (Response, string)
 {
+    if strlib.StartsWith(url, "https://")
+    {
+        val tr, te := doTLSWithTimeout(method, url, headers, body, false)!
+        r> tr, te
+    }
     val host, port, path, uerr := parseURL(url)
     if uerr.len() > 0
     {
@@ -1056,4 +1146,33 @@ impl ServerConn
     fn self mut Close() {
         self.conn.Close()
     }
+}
+
+// DoInsecure 同 Do，但 https 跳过证书验证（自签/内网原型）。
+fn DoInsecure(method string, url string, headers map[string]string, body string) : (Response, string)
+{
+    if strlib.StartsWith(url, "https://")
+    {
+        val ir, ie := doTLSWithTimeout(method, url, headers, body, true)!
+        r> ir, ie
+    }
+    val wr, we := doWithTimeout(method, url, headers, body, 0)!
+    r> wr, we
+}
+
+// GetInsecure 同 Get，https 跳过证书验证。
+fn GetInsecure(url string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    val gr, ge := DoInsecure("GET", url, h, "")!
+    r> gr, ge
+}
+
+// PostInsecure 同 Post，https 跳过证书验证。
+fn PostInsecure(url string, body string, contentType string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    h.set("Content-Type", contentType)
+    val pr, pe := DoInsecure("POST", url, h, body)!
+    r> pr, pe
 }

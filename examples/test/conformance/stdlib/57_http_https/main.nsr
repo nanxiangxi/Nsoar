@@ -1,0 +1,71 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §http
+// 判定点: https:// 走平台 TLS；自签证书需 GetInsecure；默认 Get 拒绝自签。
+package main
+
+import (
+    "fmt"
+    "http"
+    "net"
+    "os"
+    "strlib"
+    "time"
+)
+
+fn main()
+{
+    val keyPath := os.CreateTemp("nsoar_https_key")
+    val certPath := os.CreateTemp("nsoar_https_cert")
+    val gen := os.StartProcessArgv("openssl", [
+        "req"
+        "-x509"
+        "-newkey"
+        "rsa:2048"
+        "-nodes"
+        "-keyout"
+        keyPath
+        "-out"
+        certPath
+        "-subj"
+        "/CN=localhost"
+        "-days"
+        "1"
+    ])
+    if gen.Wait() != 0
+    {
+        fmt.Println("cert=false")
+        r>
+    }
+    val l := net.Listen(0)
+    val port := l.Port()
+    l.Close()
+    val srv := os.StartProcessArgv("openssl", [
+        "s_server"
+        "-accept"
+        fmt.ToString(port)
+        "-cert"
+        certPath
+        "-key"
+        keyPath
+        "-www"
+        "-quiet"
+    ])
+    if !srv.Valid()
+    {
+        fmt.Println("server=false")
+        r>
+    }
+    time.Sleep(1000)!
+
+    val url := "https://localhost:" + fmt.ToString(port) + "/"
+    val resp, err := http.GetInsecure(url)!
+    fmt.Println("https=" + fmt.ToString(resp.Status()))
+    fmt.Println("body=" + fmt.ToString(err.len() == 0 && strlib.Contains(resp.Body(), "200")))
+
+    val resp2, err2 := http.Get(url)!
+    fmt.Println("secure-rejected=" + fmt.ToString(resp2.Status() == 0 && err2.len() > 0))
+
+    srv.Kill()
+    srv.Wait()
+    os.RemoveFile(keyPath)
+    os.RemoveFile(certPath)
+}

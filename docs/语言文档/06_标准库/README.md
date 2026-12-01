@@ -414,7 +414,7 @@ TLS 需要独立 TLS 库或外部进程桥接。
 
 ## http
 
-纯 Nsoar 的 HTTP/1.1 **客户端 + 服务端原语**，只依赖 `net` + `strlib`。
+纯 Nsoar 的 HTTP/1.1 **客户端 + 服务端原语**，依赖 `net`、`tls`、`strlib`。
 
 | API | 说明 |
 |---|---|
@@ -423,7 +423,8 @@ TLS 需要独立 TLS 库或外部进程桥接。
 | `http.Do(method, url, headers map[string]string, body)` | 任意方法/自定义首部 |
 | `http.DoTimeout(..., timeoutMs)` | 同 Do，响应读超时（0 = 不超时） |
 | `http.GetTimeout(url, timeoutMs)` | 带读超时的 GET |
-| `http.PostTimeout(url, body, contentType, timeoutMs)` | 带读超时的 POST |
+| `http.PostTimeout(url, body, contentType, timeoutMs)` | 带读超时的 POST（https 暂不生效） |
+| `http.DoInsecure(/*同上*/)` / `GetInsecure(url)` / `PostInsecure(...)` | https 跳过证书验证（自签/内网原型） |
 | `http.ReadRequest(conn, maxBody) : (Request, bool)` | 服务端读取请求（头 + Content-Length 正文） |
 | `http.WriteResponse(conn, resp)` | 服务端写响应（自动 Content-Length/Connection: close） |
 | `http.NewResponse(status, body)` / `SetHeader(resp, k, v)` | 构造响应 / 设置首部 |
@@ -451,7 +452,8 @@ Content-Length 与 `Transfer-Encoding: chunked`、64MB 响应上限、`Connectio
 服务端提供 `ReadRequest/WriteResponse` 与 `ServerConn` 原语（纯 Nsoar）；处理函数由调用方自己写，
 因此不提供 handler 回调式 Serve。`ServerConn` 支持 keep-alive 与 chunked 请求体；
 单次 `ReadRequest` 支持 Content-Length 请求体。
-不支持（能力边界）：https/TLS、自动重定向、代理、连接复用、HTTP/2。
+支持 `http://` 与 `https://`（平台 TLS，`Get` 验证证书；自签用 `*Insecure` 变体）。
+不支持（能力边界）：自动重定向、代理、连接复用、HTTP/2；https 的 `DoTimeout` 暂不生效（TLS 读无超时）。
 
 ---
 
@@ -594,9 +596,8 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 - **字节与码点两套 API**：`Len` / `At` / `SubStr` 按**字节**操作（下标是字节偏移）；
   UTF-8 码点级操作用 `RuneCount` / `RuneAt`（返回 `(码点, 下一字节位置)`）/
   `FromRune`（码点 → 字符串）。字符串本身不按码点切分，需要码点视图时显式用后者。
-- `io` 同时提供标准流与引用计数文件流 `io.File`；缓冲读写（BufReader/BufWriter）
-  尚未封装（libc stdio 自带缓冲）。
-- JSON 数字统一 `f64`；HTTP 客户端不支持 TLS/重定向/连接复用/HTTP/2。
+- `io` 提供标准流、引用计数 `io.File`，以及 `BufReader` / `BufWriter`（显式缓冲）。
+- JSON 数字统一 `f64`；HTTP 客户端支持 https（平台 TLS，自签用 Insecure 变体），不支持重定向/连接复用/HTTP/2。
 - 正则、哈希（`hash`/`hex`）、128 位大整数（`big`）、时间格式化、JSON、HTTP 均已提供。
 
 ## 符合性用例
@@ -637,5 +638,6 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `52_os_argv_mode` | StartProcessArgv 参数数组启动、FileMode/Stat.mode 一致 |
 | `53_tls_bridge` | 平台原生 TLS：握手 + HTTPS 往返（自签，ConnectInsecure） |
 | `56_tls_verify_reject` | Connect 默认验证拒绝自签证书，LastError 非空 |
+| `57_http_https` | https:// 走平台 TLS；GetInsecure 成功、默认 Get 拒绝自签 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |
