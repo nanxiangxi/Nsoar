@@ -100,7 +100,7 @@ func (a *Analyzer) loadPackageSymbols(importPath, pkgName string, pos core.Sourc
 	// 移动处理，把只读参数误报成所有权转移。主程序声明收集完成后
 	// Analyze 会再算一次覆盖全部函数。
 	a.computeParamEffects()
-	a.analyzePackageFiles(pkgName, files)
+	a.analyzePackageFiles(pkgName, resolved.Name, files)
 }
 
 // parsePackageFile 解析单个包文件，并递归加载其导入包（不注册/分析本文件声明）。
@@ -615,7 +615,7 @@ func (a *Analyzer) registerPackageFileDecls(pkgName, canonicalPkg, nsrFile strin
 }
 
 // analyzePackageFiles 逐文件建立可见的非限定名作用域并分析函数体。
-func (a *Analyzer) analyzePackageFiles(pkgName string, files []packageSourceFile) {
+func (a *Analyzer) analyzePackageFiles(pkgName, canonicalPkg string, files []packageSourceFile) {
 	// 收集包内函数声明的可见级别与所属文件
 	shared := make(map[string]string)                 // 共享名 → 首个声明文件
 	privateByFile := make(map[string]map[string]bool) // 文件 → 私有名集合
@@ -840,11 +840,15 @@ func (a *Analyzer) analyzePackageFiles(pkgName string, files []packageSourceFile
 							a.diags.Error(method.GetPos(),
 								"普通结构体的 '.clone()' 由编译器内置深拷贝，不能定义 'fn self clone()'")
 						} else {
-							a.registerStructCloner(s.StructName.Value, pkgName, "clone")
+							a.registerStructCloner(s.StructName.Value, canonicalPkg, "clone")
+							a.aliasStructCloner(pkgName, s.StructName.Value,
+								a.structCloners[canonicalPkg+"."+s.StructName.Value])
 						}
 					}
 					if method.Name.Value == "drop" {
-						a.registerStructDropper(s.StructName.Value, pkgName, "drop")
+						a.registerStructDropper(s.StructName.Value, canonicalPkg, "drop")
+						a.aliasStructDropper(pkgName, s.StructName.Value,
+							a.structDroppers[canonicalPkg+"."+s.StructName.Value])
 						if blocksSuspend(a, method) {
 							a.diags.Error(method.GetPos(), "析构函数 'drop' 不得包含挂起点（作用域收尾是同步路径）")
 						}

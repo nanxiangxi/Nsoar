@@ -1596,3 +1596,22 @@ func (a *Analyzer) suspendFuncValueCallee(e parser.Expr) (string, bool) {
 	}
 	return "", false
 }
+
+// aliasStructDropper 同时登记「可见别名.Type → 同一析构符号」。
+//
+// 包内类型对象按**规范包名**或**导入别名**两种身份出现：Type.Pkg 可能是
+// 别名（加载窗口），而 NIR 定义/描述串按规范包名。两种 key 都指向同一个
+// 规范符号，避免别名导入时 desc 查不到析构（不生成 drop 或链接到别名符号）。
+func (a *Analyzer) aliasStructDropper(aliasPkg, structName, fn string) {
+	if a == nil || aliasPkg == "" || structName == "" || fn == "" {
+		return
+	}
+	a.structDroppers[aliasPkg+"."+structName] = fn
+}
+
+func (a *Analyzer) aliasStructCloner(aliasPkg, structName, fn string) {
+	if a == nil || aliasPkg == "" || structName == "" || fn == "" {
+		return
+	}
+	a.structCloners[aliasPkg+"."+structName] = fn
+}

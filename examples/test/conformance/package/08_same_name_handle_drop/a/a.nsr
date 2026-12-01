@@ -1,0 +1,31 @@
+package a
+import "fmt"
+import "io"
+
+struct Handle
+{
+    v i64
+}
+
+impl Handle
+{
+    fn self Value() : i64
+    {
+        r> self.v
+    }
+
+    fn self clone() : Handle
+    {
+        r> Handle { v: self.v + 100 }
+    }
+
+    fn self drop()
+    {
+        io.Println(fmt.Sprintf("a{}", self.v))
+    }
+}
+
+fn Make(v i64) : Handle
+{
+    r> Handle { v: v }
+}

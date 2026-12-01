@@ -1,0 +1,21 @@
+// 设计来源: docs/开发流程/命名与类型身份契约.md
+// 判定点: 两个包的同名句柄类型各自调用自己的 drop/clone（b102/a101/b2/a1）。
+package main
+import "fmt"
+import ha "handlesame/a"
+import hb "handlesame/b"
+
+fn main()
+{
+    scope
+    {
+        val x := ha.Make(1)
+        val y := hb.Make(2)
+        fmt.Println(fmt.ToString(x.Value()))
+        fmt.Println(fmt.ToString(y.Value()))
+        val cx := x.clone()
+        val cy := y.clone()
+        fmt.Println(fmt.ToString(cx.Value()))
+        fmt.Println(fmt.ToString(cy.Value()))
+    }
+}

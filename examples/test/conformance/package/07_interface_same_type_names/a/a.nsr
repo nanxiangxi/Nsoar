@@ -1,0 +1,15 @@
+package a
+import "fmt"
+
+struct Conn
+{
+    x i64
+}
+
+impl Conn : fmt.Display
+{
+    fn self toString() : string
+    {
+        r> fmt.Sprintf("a{}", self.x)
+    }
+}
