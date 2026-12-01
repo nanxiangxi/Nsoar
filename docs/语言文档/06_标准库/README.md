@@ -184,6 +184,13 @@ fmt.Println(r.ReadLine())
 | `os.ArgCount() : i64` | 参数个数（含程序名） |
 | `os.Arg(i) : string` | 第 i 个参数（越界返回空串） |
 | `os.Exit(code)` | 结束进程 |
+| `os.StartProcess(cmd) : Process` | 启动子进程（shell 语义；stdin/stdout/stderr 管道） |
+| `Process.Write(data) : i64` / `CloseStdin()` | 写子进程 stdin / 关闭 |
+| `Process.Read(max)` / `ReadErr(max) : string` | 读 stdout / stderr（阻塞；空串 EOF） |
+| `Process.Wait() : i64` / `Kill()` / `Free()` | 退出码 / 强杀 / 释放 |
+
+管道读写是**阻塞**调用：应先循环读 stdout/stderr 再 `Wait`，否则子进程写满
+管道会死锁。`Process` 不提供 `clone`，跨任务使用需调用方自行同步。
 
 ```nsr
 fn main() {
@@ -585,3 +592,4 @@ val d, ok := base64.Decode("Zm9vYmFy")     // "foobar", true
 | `48_io_buf` | BufWriter/BufReader：缓冲写、ReadN/ReadLine/ReadAll/EOF |
 | `49_http_serve_file` | ServeFile：Content-Type 与 404 |
 | `50_http_keepalive` | ServerConn：keep-alive 双请求 + chunked 请求体 |
+| `51_os_process` | StartProcess 读 stdout / 写 stdin / Wait 退出码 |

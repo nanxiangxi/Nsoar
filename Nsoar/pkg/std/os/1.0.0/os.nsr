@@ -640,3 +640,77 @@ fn Stat(path string) : FileInfo
         modTimeMs: mt
     }
 }
+
+// ============================================================================
+// 子进程管道（2026-12-01）：StartProcess
+//
+// 原型：shell 语义启动子进程，提供 stdin/stdout/stderr 三条管道。
+// 读/写是阻塞调用；调用方应先读输出再 Wait，避免子进程写满管道死锁。
+// ============================================================================
+
+intrinsic fn __os_proc_start(cmd ptr) : i64
+intrinsic fn __os_proc_write(h i64, data ptr, len i64) : i64
+intrinsic fn __os_proc_read(h i64, max i64) : string
+intrinsic fn __os_proc_read_err(h i64, max i64) : string
+intrinsic fn __os_proc_close_stdin(h i64)
+intrinsic fn __os_proc_wait(h i64) : i64
+intrinsic fn __os_proc_kill(h i64)
+intrinsic fn __os_proc_close(h i64)
+
+// Process 子进程句柄（stdin/stdout/stderr 管道）。
+struct Process {
+    h i64
+}
+
+impl Process {
+    // Valid 是否成功启动
+    fn self Valid() : bool {
+        r> self.h != 0
+    }
+
+    // Write 写入子进程 stdin；返回字节数，-1 失败/已关闭
+    fn self Write(data string) : i64 {
+        r> __os_proc_write(self.h, mem.dataOf(data), data.len())
+    }
+
+    // Read 从子进程 stdout 读最多 max 字节；空串 = EOF/错误
+    fn self Read(max i64) : string {
+        r> __os_proc_read(self.h, max)
+    }
+
+    // ReadErr 从子进程 stderr 读最多 max 字节；空串 = EOF/错误
+    fn self ReadErr(max i64) : string {
+        r> __os_proc_read_err(self.h, max)
+    }
+
+    // CloseStdin 关闭 stdin（子进程看到 EOF）；重复调用安全
+    fn self CloseStdin() {
+        __os_proc_close_stdin(self.h)
+    }
+
+    // Wait 等待子进程结束并返回退出码；失败 -1
+    fn self Wait() : i64 {
+        r> __os_proc_wait(self.h)
+    }
+
+    // Kill 强杀子进程（不等退出码）
+    fn self Kill() {
+        __os_proc_kill(self.h)
+    }
+
+    fn self mut Free() {
+        __os_proc_close(self.h)
+        self.h = 0
+    }
+
+    fn self mut drop() {
+        __os_proc_close(self.h)
+        self.h = 0
+    }
+}
+
+// StartProcess 用 shell 语义启动子进程（Windows: cmd /c；POSIX: /bin/sh -c）。
+// 失败返回 h == 0 的 Process（用 Valid() 判别）。
+fn StartProcess(cmd string) : Process {
+    r> Process { h: __os_proc_start(mem.dataOf(cmd)) }
+}

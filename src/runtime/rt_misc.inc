@@ -697,3 +697,257 @@ char* nsoar_float_to_string_prec(double v, long long prec) {
     snprintf(buf, sizeof(buf), "%.*g", p, v);
     return nsoar_string_new(buf, (long long)strlen(buf));
 }
+
+/* ============================================================================
+ * 子进程管道（os.StartProcess）
+ *
+ * 原型：创建 stdin/stdout/stderr 三条管道，用 shell 语义启动子进程。
+ * Windows：CreatePipe + CreateProcessA(cmd.exe /c)
+ * POSIX：pipe + fork + dup2 + execl(/bin/sh -c)
+ *
+ * 读/写是**阻塞**调用；调用方必须先读再等，否则子进程可能写满管道死锁。
+ * 句柄由 Nsoar 侧 Process 包装管理（Close/Free 释放）。
+ * ============================================================================ */
+
+#define NSOAR_PROC_MAGIC 0x4E5350524F43ULL /* "NSPROC" */
+
+typedef struct NsoarProc {
+    unsigned long long magic;
+    int stdin_open;
+#ifdef _WIN32
+    PROCESS_INFORMATION pi;
+    HANDLE in_w;   /* 父 → 子 stdin */
+    HANDLE out_r;  /* 子 stdout → 父 */
+    HANDLE err_r;  /* 子 stderr → 父 */
+#else
+    pid_t pid;
+    int in_w;
+    int out_r;
+    int err_r;
+    int waited;
+    long long exit_code;
+#endif
+} NsoarProc;
+
+static NsoarProc* nsoar_proc_of(long long h) {
+    NsoarProc* p = (NsoarProc*)(intptr_t)h;
+    if (!p || p->magic != NSOAR_PROC_MAGIC) return NULL;
+    return p;
+}
+
+/* 启动子进程；失败返回 0。 */
+long long nsoar_os_proc_start(const char* cmd) {
+    if (!cmd || !*cmd) return 0;
+    NsoarProc* p = (NsoarProc*)calloc(1, sizeof(NsoarProc));
+    if (!p) return 0;
+    p->magic = NSOAR_PROC_MAGIC;
+    p->stdin_open = 1;
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE in_r = NULL, out_w = NULL, err_w = NULL;
+    if (!CreatePipe(&in_r, &p->in_w, &sa, 0) ||
+        !CreatePipe(&p->out_r, &out_w, &sa, 0) ||
+        !CreatePipe(&p->err_r, &err_w, &sa, 0)) {
+        if (in_r) CloseHandle(in_r);
+        if (out_w) CloseHandle(out_w);
+        if (err_w) CloseHandle(err_w);
+        free(p);
+        return 0;
+    }
+    /* 父进程持有的端点不继承，否则子进程退出后读端永远等不到 EOF。 */
+    SetHandleInformation(p->in_w, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(p->out_r, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(p->err_r, HANDLE_FLAG_INHERIT, 0);
+
+    char line[8192];
+    snprintf(line, sizeof(line), "cmd.exe /c %s", cmd);
+
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = in_r;
+    si.hStdOutput = out_w;
+    si.hStdError = err_w;
+    ZeroMemory(&p->pi, sizeof(p->pi));
+    BOOL ok = CreateProcessA(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &p->pi);
+    CloseHandle(in_r);
+    CloseHandle(out_w);
+    CloseHandle(err_w);
+    if (!ok) {
+        CloseHandle(p->in_w);
+        CloseHandle(p->out_r);
+        CloseHandle(p->err_r);
+        free(p);
+        return 0;
+    }
+#else
+    int in[2], out[2], err[2];
+    if (pipe(in) != 0 || pipe(out) != 0 || pipe(err) != 0) {
+        return 0;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in[0]); close(in[1]);
+        close(out[0]); close(out[1]);
+        close(err[0]); close(err[1]);
+        free(p);
+        return 0;
+    }
+    if (pid == 0) {
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        dup2(err[1], 2);
+        close(in[0]); close(in[1]);
+        close(out[0]); close(out[1]);
+        close(err[0]); close(err[1]);
+        execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
+        _exit(127);
+    }
+    p->pid = pid;
+    p->in_w = in[1];
+    p->out_r = out[0];
+    p->err_r = err[0];
+    p->waited = 0;
+    p->exit_code = -1;
+    close(in[0]);
+    close(out[1]);
+    close(err[1]);
+#endif
+    return (long long)(intptr_t)p;
+}
+
+/* 写入子进程 stdin；返回写入字节数，-1 失败/已关闭。 */
+long long nsoar_os_proc_write(long long h, const char* data, long long len) {
+    NsoarProc* p = nsoar_proc_of(h);
+    if (!p || !p->stdin_open || !data || len < 0) return -1;
+#ifdef _WIN32
+    DWORD written = 0;
+    if (!WriteFile(p->in_w, data, (DWORD)len, &written, NULL)) return -1;
+    return (long long)written;
+#else
+    ssize_t n = write(p->in_w, data, (size_t)len);
+    return (long long)n;
+#endif
+}
+
+/* 从子进程 stdout 读最多 max 字节；空串 = EOF/错误。 */
+char* nsoar_os_proc_read(long long h, long long max) {
+    NsoarProc* p = nsoar_proc_of(h);
+    if (!p) return nsoar_string_new("", 0);
+    long long cap = max;
+    if (cap <= 0) cap = 65536;
+    if (cap > (1 << 20)) cap = 1 << 20;
+    char* buf = (char*)malloc((size_t)cap);
+    if (!buf) return nsoar_string_new("", 0);
+    long long n = 0;
+#ifdef _WIN32
+    DWORD got = 0;
+    if (ReadFile(p->out_r, buf, (DWORD)cap, &got, NULL)) n = (long long)got;
+#else
+    ssize_t r = read(p->out_r, buf, (size_t)cap);
+    if (r > 0) n = (long long)r;
+#endif
+    if (n <= 0) {
+        free(buf);
+        return nsoar_string_new("", 0);
+    }
+    char* s = nsoar_string_new(buf, n);
+    free(buf);
+    return s;
+}
+
+/* 从子进程 stderr 读最多 max 字节；空串 = EOF/错误。 */
+char* nsoar_os_proc_read_err(long long h, long long max) {
+    NsoarProc* p = nsoar_proc_of(h);
+    if (!p) return nsoar_string_new("", 0);
+    long long cap = max;
+    if (cap <= 0) cap = 65536;
+    if (cap > (1 << 20)) cap = 1 << 20;
+    char* buf = (char*)malloc((size_t)cap);
+    if (!buf) return nsoar_string_new("", 0);
+    long long n = 0;
+#ifdef _WIN32
+    DWORD got = 0;
+    if (ReadFile(p->err_r, buf, (DWORD)cap, &got, NULL)) n = (long long)got;
+#else
+    ssize_t r = read(p->err_r, buf, (size_t)cap);
+    if (r > 0) n = (long long)r;
+#endif
+    if (n <= 0) {
+        free(buf);
+        return nsoar_string_new("", 0);
+    }
+    char* s = nsoar_string_new(buf, n);
+    free(buf);
+    return s;
+}
+
+/* 关闭 stdin（子进程看到 EOF）。重复调用安全。 */
+void nsoar_os_proc_close_stdin(long long h) {
+    NsoarProc* p = nsoar_proc_of(h);
+    if (!p || !p->stdin_open) return;
+    p->stdin_open = 0;
+#ifdef _WIN32
+    CloseHandle(p->in_w);
+    p->in_w = NULL;
+#else
+    close(p->in_w);
+    p->in_w = -1;
+#endif
+}
+
+/* 等待子进程结束，返回退出码；失败/已关闭返回 -1。 */
+long long nsoar_os_proc_wait(long long h) {
+    NsoarProc* p = nsoar_proc_of(h);
+    if (!p) return -1;
+#ifdef _WIN32
+    if (p->pi.hProcess) {
+        WaitForSingleObject(p->pi.hProcess, INFINITE);
+        DWORD code = 0;
+        GetExitCodeProcess(p->pi.hProcess, &code);
+        return (long long)code;
+    }
+    return -1;
+#else
+    if (p->waited) return p->exit_code;
+    int st = 0;
+    if (waitpid(p->pid, &st, 0) != p->pid) return -1;
+    p->waited = 1;
+    if (WIFEXITED(st)) p->exit_code = (long long)WEXITSTATUS(st);
+    else p->exit_code = -1;
+    return p->exit_code;
+#endif
+}
+
+/* 强杀子进程（不等退出码）。 */
+void nsoar_os_proc_kill(long long h) {
+    NsoarProc* p = nsoar_proc_of(h);
+    if (!p) return;
+#ifdef _WIN32
+    if (p->pi.hProcess) TerminateProcess(p->pi.hProcess, 1);
+#else
+    kill(p->pid, SIGKILL);
+#endif
+}
+
+/* 释放进程句柄（关闭管道与进程句柄；不等待）。 */
+void nsoar_os_proc_close(long long h) {
+    NsoarProc* p = nsoar_proc_of(h);
+    if (!p) return;
+    nsoar_os_proc_close_stdin(h);
+#ifdef _WIN32
+    if (p->out_r) CloseHandle(p->out_r);
+    if (p->err_r) CloseHandle(p->err_r);
+    if (p->pi.hProcess) CloseHandle(p->pi.hProcess);
+    if (p->pi.hThread) CloseHandle(p->pi.hThread);
+#else
+    if (p->out_r >= 0) close(p->out_r);
+    if (p->err_r >= 0) close(p->err_r);
+#endif
+    p->magic = 0;
+    free(p);
+}
