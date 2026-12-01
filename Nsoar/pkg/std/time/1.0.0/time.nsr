@@ -10,6 +10,7 @@ import "strlib"
 intrinsic fn __time_ms() : i64
 intrinsic fn __time_us() : i64
 intrinsic fn __sleep_ms(ms i64) : i64
+intrinsic fn __time_local_offset() : i64
 
 // NowUs 单调微秒（QueryPerformanceCounter / CLOCK_MONOTONIC）。
 // 基准测试请用它：NowMs 走 GetTickCount64，只有 15.6ms 分辨率。
@@ -215,17 +216,95 @@ fn ParseDateTime(s string) : (i64, bool)
     r> dayMS + h * 3600000 + mi * 60000 + se * 1000, true
 }
 
-// ParseRFC3339 解析 "YYYY-MM-DDTHH:MM:SSZ"（仅 UTC）。
+// ParseRFC3339 解析 RFC 3339: "YYYY-MM-DDTHH:MM:SSZ" 或 "YYYY-MM-DDTHH:MM:SS±HH:MM"。
 fn ParseRFC3339(s string) : (i64, bool)
 {
-    if s.len() != 20
+    if s.len() != 20 && s.len() != 25
     {
         r> 0, false
     }
-    if strlib.ByteAt(s, 10) != 84 || strlib.ByteAt(s, 19) != 90
+    if strlib.ByteAt(s, 10) != 84
     {
         r> 0, false
     }
-    val ms, ok := ParseDateTime(strlib.SubStr(s, 0, 10) + " " + strlib.SubStr(s, 11, 8))
-    r> ms, ok
+    val local, ok := ParseDateTime(strlib.SubStr(s, 0, 10) + " " + strlib.SubStr(s, 11, 8))
+    if !ok
+    {
+        r> 0, false
+    }
+    if s.len() == 20
+    {
+        if strlib.ByteAt(s, 19) != 90
+        {
+            r> 0, false
+        }
+        r> local, true
+    }
+    val sign := strlib.ByteAt(s, 19)
+    if sign != 43 && sign != 45
+    {
+        r> 0, false
+    }
+    if strlib.ByteAt(s, 22) != 58
+    {
+        r> 0, false
+    }
+    val oh := parseNDigits(s, 20, 2)
+    val om := parseNDigits(s, 23, 2)
+    if oh < 0 || oh > 23 || om < 0 || om > 59
+    {
+        r> 0, false
+    }
+    val off := (oh * 60 + om) * 60000
+    if sign == 45
+    {
+        r> local + off, true
+    }
+    r> local - off, true
+}
+
+// ============================================================================
+// 时区（2026-12-01）
+//
+// 不依赖系统 tzdata：调用方给出相对 UTC 的固定偏移分钟数
+// （东为正， UTC+8 = 480）。系统当前时区偏移由运行时提供。
+// ============================================================================
+
+// LocalOffsetMinutes 返回系统当前时区偏移（分钟，东为正；含夏令时）。
+// 取不到时返回 0（按 UTC 处理）。
+fn LocalOffsetMinutes() : i64
+{
+    r> __time_local_offset()
+}
+
+// CivilInZone 把毫秒时间戳按给定时区拆成 (年,月,日,时,分,秒)。
+fn CivilInZone(ms i64, offsetMinutes i64) : (i64, i64, i64, i64, i64, i64)
+{
+    val y, mo, d, h, mi, se := Civil(ms + offsetMinutes * 60000)
+    r> y, mo, d, h, mi, se
+}
+
+// FormatInZone 按给定时区输出 "YYYY-MM-DD HH:MM:SS±HH:MM"。
+fn FormatInZone(ms i64, offsetMinutes i64) : string
+{
+    val y, mo, d, h, mi, se := CivilInZone(ms, offsetMinutes)
+    val mut sign := 43
+    val mut off := offsetMinutes
+    if off < 0
+    {
+        sign = 45
+        off = 0 - off
+    }
+    val oh := off / 60
+    val om := off % 60
+    val zone := strlib.FromRune(sign) + fmt.ToDecPad(oh, 2) + ":" + fmt.ToDecPad(om, 2)
+    r> fmt.ToDecPad(y, 4) + "-" + fmt.ToDecPad(mo, 2) + "-" + fmt.ToDecPad(d, 2) + " " +
+       fmt.ToDecPad(h, 2) + ":" + fmt.ToDecPad(mi, 2) + ":" + fmt.ToDecPad(se, 2) + zone
+}
+
+// FormatRFC3339InZone 按给定时区输出 RFC 3339（带 ±HH:MM 偏移）。
+fn FormatRFC3339InZone(ms i64, offsetMinutes i64) : string
+{
+    val s := FormatInZone(ms, offsetMinutes)
+    r> strlib.SubStr(s, 0, 10) + "T" + strlib.SubStr(s, 11, s.len() - 11)
 }

@@ -1,0 +1,158 @@
+package url
+
+import "strlib"
+// ============================================================================
+// url —— RFC 3986 百分号编码（纯 Nsoar）
+//
+//   QueryEscape("a b&c")  = "a+b%26c"      (application/x-www-form-urlencoded)
+//   QueryUnescape(s)      = (原文, ok)
+//   PathEscape("a b/c")   = "a%20b%2Fc"    (路径段；'/' 也被编码)
+//   PathUnescape(s)       = (原文, ok)
+//
+// 解码严格：非法 '%' 或非十六进制数字返回 ok=false。按原始字节处理，
+// 不校验 UTF-8（与 Go 的 url.QueryUnescape 一致）。
+// ============================================================================
+
+fn isUnreserved(c i64) : bool
+{
+    if c >= 65 && c <= 90
+    {
+        r> true
+    }
+    if c >= 97 && c <= 122
+    {
+        r> true
+    }
+    if c >= 48 && c <= 57
+    {
+        r> true
+    }
+    if c == 45 || c == 95 || c == 46 || c == 126
+    {
+        r> true
+    }
+    r> false
+}
+
+fn hexVal(c i64) : i64
+{
+    if c >= 48 && c <= 57
+    {
+        r> c - 48
+    }
+    if c >= 65 && c <= 70
+    {
+        r> c - 65 + 10
+    }
+    if c >= 97 && c <= 102
+    {
+        r> c - 97 + 10
+    }
+    r> 0 - 1
+}
+
+fn escapeCore(s string, plusAsSpace bool) : string
+{
+    val mut b := strlib.NewBuilder()
+    val mut i := 0
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if isUnreserved(c)
+        {
+            b.Push(strlib.SubStr(s, i, 1))
+        }
+        else if plusAsSpace && c == 32
+        {
+            b.Push("+")
+        }
+        else if !plusAsSpace && c == 43
+        {
+            b.Push("+")
+        }
+        else
+        {
+            b.Push("%")
+            b.Push(strlib.SubStr("0123456789ABCDEF", c / 16, 1))
+            b.Push(strlib.SubStr("0123456789ABCDEF", c % 16, 1))
+        }
+        i = i + 1
+    }
+    r> b.Build()
+}
+
+fn unescapeCore(s string, plusAsSpace bool) : (string, bool)
+{
+    // 按字节写入缓冲区：strlib.FromRune 会把 >=0x80 编码成 UTF-8 两字节，
+    // 百分号解码必须保留原始字节（hex.Decode 同样如此）。
+    val buf := mem.alloc(s.len() + 1)
+    if buf.isNull()
+    {
+        r> "", false
+    }
+    val mut oi := 0
+    val mut i := 0
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if plusAsSpace && c == 43
+        {
+            buf.offset(oi).cast<u8>().store(u8(32))
+            oi = oi + 1
+            i = i + 1
+        }
+        else if c == 37
+        {
+            if i + 2 >= s.len()
+            {
+                mem.free(buf)
+                r> "", false
+            }
+            val hi := hexVal(strlib.ByteAt(s, i + 1))
+            val lo := hexVal(strlib.ByteAt(s, i + 2))
+            if hi < 0 || lo < 0
+            {
+                mem.free(buf)
+                r> "", false
+            }
+            buf.offset(oi).cast<u8>().store(u8(hi * 16 + lo))
+            oi = oi + 1
+            i = i + 3
+        }
+        else
+        {
+            buf.offset(oi).cast<u8>().store(u8(c))
+            oi = oi + 1
+            i = i + 1
+        }
+    }
+    val out := mem.stringFrom(buf, oi)
+    mem.free(buf)
+    r> out, true
+}
+
+// QueryEscape 按 application/x-www-form-urlencoded 规则编码（空格 → '+'）。
+fn QueryEscape(s string) : string
+{
+    r> escapeCore(s, true)
+}
+
+// QueryUnescape 解码 '+' 与 %XX；非法转义返回 ok=false。
+fn QueryUnescape(s string) : (string, bool)
+{
+    val a, ok := unescapeCore(s, true)
+    r> a, ok
+}
+
+// PathEscape 编码路径段：空格也用 %20，'+' 原样保留。
+fn PathEscape(s string) : string
+{
+    r> escapeCore(s, false)
+}
+
+// PathUnescape 解码 %XX；'+' 原样保留。
+fn PathUnescape(s string) : (string, bool)
+{
+    val a, ok := unescapeCore(s, false)
+    r> a, ok
+}

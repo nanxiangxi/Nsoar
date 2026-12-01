@@ -1,0 +1,97 @@
+package mime
+
+import "strlib"
+// ============================================================================
+// mime —— 扩展名 ↔ MIME 类型（纯 Nsoar，无系统 mime.types 依赖）
+//
+//   mime.TypeByExt(".JSON") = "application/json; charset=utf-8"
+//   mime.TypeByExt("x.css")  = "text/css; charset=utf-8"
+//   mime.Extension("image/jpeg") = ".jpg"
+//   mime.TypeByExt(".unknown")   = ""（调用方自行决定默认类型）
+//
+// 文本类型附带 `charset=utf-8`（与 Go net/http 的默认表一致）。
+// ============================================================================
+
+val exts := []string{
+    ".html", ".htm", ".css", ".js", ".mjs", ".json", ".txt", ".log",
+    ".md", ".csv", ".xml", ".svg", ".yaml", ".yml", ".toml", ".pdf",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".avif",
+    ".mp3", ".wav", ".ogg", ".mp4", ".webm", ".zip", ".gz", ".tar",
+    ".woff", ".woff2", ".ttf", ".otf", ".wasm", ".bin",
+}
+
+val kinds := []string{
+    "text/html; charset=utf-8", "text/html; charset=utf-8",
+    "text/css; charset=utf-8",
+    "application/javascript; charset=utf-8", "application/javascript; charset=utf-8",
+    "application/json; charset=utf-8",
+    "text/plain; charset=utf-8", "text/plain; charset=utf-8",
+    "text/markdown; charset=utf-8", "text/csv; charset=utf-8",
+    "application/xml; charset=utf-8", "image/svg+xml",
+    "application/yaml; charset=utf-8", "application/yaml; charset=utf-8",
+    "application/toml; charset=utf-8", "application/pdf",
+    "image/png", "image/jpeg", "image/jpeg", "image/gif", "image/webp",
+    "image/bmp", "image/x-icon", "image/avif",
+    "audio/mpeg", "audio/wav", "audio/ogg", "video/mp4", "video/webm",
+    "application/zip", "application/gzip", "application/x-tar",
+    "font/woff", "font/woff2", "font/ttf", "font/otf",
+    "application/wasm", "application/octet-stream",
+}
+
+// TypeByExt 查扩展名对应的 Content-Type；未知返回空串。
+// 参数可带或不带前导 '.'，大小写不敏感。
+fn TypeByExt(ext string) : string
+{
+    val mut e := strlib.ToLower(ext)
+    if e.len() > 0 && strlib.ByteAt(e, 0) != 46
+    {
+        val dot := strlib.LastIndexByte(e, 46)
+        if dot >= 0
+        {
+            e = strlib.SubStr(e, dot, e.len() - dot)
+        }
+        else
+        {
+            e = "." + e
+        }
+    }
+    val mut i := 0
+    for i < exts.len()
+    {
+        if exts[i] == e
+        {
+            r> kinds[i]
+        }
+        i = i + 1
+    }
+    r> ""
+}
+
+// Extension 返回 MIME 类型的规范扩展名（忽略 charset 参数，大小写不敏感）。
+// 未知返回空串。
+fn Extension(kind string) : string
+{
+    val mut k := strlib.ToLower(kind)
+    val semi := strlib.IndexByte(k, 59)
+    if semi >= 0
+    {
+        k = strlib.Trim(strlib.SubStr(k, 0, semi))
+    }
+    val mut i := 0
+    for i < kinds.len()
+    {
+        val base := kinds[i]
+        val s := strlib.IndexByte(base, 59)
+        val mut cand := base
+        if s >= 0
+        {
+            cand = strlib.SubStr(base, 0, s)
+        }
+        if cand == k
+        {
+            r> exts[i]
+        }
+        i = i + 1
+    }
+    r> ""
+}

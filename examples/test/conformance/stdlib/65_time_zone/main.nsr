@@ -1,0 +1,18 @@
+package main
+import "fmt"
+import "time"
+
+fn main()
+{
+    val ms, ok := time.ParseRFC3339("2024-01-02T03:04:05+08:00")
+    fmt.Println(fmt.ToString(ok) + ":" + time.Format(ms))
+    val utc, ok2 := time.ParseRFC3339("2024-01-02T03:04:05Z")
+    fmt.Println(fmt.ToString(ok2) + ":" + time.Format(utc))
+    fmt.Println(fmt.ToString(ms == utc))
+    fmt.Println(time.FormatInZone(ms, 480))
+    fmt.Println(time.FormatRFC3339InZone(utc, -300))
+    val bad, ok3 := time.ParseRFC3339("2024-01-02T03:04:05+08:99")
+    fmt.Println(fmt.ToString(ok3) + ":" + fmt.ToString(bad))
+    val off := time.LocalOffsetMinutes()
+    fmt.Println(fmt.ToString(off >= -720 && off <= 840))
+}

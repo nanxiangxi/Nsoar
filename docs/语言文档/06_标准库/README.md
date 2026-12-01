@@ -11,14 +11,16 @@ import "strlib"
 | 包 | 内容 |
 |---|---|
 | [`fmt`](#fmt) | 格式化输出、`Display` 接口、进制转换 |
-| [`io`](#io) | 标准输入输出 + 引用计数文件流 `io.File` |
+| [`io`](#io) | 标准输入输出 + 引用计数文件流 `io.File`、ReadFull/Copy/WriteAll |
 | [`os`](#os) | 文件、目录、环境变量、路径、命令行参数 |
+| [`url`](#url) | Query/Path 百分号编解码（RFC 3986） |
+| [`mime`](#mime) | 扩展名 ↔ MIME 类型（含 charset） |
 | [`strlib`](#strlib) | 字符串查找/切分/转换、`Builder` |
 | [`math`](#math) | 整数/浮点数学函数 |
 | [`sort`](#sort) | 排序（含泛型比较器） |
 | [`slices`](#slices) | 切片工具（含泛型版本） |
 | [`collections`](#collections) | 高阶函数：Map/Filter/Reduce（含泛型版本） |
-| [`time`](#time) | 计时、休眠、UTC 日期/时间格式化 |
+| [`time`](#time) | 计时、休眠、UTC 日期/时间格式化、固定偏移时区 |
 | [`sync`](#sync) | Mutex / Semaphore / Atomic / WaitGroup / Once |
 | [`net`](#net) | TCP 监听与连接 |
 | [`http`](#http) | HTTP/1.1 客户端（纯 Nsoar，基于 `net`） |
@@ -97,6 +99,9 @@ fn main() {
 | `io.ReadAll() : string` | 读到 EOF 的全部输入 |
 | `io.BufReader.NewReader(f)` | 缓冲读取器：`Read(n)` / `ReadLine()` / `ReadAll()` |
 | `io.BufWriter.NewWriter(f)` | 缓冲写入器：`Write(s)` / `Push(s)` / `Flush()`（drop 自动 flush） |
+| `io.ReadFull(f, n) : (string, bool)` | 精确读 n 字节；短读 `ok=false`，不把短读当成功 |
+| `io.WriteAll(f, data) : bool` | 短写重试直到全部写入 |
+| `io.Copy(dst, src) : i64` | 64KB 分块复制文件到 EOF，返回写入字节数 |
 
 ```nsr
 val line := io.ReadLine()
@@ -206,6 +211,28 @@ fn main() {
     os.RemoveDir(dir)
 }
 ```
+
+---
+
+## url
+
+| 函数 | 说明 |
+|---|---|
+| `url.QueryEscape(s) : string` | form 编码：空格 `+`，其余非保留字节 `%XX` |
+| `url.QueryUnescape(s) : (string, bool)` | 解码 `+` / `%XX`；非法转义 `ok=false` |
+| `url.PathEscape(s) : string` | 路径段编码：空格 `%20`，`+` 原样保留 |
+| `url.PathUnescape(s) : (string, bool)` | 解码 `%XX`；`+` 原样保留 |
+
+按原始字节处理，不校验 UTF-8（与 Go 一致）。
+
+## mime
+
+| 函数 | 说明 |
+|---|---|
+| `mime.TypeByExt(ext) : string` | 扩展名 → Content-Type；未知返回空串；大小写/前导点不敏感 |
+| `mime.Extension(kind) : string` | Content-Type → 规范扩展名；忽略 `charset` 参数 |
+
+`http.ServeFile` / `ServeFileTLS` 已改用 `mime.TypeByExt`，覆盖 html/css/js/json/svg/图片/音视频/字体/压缩包等 38 类。
 
 ---
 
@@ -364,10 +391,14 @@ fmt.Println(collections.Reduce(doubled, fn(a i64, b i64) : i64 { r> a + b }, 0))
 | `time.FormatRFC3339(ms)` | `YYYY-MM-DDTHH:MM:SSZ`（UTC） |
 | `time.ParseDate("YYYY-MM-DD") : (i64, bool)` | 解析为 UTC 零点毫秒；非法/不存在的日期 `ok=false` |
 | `time.ParseDateTime("YYYY-MM-DD HH:MM:SS") : (i64, bool)` | 解析 UTC 日期时间 |
-| `time.ParseRFC3339("...Z") : (i64, bool)` | 解析 RFC3339（仅 UTC） |
+| `time.ParseRFC3339("...") : (i64, bool)` | 解析 RFC3339：`Z` 或 `±HH:MM` 偏移 |
+| `time.LocalOffsetMinutes() : i64` | 系统当前时区偏移（分钟，东为正；含夏令时） |
+| `time.CivilInZone(ms, off)` | 按固定偏移拆分 `(年,月,日,时,分,秒)` |
+| `time.FormatInZone(ms, off)` | `YYYY-MM-DD HH:MM:SS±HH:MM` |
+| `time.FormatRFC3339InZone(ms, off)` | 带偏移的 RFC3339 |
 
 `ParseDate` 与 `Civil`/`Format` 互为逆运算；公历换算使用 Howard Hinnant 的 400 年周期算法，负时间戳（1969 及更早）
-按 UTC 正确回退；格式化不做本地时区转换。
+按 UTC 正确回退；UTC 格式化不做本地时区转换。时区支持是**固定偏移**（调用方传入分钟数，或取系统当前偏移），不依赖 tzdata，也不处理历史时区规则。
 
 ---
 
@@ -652,5 +683,9 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `59_http_redirect` | 302 + Location 自动跟随（≤5 次） |
 | `60_tls_server_https` | tls.Listen/Accept 服务端握手 + ReadRequestTLS/WriteResponseTLS（外部 s_client 验对端） |
 | `61_tls_keepalive` | ServerConn.NewTLS：一条 TLS 连接上两个 keep-alive 请求 |
+| `62_io_readfull_copy` | ReadFull 短读检测、WriteAll、Copy 文件复制 |
+| `63_url_encoding` | Query/Path 编解码、非法转义、非 ASCII 字节 |
+| `64_mime` | TypeByExt/Extension：大小写、前导点、charset、未知类型 |
+| `65_time_zone` | RFC3339 ±HH:MM 解析、格式化、LocalOffsetMinutes 范围 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

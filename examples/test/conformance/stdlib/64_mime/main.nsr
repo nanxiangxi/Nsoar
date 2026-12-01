@@ -1,0 +1,13 @@
+package main
+import "fmt"
+import "mime"
+
+fn main()
+{
+    fmt.Println(mime.TypeByExt(".JSON"))
+    fmt.Println(mime.TypeByExt("x.css"))
+    fmt.Println(mime.TypeByExt(".unknown"))
+    fmt.Println(mime.Extension("IMAGE/JPEG"))
+    fmt.Println(mime.Extension("text/html; charset=utf-8"))
+    fmt.Println(mime.Extension("application/x-none"))
+}

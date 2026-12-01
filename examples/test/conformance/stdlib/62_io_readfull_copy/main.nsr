@@ -1,0 +1,29 @@
+package main
+import "fmt"
+import "io"
+import "os"
+
+fn main()
+{
+    val path := os.TempDir() + "/nsoar_io_readfull_copy_test.bin"
+    val mut src := io.File.Create(path)
+    val ok := io.WriteAll(src, "hello world")
+    src.Close()
+
+    val mut r := io.File.Open(path)
+    val data, full := io.ReadFull(r, 5)
+    fmt.Println(fmt.ToString(full) + ":" + data)
+    val data2, full2 := io.ReadFull(r, 100)
+    fmt.Println(fmt.ToString(full2) + ":" + fmt.ToString(data2.len()))
+    r.Close()
+
+    val mut dst := io.File.Create(path + ".copy")
+    val mut r2 := io.File.Open(path)
+    val n := io.Copy(dst, r2)
+    fmt.Println(fmt.ToString(n))
+    dst.Close()
+    r2.Close()
+
+    os.RemoveFile(path)
+    os.RemoveFile(path + ".copy")
+}

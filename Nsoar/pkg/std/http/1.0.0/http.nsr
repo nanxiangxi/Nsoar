@@ -18,6 +18,7 @@ package http
 //   if err == "" { fmt.Println(resp.Body()) }
 // ============================================================================
 import "fmt"
+import "mime"
 import "net"
 import "os"
 import "strlib"
@@ -1069,17 +1070,12 @@ fn writeResponseTLSWith(conn tls.TLSConn, resp ServerResponse, connHdr string) {
 // contentTypeOf 按扩展名返回 Content-Type（未知用 application/octet-stream）。
 fn contentTypeOf(path string) : string
 {
-    val ext := strlib.ToLower(os.PathExt(path))
-    if ext == ".html" || ext == ".htm" { r> "text/html; charset=utf-8" }
-    if ext == ".css" { r> "text/css; charset=utf-8" }
-    if ext == ".js" { r> "application/javascript; charset=utf-8" }
-    if ext == ".json" { r> "application/json; charset=utf-8" }
-    if ext == ".txt" || ext == ".log" { r> "text/plain; charset=utf-8" }
-    if ext == ".svg" { r> "image/svg+xml" }
-    if ext == ".png" { r> "image/png" }
-    if ext == ".jpg" || ext == ".jpeg" { r> "image/jpeg" }
-    if ext == ".ico" { r> "image/x-icon" }
-    r> "application/octet-stream"
+    val t := mime.TypeByExt(os.PathExt(path))
+    if t == ""
+    {
+        r> "application/octet-stream"
+    }
+    r> t
 }
 
 // ServeFile 读取文件并直接写出响应（避免跨函数返回结构体）；不存在返回 404。

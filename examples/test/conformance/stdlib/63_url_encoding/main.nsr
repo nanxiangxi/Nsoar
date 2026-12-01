@@ -1,0 +1,17 @@
+package main
+import "fmt"
+import "url"
+
+fn main()
+{
+    fmt.Println(url.QueryEscape("a b&c"))
+    val q, ok1 := url.QueryUnescape("a+b%26c")
+    fmt.Println(fmt.ToString(ok1) + ":" + q)
+    fmt.Println(url.PathEscape("a b+c/d"))
+    val p, ok2 := url.PathUnescape("a%20b+c%2Fd")
+    fmt.Println(fmt.ToString(ok2) + ":" + p)
+    val bad, ok3 := url.QueryUnescape("a%zz")
+    fmt.Println(fmt.ToString(ok3) + ":" + bad)
+    val utf8, ok4 := url.QueryUnescape("%E4%B8%AD")
+    fmt.Println(fmt.ToString(ok4) + ":" + utf8)
+}

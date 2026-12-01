@@ -373,3 +373,77 @@ impl BufWriter
         self.f.drop()
     }
 }
+
+// ============================================================================
+// ReadFull / Copy / WriteAll（2026-12-01）
+// ============================================================================
+
+// ReadFull 精确读取 n 字节。返回 (内容, ok)：ok=true 表示读满 n 字节；
+// 提前 EOF 时返回已读到的内容与 ok=false（不会静默把短读当成功）。
+fn ReadFull(f File, n i64) : (string, bool)
+{
+    if n <= 0
+    {
+        r> "", true
+    }
+    val mut b := strlib.NewBuilder()
+    val mut remain := n
+    for remain > 0
+    {
+        val chunk := f.Read(remain)
+        if chunk.len() == 0
+        {
+            break
+        }
+        b.Push(chunk)
+        remain = remain - chunk.len()
+    }
+    r> b.Build(), remain == 0
+}
+
+// WriteAll 把 data 全部写入 f，返回是否写满。部分写入会继续重试。
+fn WriteAll(f File, data string) : bool
+{
+    val mut off := 0
+    for off < data.len()
+    {
+        val n := f.Write(strlib.SubStr(data, off, data.len() - off))
+        if n <= 0
+        {
+            r> false
+        }
+        off = off + n
+    }
+    r> true
+}
+
+// Copy 从 src 读到 EOF 并写入 dst，返回实际写入字节数。
+// 64KB 分块；短写会继续，写返回 0 时提前结束并返回已写入数量。
+fn Copy(dst File, src File) : i64
+{
+    if !dst.Valid() || !src.Valid()
+    {
+        r> 0
+    }
+    val mut total := 0
+    for true
+    {
+        val chunk := src.Read(65536)
+        if chunk.len() == 0
+        {
+            break
+        }
+        val mut off := 0
+        for off < chunk.len()
+        {
+            val n := dst.Write(strlib.SubStr(chunk, off, chunk.len() - off))
+            if n <= 0
+            {
+                r> total
+            }
+            total = total + n
+            off = off + n
+        }
+    }
+    r> total
+}

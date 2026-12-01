@@ -161,6 +161,28 @@ long long nsoar_time_ms(void) {
 #endif
 }
 
+/* gmtime 的线程安全包装（Windows 的 gmtime_s 参数顺序与 POSIX 相反）。 */
+static int gmtime_r_safe(time_t t, struct tm *out) {
+#ifdef _WIN32
+    return gmtime_s(out, &t) == 0;
+#else
+    return gmtime_r(&t, out) != NULL;
+#endif
+}
+
+/* 本地时区相对 UTC 的偏移（分钟，东为正）。用于 time.LocalOffsetMinutes。
+ * 用 gmtime + mktime 的差值计算，Windows/POSIX 通用，无需 tm_gmtoff。 */
+long long nsoar_time_local_offset(void) {
+    time_t now = time(NULL);
+    struct tm utc;
+    if (!now || !gmtime_r_safe(now, &utc)) return 0;
+    utc.tm_isdst = -1; /* 让 mktime 按当前日期自动判定夏令时 */
+    time_t as_local = mktime(&utc);
+    if (as_local == (time_t)-1) return 0;
+    long long diff = (long long)as_local - (long long)now;
+    return diff / 60;
+}
+
 /* 把本进程的 Windows 计时器精度提到 1ms（动态加载 winmm，不增加链接依赖）。
  * 默认 Windows 计时器粒度约 15.6ms，Sleep(1)/WaitOnAddress 超时会被放大。
  *
