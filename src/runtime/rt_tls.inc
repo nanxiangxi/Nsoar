@@ -25,6 +25,7 @@
 typedef struct NsoarTls {
     unsigned long long magic;
     volatile long long closed;
+    volatile long long refcount;
     char err[256];
     long long read_timeout_ms;
     volatile int last_timed_out;
@@ -356,7 +357,7 @@ static long long tls_win_fill(NsoarTls* t) {
                 extra_len = (long long)bufs[i].cbBuffer;
             }
         }
-        if (dlen > t->dec_pos) {
+        if (dlen > 0) {
             if (dlen > 32768) dlen = 32768;
             memcpy(t->dec, dptr, (size_t)dlen);
             t->dec_len = dlen;
@@ -589,6 +590,7 @@ static NsoarTls* tls_connect_blocking(const char* host, long long port, long lon
     NsoarTls* t = (NsoarTls*)calloc(1, sizeof(NsoarTls));
     if (!t) return NULL;
     t->magic = NSOAR_TLS_MAGIC;
+    t->refcount = 1;
     t->server_conn = 0;
 #ifdef _WIN32
     t->sock = INVALID_SOCKET;
@@ -841,11 +843,9 @@ long long nsoar_tls_write(long long handle, const char* data, long long len) {
     return a.out;
 }
 
-/* 关闭：幂等；释放上下文与 socket */
-void nsoar_tls_close(long long handle) {
-    NsoarTls* t = nsoar_tls_of(handle);
-    if (!t) return;
-    if (t->closed) return;
+/* 关闭：幂等；释放上下文与 socket（不改变引用计数） */
+static void tls_teardown(NsoarTls* t) {
+    if (!t || t->closed) return;
     t->closed = 1;
 #ifdef _WIN32
     if (t->ctx_ok && !t->server_conn) {
@@ -893,13 +893,29 @@ void nsoar_tls_close(long long handle) {
 #endif
 }
 
-/* 释放句柄（close + free）；drop 用 */
+void nsoar_tls_close(long long handle) {
+    NsoarTls* t = nsoar_tls_of(handle);
+    if (!t) return;
+    tls_teardown(t);
+}
+
+/* 释放一份引用；最后一个引用负责 free（drop 用） */
 void nsoar_tls_free(long long handle) {
     NsoarTls* t = nsoar_tls_of(handle);
     if (!t) return;
-    nsoar_tls_close(handle);
+    tls_teardown(t);
+    long long rc = __atomic_sub_fetch(&t->refcount, 1, __ATOMIC_SEQ_CST);
+    if (rc > 0) return; /* 仍有其他引用 */
     t->magic = 0;
     free(t);
+}
+
+/* 引用计数 +1，返回同一句柄（0 = 无效） */
+long long nsoar_tls_clone(long long handle) {
+    NsoarTls* t = nsoar_tls_of(handle);
+    if (!t || t->closed) return 0;
+    __atomic_add_fetch(&t->refcount, 1, __ATOMIC_SEQ_CST);
+    return handle;
 }
 
 /* 最近错误（句柄不存在时返回进程级最近错误） */
@@ -1271,6 +1287,7 @@ static void nsoar_tls_accept_job(void* p) {
         return;
     }
     t->magic = NSOAR_TLS_MAGIC;
+    t->refcount = 1;
     t->sock = fd;
     t->server_conn = 1;
 #ifdef _WIN32

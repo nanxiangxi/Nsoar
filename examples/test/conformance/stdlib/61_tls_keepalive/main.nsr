@@ -1,0 +1,145 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §http / §tls
+// 判定点: ServerConnTLS 在一条 TLS 连接上处理两个 keep-alive 请求。
+package main
+
+import (
+    "fmt"
+    "http"
+    "os"
+    "strlib"
+    "time"
+    "tls"
+)
+
+fn readUntil(c tls.TLSConn, marker string) : string
+{
+    val mut b := strlib.NewBuilder()
+    for true
+    {
+        val s := c.Read(65536)!
+        if s.len() == 0
+        {
+            break
+        }
+        b.Push(s)
+        if strlib.Contains(b.Build(), marker)
+        {
+            break
+        }
+    }
+    r> b.Build()
+}
+
+// client 在同一条 TLS 连接上发两个 keep-alive 请求。
+fn client(port i64)
+{
+    time.Sleep(100)!
+    val c := tls.ConnectInsecure("127.0.0.1", port)!
+    if !c.Valid()
+    {
+        r>
+    }
+    c.Write("GET /one HTTP/1.1\r\nHost: localhost\r\n\r\n")!
+    val r1 := readUntil(c, "ka-one")!
+    if strlib.Contains(r1, "ka-one")
+    {
+        c.Write("GET /two HTTP/1.1\r\nHost: localhost\r\n\r\n")!
+        val r2 := readUntil(c, "ka-two")!
+        if !strlib.Contains(r2, "ka-two")
+        {
+            c.Close()
+            r>
+        }
+    }
+    c.Close()
+}
+
+fn main()
+{
+    if !tls.Available()
+    {
+        fmt.Println("tls=skip")
+        r>
+    }
+    val keyPath := os.CreateTemp("nsoar_ka_key")
+    val certPath := os.CreateTemp("nsoar_ka_cert")
+    val gen := os.StartProcessArgv("openssl", [
+        "req"
+        "-x509"
+        "-newkey"
+        "rsa:2048"
+        "-nodes"
+        "-keyout"
+        keyPath
+        "-out"
+        certPath
+        "-subj"
+        "/CN=localhost"
+        "-days"
+        "1"
+    ])
+    if gen.Wait() != 0
+    {
+        fmt.Println("cert=false")
+        r>
+    }
+    val pfxPath := os.CreateTemp("nsoar_ka_pfx")
+    if os.IsWindows()
+    {
+        val pfx := os.StartProcessArgv("openssl", [
+            "pkcs12"
+            "-export"
+            "-out"
+            pfxPath
+            "-inkey"
+            keyPath
+            "-in"
+            certPath
+            "-passout"
+            "pass:"
+        ])
+        if pfx.Wait() != 0
+        {
+            fmt.Println("pfx=false")
+            r>
+        }
+    }
+    val mut l := tls.Listen(0, certPath, keyPath)
+    if os.IsWindows()
+    {
+        l = tls.ListenPFX(0, pfxPath, "")
+    }
+    fmt.Println("listen=" + fmt.ToString(l.Valid()))
+    if !l.Valid()
+    {
+        fmt.Println("listener-error=" + tls.ListenError())
+        r>
+    }
+    val port := l.Port()
+
+    scope
+    {
+        spawn client(port)
+        val mut s := l.Accept()!
+        fmt.Println("accepted=" + fmt.ToString(s.Valid()))
+        if s.Valid()
+        {
+            val mut sc := http.ServerConn.NewTLS(s)
+            val req1, ok1 := sc.ReadRequest(1048576)!
+            sc.WriteResponse(http.NewResponse(200, "ka-one"))!
+            val keep := sc.KeepAlive()
+            fmt.Println("req1=" + fmt.ToString(ok1) + ":" + req1.Path())
+
+            val req2, ok2 := sc.ReadRequest(1048576)!
+            sc.WriteResponse(http.NewResponse(200, "ka-two"))!
+            fmt.Println("req2=" + fmt.ToString(ok2) + ":" + req2.Path())
+            fmt.Println("keepalive=" + fmt.ToString(keep))
+            sc.Close()
+            s.Close()
+        }
+    }
+    l.Close()
+    os.RemoveFile(keyPath)
+    os.RemoveFile(certPath)
+    os.RemoveFile(pfxPath)
+}

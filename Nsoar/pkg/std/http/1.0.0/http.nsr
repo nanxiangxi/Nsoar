@@ -17,7 +17,6 @@ package http
 //   val resp, err := http.Get("http://127.0.0.1:8080/api/ping")
 //   if err == "" { fmt.Println(resp.Body()) }
 // ============================================================================
-
 import "fmt"
 import "net"
 import "os"
@@ -1058,8 +1057,12 @@ fn writeResponseWith(conn net.Conn, resp ServerResponse, connHdr string) {
 
 // WriteResponseTLS 在 TLS 连接上写响应（HTTPS 服务端）。
 fn WriteResponseTLS(conn tls.TLSConn, resp ServerResponse) {
+    writeResponseTLSWith(conn, resp, "close")!
+}
+
+fn writeResponseTLSWith(conn tls.TLSConn, resp ServerResponse, connHdr string) {
     val io := ServerIO { ch: i64(0), th: conn.Handle(), isTLS: true }
-    writeResponseIO(io, resp, "close")!
+    writeResponseIO(io, resp, connHdr)!
 }
 
 
@@ -1116,6 +1119,8 @@ fn ServeFileTLS(conn tls.TLSConn, path string) {
 struct ServerConn
 {
     conn net.Conn
+    tconn tls.TLSConn
+    isTLS bool
     buf string
     keepAlive bool
 }
@@ -1125,12 +1130,38 @@ impl ServerConn
     // New 包装一条已接受的连接（内部 clone 一份，调用方保留所有权）。
     fn New(mut c net.Conn) : ServerConn
     {
-        r> ServerConn { conn: c.clone(), buf: "", keepAlive: false }
+        r> ServerConn {
+            conn: c.clone()
+            tconn: tls.TLSConn.From(i64(0))
+            isTLS: false
+            buf: ""
+            keepAlive: false
+        }
+    }
+
+    // NewTLS 包装一条已握手的 TLS 连接（接管所有权）。
+    fn NewTLS(mut c tls.TLSConn) : ServerConn
+    {
+        r> ServerConn {
+            conn: net.Conn.From(i64(0))
+            tconn: c.clone()
+            isTLS: true
+            buf: ""
+            keepAlive: false
+        }
     }
 
     fn self mut fill() : bool
     {
-        val chunk := self.conn.Read(65536)!
+        val mut chunk := ""
+        if self.isTLS
+        {
+            chunk = self.tconn.Read(65536)!
+        }
+        else
+        {
+            chunk = self.conn.Read(65536)!
+        }
         if chunk.len() == 0
         {
             r> false
@@ -1338,7 +1369,14 @@ impl ServerConn
         {
             hdr = "keep-alive"
         }
-        writeResponseWith(self.conn, resp, hdr)!
+        if self.isTLS
+        {
+            writeResponseTLSWith(self.tconn, resp, hdr)!
+        }
+        else
+        {
+            writeResponseWith(self.conn, resp, hdr)!
+        }
     }
 
     fn self KeepAlive() : bool
@@ -1347,7 +1385,14 @@ impl ServerConn
     }
 
     fn self mut Close() {
-        self.conn.Close()
+        if self.isTLS
+        {
+            self.tconn.Close()
+        }
+        else
+        {
+            self.conn.Close()
+        }
     }
 }
 

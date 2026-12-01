@@ -19,6 +19,7 @@ intrinsic fn __tls_read(h i64, max i64) : string
 intrinsic fn __tls_write(h i64, data string, len i64) : i64
 intrinsic fn __tls_close(h i64)
 intrinsic fn __tls_free(h i64)
+intrinsic fn __tls_clone(h i64) : i64
 intrinsic fn __tls_last_error(h i64) : string
 intrinsic fn __tls_set_read_timeout(h i64, ms i64)
 intrinsic fn __tls_timed_out(h i64) : i64
@@ -42,6 +43,11 @@ impl TLSConn {
 
     fn From(h i64) : TLSConn {
         r> TLSConn { h: h }
+    }
+
+    // clone = 约定名：跨任务传递/共享连接时复制一份所有权
+    fn self clone() : TLSConn {
+        r> TLSConn { h: __tls_clone(self.h) }
     }
 
     // Valid 握手是否成功

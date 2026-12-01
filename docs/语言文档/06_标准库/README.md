@@ -431,6 +431,7 @@ TLS 需要独立 TLS 库或外部进程桥接。
 | `http.ServeFile(conn, path)` | 读文件并写出（扩展名 Content-Type；缺失 404） |
 | `http.ReadRequestTLS(conn, maxBody)` / `WriteResponseTLS(conn, resp)` / `ServeFileTLS(conn, path)` | TLS 连接上的同一组服务端原语（HTTPS） |
 | `http.ServerConn.New(c)` | 可复用连接：`ReadRequest` / `WriteResponse` / `KeepAlive` / `Close` |
+| `http.ServerConn.NewTLS(c)` | 同上，用于已握手的 TLS 连接（HTTPS keep-alive） |
 | `Response.Status() : i64` | 状态码（0 = 建立响应前失败） |
 | `Response.OK() : bool` | 2xx |
 | `Response.Reason()` / `Version()` | 原因短语 / 协议版本 |
@@ -592,7 +593,7 @@ if c.Valid() {
 `Valid()==false`，原因见 `LastError`。自签证书必须使用 `ConnectInsecure`。
 
 服务端：Windows 用 PKCS#12（`ListenPFX`），POSIX 用 PEM（`Listen`）；
-暂不提供 TLS 版 `http.ServerConn`（keep-alive）。Linux 需要系统安装
+`http.ServerConn.NewTLS` 支持 TLS keep-alive。Linux 需要系统安装
 OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）。
 
 ---
@@ -650,5 +651,6 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `58_tls_read_timeout` | TLS SetReadTimeout 快速返回空串并置 TimedOut |
 | `59_http_redirect` | 302 + Location 自动跟随（≤5 次） |
 | `60_tls_server_https` | tls.Listen/Accept 服务端握手 + ReadRequestTLS/WriteResponseTLS（外部 s_client 验对端） |
+| `61_tls_keepalive` | ServerConn.NewTLS：一条 TLS 连接上两个 keep-alive 请求 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |
