@@ -1,8 +1,10 @@
 package semantic
 
 import (
+	"Nsoar/constexpr"
 	"Nsoar/core"
 	"Nsoar/parser"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -235,6 +237,25 @@ func (a *Analyzer) analyzeVal(stmt *parser.ValStmt) {
 		}
 		if valType == nil {
 			valType = core.I64Type
+		}
+		// Big 字面量（超出 int64）声明/推断为 128 位整数时也要校验范围：
+		// LLVM 对超宽的 i128/u128 常量会静默截断高位（`val x i128 = 2^127`
+		// 回绕成 -2^127）。窄目标（i64 等）走下面的兼容性/窄化检查，
+		// 那里已经会调用 constexpr.Convert；若它已报告过错误则不重复。
+		if valType != nil && (valType.Kind == core.TypeI128 || valType.Kind == core.TypeU128) && initEx != nil {
+			if cv, err := constexpr.Eval(initEx, &globalConstEnv{a: a}); err == nil &&
+				cv.Kind == constexpr.KindInt && cv.Big != "" {
+				before := a.diags.Count()
+				if _, err := constexpr.Convert(cv, valType, initEx.GetPos()); err != nil &&
+					a.diags.Count() == before {
+					var ce *constexpr.Error
+					if errors.As(err, &ce) {
+						a.diags.Error(ce.Pos, "%s", ce.Msg)
+					} else {
+						a.diags.Error(initEx.GetPos(), "%v", err)
+					}
+				}
+			}
 		}
 		// 显式类型声明：初始化值的类型必须与声明类型兼容（规范 §5）。
 		// 字面量按声明类型解释，不做“不同数值类型”的限制。

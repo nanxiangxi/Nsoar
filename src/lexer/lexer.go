@@ -326,6 +326,14 @@ func (l *lexer) readIdentifierOrKeyword(pos core.SourcePos, hasNewline bool) Tok
 		l.readChar()
 	}
 	literal := l.input[start:l.position]
+	// 实现上限：LLVM 对局部名长度有上限（超过约 1KB 会报
+	// "multiple definition of local value"），且 Diagnostics 输出也会被超长名淹没。
+	// 语言规范不承诺无限长度标识符；这里在词法层给出明确诊断，而不是
+	// 让超长名一路生成非法 IR。
+	const maxIdentifierBytes = 1024
+	if len(literal) > maxIdentifierBytes {
+		return Token{Type: ILLEGAL, Literal: "标识符过长（上限 1024 字节）", Pos: pos, NewlineAfter: hasNewline}
+	}
 	tokType := LookupKeyword(literal)
 	return Token{Type: tokType, Literal: literal, Pos: pos, NewlineAfter: hasNewline}
 }

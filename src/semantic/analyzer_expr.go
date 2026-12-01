@@ -3,6 +3,7 @@ package semantic
 import (
 	"Nsoar/core"
 	"Nsoar/parser"
+	"math/big"
 	"strings"
 )
 
@@ -34,6 +35,29 @@ func (a *Analyzer) checkFunctionValueUsable(name string, pos core.SourcePos) {
 }
 
 // analyzeExpr 分析表达式（类型检查 + 所有权分析）
+// checkBigIntLit 校验超出 int64 的整数字面量是否落在 i128 可表示范围内。
+// underMinus 表示字面量直接位于一元 '-' 之下——此时允许 2^127，
+// 因为 `-2^127` 正是 i128 的最小值。LLVM 对超宽的 i128 常量会静默截断，
+// 必须在语义层拒绝，而不是让错误值进入 IR。
+func (a *Analyzer) checkBigIntLit(lit *parser.IntLit, underMinus bool) {
+	if lit == nil || lit.BigValue == "" {
+		return
+	}
+	n, ok := new(big.Int).SetString(lit.BigValue, 10)
+	if !ok {
+		a.diags.Error(lit.GetPos(), "无效的整数字面量: %s", lit.BigValue)
+		return
+	}
+	max := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 127), big.NewInt(1))
+	if n.Cmp(max) <= 0 {
+		return
+	}
+	if underMinus && n.Cmp(new(big.Int).Lsh(big.NewInt(1), 127)) == 0 {
+		return // -2^127 可表示
+	}
+	a.diags.Error(lit.GetPos(), "整数字面量 %s 超出 i128 的表示范围", lit.BigValue)
+}
+
 func (a *Analyzer) analyzeExpr(expr parser.Expr) {
 	if expr == nil {
 		return
@@ -48,6 +72,8 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {
 	}
 
 	switch e := expr.(type) {
+	case *parser.IntLit:
+		a.checkBigIntLit(e, false)
 	case *parser.Identifier:
 		// 检查标识符是否已定义
 		if sym := a.st.Resolve(e.Value); sym != nil {
@@ -157,7 +183,17 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {
 				e.Left, e.Right, e.GetPos())
 		}
 	case *parser.PrefixExpr:
-		a.analyzeExpr(e.Right)
+		if e.Operator == "-" && e.Right != nil {
+			if lit, ok := e.Right.(*parser.IntLit); ok && lit.BigValue != "" {
+				// `-2^127` 是 i128 的最小值（可表示）；其余超 i128 上限
+				// 的字面量直接拒绝，避免 LLVM 在 i128 常量上静默截断。
+				a.checkBigIntLit(lit, true)
+			} else {
+				a.analyzeExpr(e.Right)
+			}
+		} else {
+			a.analyzeExpr(e.Right)
+		}
 		// 一元运算符类型约束（此前 `!1` 编译通过并产出无意义的 false）
 		if t := InferExprType(e.Right, a.st); t != nil {
 			switch e.Operator {

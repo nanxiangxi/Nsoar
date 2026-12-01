@@ -523,6 +523,11 @@ func runTestBackend(t testCase, backend string) (bool, string, runInfo) {
 	cmd := exec.Command(selfExe, buildArgs...)
 	outBytes, err := cmd.CombinedOutput()
 	compOut := string(outBytes)
+	// 编译器自身崩溃（Go panic / 运行时致命错误 / 访问违例）必须单独判定：
+	// expect_error 只要求「编译失败」——崩溃也满足，若不拦截会被当成正常负例。
+	if crash := compilerCrash(compOut, err); crash != "" {
+		return false, fmt.Sprintf("  编译器崩溃（%s）\n%s", crash, indent(compOut)), info
+	}
 	if err != nil {
 		compErr = err
 	} else {
@@ -740,6 +745,38 @@ func filterAsanFiberNoise(s string) string {
 }
 
 // indent 每行加两个空格（测试报告排版）
+// compilerCrash 识别编译器子进程的崩溃痕迹。返回空串表示正常（失败也是正常诊断）。
+// 负例用例的 expect_error 只检查「编译失败 + 诊断子串」；若不单独拦截，
+// 编译器 panic/段错误会被误当作合法负例。
+func compilerCrash(out string, err error) string {
+	for _, marker := range []string{
+		"panic: ",
+		"runtime: out of memory",
+		"runtime: goroutine stack exceeds",
+	} {
+		if strings.Contains(out, marker) {
+			return strings.TrimSpace(marker)
+		}
+	}
+	if strings.Contains(out, "goroutine ") && strings.Contains(out, "[running]") {
+		return "Go panic 栈"
+	}
+	if err != nil {
+		// Windows：0xC0000005 访问违例 / 0xC00000FD 栈溢出，Go 以十进制打印。
+		for _, status := range []string{
+			"exit status 3221225477",
+			"exit status 3221225725",
+			"exit status -1073741819",
+			"exit status -1073741571",
+		} {
+			if strings.Contains(err.Error(), status) {
+				return status
+			}
+		}
+	}
+	return ""
+}
+
 func indent(s string) string {
 	s = strings.TrimRight(s, "\n")
 	if s == "" {

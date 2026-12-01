@@ -3,6 +3,7 @@ package constexpr
 import (
 	"Nsoar/core"
 	"math"
+	"math/big"
 )
 
 // Convert 把常量转换为目标类型（用于显式类型标注/复合字面量字段）。
@@ -35,7 +36,16 @@ func Convert(v Value, target *core.Type, pos core.SourcePos) (Value, error) {
 		}
 		// 128 位常量（Big）：int64 装不下，保留原始十进制串（D377）。
 		// 目标为整数类型时原样传递 Big，由下游 materializeConst 发 BigVal。
+		// 必须先按目标类型校验范围：LLVM 在 i128 常量上会**静默截断**高位
+		// （`val x i128 = 2^127` 曾回绕成 -2^127）。
 		if v.Big != "" {
+			n, ok := new(big.Int).SetString(v.Big, 10)
+			if !ok {
+				return Value{}, Errorf(pos, "无效的整数字面量: %s", v.Big)
+			}
+			if !bigFits(n, target) {
+				return Value{}, Errorf(pos, "常量 %s 超出类型 '%s' 的表示范围", v.Big, target)
+			}
 			return Value{Kind: KindInt, Type: target, Big: v.Big}, nil
 		}
 		if !intFits(v.Int, target) {
@@ -170,6 +180,23 @@ func intFits(v int64, t *core.Type) bool {
 	}
 	max := uint64(1)<<uint(bits) - 1
 	return uint64(v) <= max
+}
+
+// bigFits 判断任意精度整数是否落在目标整数类型的表示范围内。
+// 仅用于 Big 常量（超出 int64）；宽度来自 intBits，128 位由 big.Int 精确比较。
+func bigFits(n *big.Int, t *core.Type) bool {
+	bits := uint(intBits(t))
+	if t.IsSigned() {
+		lim := new(big.Int).Lsh(big.NewInt(1), bits-1)
+		min := new(big.Int).Neg(new(big.Int).Set(lim))
+		max := new(big.Int).Sub(lim, big.NewInt(1))
+		return n.Cmp(min) >= 0 && n.Cmp(max) <= 0
+	}
+	if n.Sign() < 0 {
+		return false
+	}
+	max := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), bits), big.NewInt(1))
+	return n.Cmp(max) <= 0
 }
 
 func floatFits(f float64, t *core.Type) bool {
