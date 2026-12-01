@@ -43,6 +43,7 @@ func (p *Parser) parseInfixExpr(left Expr) Expr {
 func (p *Parser) parseCallExpr(fn Expr) Expr {
 	node := &CallExpr{nodeBase: p.nb(), Func: fn}
 	openLine := p.curToken.Pos.Line
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 (
 
 	// 实参分隔规则（block_syntax.md 5.7）：
@@ -108,6 +109,10 @@ func (p *Parser) parseCallExpr(fn Expr) Expr {
 		}
 	}
 
+	if p.curIs(lexer.EOF) {
+		p.missingClose(openPos, "调用实参", ")")
+	}
+
 	if p.curIs(lexer.RPAREN) {
 		if mode == callModeMulti && p.prevToken.Pos.Line >= p.curToken.Pos.Line {
 			p.diags.Error(p.curToken.Pos, "多行调用的 ')' 必须独占一行")
@@ -118,18 +123,17 @@ func (p *Parser) parseCallExpr(fn Expr) Expr {
 }
 
 func (p *Parser) parseIndexOrSliceExpr(left Expr) Expr {
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 [
 
 	// 切片: arr[:] 或 arr[lo:hi]
 	if p.curIs(lexer.COLON) {
 		node := &SliceExpr{nodeBase: p.nb(), Left: left}
 		p.nextToken()
-		if !p.curIs(lexer.RBRACKET) {
+		if !p.curIs(lexer.RBRACKET) && !p.curIs(lexer.EOF) {
 			node.High = p.parseExpr(LOWEST)
 		}
-		if p.curIs(lexer.RBRACKET) {
-			p.nextToken()
-		}
+		p.closeIndex(openPos)
 		return node
 	}
 
@@ -139,20 +143,16 @@ func (p *Parser) parseIndexOrSliceExpr(left Expr) Expr {
 	if p.curIs(lexer.COLON) {
 		node := &SliceExpr{nodeBase: p.nb(), Left: left, Low: index}
 		p.nextToken()
-		if !p.curIs(lexer.RBRACKET) {
+		if !p.curIs(lexer.RBRACKET) && !p.curIs(lexer.EOF) {
 			node.High = p.parseExpr(LOWEST)
 		}
-		if p.curIs(lexer.RBRACKET) {
-			p.nextToken()
-		}
+		p.closeIndex(openPos)
 		return node
 	}
 
 	// 普通索引
 	node := &IndexExpr{nodeBase: p.nb(), Left: left, Index: index}
-	if p.curIs(lexer.RBRACKET) {
-		p.nextToken()
-	}
+	p.closeIndex(openPos)
 	return node
 }
 
@@ -173,6 +173,7 @@ func (p *Parser) parseStructLit(left Expr) Expr {
 
 	node := &StructLit{nodeBase: p.nb(), Name: name, Fields: make(map[string]Expr)}
 	openLine := p.curToken.Pos.Line
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 {
 
 	// 字段分隔规则（block_syntax.md 5.1）：
@@ -243,6 +244,10 @@ func (p *Parser) parseStructLit(left Expr) Expr {
 		if p.curToken.Pos == before && !p.curIs(lexer.COMMA) {
 			p.nextToken()
 		}
+	}
+
+	if p.curIs(lexer.EOF) {
+		p.missingClose(openPos, "结构体字面量", "}")
 	}
 
 	if p.curIs(lexer.RBRACE) {

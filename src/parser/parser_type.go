@@ -232,6 +232,7 @@ func (p *Parser) parseTypeExpr() Expr {
 func (p *Parser) parseTypeParams() []*TypeParam {
 	var params []*TypeParam
 	seen := make(map[string]bool)
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 <
 
 	endTypeParams := false
@@ -292,6 +293,9 @@ func (p *Parser) parseTypeParams() []*TypeParam {
 		}
 	}
 
+	if p.curIs(lexer.EOF) && !endTypeParams {
+		p.missingClose(openPos, "类型参数", ">")
+	}
 	if p.curIs(lexer.GT) {
 		p.nextToken() // 跳过 >
 	}

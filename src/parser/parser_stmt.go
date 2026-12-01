@@ -187,6 +187,7 @@ func (p *Parser) parseSwitchStmt() *SwitchStmt {
 		return stmt
 	}
 	openLine := p.curToken.Pos.Line
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 {
 	firstItemLine := 0
 
@@ -217,6 +218,9 @@ func (p *Parser) parseSwitchStmt() *SwitchStmt {
 		} else {
 			p.nextToken() // 跳过未知 token
 		}
+	}
+	if p.curIs(lexer.EOF) {
+		p.missingClose(openPos, "switch 块", "}")
 	}
 
 	// switch 外层块布局：多行写法要求 '{' 右侧无内容、'}' 独占一行；
@@ -257,6 +261,7 @@ func (p *Parser) parseSelectStmt() *SelectStmt {
 		p.diags.Error(p.curToken.Pos, "select 后期望 '{'")
 		return stmt
 	}
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 {
 
 	for !p.curIs(lexer.RBRACE) && !p.curIs(lexer.EOF) {
@@ -325,6 +330,9 @@ func (p *Parser) parseSelectStmt() *SelectStmt {
 			p.nextToken()
 		}
 	}
+	if p.curIs(lexer.EOF) {
+		p.missingClose(openPos, "select 块", "}")
+	}
 
 	if p.curIs(lexer.RBRACE) {
 		p.nextToken()
@@ -366,6 +374,7 @@ func (p *Parser) parseMatchStmt() *MatchStmt {
 	}
 	// match 主体属于仅多行代码块（枚举规范 §4）：'{' 后必须换行、'}' 独占一行。
 	openLine := p.curToken.Pos.Line
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 {
 
 	if !p.curIs(lexer.RBRACE) && p.curToken.Pos.Line == openLine {
@@ -428,6 +437,10 @@ func (p *Parser) parseMatchStmt() *MatchStmt {
 		} else {
 			p.nextToken() // 跳过未知 token
 		}
+	}
+
+	if p.curIs(lexer.EOF) {
+		p.missingClose(openPos, "match 块", "}")
 	}
 
 	if p.curIs(lexer.RBRACE) {
@@ -634,6 +647,15 @@ func (p *Parser) parseBlockStmtOpt(requireMultiline bool, styleKind string) *Blo
 			// 解析失败，跳到下一个语句边界
 			p.synchronize()
 		}
+	}
+	if p.curIs(lexer.EOF) {
+		label := "块"
+		if styleKind == "fn" {
+			label = "函数体"
+		} else if styleKind != "" {
+			label = styleKind + " 块"
+		}
+		p.missingClose(block.Pos, label, "}")
 	}
 
 	if requireMultiline && len(block.Stmts) > 0 && p.curIs(lexer.RBRACE) &&

@@ -560,6 +560,7 @@ func (p *Parser) parseStructStmt() *StructStmt {
 		// struct 定义仅多行（block_syntax.md 4.4）：
 		//   '{' 后必须换行，每个字段独占一行（用换行分隔、不写逗号），'}' 独占一行。
 		openLine := p.curToken.Pos.Line
+		openPos := p.curToken.Pos
 		p.nextToken()
 		prevStartLine := 0
 		seenFields := make(map[string]bool)
@@ -609,6 +610,9 @@ func (p *Parser) parseStructStmt() *StructStmt {
 				p.rejectSemicolon()
 			}
 		}
+		if p.curIs(lexer.EOF) {
+			p.missingClose(openPos, "struct 定义", "}")
+		}
 		if p.curIs(lexer.RBRACE) {
 			// 空结构体同样必须多行：`struct E { }` 的 '}' 与 '{' 同行
 			if p.prevToken.Pos.Line == p.curToken.Pos.Line {
@@ -652,6 +656,7 @@ func (p *Parser) parseInterfaceStmt() *InterfaceStmt {
 	}
 
 	if p.curIs(lexer.LBRACE) {
+		openPos := p.curToken.Pos
 		p.nextToken()
 		for !p.curIs(lexer.RBRACE) && !p.curIs(lexer.EOF) {
 			if p.curIs(lexer.FN) {
@@ -663,6 +668,9 @@ func (p *Parser) parseInterfaceStmt() *InterfaceStmt {
 				p.diags.Error(p.curToken.Pos, "接口成员只允许方法签名（fn 名称(...) [: 返回类型]）")
 				p.nextToken()
 			}
+		}
+		if p.curIs(lexer.EOF) {
+			p.missingClose(openPos, "interface 定义", "}")
 		}
 		if p.curIs(lexer.RBRACE) {
 			p.nextToken()
@@ -701,6 +709,7 @@ func (p *Parser) parseEnumStmt() *EnumStmt {
 		return stmt
 	}
 	openLine := p.curToken.Pos.Line
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 {
 
 	// 逐项收集：记录每个选项所在行，以及它前面是否出现过逗号。
@@ -792,6 +801,10 @@ func (p *Parser) parseEnumStmt() *EnumStmt {
 		}
 	}
 
+	if p.curIs(lexer.EOF) {
+		p.missingClose(openPos, "枚举定义", "}")
+	}
+
 	if p.curIs(lexer.RBRACE) {
 		p.nextToken()
 	}
@@ -811,6 +824,7 @@ func (p *Parser) parseEnumPayloadFields() []StructFieldDef {
 	// `(` 所在行必须在消费它之前记录：多行/单行形态由「第一个字段是否
 	// 与 `(` 同行」判定，跳过 `(` 后再取会拿到字段自身的行，永远判成单行。
 	openLine := p.curToken.Pos.Line
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 (
 	if p.curIs(lexer.RPAREN) {
 		p.nextToken()
@@ -870,6 +884,9 @@ func (p *Parser) parseEnumPayloadFields() []StructFieldDef {
 	}
 	if sawComma && !p.curIs(lexer.RPAREN) {
 		// 尾随逗号：已在上面报过前导/重复，这里只兜住最后一个
+	}
+	if p.curIs(lexer.EOF) {
+		p.missingClose(openPos, "枚举载荷", ")")
 	}
 	closeLine := p.curToken.Pos.Line
 	if modeMulti && p.curIs(lexer.RPAREN) && prevLine == closeLine {
@@ -985,6 +1002,7 @@ func (p *Parser) parseImplStmt() *ImplStmt {
 	if p.curIs(lexer.LBRACE) {
 		// impl 块仅多行（block_syntax.md 4.5）：'{' 后必须换行，'}' 独占一行。
 		openLine := p.curToken.Pos.Line
+		openPos := p.curToken.Pos
 		p.nextToken()
 		firstMember := true
 		for !p.curIs(lexer.RBRACE) && !p.curIs(lexer.EOF) {
@@ -1000,6 +1018,9 @@ func (p *Parser) parseImplStmt() *ImplStmt {
 			} else {
 				p.nextToken()
 			}
+		}
+		if p.curIs(lexer.EOF) {
+			p.missingClose(openPos, "impl 块", "}")
 		}
 		if p.curIs(lexer.RBRACE) {
 			// 空 impl 同样必须多行：`impl P { }` 的 '}' 与 '{' 同行

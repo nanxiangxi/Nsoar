@@ -198,6 +198,24 @@ func (p *Parser) synchronize() {
 	}
 }
 
+
+// missingClose 在文件于构造内部结束时报告缺少闭合符。
+// open 是构造开始位置（'{'/'('/'['/'<' 或关键字），label 用于诊断文本。
+func (p *Parser) missingClose(open core.SourcePos, label string, closer string) {
+	p.diags.Error(open, "%s缺少 '%s'（文件在 %s 内结束）", label, closer, label)
+}
+
+
+// closeIndex 关闭索引/切片表达式的 ']'；文件在索引内结束时报告。
+func (p *Parser) closeIndex(openPos core.SourcePos) {
+	if p.curIs(lexer.EOF) {
+		p.missingClose(openPos, "索引/切片", "]")
+	}
+	if p.curIs(lexer.RBRACKET) {
+		p.nextToken()
+	}
+}
+
 // registerPrefix 注册前缀解析函数
 func (p *Parser) registerPrefix(t lexer.TokenType, fn prefixFn) {
 	p.prefixFns[t] = fn

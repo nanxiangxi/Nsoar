@@ -523,6 +523,7 @@ func (p *Parser) parseGroupedExpr() Expr {
 func (p *Parser) parseArrayLiteral() Expr {
 	node := &ArrayLit{nodeBase: p.nb()}
 	openLine := p.curToken.Pos.Line
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 [
 
 	// 元素分隔规则（与块声明一致）：
@@ -598,6 +599,10 @@ func (p *Parser) parseArrayLiteral() Expr {
 		}
 	}
 
+	if p.curIs(lexer.EOF) {
+		p.missingClose(openPos, "数组字面量", "]")
+	}
+
 	if p.curIs(lexer.RBRACKET) {
 		closeLine := p.curToken.Pos.Line
 		lastEndLine := p.prevToken.Pos.Line
@@ -618,6 +623,7 @@ func (p *Parser) parseArrayLiteral() Expr {
 		node.TypeHint = &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: typePos}, Value: typeName.Value}
 
 		if p.curIs(lexer.LBRACE) {
+			openPos := p.curToken.Pos
 			p.nextToken() // 跳过 {
 			if !p.curIs(lexer.RBRACE) {
 				node.Elems = append(node.Elems, p.parseExpr(LOWEST))
@@ -628,6 +634,9 @@ func (p *Parser) parseArrayLiteral() Expr {
 					}
 					node.Elems = append(node.Elems, p.parseExpr(LOWEST))
 				}
+			}
+			if p.curIs(lexer.EOF) {
+				p.missingClose(openPos, "数组字面量", "}")
 			}
 			if p.curIs(lexer.RBRACE) {
 				p.nextToken()
@@ -640,6 +649,7 @@ func (p *Parser) parseArrayLiteral() Expr {
 func (p *Parser) parseMapLiteral() Expr {
 	node := &MapLit{nodeBase: p.nb()}
 	openLine := p.curToken.Pos.Line
+	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 {
 
 	// 条目分隔规则（block_syntax.md 5.2）：
@@ -708,6 +718,10 @@ func (p *Parser) parseMapLiteral() Expr {
 		if p.curToken.Pos == before && !p.curIs(lexer.COMMA) {
 			p.nextToken()
 		}
+	}
+
+	if p.curIs(lexer.EOF) {
+		p.missingClose(openPos, "Map 字面量", "}")
 	}
 
 	if p.curIs(lexer.RBRACE) {
