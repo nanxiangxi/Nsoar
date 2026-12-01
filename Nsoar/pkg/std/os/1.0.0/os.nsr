@@ -14,6 +14,7 @@ intrinsic fn __os_file_exists(path string) : bool
 intrinsic fn __os_remove_file(path string) : bool
 intrinsic fn __os_file_size(path string) : i64
 intrinsic fn __os_file_mtime_ms(path string) : i64
+intrinsic fn __os_file_mode(path string) : i64
 intrinsic fn __os_argc() : i64
 intrinsic fn __os_arg(i i64) : string
 intrinsic fn __os_getenv(name string) : string
@@ -54,6 +55,11 @@ fn RemoveFile(path string) : bool {
 // FileSize 获取文件大小（字节）
 fn FileSize(path string) : i64 {
     r> __os_file_size(path)
+}
+
+// FileMode 文件权限位（POSIX rwx 位；Windows 目录 0755、文件 0644/0444；失败 -1）。
+fn FileMode(path string) : i64 {
+    r> __os_file_mode(path)
 }
 
 // FileModTimeMs 文件最后修改时间（毫秒，秒级精度；失败返回 -1）。
@@ -337,7 +343,7 @@ intrinsic fn __os_exec_capture_text(cmd ptr) : string
 // **注意**：命令行按平台 shell 语义解析——
 //   - Windows：`cmd /c`，路径含空格必须自己加引号；
 //   - POSIX：`/bin/sh -c`，同样要加引号。
-// 这不是「参数数组」API：要精确控制参数请自行拼接并加引号。
+// 这不是「参数数组」API：要精确控制参数请用 StartProcessArgv。
 fn Exec(cmd string) : i64 {
     r> __os_exec(mem.dataOf(cmd))
 }
@@ -606,6 +612,8 @@ struct FileInfo
     size i64
     // modTimeMs 最后修改时间（毫秒，秒级精度）；不存在为 -1
     modTimeMs i64
+    // mode 权限位；不存在为 -1
+    mode i64
 }
 
 // Stat 查询路径元信息。目录的 size 固定为 -1。
@@ -623,9 +631,11 @@ fn Stat(path string) : FileInfo
     }
     val mut size := i64(0) - 1
     val mut mt := i64(0) - 1
+    val mut mode := i64(0) - 1
     if ex
     {
         mt = FileModTimeMs(path)
+        mode = FileMode(path)
         if isFile
         {
             size = FileSize(path)
@@ -638,6 +648,7 @@ fn Stat(path string) : FileInfo
         isFile: isFile
         size: size
         modTimeMs: mt
+        mode: mode
     }
 }
 
@@ -713,4 +724,42 @@ impl Process {
 // 失败返回 h == 0 的 Process（用 Valid() 判别）。
 fn StartProcess(cmd string) : Process {
     r> Process { h: __os_proc_start(mem.dataOf(cmd)) }
+}
+
+// StartProcessArgv 不经 shell 启动子进程：exe + 参数数组（args 不含 argv[0]）。
+// 避免命令行引号/空格转义问题；管道语义与 StartProcess 相同。
+//
+// 实现：把 exe 与 args 编码成 NUL 分隔的 blob，由运行时解析成 char**
+// （不把 Nsoar 数组布局暴露给 C，避免 ABI 耦合）。
+intrinsic fn __os_proc_start_argv_blob(exe ptr, blob ptr, blobLen i64, argc i64) : i64
+
+fn argvBlob(args []string) : string {
+    val n := args.len()
+    val mut total := 0
+    val mut i := 0
+    for i < n {
+        total = total + args[i].len() + 1
+        i = i + 1
+    }
+    if total == 0 {
+        r> ""
+    }
+    val buf := mem.alloc(total)
+    val mut off := 0
+    i = 0
+    for i < n {
+        mem.copy(buf.offset(off), mem.dataOf(args[i]), args[i].len())
+        off = off + args[i].len()
+        buf.offset(off).cast<u8>().store(u8(0))
+        off = off + 1
+        i = i + 1
+    }
+    val s := mem.stringFrom(buf, total)
+    mem.free(buf)
+    r> s
+}
+
+fn StartProcessArgv(exe string, args []string) : Process {
+    val blob := argvBlob(args)
+    r> Process { h: __os_proc_start_argv_blob(mem.dataOf(exe), mem.dataOf(blob), blob.len(), args.len()) }
 }

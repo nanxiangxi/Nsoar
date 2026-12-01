@@ -951,3 +951,173 @@ void nsoar_os_proc_close(long long h) {
     p->magic = 0;
     free(p);
 }
+
+/* ============================================================================
+ * argv 数组启动（os.StartProcessArgv）
+ *
+ * 不经 shell：exe + 参数数组直接交给 CreateProcess/execv，避免引号与空格
+ * 转义问题。args 不含 argv[0]（程序名由 exe 提供）。
+ * ============================================================================ */
+
+#ifdef _WIN32
+/* 按 Windows 命令行规则追加一个带引号参数（简化版：引号前反斜杠成对加倍）。 */
+static void nsoar_proc_append_arg(char* out, size_t cap, size_t* pos, const char* arg) {
+    const char BS = (char)92;
+    if (*pos + 2 >= cap) return;
+    out[(*pos)++] = '"';
+    size_t backslashes = 0;
+    for (const char* p = arg; *p; ++p) {
+        char c = *p;
+        if (c == BS) {
+            backslashes++;
+            continue;
+        }
+        if (c == '"') {
+            for (size_t i = 0; i < backslashes * 2 + 1; ++i) {
+                if (*pos + 1 < cap) out[(*pos)++] = BS;
+            }
+            backslashes = 0;
+            if (*pos + 1 < cap) out[(*pos)++] = '"';
+            continue;
+        }
+        for (size_t i = 0; i < backslashes; ++i) {
+            if (*pos + 1 < cap) out[(*pos)++] = BS;
+        }
+        backslashes = 0;
+        if (*pos + 1 < cap) out[(*pos)++] = c;
+    }
+    for (size_t i = 0; i < backslashes * 2; ++i) {
+        if (*pos + 1 < cap) out[(*pos)++] = BS;
+    }
+    if (*pos + 1 < cap) out[(*pos)++] = '"';
+}
+#endif
+
+long long nsoar_os_proc_start_argv(const char* exe, const char* const* argv, long long argc) {
+    if (!exe || !*exe || argc < 0) return 0;
+    NsoarProc* p = (NsoarProc*)calloc(1, sizeof(NsoarProc));
+    if (!p) return 0;
+    p->magic = NSOAR_PROC_MAGIC;
+    p->stdin_open = 1;
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE in_r = NULL, out_w = NULL, err_w = NULL;
+    if (!CreatePipe(&in_r, &p->in_w, &sa, 0) ||
+        !CreatePipe(&p->out_r, &out_w, &sa, 0) ||
+        !CreatePipe(&p->err_r, &err_w, &sa, 0)) {
+        if (in_r) CloseHandle(in_r);
+        if (out_w) CloseHandle(out_w);
+        if (err_w) CloseHandle(err_w);
+        free(p);
+        return 0;
+    }
+    SetHandleInformation(p->in_w, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(p->out_r, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(p->err_r, HANDLE_FLAG_INHERIT, 0);
+
+    char line[32768];
+    size_t pos = 0;
+    nsoar_proc_append_arg(line, sizeof(line), &pos, exe);
+    for (long long i = 0; i < argc; ++i) {
+        if (pos + 1 < sizeof(line)) line[pos++] = ' ';
+        nsoar_proc_append_arg(line, sizeof(line), &pos, argv[i] ? argv[i] : "");
+    }
+    line[pos < sizeof(line) ? pos : sizeof(line) - 1] = '\0';
+
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = in_r;
+    si.hStdOutput = out_w;
+    si.hStdError = err_w;
+    ZeroMemory(&p->pi, sizeof(p->pi));
+    BOOL ok = CreateProcessA(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &p->pi);
+    CloseHandle(in_r);
+    CloseHandle(out_w);
+    CloseHandle(err_w);
+    if (!ok) {
+        CloseHandle(p->in_w);
+        CloseHandle(p->out_r);
+        CloseHandle(p->err_r);
+        free(p);
+        return 0;
+    }
+#else
+    int in[2], out[2], err[2];
+    if (pipe(in) != 0 || pipe(out) != 0 || pipe(err) != 0) {
+        return 0;
+    }
+    char** cargv = (char**)calloc((size_t)argc + 2, sizeof(char*));
+    if (!cargv) {
+        close(in[0]); close(in[1]);
+        close(out[0]); close(out[1]);
+        close(err[0]); close(err[1]);
+        free(p);
+        return 0;
+    }
+    cargv[0] = (char*)exe;
+    for (long long i = 0; i < argc; ++i) cargv[i + 1] = (char*)argv[i];
+    cargv[argc + 1] = NULL;
+    pid_t pid = fork();
+    if (pid < 0) {
+        free(cargv);
+        close(in[0]); close(in[1]);
+        close(out[0]); close(out[1]);
+        close(err[0]); close(err[1]);
+        free(p);
+        return 0;
+    }
+    if (pid == 0) {
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        dup2(err[1], 2);
+        close(in[0]); close(in[1]);
+        close(out[0]); close(out[1]);
+        close(err[0]); close(err[1]);
+        execv(exe, cargv);
+        _exit(127);
+    }
+    free(cargv);
+    p->pid = pid;
+    p->in_w = in[1];
+    p->out_r = out[0];
+    p->err_r = err[0];
+    p->waited = 0;
+    p->exit_code = -1;
+    close(in[0]);
+    close(out[1]);
+    close(err[1]);
+#endif
+    return (long long)(intptr_t)p;
+}
+
+/* argv 数组以 NUL 分隔的 blob 传入（Nsoar 侧构建），这里解析成 char** 后
+ * 复用 nsoar_os_proc_start_argv。避免把 Nsoar 数组布局暴露给 C。 */
+long long nsoar_os_proc_start_argv_blob(const char* exe, const char* blob, long long blob_len, long long argc) {
+    if (!exe || !*exe || !blob || argc < 0) return 0;
+    char** argv = (char**)calloc((size_t)argc + 1, sizeof(char*));
+    if (!argv) return 0;
+    long long pos = 0;
+    for (long long i = 0; i < argc; ++i) {
+        if (pos >= blob_len) {
+            free(argv);
+            return 0;
+        }
+        argv[i] = (char*)(blob + pos);
+        long long start = pos;
+        while (pos < blob_len && blob[pos] != 0) pos++;
+        if (pos >= blob_len) {
+            free(argv);
+            return 0;
+        }
+        pos++;
+        (void)start;
+    }
+    long long r = nsoar_os_proc_start_argv(exe, argv, argc);
+    free(argv);
+    return r;
+}

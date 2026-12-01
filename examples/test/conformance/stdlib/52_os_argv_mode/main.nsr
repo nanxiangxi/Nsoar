@@ -1,0 +1,48 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §os
+// 判定点: StartProcessArgv 不走 shell 的 argv 启动；FileMode/Stat.mode 一致。
+package main
+
+import (
+    "fmt"
+    "os"
+    "strlib"
+)
+
+fn readAll(p os.Process) : string
+{
+    val mut b := strlib.NewBuilder()
+    for true
+    {
+        val s := p.Read(65536)
+        if s.len() == 0
+        {
+            break
+        }
+        b.Push(s)
+    }
+    r> b.Build()
+}
+
+fn main()
+{
+    val mut exe := "/bin/echo"
+    val mut args []string = ["argv-ok"]
+    if os.IsWindows()
+    {
+        exe = "cmd.exe"
+        args = ["/c", "echo", "argv-ok"]
+    }
+    val p := os.StartProcessArgv(exe, args)
+    fmt.Println("spawn=" + fmt.ToString(p.Valid()))
+    val out := readAll(p)
+    fmt.Println("argv=" + fmt.ToString(strlib.Contains(out, "argv-ok")))
+    fmt.Println("exit=" + fmt.ToString(p.Wait()))
+
+    val f := os.CreateTemp("nsoar_mode")
+    os.WriteFile(f, "x")
+    val mode := os.FileMode(f)
+    fmt.Println("mode=" + fmt.ToString(mode > 0))
+    val st := os.Stat(f)
+    fmt.Println("stat-mode=" + fmt.ToString(st.mode == mode))
+    os.RemoveFile(f)
+}

@@ -459,6 +459,7 @@ extern fn nsoar_io_offload_st(t ptr, job ptr, arg ptr) : i64
 extern fn nsoar_plat_is_dir(path ptr) : i64
 extern fn nsoar_plat_list_dir(path ptr) : ptr
 extern fn nsoar_plat_file_mtime_ms(path ptr) : i64
+extern fn nsoar_plat_file_mode(path ptr) : i64
 
 fn cstrLen(s ptr) : i64
 {
@@ -1538,4 +1539,15 @@ fn osFileMtimeMs(path ptr) : i64
         r> 0 - 1
     }
     r> nsoar_plat_file_mtime_ms(path)
+}
+
+// osFileMode 文件权限位（失败 -1）。
+linkname("nsoar_os_file_mode")
+fn osFileMode(path ptr) : i64
+{
+    if path.isNull()
+    {
+        r> 0 - 1
+    }
+    r> nsoar_plat_file_mode(path)
 }

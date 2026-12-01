@@ -146,7 +146,8 @@ fmt.Println(r.ReadLine())
 | `os.IsFile(path) : bool` | 是否普通文件（存在且不是目录） |
 | `os.FileSize(path) : i64` | 字节数（失败 -1） |
 | `os.FileModTimeMs(path) : i64` | 最后修改时间毫秒（秒级精度；失败 -1） |
-| `os.Stat(path) : FileInfo` | 统一元信息：`exists/isDir/isFile/size/modTimeMs`（目录 size=-1） |
+| `os.FileMode(path) : i64` | 权限位（POSIX rwx；Windows 目录 0755、文件 0644/0444；失败 -1） |
+| `os.Stat(path) : FileInfo` | 统一元信息：`exists/isDir/isFile/size/modTimeMs/mode`（目录 size=-1） |
 | `os.RemoveFile(path) : bool` | 删除文件 |
 | `os.CopyFile(from, to) : bool` | 复制（覆盖目标） |
 | `os.RenameFile(from, to) : bool` | 重命名/移动 |
@@ -185,6 +186,7 @@ fmt.Println(r.ReadLine())
 | `os.Arg(i) : string` | 第 i 个参数（越界返回空串） |
 | `os.Exit(code)` | 结束进程 |
 | `os.StartProcess(cmd) : Process` | 启动子进程（shell 语义；stdin/stdout/stderr 管道） |
+| `os.StartProcessArgv(exe, args) : Process` | 不经 shell 启动（argv 数组，args 不含 argv[0]） |
 | `Process.Write(data) : i64` / `CloseStdin()` | 写子进程 stdin / 关闭 |
 | `Process.Read(max)` / `ReadErr(max) : string` | 读 stdout / stderr（阻塞；空串 EOF） |
 | `Process.Wait() : i64` / `Kill()` / `Free()` | 退出码 / 强杀 / 释放 |
@@ -549,7 +551,7 @@ val d, ok := base64.Decode("Zm9vYmFy")     // "foobar", true
 ## 当前限制
 
 - 没有变参：格式化与连接类函数用固定数量参数的变体（`Sprintf`/`Sprintf2`/`Sprintf3`）。
-- `net` 仅提供 **TCP**：无 TLS、无 UDP（属于后续能力扩展，不是当前缺陷）。
+- `net` 提供 TCP 与 UDP 原型；无 TLS（TLS 需外部库或进程桥接）。
 - **字节与码点两套 API**：`Len` / `At` / `SubStr` 按**字节**操作（下标是字节偏移）；
   UTF-8 码点级操作用 `RuneCount` / `RuneAt`（返回 `(码点, 下一字节位置)`）/
   `FromRune`（码点 → 字符串）。字符串本身不按码点切分，需要码点视图时显式用后者。
@@ -593,3 +595,4 @@ val d, ok := base64.Decode("Zm9vYmFy")     // "foobar", true
 | `49_http_serve_file` | ServeFile：Content-Type 与 404 |
 | `50_http_keepalive` | ServerConn：keep-alive 双请求 + chunked 请求体 |
 | `51_os_process` | StartProcess 读 stdout / 写 stdin / Wait 退出码 |
+| `52_os_argv_mode` | StartProcessArgv 参数数组启动、FileMode/Stat.mode 一致 |

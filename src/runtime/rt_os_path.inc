@@ -172,3 +172,21 @@ long long nsoar_plat_file_mtime_ms(const char* path) {
     return (long long)st.st_mtime * 1000;
 #endif
 }
+
+/* 文件权限位（失败 -1）。
+ * POSIX：st_mode & 07777。
+ * Windows：_stat64 只有只读位；目录合成 0755，可写文件 0644，只读文件 0444。 */
+long long nsoar_plat_file_mode(const char* path) {
+    if (!path || !*path) return -1;
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(path, &st) != 0) return -1;
+    if ((st.st_mode & _S_IFMT) == _S_IFDIR) return 0755;
+    if (st.st_mode & _S_IWRITE) return 0644;
+    return 0444;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+    return (long long)(st.st_mode & 07777);
+#endif
+}
