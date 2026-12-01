@@ -60,12 +60,11 @@ LSP 的类型索引以语义声明事实为准，AST 扫描仅用于声明位置
 （`T: Display` 解析到 `Display` 方法）；接口无运行时动态派发是语言设计取舍，
 不是 LSP 类型推断缺口。
 简写 `match` 分支的绑定作用域到本行结尾；跨行表达式回退到块级近似。
-
-## 1.2 nsoar fmt
-
-安全格式化，只改**行首缩进（4 空格）、行尾空白、CRLF→LF、文件末尾换行**：
-
-```text
+新增标准库 API（`tls.ConnectInsecure` / `tls.ListenPFX`、`http.DoInsecure` /
+`ReadRequestTLS` / `WriteResponseTLS`、`os.StartProcessArgv` / `FileMode`）
+由 `go test ./cmd/lsp`（`TestStdNewAPIsVisibleToCompletion`）断言出现在
+`qual.` 补全候选中。大项目延迟实测：200 文件/2 万符号索引约 23ms，
+100 文件/5000 函数完整语义事实约 40ms；事实按项目缓存，保存后失效重算。
 
 ## 1.2 nsoar fmt
 
@@ -80,6 +79,9 @@ nsoar fmt --stdout path...  输出到 stdout
 - 不重排 token、不增删空行、不改字符串/块注释内容
 - 多行字符串与块注释的续行原样保留
 - 目录递归 `.nsr`，跳过 `.git`、`pkg`、`llvm`、`node_modules`
+- 回归：`go test ./cmd/fmt` 遍历全仓 ~1900 个 `.nsr` 断言幂等；
+  `examples/test/fmt_semantics.sh` 复制代表性用例→格式化→`fmt --check`→`nsoar test`，
+  验证「格式化不改语义」。
 
 ## 2. nsoar new
 
@@ -398,7 +400,9 @@ nsoar std
 每个子命令都支持 `--help`，`nsoar mod help` 显示总览。
 
 `verify` 的检查项全部通过时输出「校验通过」；否则列出全部问题并以退出码 5
-结束。
+结束。端到端回归 `examples/test/mod_verify.sh` 覆盖：`tidy` 写锁 → 代理指向
+不可达地址时 `verify` 仍通过（离线）→ 篡改依赖源码后 `verify` 与
+`build --locked` 都以「校验和不符」拒绝。
 
 ## 7. 退出码
 

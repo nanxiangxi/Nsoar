@@ -235,3 +235,41 @@ func TestReturnTypeInferenceAndMethodSignature(t *testing.T) {
 		t.Fatalf("inferred type=%q,%v", typ, ok)
 	}
 }
+
+// TestStdNewAPIsVisibleToCompletion 保证近期新增的标准库 API 会被 LSP
+// 的 import 包索引收集到（`pkg.Func` 补全依赖 memberCompletions）。
+func TestStdNewAPIsVisibleToCompletion(t *testing.T) {
+	std := stdlibRoot()
+	if std == "" {
+		t.Skip("找不到标准库根目录")
+	}
+	cases := []struct {
+		pkg    string
+		prefix string
+		want   []string
+	}{
+		{"tls", "Con", []string{"Connect", "ConnectInsecure"}},
+		{"tls", "Listen", []string{"Listen", "ListenPFX"}},
+		{"http", "Do", []string{"Do", "DoInsecure", "DoTimeoutInsecure"}},
+		{"http", "ReadRequest", []string{"ReadRequest", "ReadRequestTLS"}},
+		{"http", "WriteResponse", []string{"WriteResponse", "WriteResponseTLS"}},
+		{"os", "Start", []string{"StartProcessArgv"}},
+		{"os", "File", []string{"FileMode"}},
+	}
+	for _, c := range cases {
+		dir := versionedDir(filepath.Join(std, c.pkg))
+		if dir == "" {
+			t.Fatalf("找不到包目录 %s", c.pkg)
+		}
+		idx := buildProjectIndex(dir)
+		got := map[string]bool{}
+		for _, item := range idx.memberCompletions(c.prefix) {
+			got[item["label"].(string)] = true
+		}
+		for _, name := range c.want {
+			if !got[name] {
+				t.Errorf("%s.%s 补全缺少 %s（候选 %v）", c.pkg, c.prefix, name, got)
+			}
+		}
+	}
+}

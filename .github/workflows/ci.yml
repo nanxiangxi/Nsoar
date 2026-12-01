@@ -113,6 +113,11 @@ jobs:
         if: runner.os == 'Linux'
         run: ../Nsoar/bin/nsoar test --asan ../examples/test/conformance
 
+      - name: Toolchain e2e (fmt + mod verify)
+        run: |
+          bash ../examples/test/fmt_semantics.sh
+          bash ../examples/test/mod_verify.sh
+
   bench-linux:
     name: bench-linux
     runs-on: ubuntu-24.04
