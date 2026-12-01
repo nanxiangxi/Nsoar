@@ -1,0 +1,37 @@
+// 规范歧义收敛（docs/语言文档/03_错误处理/README.md §7）：
+//   1. error 字符串固定为 "组名.标签"；
+//   2. 标签是开放集合（没有声明位置，拼错就是一个新标签）；
+//   3. 错误组名按普通标识符处理，不强制 PascalCase。
+package main
+import "fmt"
+
+fn failA(x i64) : i64 !io_error
+{
+    if x == 0
+    {
+        r> io_error::bad
+    }
+    r> x
+}
+
+fn failB(x i64) : i64 !io_error
+{
+    if x == 0
+    {
+        r> io_error::baad
+    }
+    r> x
+}
+
+fn main()
+{
+    val a := failA(0) !> {
+        fmt.Println("A:" + error)
+        r> 0
+    }
+    val b := failB(0) !> {
+        fmt.Println("B:" + error)
+        r> 0
+    }
+    fmt.Println(fmt.ToString(a + b))
+}
