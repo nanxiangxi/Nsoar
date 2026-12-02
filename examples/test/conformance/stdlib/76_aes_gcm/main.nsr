@@ -1,0 +1,25 @@
+// AES-GCM NIST 向量（AES-128 16 字节零明文；AES-256 空明文）+ 认证失败。
+package main
+impt "crypto"
+impt "fmt"
+impt "hex"
+impt "strlib"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(crypto.AesGcmAvailable()))
+    val k1, ok1 := hex.Decode("00000000000000000000000000000000")
+    val iv, ok2 := hex.Decode("000000000000000000000000")
+    val pt, ok3 := hex.Decode("00000000000000000000000000000000")
+    val blob := crypto.AesGcmEncrypt(k1, iv, "", pt) !> { r> "ERR" }
+    fmt.Println(hex.Encode(blob))
+    val back := crypto.AesGcmDecrypt(k1, iv, "", blob) !> { r> "ERR" }
+    fmt.Println(fmt.ToString(back == pt))
+    val k2, ok4 := hex.Decode("0000000000000000000000000000000000000000000000000000000000000000")
+    val e2 := crypto.AesGcmEncrypt(k2, iv, "", "") !> { r> "ERR" }
+    fmt.Println(hex.Encode(e2))
+    val bad := strlib.SubStr(blob, 0, blob.len() - 1) + strlib.FromRune(0)
+    fmt.Println(crypto.AesGcmDecrypt(k1, iv, "", bad) !> { r> "E:" + error })
+    fmt.Println(crypto.AesGcmEncrypt("abc", iv, "", pt) !> { r> "E:" + error })
+    fmt.Println(crypto.AesGcmEncrypt(k1, "12345", "", pt) !> { r> "E:" + error })
+}

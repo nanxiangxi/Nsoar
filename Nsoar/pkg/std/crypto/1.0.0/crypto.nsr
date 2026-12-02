@@ -85,3 +85,60 @@ fn HmacSha256(key string, msg string) : string {
 fn HmacSha256Hex(key string, msg string) : string {
     r> hex.Encode(HmacSha256(key, msg))
 }
+
+// ============================================================================
+// AES-GCM（平台后端：Windows BCrypt / POSIX OpenSSL-LibreSSL EVP）
+// 加密输出 ciphertext || 16 字节 tag；解密输入同一布局。
+// ============================================================================
+
+intrinsic fn __aes_gcm_encrypt_str(key string, iv string, aad string, pt string) : string
+intrinsic fn __aes_gcm_decrypt_str(key string, iv string, aad string, data string) : string
+intrinsic fn __aes_gcm_available() : i64
+
+// AesGcmAvailable 报告本平台是否提供 AES-GCM 后端。
+fn AesGcmAvailable() : bool
+{
+    r> __aes_gcm_available() != 0
+}
+
+// AesGcmEncrypt 返回 ciphertext || tag(16)；key 16/24/32 字节，nonce 12 字节。
+fn AesGcmEncrypt(key string, nonce string, aad string, plaintext string) : string !AesError
+{
+    if key.len() != 16 && key.len() != 24 && key.len() != 32
+    {
+        r> AesError::BadKey
+    }
+    if nonce.len() != 12
+    {
+        r> AesError::BadNonce
+    }
+    val blob := __aes_gcm_encrypt_str(key, nonce, aad, plaintext)
+    if blob.len() == 0
+    {
+        r> AesError::Unavailable
+    }
+    r> blob
+}
+
+// AesGcmDecrypt 解密密文并校验 tag；认证失败返回 AuthFailed。
+fn AesGcmDecrypt(key string, nonce string, aad string, blob string) : string !AesError
+{
+    if key.len() != 16 && key.len() != 24 && key.len() != 32
+    {
+        r> AesError::BadKey
+    }
+    if nonce.len() != 12
+    {
+        r> AesError::BadNonce
+    }
+    if blob.len() < 16
+    {
+        r> AesError::BadCiphertext
+    }
+    val resp := __aes_gcm_decrypt_str(key, nonce, aad, blob)
+    if resp.len() == 0
+    {
+        r> AesError::AuthFailed
+    }
+    r> strlib.SubStr(resp, 0, resp.len() - 1)
+}

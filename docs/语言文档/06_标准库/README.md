@@ -612,6 +612,9 @@ if ok {
 | `crypto.EqualConstantTime(a, b) : bool` | 恒定时间比较（MAC/标签） |
 | `crypto.RandomBytes(n) : string` | OS CSPRNG（Windows RtlGenRandom / `/dev/urandom`） |
 | `crypto.Available() : bool` | 本平台是否有 CSPRNG 后端 |
+| `crypto.AesGcmEncrypt(key, nonce, aad, pt) : string !AesError` | AES-GCM（16/24/32 字节 key，12 字节 nonce）；返回 ct || tag(16) |
+| `crypto.AesGcmDecrypt(key, nonce, aad, blob) : string !AesError` | 校验 tag；失败 `AuthFailed` |
+| `crypto.AesGcmAvailable() : bool` | 平台后端（BCrypt / OpenSSL）是否可用 |
 
 `crypto` 不提供 AES/非对称/TLS；这些必须走平台后端。`std/rand` 是非安全 PRNG，
 不能用于密钥、nonce、令牌。
@@ -799,5 +802,6 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `73_gzip` | 跨实现 gzip 解码、往返、解压上限、CRC 错误、二进制安全 |
 | `74_zip` | 中央目录遍历、stored/deflate 条目、路径穿越拒绝、大小上限、CRC |
 | `75_gzip_stream` | GzipReader 分块 Feed/Read、超上限与 CRC 错误 |
+| `76_aes_gcm` | NIST AES-128/256-GCM 向量、解密、tag 篡改、非法 key/nonce |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |
