@@ -147,6 +147,11 @@ func literalCompatible(expr parser.Expr, target *core.Type) (isLiteral, ok bool,
 		}
 	case *parser.FloatLit:
 		if target.IsFloat() {
+			// 字面量按目标类型解释：f64 字面量给 f32 时超出 f32 范围是
+			// 编译错误（显式 f32(...) 仍按 IEEE 舍入为 inf）。
+			if !constexpr.FloatFits(x.Value, target) {
+				return true, false, 0, target
+			}
 			return true, true, 0, nil
 		}
 	case *parser.PrefixExpr:
@@ -159,7 +164,14 @@ func literalCompatible(expr parser.Expr, target *core.Type) (isLiteral, ok bool,
 					return true, true, v, nil
 				}
 			}
-			if _, isFloat := x.Right.(*parser.FloatLit); isFloat && target.IsFloat() {
+			if fl, isFloat := x.Right.(*parser.FloatLit); isFloat && target.IsFloat() {
+				val := fl.Value
+				if x.Operator == "-" {
+					val = -val
+				}
+				if !constexpr.FloatFits(val, target) {
+					return true, false, 0, target
+				}
 				return true, true, 0, nil
 			}
 		}
@@ -270,6 +282,32 @@ func (a *Analyzer) literalCompatHandled(expr parser.Expr, target *core.Type, pos
 		if target != nil && target.IsNumeric() {
 			if v, err := constexpr.Eval(expr, &globalConstEnv{a: a}); err == nil &&
 				(v.Kind == constexpr.KindInt || v.Kind == constexpr.KindFloat) {
+				// 移位位数按**目标类型位宽**再检查：`val x i8 = 1 << 8`
+				// 的左操作数推断为 i64（8 < 64 不触发常规检查），但在 i8
+				// 上下文中 8 已越界。n >= 左操作数位宽的情况已由常规检查报过。
+				if v.Kind == constexpr.KindInt && v.Big == "" && target.IsInteger() {
+					if inf, ok := expr.(*parser.InfixExpr); ok && (inf.Operator == "<<" || inf.Operator == ">>") {
+						if n, ok := integerLiteralValue(inf.Right); ok {
+							tw := int64(integerTypeBits(target))
+							lw := int64(integerTypeBits(InferExprType(inf.Left, a.st)))
+							if tw > 0 && (n < 0 || n >= tw) && (n < 0 || lw == 0 || n < lw) {
+								if n < 0 {
+									a.diags.Error(inf.Right.GetPos(), "移位位数为负")
+								} else {
+									a.diags.Error(inf.Right.GetPos(), "移位位数越界（'%s' 位宽 %d）",
+										target.String(), tw)
+								}
+								return true
+							}
+						}
+					}
+					// 规范 11_operators.md：位运算与移位按**声明位宽**回绕，
+					// 不是常量溢出。`val x i8 = 1 << 7` 应得到 -128，
+					// `val y i8 = 0x7F | 0x80` 应得到 -1。
+					if constexpr.IsBitwiseOrShiftExpr(expr) {
+						v = constexpr.WrapToType(v, target)
+					}
+				}
 				if _, err := constexpr.Convert(v, target, expr.GetPos()); err != nil {
 					var ce *constexpr.Error
 					if errors.As(err, &ce) {
@@ -288,6 +326,10 @@ func (a *Analyzer) literalCompatHandled(expr parser.Expr, target *core.Type, pos
 	}
 	if badTarget == nil {
 		badTarget = target
+	}
+	if badTarget != nil && badTarget.IsFloat() {
+		a.diags.Error(pos, "浮点字面量超出 '%s' 的可表示范围", badTarget.String())
+		return true
 	}
 	a.diags.Error(pos, "字面量 %d 超出 '%s' 的可表示范围", value, badTarget.String())
 	return true

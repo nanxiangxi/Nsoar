@@ -2,6 +2,7 @@ package constexpr
 
 import (
 	"Nsoar/core"
+	"Nsoar/parser"
 	"math"
 	"math/big"
 )
@@ -219,4 +220,43 @@ func floatFits(f float64, t *core.Type) bool {
 		return math.Abs(f) <= math.MaxFloat32
 	}
 	return true
+}
+
+// FloatFits 判断浮点常量能否由目标浮点类型表示（f32 上限检查）。
+func FloatFits(f float64, t *core.Type) bool { return floatFits(f, t) }
+
+// IsBitwiseOrShiftExpr 判断表达式顶层是否是位运算/移位。
+// 规范 11_operators.md：位运算与移位按**声明位宽**回绕，不是溢出错误。
+func IsBitwiseOrShiftExpr(e parser.Expr) bool {
+	inf, ok := e.(*parser.InfixExpr)
+	if !ok {
+		return false
+	}
+	switch inf.Operator {
+	case "<<", ">>", "&", "|", "^", "&^":
+		return true
+	}
+	return false
+}
+
+// WrapToType 把整数常量按目标类型的位宽与符号回绕（用于位运算/移位常量）。
+// 例：i8 目标下 1<<7 得到 -128，0x7F|0x80 得到 -1。
+func WrapToType(v Value, t *core.Type) Value {
+	if t == nil || !t.IsInteger() || v.Kind != KindInt || v.Big != "" {
+		return v
+	}
+	bits := intBits(t)
+	if bits <= 0 || bits > 64 {
+		return v
+	}
+	if bits == 64 {
+		// int64 已是 64 位位模式；u64 也按同一位模式承载（打印走无符号）。
+		return Value{Kind: KindInt, Type: t, Int: v.Int}
+	}
+	mask := uint64(1)<<uint(bits) - 1
+	u := uint64(v.Int) & mask
+	if t.IsSigned() && u >= uint64(1)<<uint(bits-1) {
+		return Value{Kind: KindInt, Type: t, Int: int64(u) - int64(uint64(1)<<uint(bits))}
+	}
+	return Value{Kind: KindInt, Type: t, Int: int64(u)}
 }

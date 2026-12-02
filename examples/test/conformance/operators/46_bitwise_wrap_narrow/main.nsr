@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/11_operators.md §5
+// 设计要求: 位运算与移位按**声明位宽**回绕，不是常量溢出
+// 判定点: i8 的 1<<7 = -128、0x7F|0x80 = -1；u8 的 255&0xFF = 255
+package main
+import "fmt"
+
+fn main()
+{
+    val a i8 = 1 << 7
+    val b i8 = 0x7F | 0x80
+    val c u8 = 255 & 0xFF
+    val d u8 = 0x0F << 4
+    fmt.Println(fmt.ToString(a))
+    fmt.Println(fmt.ToString(b))
+    fmt.Println(fmt.ToString(c))
+    fmt.Println(fmt.ToString(d))
+}
