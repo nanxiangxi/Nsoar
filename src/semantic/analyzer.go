@@ -22,6 +22,9 @@ type Analyzer struct {
 	bc             *BorrowChecker
 	program        *parser.Program
 	AllowIntrinsic bool // 允许调用 __ 前缀的内部函数（标准库预编译时使用）
+	// TargetOS 目标平台 OS（windows/linux/macos/ios/android/harmonyos…）。
+	// 为空时按桌面语义处理（兼容直接调用语义分析器的测试/LSP）。
+	TargetOS string
 	// MergedPackage 本次分析的 Program 是多源文件合并而成（标准库包 /
 	// 运行时内核）。此时「同包跨文件访问本文件私有符号」规则不适用——
 	// 合并本来就是当一个整体编译单元处理。

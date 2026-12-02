@@ -1,0 +1,7 @@
+package main
+import "fmt"
+import "tls"
+fn main()
+{
+    fmt.Println(fmt.ToString(tls.Available()))
+}

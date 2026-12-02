@@ -1,0 +1,10 @@
+package main
+import "fmt"
+import "net"
+fn main()
+{
+    // 端口 1 不应有服务；连接失败也要安全返回无效句柄，不 panic。
+    val c := net.Connect("127.0.0.1", 1)!
+    fmt.Println(fmt.ToString(c.Valid()))
+    c.Close()
+}

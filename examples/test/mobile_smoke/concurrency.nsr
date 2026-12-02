@@ -1,0 +1,17 @@
+package main
+import "fmt"
+fn worker(ch Chan<i64>)
+{
+    ch.send(42)!
+}
+fn main()
+{
+    val ch Chan<i64> = chan.new(1)
+    scope
+    {
+        val t := spawn worker(ch.clone())
+        val msg := ch.recv()!
+        fmt.Println(fmt.ToString(msg.value))
+        t.wait()!
+    }
+}

@@ -697,8 +697,36 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {	if expr == nil {
 	}
 }
 
+// checkPlatformProcessAPI 在移动端拒绝 os 的进程 API。
+// 这些 API 在桌面映射 fork/exec/CreateProcess；iOS/HarmonyOS 没有等价
+// 进程模型，Android 也受沙箱限制。不能让源码编译通过后再在运行期失败。
+func (a *Analyzer) checkPlatformProcessAPI(e *parser.CallExpr) {
+	if a.TargetOS != "ios" && a.TargetOS != "android" && a.TargetOS != "harmonyos" {
+		return
+	}
+	alias := "os"
+	if a.program != nil {
+		for _, imp := range a.program.Imports {
+			if imp.Path == "os" && imp.Alias != nil && imp.Alias.Value != "" {
+				alias = imp.Alias.Value
+			}
+		}
+	}
+	parts, ok := dottedParts(e.Func)
+	if !ok || len(parts) < 2 || parts[0] != alias {
+		return
+	}
+	switch parts[len(parts)-1] {
+	case "Exec", "ExecTimeout", "ExecCapture", "StartProcess", "StartProcessArgv":
+		a.diags.Error(e.GetPos(),
+			"目标平台 %s 不提供 os.%s（进程模型不可用；请改为应用内任务/服务或平台原生 API）",
+			a.TargetOS, parts[len(parts)-1])
+	}
+}
+
 // analyzeCallExpr 分析函数调用（参数数量和类型检查 + 借用追踪）
 func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
+	a.checkPlatformProcessAPI(expr)
 	// 编译期契约 assume(cond)（08_array.md §3.1）：未声明同名函数时按内建处理。
 	if a.checkAssumeCall(expr) {
 		return

@@ -1,0 +1,16 @@
+package main
+import "fmt"
+import "io"
+import "os"
+fn main()
+{
+    val path := "nsoar_mobile_smoke.tmp"
+    val mut f := io.File.Create(path)
+    io.WriteAll(f, "ok")
+    f.Close()
+    val mut r := io.File.Open(path)
+    val s := r.Read(8)
+    r.Close()
+    os.RemoveFile(path)
+    fmt.Println(s)
+}

@@ -209,6 +209,37 @@ func (c *Command) Run(args []string) error {
 }
 
 // withCrossHint 跨平台构建失败时附加 sysroot/工具链提示
+// checkPlatformCapabilities 在语义分析之前拒绝目标平台尚未提供后端的标准库。
+// 目标是杜绝「能编译、到目标机器上才报 libssl 缺失」这类伪成功。
+// 只拦用户程序自己的 import：std 包自身在宿主上构建时不走这里。
+func checkPlatformCapabilities(program *parser.Program, p *codegen.TargetPlatform) []string {
+	if program == nil || p == nil {
+		return nil
+	}
+	// 已确认没有 TLS 原生后端的移动目标。macOS 虽有 POSIX dlopen 路径但
+	// 依赖系统/用户安装的 libssl，保留可构建能力，由 tls.Available() 报告。
+	switch p.OS {
+	case "ios", "android", "harmonyos":
+	default:
+		return nil
+	}
+	blocked := map[string]string{
+		"tls":  "TLS（Windows SChannel / POSIX OpenSSL 之外的后端尚未实现）",
+		"http": "HTTP 的 https 路径依赖 tls；移动端请先使用 net，或等待平台原生 TLS 后端",
+	}
+	var out []string
+	for _, imp := range program.Imports {
+		name := imp.Path
+		if i := strings.LastIndexByte(name, '/'); i >= 0 {
+			name = name[i+1:]
+		}
+		if why, ok := blocked[name]; ok {
+			out = append(out, fmt.Sprintf("目标平台 %s 不支持标准库 '%s': %s", p.GetTriple(), imp.Path, why))
+		}
+	}
+	return out
+}
+
 func withCrossHint(platform *codegen.TargetPlatform, err error) error {
 	if platform == nil {
 		return err
@@ -1045,6 +1076,14 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 			core.SetTargetWordBits(64)
 		}
 	}
+	if problems := checkPlatformCapabilities(program, p); len(problems) > 0 {
+		var b strings.Builder
+		b.WriteString("目标平台能力检查失败:\n")
+		for _, s := range problems {
+			b.WriteString("  - " + s + "\n")
+		}
+		return nil, fmt.Errorf("%s", strings.TrimRight(b.String(), "\n"))
+	}
 	sysroot := cfg.sysroot
 	debugInfo := cfg.debugInfo
 	backend := cfg.backend
@@ -1064,6 +1103,9 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 		analyzer.RecordTypes = cfg.recordTypes
 		analyzer.SetPackageLoader(loader)
 		analyzer.DenyUnsafe = cfg.denyUnsafe
+		if p != nil {
+			analyzer.TargetOS = p.OS
+		}
 		// 标准库/运行时自身构建：允许 __ 内部函数与 intrinsic/linkname 声明。
 		analyzer.AllowIntrinsic = cfg.allowIntrinsic
 		// 多文件合并成一个编译单元（标准库包/运行时）：文件私有可见性
