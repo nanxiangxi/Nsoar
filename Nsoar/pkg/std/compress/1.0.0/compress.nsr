@@ -1,0 +1,58 @@
+package compress
+
+// ============================================================================
+// compress —— gzip（RFC 1952）压缩与解压
+//
+//   val packed := compress.Compress(text)
+//   val text2 := compress.Decompress(packed, 1_000_000) !> { ... }
+//
+// 解压必须传输出上限（字节）：超过即返回 GzipError::TooLarge，
+// 不会无限增长内存。校验 gzip 尾部的 CRC32 与 ISIZE。
+// 安全边界见 docs/开发流程/加密与压缩安全边界.md。
+// ============================================================================
+
+intrinsic fn __gzip_compress_str(data string) : string
+intrinsic fn __gzip_decompress_str(data string, max i64) : string
+intrinsic fn __gzip_error() : i64
+
+// Compress 返回 gzip 压缩后的二进制串。
+fn Compress(data string) : string
+{
+    r> __gzip_compress_str(data)
+}
+
+// Decompress 解压 gzip；maxBytes 是允许的最大输出字节数。
+fn Decompress(data string, maxBytes i64) : string !GzipError
+{
+    if data.len() == 0
+    {
+        r> GzipError::BadHeader
+    }
+    if maxBytes <= 0
+    {
+        r> GzipError::TooLarge
+    }
+    val out := __gzip_decompress_str(data, maxBytes)
+    if out.len() == 0
+    {
+        val e := __gzip_error()
+        if e == 0
+        {
+            r> ""
+        }
+        if e == 1
+        {
+            r> GzipError::BadHeader
+        }
+        if e == 3
+        {
+            r> GzipError::TooLarge
+        }
+        if e == 4
+        {
+            r> GzipError::Checksum
+        }
+        r> GzipError::BadData
+    }
+    r> out
+}

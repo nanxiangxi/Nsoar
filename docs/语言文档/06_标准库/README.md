@@ -34,11 +34,11 @@ impt "strlib"
 | [`regexp`](#regexp) | 正则表达式（编译为 NFA 指令数组） |
 | [`hash`](#hash) / [`hex`](#hex) | SHA-256（原始 32 字节 + hex）/ 十六进制编解码 |
 | [`crypto`](#crypto) | HMAC-SHA256、常量时间比较、OS 安全随机 |
-| [`crypto`](#crypto) | HMAC-SHA256、常量时间比较、OS 安全随机 |
+| [`compress`](#compress) | gzip 压缩/解压（输出上限、CRC32/ISIZE 校验） |
 | [`base64`](#base64) | RFC 4648 base64（标准 / URL 安全，带/不带填充） |
 
-> `crypto`（HMAC/AES/安全随机）与 `compress`（gzip/zip）尚未实现；
-> 新增前必须遵守 `docs/开发流程/加密与压缩安全边界.md`（平台后端、测试向量、
+> `crypto` 已提供 HMAC/CSPRNG/常量时间比较（AES 仍须平台后端）；
+> `compress` 已提供 gzip（解压带输出上限）。zip 尚未实现，新增前必须遵守 `docs/开发流程/加密与压缩安全边界.md`（平台后端、测试向量、
 > 解压上限与 zip 路径安全等约束）。
 | [`big`](#big) | 任意精度十进制整数 |
 | [`builtins`](#builtins) | 字符串/整数底层内置函数 |
@@ -616,6 +616,16 @@ if ok {
 `crypto` 不提供 AES/非对称/TLS；这些必须走平台后端。`std/rand` 是非安全 PRNG，
 不能用于密钥、nonce、令牌。
 
+## compress
+
+| 函数 | 说明 |
+|---|---|
+| `compress.Compress(data) : string` | gzip 压缩（固定 Huffman + LZ77） |
+| `compress.Decompress(data, maxBytes) : string !GzipError` | 解压；超过 `maxBytes` 返回 `GzipError.TooLarge`，校验 CRC32/ISIZE；错误：`BadHeader`/`BadData`/`TooLarge`/`Checksum` |
+
+解压必须给输出上限（防压缩炸弹）。`zip` 尚未提供；路径穿越校验是
+zip 读取实现的前置条件。
+
 ---
 
 ## hex
@@ -770,5 +780,6 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `70_time_unix` | UnixMs 是 epoch 墙钟、本地偏移范围 |
 | `71_flag` | `--k=v` / `--k v` / 布尔开关 / 位置参数 |
 | `72_crypto_hmac` | RFC 4231 HMAC 向量、二进制安全 SHA-256、CSPRNG、常量时间比较 |
+| `73_gzip` | 跨实现 gzip 解码、往返、解压上限、CRC 错误、二进制安全 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

@@ -1,0 +1,34 @@
+// 错误组函数返回字符串局部变量：元组持有一份独立引用，
+// 函数退出释放局部变量后调用方仍可安全使用（回归 ASan UAF）。
+package main
+impt "fmt"
+
+fn build() : string
+{
+    val mut s := ""
+    val mut i := 0
+    for i < 1000
+    {
+        s = s + "hello hello hello world "
+        i = i + 1
+    }
+    r> s
+}
+
+fn g(x i64) : string !E
+{
+    val s := build()
+    if s.len() == 0
+    {
+        r> E::Empty
+    }
+    r> s
+}
+
+fn main()
+{
+    val a := g(0) !> { r> "" }
+    val b := build()
+    fmt.Println(fmt.ToString(a == b))
+    fmt.Println(fmt.ToString(a.len()))
+}

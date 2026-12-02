@@ -483,6 +483,24 @@ func valueVRID(v nir.Value) (int, bool) {
 	return 0, false
 }
 
+// aliasVRID 沿 ptrtoint/inttoptr/bitcast 别名链解析到源 VR。
+// retain 的配对必须穿过这些无损转换：错误元组的 value 槽是 i64，
+// 字符串先 ptrtoint 再 struct.set；否则副本写入会被误判为转移。
+func (a *fnLeak) aliasVRID(v nir.Value) (int, bool) {
+	id, ok := valueVRID(v)
+	if !ok {
+		return 0, false
+	}
+	for depth := 0; depth < 8; depth++ {
+		src, ok := a.alias[id]
+		if !ok || src == id {
+			break
+		}
+		id = src
+	}
+	return id, true
+}
+
 // stringAliasSink 该指令消费的字符串值（复制语义下由新拥有者持有）。
 func stringAliasSink(inst nir.Instruction) (nir.Value, bool) {
 	switch x := inst.(type) {
@@ -526,7 +544,7 @@ func (a *fnLeak) collectStringAliases() {
 			// retain 指令：登记一份待配对的副本引用（不改变源令牌）。
 			if c, ok := inst.(*nir.CallInst); ok && c != nil {
 				if c.Func == "nsoar_string_retain" && len(c.Args) >= 1 {
-					if id, ok := valueVRID(c.Args[0]); ok {
+					if id, ok := a.aliasVRID(c.Args[0]); ok {
 						pend[id]++
 					}
 					return
@@ -539,7 +557,7 @@ func (a *fnLeak) collectStringAliases() {
 						if !c.ArgOwned[i] {
 							continue
 						}
-						if id, ok := valueVRID(arg); ok && pend[id] > 0 {
+						if id, ok := a.aliasVRID(arg); ok && pend[id] > 0 {
 							pend[id]--
 							copied[i] = true
 						}
@@ -554,7 +572,7 @@ func (a *fnLeak) collectStringAliases() {
 			if !ok {
 				return
 			}
-			id, ok := valueVRID(val)
+			id, ok := a.aliasVRID(val)
 			if !ok || pend[id] == 0 {
 				return
 			}

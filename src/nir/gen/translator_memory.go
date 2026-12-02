@@ -1703,6 +1703,12 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 			}
 			block.AddInst(&nir.StructNewInst{Result: tupleVR, Name: fn.ReturnType,
 				Fields: make([]nir.Value, 2), FieldTypes: []string{valueSlotType, "i16"}})
+			// 字符串成功值：元组持有一份独立引用（与普通返回相同的
+			// retain 语义）；局部变量随后由 scope_end 释放。缺这一条时
+			// 调用方拿到的是函数退出即被释放的指针（ASan use-after-free）。
+			if valueTypeName == "string" && t.returnNeedsRetain(stmt.Values[0]) {
+				t.emitRetain(block, val)
+			}
 			// 错误元组的 value 槽：按声明的成功类型打包
 			// （指针 ptrtoint、f64 位模式保留、窄整数扩展、128 位原样），取回时对称还原。
 			val = t.coerceReturnOrArg(block, val, stmt.Values[0], valueTypeName)

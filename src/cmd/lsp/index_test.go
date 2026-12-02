@@ -264,6 +264,7 @@ func TestStdNewAPIsVisibleToCompletion(t *testing.T) {
 		{"crypto", "Hmac", []string{"HmacSha256", "HmacSha256Hex"}},
 		{"crypto", "Random", []string{"RandomBytes"}},
 		{"hash", "Sha256", []string{"Sha256", "Sha256Hex"}},
+		{"compress", "", []string{"Compress", "Decompress"}},
 	}
 	for _, c := range cases {
 		dir := versionedDir(filepath.Join(std, c.pkg))

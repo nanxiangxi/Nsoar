@@ -1,0 +1,53 @@
+package main
+impt "compress"
+impt "fmt"
+impt "hex"
+impt "strlib"
+
+fn main()
+{
+    // Go compress/gzip 生成的动态 Huffman 流（跨实现解码）
+    val fixture, ok := hex.Decode("1f8b08000000000000ffca2bce4f2c5248afca2c5048cbac28292d4ab552c848cdc9c94721cbf38b7252b800010000ffffebaca93e2c000000")
+    val text := compress.Decompress(fixture, 1000) !> {
+        r> "ERR"
+    }
+    fmt.Println(text)
+
+    // 往返 + 上限
+    val mut big := ""
+    val mut i := 0
+    for i < 1000
+    {
+        big = big + "hello hello hello world "
+        i = i + 1
+    }
+    val packed := compress.Compress(big)
+    val back := compress.Decompress(packed, 1000000) !> {
+        r> ""
+    }
+    fmt.Println(fmt.ToString(back == big))
+    val small := compress.Decompress(packed, 10) !> {
+        r> "E:" + error
+    }
+    fmt.Println(small)
+
+    // 二进制安全（含 NUL）
+    val bin := "a" + strlib.FromRune(0) + "b" + strlib.FromRune(0) + "c"
+    val bp := compress.Compress(bin)
+    val bback := compress.Decompress(bp, 100) !> {
+        r> "ERR"
+    }
+    fmt.Println(fmt.ToString(bback == bin))
+
+    // 头错误 / CRC 错误
+    val bad := compress.Decompress("not gzip", 100) !> {
+        r> "E:" + error
+    }
+    fmt.Println(bad)
+    val n := packed.len()
+    val mut corrupt := strlib.SubStr(packed, 0, n - 8) + strlib.FromRune(0) + strlib.SubStr(packed, n - 7, 7)
+    val crc := compress.Decompress(corrupt, 1000000) !> {
+        r> "E:" + error
+    }
+    fmt.Println(crc)
+}
