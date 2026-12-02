@@ -151,3 +151,48 @@ jobs:
 
       - name: Performance gate
         run: go run examples/bench/ci_bench.go -rounds 3
+
+  bench-windows:
+    name: bench-windows
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      NSOAR_NATIVE: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+
+      - name: Setup MSVC (Windows)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Ensure LLVM (Windows)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+            $llvmBin = "C:\Program Files\LLVM\bin"
+            if (Test-Path $llvmBin) { "$llvmBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          }
+          clang --version
+          llvm-ar --version
+
+      - name: Build compiler
+        working-directory: src
+        run: |
+          mkdir -p ../Nsoar/bin
+          go build -o ../Nsoar/bin/nsoar.exe .
+
+      - name: Build stdlib
+        working-directory: src
+        run: ../Nsoar/bin/nsoar.exe std
+
+      - name: Performance gate
+        run: go run examples/bench/ci_bench.go -rounds 3

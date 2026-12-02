@@ -644,7 +644,8 @@ GitHub Actions（`.github/workflows/ci.yml`）在 Ubuntu 24.04 与 Windows 2022 
 | `go-<os>` | `go build ./...` / `go test ./...` / `go vet ./...` |
 | `nsoar-<os>` | 从源码构建编译器 → `nsoar std` → 全量 conformance |
 | Linux 额外 | conformance `--asan` |
-| `bench-linux` | 性能门禁：6 个基准与 Go/Rust 交错对照，比值超限即失败（见 `docs/开发流程/性能门禁.md`） |
+| `bench-linux` / `bench-windows` | 性能门禁：6 个基准与 Go/Rust 交错对照，比值超限即失败（见 `docs/开发流程/性能门禁.md`） |
+| 工具链 e2e | `fmt_semantics.sh`（幂等性 + 语义保持）与 `mod_verify.sh`（离线校验和）在双平台执行 |
 
 CI 使用系统 LLVM（Linux apt 安装 clang/lld/llvm；Windows 用 MSVC x64 环境并确保
 clang/llvm-ar 可用），以 `NSOAR_NATIVE=0` 关闭 `-march=native`，保持不同 runner

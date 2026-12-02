@@ -1,0 +1,8 @@
+// 运行期移位越界：panic 必须带源码文件:行
+package main
+fn main()
+{
+    val a i8 = 1
+    val n := 8
+    val x := a << n
+}

@@ -1060,7 +1060,7 @@ func (cg *Codegen) emitDiv(inst *nir.DivInst) {
 	} else {
 		// 整数除法走运行时检查（sdiv 除零是硬件异常，无用户可见信息 → panic 带消息）。
 		// 无符号 64 位使用 udiv 版本（高位为 1 时按有符号会得到错误结果）。
-		cg.emitGuardedDivMod(inst.Result, inst.LHS, inst.RHS, inst.Typ, true)
+		cg.emitGuardedDivMod(inst.Result, inst.LHS, inst.RHS, inst.Typ, true, cg.instLine(inst))
 	}
 	cg.vrTypes[inst.Result.ID] = llType
 }
@@ -1095,7 +1095,7 @@ func (cg *Codegen) emitMod(inst *nir.ModInst) {
 		cg.output.WriteString(fmt.Sprintf("  %s = %s i64 %s, %s\n", result, op, cg.resolve(inst.LHS), cg.resolve(inst.RHS)))
 	} else {
 		// 整数取模走运行时检查（srem 对零取模是硬件异常 → panic 带消息）
-		cg.emitGuardedDivMod(inst.Result, inst.LHS, inst.RHS, inst.Typ, false)
+		cg.emitGuardedDivMod(inst.Result, inst.LHS, inst.RHS, inst.Typ, false, cg.instLine(inst))
 	}
 	cg.vrTypes[inst.Result.ID] = llType
 }
@@ -1229,7 +1229,7 @@ func (cg *Codegen) emitBitNot(inst *nir.BitNotInst) {
 }
 
 func (cg *Codegen) emitShl(inst *nir.ShlInst) {
-	cg.emitGuardedShift(inst.Result, inst.LHS, inst.RHS, inst.Typ, "shl")
+	cg.emitGuardedShift(inst.Result, inst.LHS, inst.RHS, inst.Typ, "shl", cg.instLine(inst))
 }
 
 func (cg *Codegen) emitShr(inst *nir.ShrInst) {
@@ -1238,7 +1238,7 @@ func (cg *Codegen) emitShr(inst *nir.ShrInst) {
 	if _, unsigned, ok := intTypeInfo(inst.Typ); ok && unsigned {
 		op = "lshr"
 	}
-	cg.emitGuardedShift(inst.Result, inst.LHS, inst.RHS, inst.Typ, op)
+	cg.emitGuardedShift(inst.Result, inst.LHS, inst.RHS, inst.Typ, op, cg.instLine(inst))
 }
 
 // emitGuardedDivMod 把整数除法/取模**直接发射成 IR 指令**，不再调用 C 运行时。
@@ -1248,7 +1248,7 @@ func (cg *Codegen) emitShr(inst *nir.ShrInst) {
 //
 // 这些是**编译器语义底座**，用 IR 发射而非库函数：既消除自引用
 // （Nsoar 的 `/` 不再依赖 C 函数），也让 LLVM 能做常量传播与强度削减。
-func (cg *Codegen) emitGuardedDivMod(resultVR *nir.VirtualRegister, lhs, rhs nir.Value, typ string, isDiv bool) {
+func (cg *Codegen) emitGuardedDivMod(resultVR *nir.VirtualRegister, lhs, rhs nir.Value, typ string, isDiv bool, line int) {
 	bits, unsigned, ok := intTypeInfo(typ)
 	if !ok {
 		bits = 64
@@ -1277,6 +1277,10 @@ func (cg *Codegen) emitGuardedDivMod(resultVR *nir.VirtualRegister, lhs, rhs nir
 
 	lhsS, rhsS := cg.resolve(lhs), cg.resolve(rhs)
 	result := cg.vrName(resultVR)
+
+	// 除零路径的源码位置（D254）：常量除数已被语义层拒绝，这里只处理
+	// 运行期除数；在守卫前写一次「文件:行」，panic 输出才不会是 ":0"。
+	cg.emitPosUpdate(cg.curFnFile, line, false)
 
 	// ---- 常量除数：直接发射裸指令（D269）----
 	//
@@ -1416,7 +1420,7 @@ func (cg *Codegen) constShiftAmount(v nir.Value) (int64, bool) {
 
 // emitGuardedShift 把移位**直接发射成 IR 指令**；位数为负或 >= 位宽时 panic。
 // 窄整数先按 64 位计算再截断（与旧运行时行为一致）。
-func (cg *Codegen) emitGuardedShift(resultVR *nir.VirtualRegister, lhs, rhs nir.Value, typ, op string) {
+func (cg *Codegen) emitGuardedShift(resultVR *nir.VirtualRegister, lhs, rhs nir.Value, typ, op string, line int) {
 	ll := bitOpLLType(typ)
 	width := llvmIntWidth(ll)
 	lhsS, rhsS := cg.resolve(lhs), cg.resolve(rhs)
@@ -1462,6 +1466,7 @@ func (cg *Codegen) emitGuardedShift(resultVR *nir.VirtualRegister, lhs, rhs nir.
 	bigPanicBB := fmt.Sprintf("%%sh_bp.%d", n)
 
 	// 负位数 → 「移位位数为负」；>= 位宽 → 「移位位数越界」（诊断与原运行时一致）
+	cg.emitPosUpdate(cg.curFnFile, line, false)
 	cg.output.WriteString(fmt.Sprintf("  %s = icmp slt i64 %s, 0\n", neg, rhsS))
 	cg.output.WriteString(fmt.Sprintf("  br i1 %s, label %s, label %s\n", neg, negPanicBB, okBB))
 	cg.output.WriteString(fmt.Sprintf("%s:\n", lblOf(okBB)))
@@ -2814,7 +2819,7 @@ func (cg *Codegen) emitFPToSi(inst *nir.FPToSiInst) {
 	// NaN 与任何数比较都为 false，因此 NaN 也会落到 panic 分支
 	// （用 `fcmp ord` 单独判 NaN，避免 `x < lo || x > hi` 对 NaN 全 false 的漏洞）。
 	if bits, unsigned, ok := intTypeInfo(inst.To); ok && from != "" {
-		cg.emitGuardedFPToInt(result, cg.resolve(inst.Val), from, to, bits, unsigned)
+		cg.emitGuardedFPToInt(result, cg.resolve(inst.Val), from, to, bits, unsigned, cg.instLine(inst))
 		cg.vrTypes[inst.Result.ID] = to
 		return
 	}
@@ -2828,7 +2833,7 @@ func (cg *Codegen) emitFPToSi(inst *nir.FPToSiInst) {
 // 否则才发 fptosi。区间端点用 double 常量表示——对于 64 位目标，
 // i64 的 2^63 与 u64 的 2^64 在 double 下都精确可表示（2 的幂），
 // 所以边界判定不会因舍入出错。
-func (cg *Codegen) emitGuardedFPToInt(result, x, from, to string, bits int, unsigned bool) {
+func (cg *Codegen) emitGuardedFPToInt(result, x, from, to string, bits int, unsigned bool, line int) {
 	n := cg.shSeq()
 	lo := fmt.Sprintf("%%fp2i_lo.%d", n)
 	hi := fmt.Sprintf("%%fp2i_hi.%d", n)
@@ -2851,6 +2856,7 @@ func (cg *Codegen) emitGuardedFPToInt(result, x, from, to string, bits int, unsi
 	}
 	// fptosi 的合法区间是 [lo, hi)：上界 2^(bits-1) 本身已越界。
 	// 用 `x >= hi` 判定越界更准确（x == hi 时 fptosi 是 poison）。
+	cg.emitPosUpdate(cg.curFnFile, line, false)
 	cg.output.WriteString(fmt.Sprintf("  %s = fcmp olt %s %s, %s\n", ltLo, from, x, llvmFPLit(loVal)))
 	cg.output.WriteString(fmt.Sprintf("  %s = fcmp oge %s %s, %s\n", gtHi, from, x, llvmFPLit(hiVal)))
 	cg.output.WriteString(fmt.Sprintf("  %s = fcmp uno %s %s, %s\n", isNan, from, x, x))

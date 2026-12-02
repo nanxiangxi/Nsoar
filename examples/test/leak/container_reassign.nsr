@@ -1,0 +1,16 @@
+// S8 泄漏回归：容器变量重新赋值时旧值必须在赋值点（或作用域收尾）
+// 有归宿。历史上这里走「泄漏优先」回退，每次迭代泄漏一份数组。
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a []i64 = []
+    val mut i i64 = 0
+    for i < 600000
+    {
+        a = [1, 2, 3]
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(a.len()))
+}
