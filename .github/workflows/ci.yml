@@ -118,6 +118,7 @@ jobs:
           bash ../examples/test/fmt_semantics.sh
           bash ../examples/test/mod_verify.sh
           bash ../examples/test/webapp_smoke.sh
+          bash ../examples/test/demo_smoke.sh
 
   bench-linux:
     name: bench-linux
@@ -243,6 +244,7 @@ jobs:
           bash examples/test/fmt_semantics.sh
           bash examples/test/mod_verify.sh
           bash examples/test/webapp_smoke.sh
+          bash examples/test/demo_smoke.sh
 
       - name: Performance gate
         run: go run examples/bench/ci_bench.go -rounds 3

@@ -85,6 +85,7 @@ fn MarkDone(dir string, id i64) : bool {
     if at < 0 {
         r> false
     } else {
+        assume(at < notes.len())
         notes[at] = Note { id: notes[at].id, done: true, text: notes[at].text }
         Save(dir, notes)
         r> true
@@ -98,6 +99,7 @@ fn Remove(dir string, id i64) : bool {
     if at < 0 {
         r> false
     } else {
+        assume(at < notes.len())
         notes.remove(at)
         Save(dir, notes)
         r> true

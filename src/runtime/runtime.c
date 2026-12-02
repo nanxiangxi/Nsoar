@@ -179,7 +179,10 @@ long long nsoar_time_local_offset(void) {
     utc.tm_isdst = -1; /* 让 mktime 按当前日期自动判定夏令时 */
     time_t as_local = mktime(&utc);
     if (as_local == (time_t)-1) return 0;
-    long long diff = (long long)as_local - (long long)now;
+    /* mktime 把 UTC 字段当作**本地**时间解释：东区（UTC+8）得到的
+     * epoch 比真实时间**早** 8 小时，diff 为负。因此结果取反才是
+     * 「东为正」的偏移（与 Go time.Local 的约定一致）。 */
+    long long diff = (long long)now - (long long)as_local;
     return diff / 60;
 }
 
@@ -202,6 +205,24 @@ void nsoar_ensure_timer_resolution(void) {
     typedef UINT (WINAPI *begin_period_fn)(UINT);
     begin_period_fn fn = (begin_period_fn)(void*)GetProcAddress(winmm, "timeBeginPeriod");
     if (fn) (void)fn(1);
+#endif
+}
+
+/* 墙钟（Unix epoch 毫秒）：time.UnixMs。与 nsoar_time_ms（系统运行时长）
+ * 不同，这里返回自 1970-01-01 起的毫秒数，可用于格式化为日历时间。 */
+long long nsoar_time_unix_ms(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    ULARGE_INTEGER u;
+    GetSystemTimeAsFileTime(&ft);
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    /* 100ns 单位；1601-01-01 到 1970-01-01 相差 11644473600 秒。 */
+    return (long long)(u.QuadPart / 10000ULL) - 11644473600000LL;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
 #endif
 }
 

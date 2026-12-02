@@ -211,6 +211,7 @@ func (o *optimizer) negatedGuardFacts(cmp *nir.ICmpInst) []guardFact {
 		return nil
 	}
 	rhsConst, rhsIsConst := cmp.RHS.(*nir.ConstInt)
+	lhsConst, lhsIsConst := cmp.LHS.(*nir.ConstInt)
 	lhsVar := o.valueName(cmp.LHS)
 	lhsLen := o.arrLenKeyOf(cmp.LHS)
 	rhsLen := o.arrLenKeyOf(cmp.RHS)
@@ -246,6 +247,26 @@ func (o *optimizer) negatedGuardFacts(cmp *nir.ICmpInst) []guardFact {
 		if lhsVar != "" && rhsLen != "" {
 			// i >= len 为假 ⇒ i < len（早退越界守卫的常见写法）
 			out = append(out, guardFact{varName: lhsVar, upperKey: rhsLen})
+		}
+	case "ne": // lhs != rhs 为假 ⇒ lhs == rhs
+		// 长度等式：早退写法 `if parts.len() != 3 { r> ... }`。
+		if lhsLen != "" && rhsIsConst {
+			out = append(out, guardFact{lenKey: lhsLen, lenMin: rhsConst.Val})
+		}
+		if rhsLen != "" && lhsIsConst {
+			out = append(out, guardFact{lenKey: rhsLen, lenMin: lhsConst.Val})
+		}
+		if lhsVar != "" && lhsLen == "" && rhsIsConst {
+			out = append(out,
+				guardFact{varName: lhsVar, hasLower: true, lower: rhsConst.Val},
+				guardFact{varName: lhsVar, hasUpperConst: true, upperConst: rhsConst.Val + 1})
+		}
+		if rhsLen == "" && lhsIsConst {
+			if name := o.valueName(cmp.RHS); name != "" {
+				out = append(out,
+					guardFact{varName: name, hasLower: true, lower: lhsConst.Val},
+					guardFact{varName: name, hasUpperConst: true, upperConst: lhsConst.Val + 1})
+			}
 		}
 	}
 	return out
@@ -317,6 +338,37 @@ func (o *optimizer) guardFactsFromCmp(cmp *nir.ICmpInst) []guardFact {
 				if cmp.Cond == "sgt" {
 					f.lower = ci.Val + 1
 				}
+			}
+		}
+	case "eq": // lhs == rhs
+		// 长度等式：`len(arr) == C` ⇒ len >= C（常量下标证明足够）。
+		if lhsLen != "" {
+			if ci, ok := cmp.RHS.(*nir.ConstInt); ok {
+				out = append(out, guardFact{lenKey: lhsLen, lenMin: ci.Val})
+			}
+		}
+		if rhsLen != "" {
+			if ci, ok := cmp.LHS.(*nir.ConstInt); ok {
+				out = append(out, guardFact{lenKey: rhsLen, lenMin: ci.Val})
+			}
+		}
+		// 变量等式：`i == C` ⇒ i >= C 且 i < C+1。
+		if lhsVar != "" && lhsLen == "" {
+			if ci, ok := cmp.RHS.(*nir.ConstInt); ok {
+				f := addVar(lhsVar)
+				f.hasLower = true
+				f.lower = ci.Val
+				f.hasUpperConst = true
+				f.upperConst = ci.Val + 1
+			}
+		}
+		if rhsVar != "" && rhsLen == "" {
+			if ci, ok := cmp.LHS.(*nir.ConstInt); ok {
+				f := addVar(rhsVar)
+				f.hasLower = true
+				f.lower = ci.Val
+				f.hasUpperConst = true
+				f.upperConst = ci.Val + 1
 			}
 		}
 	}

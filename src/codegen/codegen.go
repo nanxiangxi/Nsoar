@@ -646,7 +646,7 @@ func (cg *Codegen) emitFunction(fn *nir.Function) {
 	}
 	// main 接收命令行参数（argc/argv）并存入运行时全局（os.ArgCount/os.Arg 使用）
 	if cg.isMainFunc {
-		paramsStr = "i32 %argc, i8** %argv"
+		paramsStr = "i32 %__main.argc, i8** %__main.argv"
 		if !cg.declaredFns["@nsoar_saved_argc"] {
 			// 定义在 runtime.c，.ll 侧仅外部声明
 			cg.pendingDecls = append(cg.pendingDecls,
@@ -767,8 +767,8 @@ func (cg *Codegen) emitBlock(block *nir.BasicBlock) {
 				cg.markAsDeclared("nsoar_init_console")
 			}
 			cg.output.WriteString("  call void @nsoar_init_console()\n")
-			cg.output.WriteString("  store i32 %argc, i32* @nsoar_saved_argc\n")
-			cg.output.WriteString("  store i8** %argv, i8*** @nsoar_saved_argv\n")
+			cg.output.WriteString("  store i32 %__main.argc, i32* @nsoar_saved_argc\n")
+			cg.output.WriteString("  store i8** %__main.argv, i8*** @nsoar_saved_argv\n")
 			// 全局变量先于任何依赖成员的初始化执行（nsr_init_globals 由
 			// 运行时提供；没有全局初值时该符号不存在，跳过）。
 			if cg.mod != nil && cg.mod.GetFunction("nsr_init_globals") != nil {

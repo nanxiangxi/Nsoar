@@ -77,6 +77,19 @@ fn Arg(i i64) : string {
     r> __os_arg(i)
 }
 
+// Argv 返回完整参数数组（含程序名）；配合 std/flag 使用。
+fn Argv() : []string {
+    val mut out []string = []
+    val n := ArgCount()
+    val mut i := 0
+    for i < n
+    {
+        out.push(Arg(i))
+        i = i + 1
+    }
+    r> out
+}
+
 // Exit 终止进程并返回退出码（用于 CLI 错误路径）
 //
 // 直接声明并调用 libc 的 exit——与 Rust 的

@@ -1,0 +1,10 @@
+package main
+impt "fmt"
+impt "log"
+fn main()
+{
+    log.SetLevel(log.LevelError)
+    log.Debug("hidden")
+    log.Info("hidden")
+    fmt.Println(fmt.ToString(log.Level()))
+}

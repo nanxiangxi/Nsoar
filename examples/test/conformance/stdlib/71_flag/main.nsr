@@ -1,0 +1,13 @@
+package main
+impt "fmt"
+impt "flag"
+fn main()
+{
+    val argv := ["prog", "--name=alice", "--port", "9090", "in.txt", "extra", "--verbose"]
+    val a := flag.Parse(argv)
+    fmt.Println(a.Get("name"))
+    fmt.Println(fmt.ToString(a.Int("port", 8080)))
+    fmt.Println(fmt.ToString(a.Bool("verbose")))
+    fmt.Println(a.Pos(0) + "," + a.Pos(1))
+    fmt.Println(fmt.ToString(a.PosCount()))
+}

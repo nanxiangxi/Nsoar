@@ -1,0 +1,13 @@
+package main
+impt "fmt"
+impt "strlib"
+impt "time"
+fn main()
+{
+    val ms := time.UnixMs()
+    fmt.Println(fmt.ToString(ms > 1700000000000))
+    val year := strlib.SubStr(time.Format(ms), 0, 4)
+    fmt.Println(fmt.ToString(strlib.ToInt(year) >= 2024))
+    val off := time.LocalOffsetMinutes()
+    fmt.Println(fmt.ToString(off >= -720 && off <= 840))
+}

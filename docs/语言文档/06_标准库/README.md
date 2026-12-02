@@ -20,7 +20,13 @@ impt "strlib"
 | [`sort`](#sort) | 排序（含泛型比较器） |
 | [`slices`](#slices) | 切片工具（含泛型版本） |
 | [`collections`](#collections) | 高阶函数：Map/Filter/Reduce（含泛型版本） |
-| [`time`](#time) | 计时、休眠、UTC 日期/时间格式化、固定偏移时区 |
+| [`time`](#time) | 计时、UnixMs 墙钟、休眠、UTC 日期/时间格式化、固定偏移时区 |
+| [`log`](#log) | 分级日志（stderr，本地时间戳） |
+| [`rand`](#rand) | 伪随机数（xorshift64*，实例与包级默认） |
+| [`flag`](#flag) | 命令行参数解析（`--k=v` / `-k v` / 布尔开关） |
+| [`log`](#log) | 分级日志（stderr，本地时间戳） |
+| [`rand`](#rand) | 伪随机数（xorshift64*，实例与包级默认） |
+| [`flag`](#flag) | 命令行参数解析（--k=v / -k v / 布尔开关） |
 | [`sync`](#sync) | Mutex / Semaphore / Atomic / WaitGroup / Once |
 | [`net`](#net) | TCP 监听与连接 |
 | [`http`](#http) | HTTP/1.1 客户端（纯 Nsoar，基于 `net`） |
@@ -190,6 +196,7 @@ fmt.Println(r.ReadLine())
 |---|---|
 | `os.ArgCount() : i64` | 参数个数（含程序名） |
 | `os.Arg(i) : string` | 第 i 个参数（越界返回空串） |
+| `os.Argv() : []string` | 完整参数数组（含程序名），配合 `std/flag` |
 | `os.Exit(code)` | 结束进程 |
 | `os.StartProcess(cmd) : Process` | 启动子进程（shell 语义；stdin/stdout/stderr 管道） |
 | `os.StartProcessArgv(exe, args) : Process` | 不经 shell 启动（argv 数组，args 不含 argv[0]） |
@@ -380,7 +387,8 @@ fmt.Println(collections.Reduce(doubled, fn(a i64, b i64) : i64 { r> a + b }, 0))
 
 | 函数 | 说明 |
 |---|---|
-| `time.NowMs() : i64` | 毫秒时间戳 |
+| `time.NowMs() : i64` | 系统运行时长毫秒（单调；**不是** Unix epoch） |
+| `time.UnixMs() : i64` | Unix epoch 墙钟毫秒（用于日历格式化） |
 | `time.NowUs() : i64` | 微秒单调时钟 |
 | `time.Sleep(ms)` | 休眠 |
 | `time.Since(t0)` / `SinceMs(t0)` | 耗时（微秒 / 毫秒） |
@@ -399,6 +407,46 @@ fmt.Println(collections.Reduce(doubled, fn(a i64, b i64) : i64 { r> a + b }, 0))
 
 `ParseDate` 与 `Civil`/`Format` 互为逆运算；公历换算使用 Howard Hinnant 的 400 年周期算法，负时间戳（1969 及更早）
 按 UTC 正确回退；UTC 格式化不做本地时区转换。时区支持是**固定偏移**（调用方传入分钟数，或取系统当前偏移），不依赖 tzdata，也不处理历史时区规则。
+
+`NowMs`/`NowUs` 是单调计时器（系统运行时长），不能当日期用；取当前日历时间请用
+`time.UnixMs()` 再交给 `Civil`/`Format`/`FormatInZone`。`LocalOffsetMinutes()` 东为正
+（UTC+8 返回 `480`），取不到时返回 0。
+
+---
+
+## log
+
+分级日志写 **stderr**，带本地时间戳：
+
+| 函数 | 说明 |
+|---|---|
+| `log.SetLevel(level)` / `Level()` | 级别：`LevelDebug`/`LevelInfo`/`LevelWarn`/`LevelError` |
+| `log.Debug(msg)` / `Info` / `Warn` / `Error` | 低于当前级别的调用直接丢弃 |
+
+## rand
+
+纯 Nsoar 的 xorshift64* 伪随机数；**非密码学安全**。
+
+| 函数 | 说明 |
+|---|---|
+| `rand.Rng.New(seed) : Rng` | 独立实例（可复现实验/并发） |
+| `r.Int()` / `r.Intn(n)` | `[0, 2^63)` / `[0, n)` |
+| `r.Float()` / `r.Bool()` | `[0,1)` / 布尔 |
+| `rand.Seed(s)` / `rand.Int()` / `Intn` / `Float` / `Bool` | 包级默认实例（全局写入由编译器隐藏锁保护） |
+
+## flag
+
+命令行参数解析（纯 Nsoar，无反射）：
+
+| 函数 | 说明 |
+|---|---|
+| `flag.Parse(argv) : Args` | 支持 `--k=v`、`--k v`、`-k v`、布尔开关 `--verbose`、`--` 终止符 |
+| `a.Get(name)` / `a.Has(name)` | 字符串值 / 是否存在 |
+| `a.Int(name, def)` / `a.Bool(name)` | 类型化读取（解析失败回落默认值） |
+| `a.Pos(i)` / `a.PosCount()` | 位置参数 |
+
+布尔开关若后面紧跟位置参数，请写成 `--verbose=true`（或把开关放在末尾），
+否则 `-v value` 会按“开关带值”解释。
 
 ---
 
@@ -687,5 +735,9 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `63_url_encoding` | Query/Path 编解码、非法转义、非 ASCII 字节 |
 | `64_mime` | TypeByExt/Extension：大小写、前导点、charset、未知类型 |
 | `65_time_zone` | RFC3339 ±HH:MM 解析、格式化、LocalOffsetMinutes 范围 |
+| `68_rand` | xorshift 可复现、Intn/Float、包级 Seed 重置 |
+| `69_log` | 级别过滤（低于阈值不写 stderr） |
+| `70_time_unix` | UnixMs 是 epoch 墙钟、本地偏移范围 |
+| `71_flag` | `--k=v` / `--k v` / 布尔开关 / 位置参数 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

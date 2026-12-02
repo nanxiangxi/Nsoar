@@ -17,7 +17,7 @@ checksum = "sha256:960256deecbbfdaa47b421c7a266000d1ef737ed2427b901ff72ee2104704
 name = "os"
 version = "1.0.0"
 source = "stdlib"
-checksum = "sha256:ac5f62075b34dca6de86c1ba9cddd0fc513718d34b27f61d120025fefde30a6c"
+checksum = "sha256:0b94691dae11c690e144e50be4820527470e28d113977dee4e78d5084a2f71ec"
 
 [[packages]]
 name = "strlib"
@@ -35,4 +35,4 @@ checksum = "sha256:ecb5a436dadc1828ed4d228da6635bd6489d4f3319068565db3b516d8221a
 name = "time"
 version = "1.0.0"
 source = "stdlib"
-checksum = "sha256:72fd522d796db331f9376e0761a298f9a806bf20dccefb986b47b9c464fcf2b4"
+checksum = "sha256:e62274b34874ff5a05627044422e341a3f1282c4343d239a3a8cb87c9324ba6f"

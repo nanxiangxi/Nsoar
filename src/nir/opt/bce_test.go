@@ -647,3 +647,61 @@ func TestEarlyReturnGuardProvesAccess(t *testing.T) {
 	}
 }
 
+
+// 等值守卫：if xs.len() == 3 { xs[2] } 必须证明。
+func TestGuardFactsEqLen(t *testing.T) {
+	m := nir.NewModule("t")
+	fn := nir.NewFunction("f", "i64")
+	entry := fn.NewBlock("entry")
+	body := fn.NewBlock("body")
+	xs := &nir.VirtualRegister{ID: 1}
+	entry.AddInst(&nir.ValDeclInst{Name: "xs", Typ: "[]i64", Init: xs})
+	xsRef := &nir.VirtualRegister{ID: 2}
+	entry.AddInst(&nir.ValRefInst{Result: xsRef, Name: "xs", Typ: "[]i64"})
+	ln := &nir.VirtualRegister{ID: 3}
+	entry.AddInst(&nir.ArrLenInst{Result: ln, Arr: xsRef})
+	cmp := &nir.ICmpInst{Result: &nir.VirtualRegister{ID: 4}, Cond: "eq", LHS: ln, RHS: &nir.ConstInt{Val: 3}, Typ: "i64"}
+	entry.AddInst(cmp)
+	entry.SetTerminator(&nir.CondBranchInst{Cond: cmp.Result, ThenBlock: body, ElseBlock: fn.NewBlock("exit")})
+	xsRef2 := &nir.VirtualRegister{ID: 5}
+	body.AddInst(&nir.ValRefInst{Result: xsRef2, Name: "xs", Typ: "[]i64"})
+	get := &nir.ArrGetInst{Result: &nir.VirtualRegister{ID: 6}, Arr: xsRef2, Index: &nir.ConstInt{Val: 2}, ElemType: "i64"}
+	body.AddInst(get)
+	body.SetTerminator(&nir.ReturnInst{Val: get.Result})
+	m.AddFunction(fn)
+	o := &optimizer{module: m, bulkFillByFunc: map[string]map[string]fillFact{}}
+	o.proveBoundsInFunction(fn)
+	if !get.BoundsProven {
+		t.Fatal("len(xs) == 3 应证明 xs[2] 在界内")
+	}
+}
+
+// 等值早退：if xs.len() != 3 { return } 之后 xs[2] 必须证明。
+func TestEarlyReturnNeGuard(t *testing.T) {
+	m := nir.NewModule("t")
+	fn := nir.NewFunction("f", "i64")
+	entry := fn.NewBlock("entry")
+	body := fn.NewBlock("body")
+	early := fn.NewBlock("early")
+	xs := &nir.VirtualRegister{ID: 1}
+	entry.AddInst(&nir.ValDeclInst{Name: "xs", Typ: "[]i64", Init: xs})
+	xsRef := &nir.VirtualRegister{ID: 2}
+	entry.AddInst(&nir.ValRefInst{Result: xsRef, Name: "xs", Typ: "[]i64"})
+	ln := &nir.VirtualRegister{ID: 3}
+	entry.AddInst(&nir.ArrLenInst{Result: ln, Arr: xsRef})
+	cmp := &nir.ICmpInst{Result: &nir.VirtualRegister{ID: 4}, Cond: "ne", LHS: ln, RHS: &nir.ConstInt{Val: 3}, Typ: "i64"}
+	entry.AddInst(cmp)
+	entry.SetTerminator(&nir.CondBranchInst{Cond: cmp.Result, ThenBlock: early, ElseBlock: body})
+	early.SetTerminator(&nir.ReturnInst{Val: &nir.ConstInt{Val: -1}})
+	xsRef2 := &nir.VirtualRegister{ID: 5}
+	body.AddInst(&nir.ValRefInst{Result: xsRef2, Name: "xs", Typ: "[]i64"})
+	get := &nir.ArrGetInst{Result: &nir.VirtualRegister{ID: 6}, Arr: xsRef2, Index: &nir.ConstInt{Val: 2}, ElemType: "i64"}
+	body.AddInst(get)
+	body.SetTerminator(&nir.ReturnInst{Val: get.Result})
+	m.AddFunction(fn)
+	o := &optimizer{module: m, bulkFillByFunc: map[string]map[string]fillFact{}}
+	o.proveBoundsInFunction(fn)
+	if !get.BoundsProven {
+		t.Fatal("len(xs) != 3 早退后应证明 xs[2] 在界内")
+	}
+}

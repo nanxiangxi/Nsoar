@@ -1,0 +1,16 @@
+package main
+impt "fmt"
+impt "rand"
+fn main()
+{
+    val mut r := rand.Rng.New(12345)
+    fmt.Println(fmt.ToString(r.Intn(100)))
+    fmt.Println(fmt.ToString(r.Intn(100)))
+    val f := r.Float()
+    fmt.Println(fmt.ToString(f >= 0.0 && f < 1.0))
+    rand.Seed(7)
+    val a := rand.Intn(10)
+    rand.Seed(7)
+    val b := rand.Intn(10)
+    fmt.Println(fmt.ToString(a == b))
+}

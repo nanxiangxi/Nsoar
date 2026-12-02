@@ -9,6 +9,7 @@ impt "strlib"
 // 内部指令声明（由运行时实现）
 intrinsic fn __time_ms() : i64
 intrinsic fn __time_us() : i64
+intrinsic fn __time_unix_ms() : i64
 intrinsic fn __sleep_ms(ms i64) : i64
 intrinsic fn __time_local_offset() : i64
 
@@ -18,12 +19,19 @@ fn NowUs() : i64 {
     r> __time_us()
 }
 
-// NowMs 墙钟毫秒（单调递增；用于计时与基准测试）
+// NowMs 系统运行时长毫秒（单调递增；用于计时与基准测试）。
+// 注意：它不是 Unix epoch 墙钟时间；格式化日历时间请用 UnixMs。
 // val t0 := time.NowMs()
 // ... work ...
 // fmt.Println(time.NowMs() - t0)
 fn NowMs() : i64 {
     r> __time_ms()
+}
+
+// UnixMs 返回 Unix epoch 墙钟毫秒（1970-01-01 起），可用于
+// Civil/Format/FormatInZone 等日历格式化函数。
+fn UnixMs() : i64 {
+    r> __time_unix_ms()
 }
 
 // Sleep 挂起当前任务 ms 毫秒（Fiber 感知：不阻塞 worker 线程）。
