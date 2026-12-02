@@ -525,6 +525,15 @@ static void nsoar_sha256_final(nsoar_sha256_ctx* c, unsigned char hash[32]) {
     }
 }
 
+/* Nsoar 字符串长度：布局 [rc:8][len:8][bytes...]，指针指向 bytes。
+ * 不能用 strlen——字符串可以包含 NUL（文件/网络二进制数据）。 */
+static long long nsoar_cstr_len(const char* s) {
+    long long len;
+    if (!s) return 0;
+    memcpy(&len, s - 8, sizeof(len));
+    return len > 0 ? len : 0;
+}
+
 /* 返回 malloc 的 "sha256:" + 64 hex 字符；失败返回 NULL。 */
 char* nsoar_hash_sha256_hex(const char* data) {
     static const char hexd[] = "0123456789abcdef";
@@ -534,7 +543,7 @@ char* nsoar_hash_sha256_hex(const char* data) {
     int i;
     if (!out) return NULL;
     nsoar_sha256_init(&c);
-    nsoar_sha256_update(&c, (const unsigned char*)data, strlen(data));
+    nsoar_sha256_update(&c, (const unsigned char*)data, (size_t)nsoar_cstr_len(data));
     nsoar_sha256_final(&c, hash);
     memcpy(out, "sha256:", 7);
     for (i = 0; i < 32; i++) {
@@ -547,6 +556,16 @@ char* nsoar_hash_sha256_hex(const char* data) {
         free(out);
         return s;
     }
+}
+
+/* 32 字节 SHA-256 原始摘要（二进制安全；HMAC 用）。 */
+char* nsoar_hash_sha256_raw(const char* data) {
+    nsoar_sha256_ctx c;
+    unsigned char hash[32];
+    nsoar_sha256_init(&c);
+    nsoar_sha256_update(&c, (const unsigned char*)data, (size_t)nsoar_cstr_len(data));
+    nsoar_sha256_final(&c, hash);
+    return nsoar_string_new((const char*)hash, 32);
 }
 
 /* ===== 子进程执行并捕获输出（nsoar test / nsoar build 用）===== */
@@ -1207,4 +1226,64 @@ long long nsoar_os_proc_start_argv_blob(const char* exe, const char* blob, long 
     long long r = nsoar_os_proc_start_argv(exe, argv, argc);
     free(argv);
     return r;
+}
+
+/* ===== OS 安全随机（crypto.RandomBytes）=====
+ * Windows：advapi32 的 RtlGenRandom（SystemFunction036，动态解析，不新增导入库）；
+ * POSIX：/dev/urandom。失败返回空串，由 crypto.Available() 报告。 */
+char* nsoar_crypto_random(long long n);
+char* nsoar_crypto_random(long long n) {
+    if (n <= 0) return nsoar_string_new("", 0);
+    char* buf = (char*)malloc((size_t)n);
+    if (!buf) return nsoar_string_new("", 0);
+#ifdef _WIN32
+    typedef int (WINAPI* nsoar_rtl_gen_fn)(void*, unsigned long);
+    static nsoar_rtl_gen_fn fn = NULL;
+    static int tried = 0;
+    if (!tried) {
+        tried = 1;
+        HMODULE h = LoadLibraryA("advapi32.dll");
+        if (h) fn = (nsoar_rtl_gen_fn)(void*)GetProcAddress(h, "SystemFunction036");
+    }
+    if (!fn || !fn(buf, (unsigned long)n)) {
+        free(buf);
+        return nsoar_string_new("", 0);
+    }
+#else
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) {
+        free(buf);
+        return nsoar_string_new("", 0);
+    }
+    long long got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, buf + got, (size_t)(n - got));
+        if (r <= 0) break;
+        got += r;
+    }
+    close(fd);
+    if (got != n) {
+        free(buf);
+        return nsoar_string_new("", 0);
+    }
+#endif
+    {
+        char* s = nsoar_string_new(buf, n);
+        free(buf);
+        return s;
+    }
+}
+
+long long nsoar_crypto_available(void);
+long long nsoar_crypto_available(void) {
+#ifdef _WIN32
+    HMODULE h = LoadLibraryA("advapi32.dll");
+    if (!h) return 0;
+    return GetProcAddress(h, "SystemFunction036") != NULL;
+#else
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return 0;
+    close(fd);
+    return 1;
+#endif
 }

@@ -32,7 +32,9 @@ impt "strlib"
 | [`http`](#http) | HTTP/1.1 客户端（纯 Nsoar，基于 `net`） |
 | [`json`](#json) | JSON 解析与序列化（递归 `Value` 枚举） |
 | [`regexp`](#regexp) | 正则表达式（编译为 NFA 指令数组） |
-| [`hash`](#hash) / [`hex`](#hex) | 哈希 / 十六进制编解码 |
+| [`hash`](#hash) / [`hex`](#hex) | SHA-256（原始 32 字节 + hex）/ 十六进制编解码 |
+| [`crypto`](#crypto) | HMAC-SHA256、常量时间比较、OS 安全随机 |
+| [`crypto`](#crypto) | HMAC-SHA256、常量时间比较、OS 安全随机 |
 | [`base64`](#base64) | RFC 4648 base64（标准 / URL 安全，带/不带填充） |
 
 > `crypto`（HMAC/AES/安全随机）与 `compress`（gzip/zip）尚未实现；
@@ -592,6 +594,30 @@ if ok {
 
 ---
 
+## hash
+
+| 函数 | 说明 |
+|---|---|
+| `hash.Sha256(data) : string` | 32 字节原始 SHA-256（二进制安全，可含 NUL） |
+| `hash.Sha256Hex(data) : string` | `sha256:<64 位小写 hex>` |
+
+## crypto
+
+安全边界见 `docs/开发流程/加密与压缩安全边界.md`。
+
+| 函数 | 说明 |
+|---|---|
+| `crypto.HmacSha256(key, msg) : string` | 32 字节 HMAC-SHA256（RFC 2104） |
+| `crypto.HmacSha256Hex(key, msg) : string` | 小写 hex HMAC |
+| `crypto.EqualConstantTime(a, b) : bool` | 恒定时间比较（MAC/标签） |
+| `crypto.RandomBytes(n) : string` | OS CSPRNG（Windows RtlGenRandom / `/dev/urandom`） |
+| `crypto.Available() : bool` | 本平台是否有 CSPRNG 后端 |
+
+`crypto` 不提供 AES/非对称/TLS；这些必须走平台后端。`std/rand` 是非安全 PRNG，
+不能用于密钥、nonce、令牌。
+
+---
+
 ## hex
 
 | 函数 | 说明 |
@@ -743,5 +769,6 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `69_log` | 级别过滤（低于阈值不写 stderr） |
 | `70_time_unix` | UnixMs 是 epoch 墙钟、本地偏移范围 |
 | `71_flag` | `--k=v` / `--k v` / 布尔开关 / 位置参数 |
+| `72_crypto_hmac` | RFC 4231 HMAC 向量、二进制安全 SHA-256、CSPRNG、常量时间比较 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

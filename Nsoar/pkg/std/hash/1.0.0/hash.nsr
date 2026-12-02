@@ -11,3 +11,10 @@ intrinsic fn __hash_sha256_hex(data string) : string
 fn Sha256Hex(data string) : string {
     r> __hash_sha256_hex(data)
 }
+
+// Sha256 返回 32 字节原始摘要（二进制安全，可含 NUL）。
+intrinsic fn __hash_sha256_raw(data string) : string
+
+fn Sha256(data string) : string {
+    r> __hash_sha256_raw(data)
+}

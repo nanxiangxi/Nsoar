@@ -1,0 +1,87 @@
+package crypto
+
+impt "strlib"
+impt "hex"
+
+// ============================================================================
+// crypto —— 安全原语（HMAC-SHA256 / 常量时间比较 / OS 安全随机）
+//
+// 安全边界见 docs/开发流程/加密与压缩安全边界.md：
+//   - HMAC 与常量时间比较是纯 Nsoar（无秘密相关分支/查表）；
+//   - 安全随机来自操作系统 CSPRNG（不属于 std/rand 的 PRNG）；
+//   - AES/非对称/TLS 由平台后端提供，不在本包实现。
+// ============================================================================
+
+intrinsic fn __hash_sha256_raw(data string) : string
+intrinsic fn __crypto_random(n i64) : string
+intrinsic fn __crypto_available() : i64
+
+val BlockSize i64 = 64
+
+// Sha256 返回 32 字节原始摘要（二进制安全）。
+fn Sha256(data string) : string {
+    r> __hash_sha256_raw(data)
+}
+
+// Available 报告本平台是否提供 OS CSPRNG 后端。
+fn Available() : bool {
+    r> __crypto_available() != 0
+}
+
+// RandomBytes 返回 n 字节 OS 安全随机数；后端不可用时返回空串。
+fn RandomBytes(n i64) : string {
+    r> __crypto_random(n)
+}
+
+// EqualConstantTime 恒定时间比较（用于 MAC/标签）。长度不同直接返回 false；
+// 长度信息本身不视为秘密。
+fn EqualConstantTime(a string, b string) : bool {
+    if a.len() != b.len()
+    {
+        r> false
+    }
+    val mut diff := 0
+    val mut i := 0
+    for i < a.len()
+    {
+        diff = diff | (strlib.ByteAt(a, i) ^ strlib.ByteAt(b, i))
+        i = i + 1
+    }
+    r> diff == 0
+}
+
+fn padBlock(key string, pad i64) : string {
+    val mut k := key
+    if k.len() > BlockSize
+    {
+        k = __hash_sha256_raw(k)
+    }
+    val buf := mem.alloc(BlockSize + 1)
+    val mut i := 0
+    for i < BlockSize
+    {
+        val mut kb := 0
+        if i < k.len()
+        {
+            kb = strlib.ByteAt(k, i)
+        }
+        buf.offset(i).cast<u8>().store(u8(kb ^ pad))
+        i = i + 1
+    }
+    val out := mem.stringFrom(buf, BlockSize)
+    mem.free(buf)
+    r> out
+}
+
+// HmacSha256 返回 32 字节 HMAC-SHA256（RFC 2104）。
+fn HmacSha256(key string, msg string) : string {
+    val inner := padBlock(key, 0x36)
+    val ih := __hash_sha256_raw(inner + msg)
+    val outer := padBlock(key, 0x5c)
+    r> __hash_sha256_raw(outer + ih)
+}
+
+// HmacSha256Hex 返回小写十六进制 HMAC。
+fn HmacSha256Hex(key string, msg string) : string {
+    r> hex.Encode(HmacSha256(key, msg))
+}
