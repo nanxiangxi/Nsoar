@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -294,7 +295,7 @@ func (cg *Codegen) generate(module *nir.Module) string {
 	// 这是纯代码布局效应：两版循环的机器码逐字节相同。LLVM 的
 	// -align-all-* 只能在循环前插入**会被执行**的 NOP（每次调用 4 周期，
 	// 30M 次调用代价 25ms，反而更慢），因此这里改为在函数前放一个
-	// **不会被调用**的 48 字节私有填充函数：它自己 64B 对齐，函数紧随其
+	// **不会被调用**的 48 字节填充函数：它自己 64B 对齐，函数紧随其
 	// 后 → 入口固定为 0x30 mod 64，填充位于函数标号之前、永不执行。
 	//   NSOAR_FN_ALIGN_PAD=0 关闭（默认开启，仅作用于自递归函数）。
 	alignPads := make(map[*nir.Function]string)
@@ -307,7 +308,25 @@ func (cg *Codegen) generate(module *nir.Module) string {
 			if !simpleSelfRecursiveFn(fn) {
 				continue
 			}
-			name := fmt.Sprintf("__nsoar_align_pad_%d", len(alignPads))
+			// 链接器开启 --gc-sections 时，private 符号会被 LTO 内部化后
+			// 连同 section 一起丢弃（即使列进 llvm.compiler.used），导致
+			// fib 失去布局收益、慢 15%。这里用**外部**符号，由 build 阶段
+			// 以 --undefined=<pad> 显式钉住；名字带函数名避免多模块链接时
+			// 两个包都定义 __nsoar_align_pad_0 而重复定义。
+			var b strings.Builder
+			b.WriteString("__nsoar_align_pad_")
+			for _, c := range fn.Name {
+				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+					(c >= '0' && c <= '9') || c == '_' {
+					b.WriteRune(c)
+				} else {
+					b.WriteByte('_')
+				}
+				if b.Len() > 80 {
+					break
+				}
+			}
+			name := b.String()
 			alignPads[fn] = name
 			usedSyms = append(usedSyms, name)
 		}
@@ -328,10 +347,11 @@ func (cg *Codegen) generate(module *nir.Module) string {
 	// 函数
 	for _, fn := range module.Functions {
 		if pad, ok := alignPads[fn]; ok {
-			// 空操作的 48 字节私有函数：64B 对齐 + `.fill 47` + `ret`，
+			// 空操作的 48 字节函数：64B 对齐 + `.fill 47` + `ret`，
 			// 目标函数紧随其后 → 入口 ≡ 0x30 mod 64。永不调用。
+			// 必须为外部符号：--gc-sections 会回收 private 的填充段。
 			cg.output.WriteString(fmt.Sprintf(
-				"define private void @%s() align 64 {\n  call void asm sideeffect \".fill 47,1,0x90\", \"\"()\n  ret void\n}\n\n", pad))
+				"define void @%s() align 64 {\n  call void asm sideeffect \".fill 47,1,0x90\", \"\"()\n  ret void\n}\n\n", pad))
 		}
 		cg.emitFunction(fn)
 	}
@@ -1905,8 +1925,23 @@ func (cg *Codegen) emitSlotCopy(dst, src, step, tmp string) {
 		cg.output.WriteString(fmt.Sprintf("  store %s %s, i8* %s\n", t, tmp, dst))
 		return
 	default:
-		// 内联值结构体元素（24/32/… 字节）：整块字节复制（无 ARC 语义，
-		// 源/目标是已按字段语义构造好的本体字节）。
+		// 内联值结构体（24/32/… 字节）：按 8 字节字槽展开拷贝。
+		// 此前一律 call nsoar_mem_copy，trees 每节点一次真实调用；
+		// 展开后 LLVM 能把字段构造与写入合并，实测热路径更接近 Rust Vec::push。
+		// 超过 64 字节仍走运行时，避免 IR 膨胀。
+		n, convErr := strconv.Atoi(step)
+		if convErr == nil && n > 16 && n <= 64 && n%8 == 0 {
+			for off := 0; off < n; off += 8 {
+				s := fmt.Sprintf("%s.c%d", tmp, off)
+				d := fmt.Sprintf("%s.d%d", tmp, off)
+				v := fmt.Sprintf("%s.v%d", tmp, off)
+				cg.output.WriteString(fmt.Sprintf("  %s = getelementptr i8, i8* %s, i64 %d\n", s, src, off))
+				cg.output.WriteString(fmt.Sprintf("  %s = getelementptr i8, i8* %s, i64 %d\n", d, dst, off))
+				cg.output.WriteString(fmt.Sprintf("  %s = load i64, i8* %s, align 8\n", v, s))
+				cg.output.WriteString(fmt.Sprintf("  store i64 %s, i8* %s, align 8\n", v, d))
+			}
+			return
+		}
 		cg.ensureRuntimeDecl("void", "nsoar_mem_copy", "i8*, i8*, i64")
 		cg.output.WriteString(fmt.Sprintf("  call void @nsoar_mem_copy(i8* %s, i8* %s, i64 %s)\n",
 			dst, src, step))

@@ -1883,7 +1883,13 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 		if cfg.sanitize != "" {
 			rtOpt = "-O1" // ASan 推荐 -O1：既保留行号又不过度优化
 		}
-		compileArgs := []string{"-c", "--target=" + platform.Triple, "-Wno-override-module", rtOpt, "-o", runtimeO, runtimeC}
+		// 函数/数据分段：链接时 --gc-sections 会丢弃未引用的运行时函数
+		// （TLS、网络、子进程等）。Windows 上这些函数静态导入 WS2_32 /
+		// CRYPT32 / Secur32，哪怕空程序也要加载它们——实测空程序启动
+		// 22.8ms/100 → 21.5ms/100，接近 Rust。-ffunction-sections 不改变
+		// 优化级别，也不影响被实际引用的函数（ld 保留其所在 section）。
+		compileArgs := []string{"-c", "--target=" + platform.Triple, "-Wno-override-module", rtOpt,
+			"-ffunction-sections", "-fdata-sections", "-o", runtimeO, runtimeC}
 		if canLTO(platform, debugInfo, cfg.sanitize) {
 			compileArgs = append(compileArgs, ltoFlag) // 见 D258：与 Nsoar 运行时一起 LTO
 		}
@@ -1976,6 +1982,22 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	// 链接也显式指定目标三元组（此前只有编译阶段传，跨架构时链接仍用宿主 ABI）。
 	// 注意：跨架构链接仍需要对应 sysroot/交叉库；缺失时 clang 会给出明确错误。
 	clangArgs := []string{"--target=" + platform.Triple, "-Wno-override-module", "-o", exeFile, llFile}
+	// 丢弃未引用的运行时 section（与上面的 -ffunction-sections 配套）。
+	// 只用于 GNU 风格链接（mingw/ELF）；MSVC 目标由 lld-link 自己管理，
+	// 传 --gc-sections 会报错。NSOAR_GC_SECTIONS=0 可关闭（诊断用）。
+	if !strings.Contains(platform.Triple, "msvc") && os.Getenv("NSOAR_GC_SECTIONS") != "0" {
+		clangArgs = append(clangArgs, "-Wl,--gc-sections")
+		// 自递归函数的布局填充段永不调用，--gc-sections 会把它回收。
+		// codegen 用外部符号 + llvm.compiler.used 生成它，这里再显式
+		// --undefined=<pad> 钉住；否则 fib 失去 64B 布局收益（慢 ~15%）。
+		seenPad := map[string]bool{}
+		for _, m := range regexp.MustCompile(`@(__nsoar_align_pad_[A-Za-z0-9_]+)`).FindAllStringSubmatch(llIR, -1) {
+			if len(m) > 1 && !seenPad[m[1]] {
+				seenPad[m[1]] = true
+				clangArgs = append(clangArgs, "-Wl,--undefined="+m[1])
+			}
+		}
+	}
 	if extra := os.Getenv("NSOAR_CFLAGS"); extra != "" {
 		clangArgs = append(clangArgs, strings.Fields(extra)...)
 	}
