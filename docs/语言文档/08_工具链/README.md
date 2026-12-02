@@ -181,7 +181,8 @@ nsoar build path/to/project # 指定项目目录
 > conformance、std、泄漏套件与真实设备验证。当前只有 Windows
 > `windows-gnu-amd64` 与 Ubuntu 主机跑过完整门禁；Android/iOS/HarmonyOS/
 > macOS 仍属于「可构建、待系统性验证」阶段，详见
-> `docs/开发流程/平台支持验证矩阵.md`。
+> `docs/开发流程/平台支持验证矩阵.md` 与
+> `docs/开发流程/标准库可移植性审计.md`。
 
 | 目标 | 状态 | 说明 |
 |---|---|---|
