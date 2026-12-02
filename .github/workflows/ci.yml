@@ -196,3 +196,51 @@ jobs:
 
       - name: Performance gate
         run: go run examples/bench/ci_bench.go -rounds 3
+
+  nsoar-macos:
+    name: nsoar-${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-13 = Intel, macos-14 = Apple Silicon
+        os: [macos-13, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      NSOAR_NATIVE: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+
+      - name: Build compiler
+        working-directory: src
+        run: |
+          mkdir -p ../Nsoar/bin
+          go build -o ../Nsoar/bin/nsoar .
+
+      - name: Build stdlib
+        working-directory: src
+        run: ../Nsoar/bin/nsoar std
+
+      - name: Conformance
+        working-directory: src
+        run: ../Nsoar/bin/nsoar test ../examples/test/conformance
+
+      - name: Conformance ASan
+        working-directory: src
+        run: ../Nsoar/bin/nsoar test --asan ../examples/test/conformance
+
+      - name: Leak suite
+        working-directory: src
+        run: ../examples/test/leak/run.sh
+
+      - name: Toolchain e2e (fmt + mod verify)
+        run: |
+          bash examples/test/fmt_semantics.sh
+          bash examples/test/mod_verify.sh
+
+      - name: Performance gate
+        run: go run examples/bench/ci_bench.go -rounds 3

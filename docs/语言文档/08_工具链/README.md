@@ -641,18 +641,22 @@ nsoar run main.nsr -- --flag x # `--` 之后的参数传给程序
 透传程序的退出码，不额外加 `错误:` 前缀。`run` 不接受 `-o/--output`
 （产物始终在临时目录）。
 
-## 11. CI 双平台矩阵
+## 11. CI 三平台矩阵
 
-GitHub Actions（`.github/workflows/ci.yml`）在 Ubuntu 24.04 与 Windows 2022 上并行执行：
+GitHub Actions（`.github/workflows/ci.yml`）在 Ubuntu 24.04、Windows 2022 与
+macOS 13/14（Intel + Apple Silicon）上并行执行：
 
 | Job | 内容 |
 |---|---|
 | `go-<os>` | `go build ./...` / `go test ./...` / `go vet ./...` |
 | `nsoar-<os>` | 从源码构建编译器 → `nsoar std` → 全量 conformance |
-| Linux 额外 | conformance `--asan` |
-| `bench-linux` / `bench-windows` | 性能门禁：6 个基准与 Go/Rust 交错对照，比值超限即失败（见 `docs/开发流程/性能门禁.md`） |
-| 工具链 e2e | `fmt_semantics.sh`（幂等性 + 语义保持）与 `mod_verify.sh`（离线校验和）在双平台执行 |
+| Linux / macOS 额外 | conformance `--asan` |
+| 泄漏套件 | Linux 用 mguard；macOS 用 `time -l` 峰值 RSS 等价断言 |
+| `bench-linux` / `bench-windows` | 性能门禁：6 个基准与 Go/Rust 交错对照，比值超限即失败 |
+| `nsoar-macos` | 性能门禁 + fmt/mod e2e（待 runner 验证后升级为 A 级平台） |
+| 工具链 e2e | `fmt_semantics.sh`（幂等性 + 语义保持）与 `mod_verify.sh`（离线校验和）在各平台执行 |
 
-CI 使用系统 LLVM（Linux apt 安装 clang/lld/llvm；Windows 用 MSVC x64 环境并确保
-clang/llvm-ar 可用），以 `NSOAR_NATIVE=0` 关闭 `-march=native`，保持不同 runner
-之间的可复现性。Windows 走 MSVC 目标（`windows-amd64`），不依赖随附 mingw 工具链。
+CI 使用系统 LLVM（Linux apt / Windows 确保 clang / macOS Xcode CLT），以
+`NSOAR_NATIVE=0` 关闭 `-march=native`，保持不同 runner 之间的可复现性。
+Windows CI 走默认的 `windows-gnu-amd64`（随附 llvm-mingw），MSVC ABI 目标
+尚未进入完整 CI。

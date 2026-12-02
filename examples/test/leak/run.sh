@@ -25,12 +25,38 @@ MB=${NSOAR_LEAK_MB:-8}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
+# guard_run <MB> <seconds> <command...>
+# 有 mguard 时沿用硬内存上限；macOS 没有 mguard 时用 /usr/bin/time -l
+# 读 maximum resident set size 做等价的峰值内存断言（CI macOS runner）。
+guard_run() {
+	local mb=$1 sec=$2
+	shift 2
+	if command -v "$GUARD" >/dev/null 2>&1 || [ -x "$GUARD" ]; then
+		"$GUARD" "$mb" "$sec" "$@"
+		return $?
+	fi
+	if [ "$(uname -s)" = "Darwin" ]; then
+		local tf="$TMP/time.$$.txt"
+		/usr/bin/time -l -o "$tf" "$@"
+		local rc=$?
+		local rss
+		rss=$(awk '/maximum resident set size/{print $1}' "$tf" 2>/dev/null)
+		if [ -n "$rss" ] && [ "$rss" -gt "$((mb * 1024))" ]; then
+			echo "mguard: 峰值 ${rss}KB 超过上限 ${mb}MB" >&2
+			return 99
+		fi
+		return $rc
+	fi
+	echo "找不到内存守卫 $GUARD（macOS 之外需要 mguard）" >&2
+	return 127
+}
+
 fail=0
 pass=0
 for src in examples/test/leak/*.nsr; do
 	name=$(basename "$src" .nsr)
 	if ! NSOAR_LEAK_PROOF=report NSOAR_OWNERSHIP_VERIFY=report \
-		"$GUARD" 4096 120 "$NSOAR" build --output "$TMP/$name.exe" "$src" >/dev/null 2>&1; then
+		guard_run 4096 120 "$NSOAR" build --output "$TMP/$name.exe" "$src" >/dev/null 2>&1; then
 		echo "FAIL(build) $name"
 		fail=$((fail + 1))
 		continue
@@ -41,7 +67,7 @@ for src in examples/test/leak/*.nsr; do
 	if grep -q '"json"\|"http"' "$src"; then
 		probe_mb=24
 	fi
-	out=$("$GUARD" "$probe_mb" 120 "$TMP/$name.exe" 2>&1)
+	out=$(guard_run "$probe_mb" 120 "$TMP/$name.exe" 2>&1)
 	rc=$?
 	if [ $rc -ne 0 ]; then
 		echo "FAIL(oom/crash) $name (rc=$rc)"
