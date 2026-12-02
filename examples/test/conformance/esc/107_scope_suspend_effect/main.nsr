@@ -7,8 +7,8 @@
 //       都不写也能编译——效果分析与 nir/state 的状态机判定不一致
 
 package main
-import "fmt"
-import "time"
+impt "fmt"
+impt "time"
 
 // take 的唯一挂起点在 scope 块体内
 fn take(ch Chan<i64>) : i64

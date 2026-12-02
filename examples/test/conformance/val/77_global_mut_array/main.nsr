@@ -3,7 +3,7 @@
 // 判定点: 副本不受全局修改影响，全局自身更新
 
 package main
-import "fmt"
+impt "fmt"
 
 val mut xs []i64 = [1, 2, 3]
 

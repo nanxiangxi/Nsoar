@@ -2,7 +2,7 @@
 // 设计要求: 含 i128 字段的结构体实现接口，经泛型约束函数调用方法，值保真
 // 判定点: describe(Wrap{v:大数}) 输出大数
 package main
-import "fmt"
+impt "fmt"
 
 interface Display
 {

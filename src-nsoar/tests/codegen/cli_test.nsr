@@ -1,8 +1,8 @@
 // 自举 CLI 命令解析测试。
 package main
-import "fmt"
-import "strlib"
-import "nsoar/cli"
+impt "fmt"
+impt "strlib"
+impt "nsoar/cli"
 
 fn eq(name string, got string, want string) : i64
 {

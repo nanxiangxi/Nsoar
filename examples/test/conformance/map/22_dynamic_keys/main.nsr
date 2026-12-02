@@ -3,7 +3,7 @@
 // 判定点: 变量键、拼接键、调用返回值键都正常工作
 
 package main
-import "fmt"
+impt "fmt"
 
 fn key() : string
 {

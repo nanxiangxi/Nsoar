@@ -2,7 +2,7 @@
 // 设计要求: 函数体单行写法的动机是接口等场景的极简函数，impl 方法同样适用
 // 判定点: impl 内单行方法 fn self sum() : i64 { r> self.x + self.y } 可编译运行
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

@@ -1,7 +1,7 @@
 // Pratt 解析器核心：Token 导航、前缀/中缀分派、程序入口。
 package parser
 
-import (
+impt (
     "strlib"
     "nsoar/lexer"
 )
@@ -118,8 +118,8 @@ struct Parser {
     // filePath 当前源文件路径，用于填新构造节点的位置。
     filePath string
 
-    // pendingImports `import ( ... )` 里的额外导入项。
-    // 语法上 import 是单条语句，但块形式会产生多个导入；
+    // pendingImports `impt ( ... )` 里的额外导入项。
+    // 语法上 impt 是单条语句，但块形式会产生多个导入；
     // 这里先攒着，等 parseProgram 把它们并入 imports 列表。
     pendingImports []Node
     // noStructLit 禁止把 `{` 当结构体字面量的标志。
@@ -460,7 +460,7 @@ fn ParseWithDecls(tokens []lexer.Token, filePath string) : (Node, Diags, []DeclP
     val prog := p.parseProgram()
     r> prog, p.diags, p.declPositions
 }
-// ParseFull 解析并**一次性**取出顶层语句与 import 列表（各自独立副本）。
+// ParseFull 解析并**一次性**取出顶层语句与 impt 列表（各自独立副本）。
 //
 // 给「需要 stmts + imports 同时使用」的调用方（如 semdiff）：prog 是移动
 // 类型，若先 StmtsOf(prog) 再 ImportsOf(prog)，第二次是对已消费 prog 的读取
@@ -567,7 +567,7 @@ impl Parser {
             {
                 if self.pendingImports.len() > 0
                 {
-                    // 批量 import：全部从 pendingImports 取（s 只是占位/首项副本，
+                    // 批量 impt：全部从 pendingImports 取（s 只是占位/首项副本，
                     // 不再单独 push，避免与 pendingImports[0] 重复）。
                     val mut i := 0
                     for i < self.pendingImports.len()
@@ -580,7 +580,7 @@ impl Parser {
                 }
                 else
                 {
-                    // 单条 import：s 就是该导入声明。
+                    // 单条 impt：s 就是该导入声明。
                     imports.push(s)
                 }
             }

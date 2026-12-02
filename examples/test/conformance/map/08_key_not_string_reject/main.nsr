@@ -4,7 +4,7 @@
 // 历史: 本用例原名「键必须是字符串」，D350 引入泛型键后改为正向验证
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

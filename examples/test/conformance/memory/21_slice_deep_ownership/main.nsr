@@ -2,7 +2,7 @@
 // 设计要求: 切片结果拥有独立所有权，源数组修改不影响切片
 // 判定点: 修改 arr[1] 后切片仍读到 20、30
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

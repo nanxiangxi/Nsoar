@@ -28,7 +28,7 @@
 // **为什么不用 []u8 存数位**：`[]u8` 也是移动类型（同 []i64）。
 package big
 
-import "strlib"
+impt "strlib"
 
 // Base 数位的进制（十进制）。
 val Base i64 = 10

@@ -5,7 +5,7 @@
 //         都正确；输出四行（含构造值进容器后求和 2470）
 
 package main
-import "fmt"
+impt "fmt"
 
 fn find(xs []i64, v i64) : Option<i64>
 {

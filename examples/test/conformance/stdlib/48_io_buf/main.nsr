@@ -2,7 +2,7 @@
 // 判定点: BufWriter 缓冲写入/Flush，BufReader 的 ReadN/ReadLine/ReadAll 与 EOF。
 package main
 
-import (
+impt (
     "fmt"
     "io"
     "os"

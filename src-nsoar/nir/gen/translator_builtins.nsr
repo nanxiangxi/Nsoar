@@ -3,7 +3,7 @@
 // 对应 src/nir/gen/translator_builtins.go 的 registerBuiltinToString 一族。
 package gen
 
-import (
+impt (
     "fmt"
     "nsoar/nir"
     "nsoar/parser"

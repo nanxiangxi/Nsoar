@@ -3,7 +3,7 @@
 // 判定点: 函数返回 m["k"] 后原 Map 已释放，调用方仍读到 value
 
 package main
-import "fmt"
+impt "fmt"
 
 fn get() : string
 {

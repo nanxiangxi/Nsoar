@@ -2,7 +2,7 @@
 // 设计要求: 被移动的变量可以重新赋值获得新的所有权
 // 判定点: a 转移给 b 后重新赋值，输出 2 和 1
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

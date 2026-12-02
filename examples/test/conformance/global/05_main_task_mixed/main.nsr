@@ -3,7 +3,7 @@
 // 判定点: main 与 spawn 任务各自增 20000 次，最终 40000
 
 package main
-import "fmt"
+impt "fmt"
 
 val mut G i64 = 0
 

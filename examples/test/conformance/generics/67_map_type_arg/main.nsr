@@ -3,7 +3,7 @@
 // 判定点: Box<map[string]i64> 取到 4；Pair<[]i64,string> 取到 2 与 "x"
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

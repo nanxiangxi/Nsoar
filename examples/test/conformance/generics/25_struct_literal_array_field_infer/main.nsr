@@ -3,7 +3,7 @@
 // 判定点: Box { values: [1, 2, 3] } 推断 T=i64，元素读取正确
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

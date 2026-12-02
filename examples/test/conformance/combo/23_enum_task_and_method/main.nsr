@@ -1,7 +1,7 @@
 // 设计来源: 组合交叉验证（D380）—— 枚举作任务结果 × 泛型枚举 impl 方法 × 返回推断
 // 判定点: Task<枚举> 解构=77；Task<泛型枚举>=88；泛型枚举方法 isSome=true
 package main
-import "fmt"
+impt "fmt"
 
 enum Color
 {

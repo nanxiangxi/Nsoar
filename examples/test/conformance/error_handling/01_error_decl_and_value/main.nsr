@@ -2,7 +2,7 @@
 // 设计要求: `: T !E` 声明可能失败；成功返回 T，失败返回 `E::Tag` 错误值
 // 判定点: 失败路径由 `!> { ... }` 接管并给出回退值，成功路径返回 x*2
 package main
-import "fmt"
+impt "fmt"
 
 fn riskyOp(x i64) : i64 !AppError
 {

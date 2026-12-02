@@ -2,7 +2,7 @@
 // 设计要求: 显式收窄转换截断高位，按目标位宽取补码值
 // 判定点: i64→i32、i64→i8、i64→u8 均截断；u8→i64 可显式转回
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

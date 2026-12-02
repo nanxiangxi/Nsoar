@@ -3,7 +3,7 @@
 // 判定点: val a, b i64 = pair() 两个变量都按 i64 使用
 
 package main
-import "fmt"
+impt "fmt"
 
 fn pair() : (i64, i64)
 {

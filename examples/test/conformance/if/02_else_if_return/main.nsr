@@ -2,7 +2,7 @@
 // 设计要求: r> 结束函数并返回；else if 链按顺序匹配
 // 判定点: 三个分支各自返回不同字符串
 package main
-import "fmt"
+impt "fmt"
 
 fn classify(code i64) : string {
     if code == 404

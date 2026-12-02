@@ -5,7 +5,7 @@
 // 判定点: 同一枚举值可以连续两次传给同参数的函数，且 match 的默认分支里
 //         还能引用 subject 本身。此前 Go 版把这类写法误报成「所有权已转移」。
 package main
-import "fmt"
+impt "fmt"
 
 enum Op
 {

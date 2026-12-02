@@ -2,8 +2,8 @@
 // 设计要求: 包限定函数可作为一等值（pkg.Func）
 // 判定点: val f := strlib.ToUpper; f("abc") 输出 ABC
 package main
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn main()
 {

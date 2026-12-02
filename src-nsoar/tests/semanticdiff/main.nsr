@@ -1,14 +1,14 @@
 // 自举语义差分对照：对目录下每个 .nsr 跑「解析+收集+检查」，输出「路径\t错误数」。
 // 与 Go 版 src/difftool/semdiff 输出同格式，逐行 diff 即知语义层差异。
 package main
-import "fmt"
-import "io"
-import "os"
-import "sort"
-import "strlib"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "io"
+impt "os"
+impt "sort"
+impt "strlib"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 fn collect(dir string, out []string) : []string
 {
@@ -56,7 +56,7 @@ fn semErrors(path string) : i64
     {
         r> n
     }
-    // ① 收集：import 先行（跨包符号发布进主符号表），再收本文件声明。
+    // ① 收集：impt 先行（跨包符号发布进主符号表），再收本文件声明。
     val mut c := semantic.NewCollector(path, "main")
     semantic.CollectImportsArenaInto(c, ast)
     semantic.CollectProjectArenaInto(c, ast)

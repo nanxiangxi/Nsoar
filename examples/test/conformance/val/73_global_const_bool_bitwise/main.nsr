@@ -3,7 +3,7 @@
 // 判定点: 布尔与位运算结果正确
 
 package main
-import "fmt"
+impt "fmt"
 
 val B := (1 < 2) && !false
 val N := (1 << 3) | 2

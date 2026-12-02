@@ -2,8 +2,8 @@
 // 设计要求: 预编译标准库句柄作为结构体字段时，跨模块析构登记仍生效
 // 判定点: 程序正常结束并输出 end（字段析构经运行时登记表调用 sync.Mutex.drop）
 package main
-import "fmt"
-import "sync"
+impt "fmt"
+impt "sync"
 
 struct Holder
 {

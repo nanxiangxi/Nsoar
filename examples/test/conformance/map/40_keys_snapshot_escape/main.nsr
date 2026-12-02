@@ -3,7 +3,7 @@
 // 判定点: 返回 keys 后调用方读到全部键
 
 package main
-import "fmt"
+impt "fmt"
 
 fn keys_of() : []string
 {

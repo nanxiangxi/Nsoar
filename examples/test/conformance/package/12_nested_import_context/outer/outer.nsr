@@ -1,5 +1,5 @@
 package outer
-import "pkgdemo/inner"
+impt "pkgdemo/inner"
 
 fn Value() : i64
 {

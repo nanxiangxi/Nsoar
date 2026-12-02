@@ -7,9 +7,9 @@
 //   3. 性能断言：40KB 文本的 Join/ToLower 必须在上限内完成
 //      （逐字节 SubStr+Join 写法慢 69 倍，Buf 版才达标）
 package main
-import "fmt"
-import "strlib"
-import "time"
+impt "fmt"
+impt "strlib"
+impt "time"
 
 fn main()
 {

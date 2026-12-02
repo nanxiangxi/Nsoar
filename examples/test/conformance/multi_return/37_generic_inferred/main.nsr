@@ -2,7 +2,7 @@
 // 设计要求: 泛型函数可与多返回值组合，返回类型在单态化时确定
 // 判定点: pair<T> 以 i64 与 string 实例化后各自解包正确
 package main
-import "fmt"
+impt "fmt"
 
 fn pair<T>(a T, b T) : (T, T)
 {

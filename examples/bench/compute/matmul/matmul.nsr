@@ -1,8 +1,8 @@
 package main
-import "fmt"
-import "os"
-import "strlib"
-import "time"
+impt "fmt"
+impt "os"
+impt "strlib"
+impt "time"
 
 // 整数矩阵乘（扁平 N×N）：C[i,j] = sum_k A[i,k]*B[k,j]。
 // 三维循环 + 顺序内存访问，考察内存局部性与整数乘加吞吐。与 Go/Rust 逐运算对齐。

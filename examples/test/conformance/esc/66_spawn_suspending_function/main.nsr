@@ -3,7 +3,7 @@
 // 判定点: 子任务发送 1 后主任务 recv 读到 1
 
 package main
-import "fmt"
+impt "fmt"
 
 fn work(ch Chan<i64>)
 {

@@ -2,7 +2,7 @@
 // 设计要求: embed 产物可作为编译期常量参与条件判断。
 // 判定点: 版本串非空分支正确
 package main
-import "fmt"
+impt "fmt"
 
 embed("VERSION.txt")
 val Version string = ""

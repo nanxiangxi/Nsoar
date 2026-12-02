@@ -2,7 +2,7 @@
 // 判定点: 主程序 `struct Conn` 与导入包 net.Conn 同名时，方法符号不冲突。
 package main
 
-import (
+impt (
     "fmt"
     "net"
 )

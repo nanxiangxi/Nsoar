@@ -2,7 +2,7 @@
 // 判定点: Trunc 向零、Clamp 边界、NaN/Inf 构造与判定。
 package main
 
-import (
+impt (
     "fmt"
     "math"
 )

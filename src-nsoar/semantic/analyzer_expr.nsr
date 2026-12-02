@@ -6,7 +6,7 @@
 // `checkUnsafeTree` 的整树遍历在 check_unsafe_arena.nsr（checkArenaExpr）。
 package semantic
 
-import (
+impt (
     "nsoar/core"
     "nsoar/parser"
     "strlib"

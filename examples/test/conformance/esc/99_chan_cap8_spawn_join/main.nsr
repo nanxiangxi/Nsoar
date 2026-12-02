@@ -4,7 +4,7 @@
 // 判定点: 1000 个任务各发一条，主线程收到 1000 条，校验和 0..999 之和
 
 package main
-import "fmt"
+impt "fmt"
 
 fn worker(ch Chan<i64>, id i64)
 {

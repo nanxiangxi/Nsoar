@@ -8,7 +8,7 @@
 // 只有需要读 AST 结构的部分才写 arena 版。
 package semantic
 
-import (
+impt (
     "nsoar/core"
     "nsoar/parser"
     "strlib"
@@ -1126,7 +1126,7 @@ impl Checker {
 
     // expandEmbedPattern 展开 embed 模式为文件列表（按文件名升序）。
     //
-    // 模式相对**当前源文件目录**解析（与 import 相对路径规则一致）。
+    // 模式相对**当前源文件目录**解析（与 impt 相对路径规则一致）。
     fn self expandEmbedPattern(pat string) : []EmbedFile {
         val dir, fpat := embedSplitDir(pat)
         val mut fullDir := embedDirOf(self.file)

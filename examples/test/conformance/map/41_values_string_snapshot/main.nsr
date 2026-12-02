@@ -3,7 +3,7 @@
 // 判定点: 返回 values 后调用方可安全读取
 
 package main
-import "fmt"
+impt "fmt"
 
 fn values_of() : []string
 {

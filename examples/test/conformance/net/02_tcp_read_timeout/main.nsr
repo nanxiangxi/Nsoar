@@ -3,7 +3,7 @@
 // 判定点: 对端 800ms 不发数据，任务内 Read(超时 50ms) 返回空串、TimedOut() 为真
 package main
 
-import (
+impt (
     "fmt"
     "net"
     "time"

@@ -16,7 +16,7 @@ package base64
 // 比特（非规范编码）都返回 ok=false。
 // ============================================================================
 
-import "strlib"
+impt "strlib"
 
 // alphabet 返回字母表前 64 个字符（按 6 位值索引）。
 fn alphabet(url bool) : string

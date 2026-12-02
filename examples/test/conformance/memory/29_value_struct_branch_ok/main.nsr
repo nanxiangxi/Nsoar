@@ -2,7 +2,7 @@
 // 设计要求: 纯值结构在分支内赋值也是复制，分支外源变量仍可用。
 // 判定点: 输出 1 1
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

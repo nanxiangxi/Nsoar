@@ -2,7 +2,7 @@
 // 调用方保持所有权并在作用域结束 drop。曾因语义层把实参按「会修改参数」
 // move 掉、翻译器却按借用不释放 → 每轮泄漏 struct.new 本体（S8-A 拒绝编译）。
 package main
-import "fmt"
+impt "fmt"
 
 struct S
 {

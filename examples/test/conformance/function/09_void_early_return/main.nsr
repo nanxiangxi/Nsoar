@@ -3,7 +3,7 @@
 // 判定点: maybe(true) 只打印 early；maybe(false) 打印 late
 
 package main
-import "fmt"
+impt "fmt"
 
 fn maybe(flag bool)
 {

@@ -3,7 +3,7 @@
 // 判定点: 分支首语句与 '{' 同行、'}' 跨行必须编译失败
 
 package main
-import "fmt"
+impt "fmt"
 
 enum Color
 {

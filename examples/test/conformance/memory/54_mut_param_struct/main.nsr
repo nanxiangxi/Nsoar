@@ -3,7 +3,7 @@
 // 判定点: 被调方改两个字段后，调用方读到新值
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Counter
 {

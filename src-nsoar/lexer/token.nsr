@@ -25,7 +25,7 @@ enum TokenType
 
 	// 关键字
 	PACKAGE         // package
-	IMPORT          // import
+	IMPORT          // impt
 	TYPE            // type
 	STRUCT          // struct
 	ENUM            // enum
@@ -133,7 +133,7 @@ enum TokenType
 val mut gKeywordTable map[string]TokenType = {
     // 关键字
     "package": TokenType.PACKAGE
-    "import": TokenType.IMPORT
+    "impt": TokenType.IMPORT
     "type": TokenType.TYPE
     "struct": TokenType.STRUCT
     "enum": TokenType.ENUM
@@ -259,7 +259,7 @@ fn TokenTypeName(t TokenType) : string {
         TokenType.CHAR_LIT => "CHAR_LIT"
 
         TokenType.PACKAGE => "package"
-        TokenType.IMPORT => "import"
+        TokenType.IMPORT => "impt"
         TokenType.TYPE => "type"
         TokenType.STRUCT => "struct"
         TokenType.ENUM => "enum"

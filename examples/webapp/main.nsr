@@ -19,7 +19,7 @@
 //   nsoar build --target linux-musl-amd64 .     # Linux（静态）
 package main
 
-import (
+impt (
     "fmt"
     "net"
     "os"

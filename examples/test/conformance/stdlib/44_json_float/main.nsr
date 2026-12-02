@@ -2,7 +2,7 @@
 // 判定点: 浮点数字按最短往返表示序列化（1 位到 17 位有效数字逐步尝试）。
 package main
 
-import (
+impt (
     "fmt"
     "json"
     "math"

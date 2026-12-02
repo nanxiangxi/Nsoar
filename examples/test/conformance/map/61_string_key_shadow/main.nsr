@@ -2,7 +2,7 @@
 // 判定点: 循环内 `val k := 拼接串` 与循环外 for-in 变量 `k` 同名时，
 //         前一处 k 仍必须登记作用域释放；否则每轮泄漏一个字符串。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

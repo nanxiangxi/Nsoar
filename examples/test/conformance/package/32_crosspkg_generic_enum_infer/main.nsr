@@ -4,8 +4,8 @@
 //           lib.Maybe.Some(7) 从标注推断实例类型；嵌套构造逐层推断
 // 判定点: 单层推断=7；嵌套 lib.Maybe<lib.Maybe<i64>> 解出 55
 package main
-import "fmt"
-import "gxenuminf/lib"
+impt "fmt"
+impt "gxenuminf/lib"
 
 fn main()
 {

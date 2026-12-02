@@ -3,7 +3,7 @@
 // 判定点: Bad_Field/Get_Value/Upper_Param/Local_Var 均不触发命名错误
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Item
 {

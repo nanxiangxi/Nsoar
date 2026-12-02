@@ -3,7 +3,7 @@
 //           构造从「外层变体载荷字段类型」推断出实例类型（此前内层退化成非法 IR）
 // 判定点: 内层 Box<i64>.Wrap 载荷按 i64 存储，match 解包得 42
 package main
-import "fmt"
+impt "fmt"
 
 enum Box<T>
 {

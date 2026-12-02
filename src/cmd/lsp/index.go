@@ -132,7 +132,7 @@ func (idx *projectIndex) completions(text, prefix string) []map[string]any {
 		}
 	}
 	keywords := []string{
-		"package", "import", "type", "struct", "enum", "interface", "impl",
+		"package", "impt", "type", "struct", "enum", "interface", "impl",
 		"fn", "intrinsic", "extern", "embed", "linkname", "val", "mut",
 		"thread_local", "if", "else", "switch", "select", "case", "default",
 		"for", "break", "continue", "in", "match", "return", "spawn", "scope",

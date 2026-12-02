@@ -4,7 +4,7 @@
 // 别名」retain 一次 —— 每个不同对象多一份引用，2M 轮峰值 99MB。统一 ABI
 // 后调用方不再 retain，callee 的 return retain 就是交出的那份引用。
 package main
-import "fmt"
+impt "fmt"
 
 struct S
 {

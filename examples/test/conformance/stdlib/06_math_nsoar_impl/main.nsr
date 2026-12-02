@@ -4,8 +4,8 @@
 // 判定点: 正/负/零；Min/Max 含负数与相等；**Abs(INT_MIN) 取负溢出回绕为自身**
 //          （与 C 版 `return x < 0 ? -x : x;` 一致，不能变成 panic 或别的值）。
 package main
-import "fmt"
-import "math"
+impt "fmt"
+impt "math"
 
 fn main()
 {

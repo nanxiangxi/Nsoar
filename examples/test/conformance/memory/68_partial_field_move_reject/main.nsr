@@ -2,7 +2,7 @@
 // 设计要求: 已移走的字段不能再读
 // 判定点: 编译期报错「无法读取字段 's.a'：它已经被移动」
 package main
-import "fmt"
+impt "fmt"
 
 struct Pair
 {

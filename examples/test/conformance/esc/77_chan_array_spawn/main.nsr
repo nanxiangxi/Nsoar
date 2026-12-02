@@ -3,7 +3,7 @@
 // 判定点: 生产者发送动态数组，主任务 recv 读到并等待任务结束
 
 package main
-import "fmt"
+impt "fmt"
 
 fn produce(ch Chan<[]string>)
 {

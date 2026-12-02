@@ -4,7 +4,7 @@
 //           返回类型 / 结果类型推断实例（此前被当普通函数调用生成 `call void`）
 // 判定点: 成功路径=42；失败走处理块返回回退值=-99；error 字符串可读
 package main
-import "fmt"
+impt "fmt"
 
 enum Box<T>
 {

@@ -3,8 +3,8 @@
 // 判定点: values.sharedValue 必须编译失败
 
 package main
-import "fmt"
-import "nsoartest/test/fixtures/naming/values"
+impt "fmt"
+impt "nsoartest/test/fixtures/naming/values"
 
 fn main()
 {

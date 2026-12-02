@@ -1,8 +1,8 @@
 // 判定点: 跨包泛型结构体类型实参个数不符 → 编译错误
 package main
 
-import "fmt"
-import "garitydemo/lib"
+impt "fmt"
+impt "garitydemo/lib"
 
 fn main() {
     val b lib.Box<i64, string> = lib.Box<i64, string> { value: 1 }

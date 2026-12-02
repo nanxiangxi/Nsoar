@@ -5,7 +5,7 @@
 //           同一份内存 → 双重释放。
 // 判定点: consume(a) 之后再次使用 a 必须编译失败
 package main
-import "fmt"
+impt "fmt"
 
 struct Bag
 {

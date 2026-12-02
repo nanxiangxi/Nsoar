@@ -14,7 +14,7 @@
 // 类型序列累加（见 ParamOffsetOf），调用方与被调方用同一规则。
 package nir
 
-import "fmt"
+impt "fmt"
 
 // 帧头常量（对应 Go 的 FramePCOffset / FrameResultOffset / FrameResultSize / FrameParamBase）。
 val FramePCOffset i64 = 0

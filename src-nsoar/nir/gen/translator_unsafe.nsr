@@ -6,7 +6,7 @@
 //   translatePtrMethod / emitPtrOffsetInline / emitSmallCopy / offsetOf
 package gen
 
-import (
+impt (
     "strlib"
     "nsoar/nir"
     "nsoar/parser"

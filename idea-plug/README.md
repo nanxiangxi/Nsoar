@@ -17,7 +17,7 @@
 | 注释 | `//` 行注释、`/* */` 块注释（不支持嵌套） |
 | 括号 / 引号 | `()` `[]` `{}` 与 `"` 自动配对 |
 | 代码折叠 | 跨行块、跨行块注释 |
-| 结构视图 | package / import / fn / struct / enum / interface / type / impl（含方法）/ val / thread_local |
+| 结构视图 | package / impt / fn / struct / enum / interface / type / impl（含方法）/ val / thread_local |
 | 语法提示 | 非法字符、未闭合字符串或块注释、括号不配对、分号、`val x: T` 冒号标注、误用 `return` / `var` / `let`、非法 `//build:` 条件 |
 
 ### 模块清单与锁文件（`nsoar.mod` / `nsoar.lock`）

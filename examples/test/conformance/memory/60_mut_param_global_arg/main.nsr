@@ -4,7 +4,7 @@
 // 回归点: 全局实参曾生成非法 IR `call void @f(* %G)`（clang 报 expected type）。
 package main
 
-import "fmt"
+impt "fmt"
 
 val mut G := 0
 val mut GA []i64 = []

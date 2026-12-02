@@ -3,7 +3,7 @@
 // 判定点: SubStr("abc", -1, 2) 运行时 panic
 
 package main
-import "strlib"
+impt "strlib"
 
 fn main()
 {

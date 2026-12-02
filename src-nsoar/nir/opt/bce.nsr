@@ -19,7 +19,7 @@
 // 本 pass 只做「标记」，不删指令，标记走 ArrGetInst.BoundsProven 字段。
 package opt
 
-import "nsoar/nir"
+impt "nsoar/nir"
 
 // LoopFact 一个循环的归纳变量事实（Go: loopFact）。
 //

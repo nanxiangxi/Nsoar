@@ -2,7 +2,7 @@
 // 设计要求: 泛型函数中只读的容器参数是借用，调用后源变量仍可用（特化不改变参数效果）
 // 判定点: count(xs) 返回 3 后 xs.len() 仍为 3；程序正常结束
 package main
-import "fmt"
+impt "fmt"
 
 fn count<T>(xs []T) : i64
 {

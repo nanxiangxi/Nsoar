@@ -2,7 +2,7 @@
 // 设计要求: 多个类型参数的泛型函数可返回不同类型组合
 // 判定点: mix<A, B> 返回 (B, A)，解包后的字符串与数字顺序正确
 package main
-import "fmt"
+impt "fmt"
 
 fn mix<A, B>(a A, b B) : (B, A) { r> b, a }
 

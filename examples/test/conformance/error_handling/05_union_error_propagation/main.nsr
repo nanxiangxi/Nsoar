@@ -2,7 +2,7 @@
 // 设计要求: 调用多个返回不同 `!XXX` 的函数时，签名可声明联合错误类型 `!A !B` 并向上传播
 // 判定点: 联合声明的函数可传播任一子错误；边界处 `!> { ... }` 按实际错误输出对应标签
 package main
-import "fmt"
+impt "fmt"
 
 fn readConfig(ok bool) : i64 !ConfigError
 {

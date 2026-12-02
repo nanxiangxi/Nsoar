@@ -88,7 +88,7 @@ nsoar mod init myproject
 ```nsr
 package main
 
-import "fmt"
+impt "fmt"
 
 // 函数声明
 fn greet(name string) : string
@@ -186,7 +186,7 @@ fn main()
 | `default` | 默认分支 | `for` | 循环 |
 | `break` | 跳出循环 | `continue` | 跳过迭代 |
 | `in` | 遍历关键字 | `r>` | 函数返回 |
-| `y>` | 表达式产出 | `import` | 导入 |
+| `y>` | 表达式产出 | `impt` | 导入 |
 | `package` | 包声明 | `nil` | 空值 |
 | `true` | 真 | `false` | 假 |
 

@@ -4,7 +4,7 @@
 // （Nsoar 无运行期多态）：命令 = 枚举变体，dispatch 用 match。
 package cli
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

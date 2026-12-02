@@ -3,7 +3,7 @@
 //           全小写包级函数不能被同包其他文件访问。
 // 判定点: main.nsr 跨文件调用 a.nsr 的 helper_lower → 编译失败（文件私有）。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

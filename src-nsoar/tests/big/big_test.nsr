@@ -3,7 +3,7 @@
 // 覆盖 SetString / String / Add / Sub / Mul / Quo / Rem / Cmp / IsInt64 / Int64 / Neg。
 package main
 
-import (
+impt (
     "fmt"
     "big"
 )

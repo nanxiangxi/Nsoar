@@ -1,8 +1,8 @@
 package main
-import "fmt"
-import "os"
-import "strlib"
-import "time"
+impt "fmt"
+impt "os"
+impt "strlib"
+impt "time"
 
 // 整数 ALU 密集：线性同余累加，取模保持不溢出。逐运算与 Go/Rust 对齐。
 fn kernel(n i64) : i64 {

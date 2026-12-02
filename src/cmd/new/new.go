@@ -75,7 +75,7 @@ func Create(dir string) error {
 	}
 
 	mainSrc := "package main\n\n" +
-		"import \"fmt\"\n\n" +
+		"impt \"fmt\"\n\n" +
 		"fn main()\n" +
 		"{\n" +
 		"    fmt.Println(\"Hello, " + name + "!\")\n" +

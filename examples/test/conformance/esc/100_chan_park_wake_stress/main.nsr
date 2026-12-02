@@ -6,7 +6,7 @@
 //       容量压到 1，使每个任务每发/收一条都要经历一次完整挂起与唤醒
 
 package main
-import "fmt"
+impt "fmt"
 
 fn producer(ch Chan<i64>, base i64, n i64)
 {

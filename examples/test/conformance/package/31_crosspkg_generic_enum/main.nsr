@@ -3,8 +3,8 @@
 //            跨包 impl 方法
 // 判定点: Some2<i64> 解构=42；递归 Tree 求和=6；Maybe<string>="hi"；isSome=true
 package main
-import "fmt"
-import "gxenum/lib"
+impt "fmt"
+impt "gxenum/lib"
 
 fn main()
 {

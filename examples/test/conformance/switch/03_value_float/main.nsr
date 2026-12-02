@@ -2,7 +2,7 @@
 // 设计要求: 浮点 subject 使用浮点比较
 // 判定点: 2.5 / 3.5 命中多值 case，1.5 命中单值 case
 package main
-import "fmt"
+impt "fmt"
 
 fn label(value f64) : string
 {

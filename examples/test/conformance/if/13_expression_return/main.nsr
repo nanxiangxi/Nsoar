@@ -3,7 +3,7 @@
 // 判定点: pick(true) 返回 a
 
 package main
-import "fmt"
+impt "fmt"
 
 fn pick(f bool) : string
 {

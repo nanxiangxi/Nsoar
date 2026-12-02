@@ -2,7 +2,7 @@
 // 语义 move 标记是函数级静态的；出口释放必须按路径补齐（否则每次 pick(1)
 // 泄漏一个空数组）。
 package main
-import "fmt"
+impt "fmt"
 
 fn pick(n i64) : []i64
 {

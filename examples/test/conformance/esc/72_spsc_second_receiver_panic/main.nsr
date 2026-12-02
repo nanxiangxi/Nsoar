@@ -3,7 +3,7 @@
 // 判定点: 两个任务同时 recv 同一 spsc 通道，panic「只能有一个接收者」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn receiver(ch Chan<i64>)
 {

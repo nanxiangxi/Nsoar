@@ -2,7 +2,7 @@
 // 设计要求: 纯值结构赋值后源变量仍可读字段。
 // 判定点: 输出 1
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

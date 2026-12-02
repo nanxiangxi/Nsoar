@@ -5,7 +5,7 @@
 //         多层递归后返回值内容仍然正确（D339 前：栈槽被下层调用覆盖，读到空串）。
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Pos
 {

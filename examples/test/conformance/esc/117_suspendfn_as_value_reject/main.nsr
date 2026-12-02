@@ -2,7 +2,7 @@
 // 设计要求: 可能挂起的具名函数不能赋给 fn() 值（间接调用无法追踪挂起）
 // 判定点: 编译期报「函数 'willSuspend' 可能挂起，不能赋给函数值」
 package main
-import "time"
+impt "time"
 
 fn willSuspend() : i64
 {

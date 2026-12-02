@@ -3,7 +3,7 @@
 // 判定点: 子任务发送 9 后，阻塞中的 select 被唤醒并读到 9
 
 package main
-import "fmt"
+impt "fmt"
 
 fn sender(ch Chan<i64>)
 {

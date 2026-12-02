@@ -2,7 +2,7 @@
 // 设计要求: 只有 '{' 的右边要求换行；条件可以留在 '{' 左侧同一行
 // 判定点: `if x == 1 {` + 换行分支体合法；`} else {` 同行写法合法
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

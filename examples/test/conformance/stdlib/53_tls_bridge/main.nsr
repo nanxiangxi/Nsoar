@@ -3,7 +3,7 @@
 // 依赖: PATH 中的 openssl（不可用时输出 tls=skip）。
 package main
 
-import (
+impt (
     "fmt"
     "net"
     "os"

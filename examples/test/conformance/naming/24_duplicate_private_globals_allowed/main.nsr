@@ -3,8 +3,8 @@
 // 判定点: varsdup 的 a.nsr/b.nsr 各有 val helper，GetA/GetB 分别得到 1/2
 
 package main
-import "fmt"
-import "nsoartest/test/fixtures/naming/varsdup"
+impt "fmt"
+impt "nsoartest/test/fixtures/naming/varsdup"
 
 fn main()
 {

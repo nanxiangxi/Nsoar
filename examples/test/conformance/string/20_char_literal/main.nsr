@@ -2,7 +2,7 @@
 // 设计要求: 字符字面量 'a' 的类型是 u8(u8)，支持转义，可与整数比较
 // 判定点: 各转义与普通字符的数值正确，能参与比较
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

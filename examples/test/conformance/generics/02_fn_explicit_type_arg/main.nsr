@@ -3,7 +3,7 @@
 // 判定点: identity<i64>(42)、identity<string>("hi") 均按显式类型实参单态化
 
 package main
-import "fmt"
+impt "fmt"
 
 fn identity<T>(x T) : T
 {

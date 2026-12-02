@@ -7,7 +7,7 @@
 //       症状：`if x != x` 这种标准的 NaN 检测写法永远不成立。
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

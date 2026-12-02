@@ -3,8 +3,8 @@
 // 判定点: 服务端接受后立刻 Close，客户端 Read 得到空串，进程正常退出
 
 package main
-import "fmt"
-import "net"
+impt "fmt"
+impt "net"
 
 fn closeImmediately(l net.Listener)
 {

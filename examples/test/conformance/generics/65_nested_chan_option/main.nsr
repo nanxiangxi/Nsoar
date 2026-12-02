@@ -4,7 +4,7 @@
 // 判定点: 发两条（Some(7) / None）再取回，输出 7 与 inner-none
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

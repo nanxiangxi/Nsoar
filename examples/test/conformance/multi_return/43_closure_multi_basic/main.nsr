@@ -2,7 +2,7 @@
 // 设计要求: 闭包可声明并返回多个值，调用处用 val 解包
 // 判定点: 捕获外部变量的多返回值闭包计算结果正确
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -3,8 +3,8 @@
 //           恢复后仍指向有效内存（不能因挂起/恢复丢失或悬垂）。
 // 判定点: 任务在持有含字符串+数组的结构体数组时挂起两次，恢复后求和正确。
 package main
-import "fmt"
-import "time"
+impt "fmt"
+impt "time"
 
 struct Item
 {

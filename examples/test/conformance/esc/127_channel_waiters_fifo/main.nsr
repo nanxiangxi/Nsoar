@@ -1,8 +1,8 @@
 // 设计来源: 并发运行时审查（通道等待链 FIFO + 尾指针）
 // 判定点: 多个等待接收者被唤醒并全部拿到值；尾指针在整段摘链后正确清空。
 package main
-import "fmt"
-import "time"
+impt "fmt"
+impt "time"
 
 fn reader(ch Chan<i64>, n i64) : i64
 {

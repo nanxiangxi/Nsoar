@@ -1,9 +1,9 @@
 // 设计来源: 自举实验 D322
-// 设计要求: 被 import 的包内 impl 方法，self.field 能正确参与泛型参数推断
+// 设计要求: 被 impt 的包内 impl 方法，self.field 能正确参与泛型参数推断
 // 判定点: 跨包调用方法拿到正确字段值（此前会报「无法推断类型参数 T」）
 package main
-import "fmt"
-import "implinfer/lib"
+impt "fmt"
+impt "implinfer/lib"
 
 fn main()
 {

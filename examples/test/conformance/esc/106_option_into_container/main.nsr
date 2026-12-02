@@ -6,7 +6,7 @@
 //       recv 的 Option 本体写在调用帧里（D266 无分配），装进容器必须深拷贝
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Holder
 {

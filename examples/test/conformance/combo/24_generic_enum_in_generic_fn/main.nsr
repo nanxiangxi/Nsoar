@@ -3,7 +3,7 @@
 //            重新构造 `Maybe<T>.Some(v)` / `Maybe<T>.None`
 // 判定点: idm<i64>(Some(42)) 解构=42
 package main
-import "fmt"
+impt "fmt"
 
 enum Maybe<T>
 {

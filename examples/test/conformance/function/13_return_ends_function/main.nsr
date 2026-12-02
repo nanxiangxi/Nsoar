@@ -3,7 +3,7 @@
 // 判定点: early() 返回 1，不打印 unreachable、不返回 2
 
 package main
-import "fmt"
+impt "fmt"
 
 fn early() : i64
 {

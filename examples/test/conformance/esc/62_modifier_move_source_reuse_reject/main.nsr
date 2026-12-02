@@ -3,7 +3,7 @@
 // 判定点: spawn w(arr.move()) 后读取 arr，报错「所有权已经被转移」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn w(a []i64)
 {

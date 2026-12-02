@@ -8,7 +8,7 @@
 //         错乱 → 容器被按位浅拷贝 → ASan: attempting double-free。
 package main
 
-import "fmt"
+impt "fmt"
 
 enum Shape
 {

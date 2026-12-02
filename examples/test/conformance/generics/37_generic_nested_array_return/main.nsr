@@ -3,7 +3,7 @@
 // 判定点: grid 返回 [][]i64，g[0][1] 读取为 2
 
 package main
-import "fmt"
+impt "fmt"
 
 fn grid<T>(x T) : [][]i64
 {

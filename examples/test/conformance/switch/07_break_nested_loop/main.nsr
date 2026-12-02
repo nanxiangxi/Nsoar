@@ -2,7 +2,7 @@
 // 设计要求: switch 内的 break 只结束 switch，不结束外层 for
 // 判定点: 每轮循环都继续执行 loop-body，共 3 轮
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

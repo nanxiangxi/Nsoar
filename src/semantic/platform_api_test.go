@@ -8,7 +8,7 @@ import (
 )
 
 func TestMobileProcessAPIGate(t *testing.T) {
-	src := "package main\nimport \"os\"\nfn main()\n{\n    os.StartProcess(\"x\")\n    os.Exec(\"y\")\n}\n"
+	src := "package main\nimpt \"os\"\nfn main()\n{\n    os.StartProcess(\"x\")\n    os.Exec(\"y\")\n}\n"
 	for _, osName := range []string{"ios", "android", "harmonyos"} {
 		toks := lexer.Tokenize(src, "x.nsr")
 		prog, _ := parser.Parse(toks, "x.nsr")

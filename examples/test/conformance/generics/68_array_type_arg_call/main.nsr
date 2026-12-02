@@ -5,7 +5,7 @@
 //         字符串实参的特化名也不再含 '*'，输出 3 / 2 / 3
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

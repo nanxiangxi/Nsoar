@@ -2,7 +2,7 @@
 // 设计要求: 返回 i128 !E 的函数，成功值经错误元组完整搬运，溢出走错误回退
 // 判定点: safeAdd(10,20)=30；max+1 溢出回退 -1
 package main
-import "fmt"
+impt "fmt"
 
 fn safeAdd(a i128, b i128) : i128 !AppError
 {

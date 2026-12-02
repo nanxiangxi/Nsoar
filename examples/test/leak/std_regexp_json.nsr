@@ -1,9 +1,9 @@
 // 标准库路径回归：regexp.Compile/MatchString + json.Parse/Stringify 循环。
 // 曾因 http/regexp 的循环快照与只读 clone 临时值泄漏在 8MB 下 OOM。
 package main
-import "fmt"
-import "regexp"
-import "json"
+impt "fmt"
+impt "regexp"
+impt "json"
 
 fn main()
 {

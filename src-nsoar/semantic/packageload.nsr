@@ -1,13 +1,13 @@
 // Package semantic —— 包加载（**arena 版**）
 //
 // 与 collect_pkg.nsr 的 collectImports 逐条对应，只换数据访问层：
-// import 列表来自 `ast.imports`（ImportStmt 节点索引）而不是 `[]parser.Node`。
+// impt 列表来自 `ast.imports`（ImportStmt 节点索引）而不是 `[]parser.Node`。
 //
 // 依赖包自身的收集、跨文件重复/私有符号、包名一致性与符号发布全部复用
 // enum 版实现——它们在内部自行解析文件，与主程序的 AST 表示无关。
 package semantic
 
-import (
+impt (
     "nsoar/lexer"
     "nsoar/parser"
     "os"
@@ -18,7 +18,7 @@ import (
 // 合并自 collect_pkg_arena.nsr
 // ============================================================================
 
-// CollectImportsArenaInto 用 arena 处理 import 列表（第一遍的前置步骤）。
+// CollectImportsArenaInto 用 arena 处理 impt 列表（第一遍的前置步骤）。
 fn CollectImportsArenaInto(mut c Collector, mut ast parser.Ast) {
     val mut imports := ast.imports
     val mut nodes := ast.nodes
@@ -26,7 +26,7 @@ fn CollectImportsArenaInto(mut c Collector, mut ast parser.Ast) {
 }
 
 impl Collector {
-    // collectImportsArena 处理 import：读被导入包源码 → 递归收集 → 发布符号。
+    // collectImportsArena 处理 impt：读被导入包源码 → 递归收集 → 发布符号。
     //
     // 解析顺序：项目内部包（`<modName>/<sub>`，相对 nsoar.mod 所在目录）
     // → 标准库（`<pkg>`，相对 pkg/std）。

@@ -3,7 +3,7 @@
 // 判定点: 字段可读，未写字段取零值
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

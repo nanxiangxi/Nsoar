@@ -7,7 +7,7 @@
 // os.ExecCapture 运行产物并捕获输出。
 package test
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

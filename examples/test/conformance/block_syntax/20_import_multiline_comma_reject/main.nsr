@@ -1,8 +1,8 @@
 // 设计来源: docs/语言文档/01_语法/12_block_syntax.md §5.5（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
-// 设计要求: 多行 import 列表不写逗号（用户文档 §6.4）
+// 设计要求: 多行 impt 列表不写逗号（用户文档 §6.4）
 // 判定点: 多行导入项之间写逗号必须被拒绝
 package main
-import (
+impt (
     "fmt",
     "strlib"
 )

@@ -3,10 +3,10 @@
 // 对应 Go 版 src/constexpr/value.go。
 //
 // 仅依赖 core 与 parser（arena 只读访问），供语义层（类型检查/循环检测）
-// 和翻译器（常量物化）共用，避免 import cycle。
+// 和翻译器（常量物化）共用，避免 impt cycle。
 package constexpr
 
-import (
+impt (
     "nsoar/core"
     "nsoar/parser"
 )

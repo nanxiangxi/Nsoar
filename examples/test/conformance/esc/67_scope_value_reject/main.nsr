@@ -3,7 +3,7 @@
 // 判定点: val x := scope { ... } 报错「表达式没有返回值」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn work() : i64
 {

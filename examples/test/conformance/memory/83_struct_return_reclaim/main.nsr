@@ -2,7 +2,7 @@
 // 判定点: 返回含容器/字符串字段的结构体时不再对新建字面量做重复深克隆，
 //         源的静态容器随 region 移交/由调用方 drop 回收（反复调用不增长）。
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

@@ -2,7 +2,7 @@
 // 判定点: 多个并发任务的子进程管道读写走挂起 I/O，互不阻塞、结果正确。
 package main
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

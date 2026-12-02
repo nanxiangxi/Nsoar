@@ -9,7 +9,7 @@
 // materializeConst 的复合值（数组/Map/结构体常量）、translateMultiGlobalInit。
 package gen
 
-import (
+impt (
     "nsoar/nir"
     "nsoar/parser"
 )

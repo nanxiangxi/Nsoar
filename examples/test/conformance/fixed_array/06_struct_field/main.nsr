@@ -3,7 +3,7 @@
 // 判定点: 结构体持有独立副本，修改源变量不影响字段，反之亦然
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Holder
 {

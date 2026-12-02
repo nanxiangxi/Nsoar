@@ -1,7 +1,7 @@
 // 表达式解析：Pratt 核心、字面量、调用、数组/Map/结构体字面量、yield/spawn/scope/closure。
 package parser
 
-import (
+impt (
     "fmt"
     "strlib"
     "nsoar/lexer"

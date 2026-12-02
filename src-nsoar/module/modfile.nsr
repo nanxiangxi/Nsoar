@@ -22,7 +22,7 @@
 // 解析不会因单个错误放弃整份文件；诊断以行号给出，由调用方决定如何呈现。
 package module
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

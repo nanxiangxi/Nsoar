@@ -4,13 +4,13 @@
 // 「路径\t错误数」，格式与 tests/semanticdiff 完全一致，便于逐行 diff。
 package main
 
-import "fmt"
-import "os"
-import "sort"
-import "strlib"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "os"
+impt "sort"
+impt "strlib"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 fn collect(dir string, out []string) : []string
 {

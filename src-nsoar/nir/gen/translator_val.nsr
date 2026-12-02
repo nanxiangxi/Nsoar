@@ -4,7 +4,7 @@
 // 作用域 arena 判定（Go 的 declScope.arenaNeeded / markTopScopeArena）。
 package gen
 
-import (
+impt (
     "nsoar/nir"
     "fmt"
     "nsoar/parser"

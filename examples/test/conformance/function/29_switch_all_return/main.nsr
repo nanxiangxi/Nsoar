@@ -3,7 +3,7 @@
 // 判定点: name() 编译通过并返回 one / other
 
 package main
-import "fmt"
+impt "fmt"
 
 fn name(x i64) : string
 {

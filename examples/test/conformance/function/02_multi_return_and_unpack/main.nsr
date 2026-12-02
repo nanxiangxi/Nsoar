@@ -2,7 +2,7 @@
 // 设计要求: 函数可声明多个返回类型 (T1, T2)，调用处用 val a, b := f() 解包
 // 判定点: 两个返回值都被正确解包，字符串与整数类型都可用
 package main
-import "fmt"
+impt "fmt"
 
 fn fetch_data(url string) : (string, i64) {
     r> "Data from " + url, 200

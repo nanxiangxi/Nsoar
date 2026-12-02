@@ -4,7 +4,7 @@
 //           绑定变量类型 = 键类型。此前当作 string 键 → 崩溃/类型错。
 // 判定点: int 键 map 遍历求键和正确
 package main
-import "fmt"
+impt "fmt"
 fn main()
 {
     val mut m map[i64]i64 = {}

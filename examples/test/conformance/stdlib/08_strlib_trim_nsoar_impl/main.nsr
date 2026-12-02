@@ -1,8 +1,8 @@
 package main
 
-import "fmt"
-import "strlib"
-import "time"
+impt "fmt"
+impt "strlib"
+impt "time"
 
 // strlib.Trim 已改为 Nsoar 实现（运行时自举 D211）：语义与 C 版逐字节等价，
 // 性能必须同级（逐码点判定 + 一次 SubStr，O(n)）。本用例锁定两件事：

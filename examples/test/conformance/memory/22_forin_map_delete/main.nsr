@@ -2,7 +2,7 @@
 // 设计要求: for-in 迭代 Map 的键快照，循环中删除安全
 // 判定点: 三条都遍历到，和 6，删除后长度为 0
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

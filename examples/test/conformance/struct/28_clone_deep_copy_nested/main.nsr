@@ -2,7 +2,7 @@
 // 设计要求: `.clone()` 是编译器内置深拷贝（数组/Map/字符串均独立）
 // 判定点: 修改克隆的嵌套字段不影响原值
 package main
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

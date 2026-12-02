@@ -7,7 +7,7 @@
 // 这样不需要自建 zip 解码器，行为一致且经过验证。
 package toolchain
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

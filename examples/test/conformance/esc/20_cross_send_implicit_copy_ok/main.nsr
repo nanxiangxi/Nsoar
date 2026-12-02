@@ -3,7 +3,7 @@
 //           语义发送，源变量保持可用。
 // 判定点: 接收方得到 "x"，发送方 s 仍可读/可再次使用。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

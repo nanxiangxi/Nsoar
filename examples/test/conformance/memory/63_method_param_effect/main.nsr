@@ -7,7 +7,7 @@
 //         第二次使用误报「所有权已经被转移」。
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Point
 {

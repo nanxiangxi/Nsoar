@@ -2,7 +2,7 @@
 // 设计要求: 浮点零值为 0.0，bool 零值为 false，string 零值为 ""
 // 判定点: f32/f64/f64 读出 0，bool 为 false，string 为空串
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val a f32

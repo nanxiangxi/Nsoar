@@ -5,7 +5,7 @@
 //         若误判 SPSC，inner 是第二个发送者 → panic
 
 package main
-import "fmt"
+impt "fmt"
 
 fn inner(ch Chan<i64>, v i64)
 {

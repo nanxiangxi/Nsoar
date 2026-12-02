@@ -3,7 +3,7 @@
 // 判定点: ByteAt("abc", 3) 运行时 panic
 
 package main
-import "strlib"
+impt "strlib"
 
 fn main()
 {

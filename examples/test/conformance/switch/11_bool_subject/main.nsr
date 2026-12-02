@@ -2,7 +2,7 @@
 // 设计要求: bool 是合法 subject；case true / false 正确比较
 // 判定点: true 与 false 分别命中
 package main
-import "fmt"
+impt "fmt"
 
 fn label(flag bool) : string
 {

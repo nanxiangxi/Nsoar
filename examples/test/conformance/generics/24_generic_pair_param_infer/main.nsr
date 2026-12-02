@@ -3,7 +3,7 @@
 // 判定点: firstOf(p) 推断 A=i64、B=string，返回 first 字段
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Pair<A, B>
 {

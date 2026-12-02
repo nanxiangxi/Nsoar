@@ -10,14 +10,14 @@ func (p *Parser) parseImportStmt() *ImportStmt {
 	stmt := &ImportStmt{}
 	stmt.ID = p.idGen.Next()
 	stmt.Pos = p.curToken.Pos
-	p.nextToken() // 跳过 import
+	p.nextToken() // 跳过 impt
 
 	if p.curIs(lexer.STRING_LIT) {
-		// 直接形式: import "fmt"
+		// 直接形式: impt "fmt"
 		stmt.Path = p.curToken.Literal
 		p.nextToken()
 	} else if p.curIs(lexer.LPAREN) {
-		// 括号形式: import ("fmt" "test2/geometry") / import ("fmt", "strlib")
+		// 括号形式: impt ("fmt" "test2/geometry") / impt ("fmt", "strlib")
 		openLine := p.curToken.Pos.Line
 		p.nextToken() // 跳过 (
 
@@ -113,7 +113,7 @@ func (p *Parser) parseImportStmt() *ImportStmt {
 			p.nextToken() // 跳过 )
 		}
 	} else if p.curIs(lexer.IDENT) {
-		// 别名形式: import alias "path"
+		// 别名形式: impt alias "path"
 		alias := &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: p.curToken.Pos}, Value: p.curToken.Literal}
 		stmt.Alias = alias
 		p.nextToken()

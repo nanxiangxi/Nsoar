@@ -3,8 +3,8 @@
 // 判定点: 两个任务各 Add 50000 次全局 Atomic，结果 100000（不死锁、不丢）
 
 package main
-import "fmt"
-import "sync"
+impt "fmt"
+impt "sync"
 
 val mut A sync.Atomic = sync.Atomic.New(0)
 

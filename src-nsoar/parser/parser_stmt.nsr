@@ -1,7 +1,7 @@
 // 语句解析：声明块内语句、return/break/continue/defer/unsafe/for/select/extern、if/match/switch 公共逻辑。
 package parser
 
-import (
+impt (
     "nsoar/lexer"
 )
 

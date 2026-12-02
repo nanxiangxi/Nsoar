@@ -3,7 +3,7 @@
 //            不能被 value 高位覆盖；成功/失败两条路径都要正确
 // 判定点: f(true)=大数；f(false) 走错误回退 -2
 package main
-import "fmt"
+impt "fmt"
 
 fn f(ok bool) : i128 !AppError
 {

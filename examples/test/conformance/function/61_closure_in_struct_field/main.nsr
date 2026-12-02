@@ -4,7 +4,7 @@
 //           曾因字段令牌在 struct.set 已消费、drop_desc 又消费一次而误报
 //           L2；修复后应正常编译并输出 1。
 package main
-import "fmt"
+impt "fmt"
 
 struct Holder
 {

@@ -1,7 +1,7 @@
 package main
 
-import "fmt"
-import "os"
+impt "fmt"
+impt "os"
 
 // os 路径函数已改为 Nsoar 实现（运行时自举 D211）：这里逐项锁定与
 // 原 C 实现完全一致的行为，包括空串、根路径、混合分隔符与无扩展名边界。

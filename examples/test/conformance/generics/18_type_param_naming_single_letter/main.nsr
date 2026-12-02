@@ -3,7 +3,7 @@
 // 判定点: 单字母类型参数 T/A/B 的泛型函数与结构体可正常声明与使用
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Pair<A, B>
 {

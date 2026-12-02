@@ -2,7 +2,7 @@
 // 设计要求: 变量被闭包捕获后不能转移所有权（闭包可能逃逸，转移后闭包读到已释放内存）
 // 判定点: 捕获 a 之后把 a 传给可变参数函数必须编译失败
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

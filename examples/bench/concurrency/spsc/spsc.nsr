@@ -1,9 +1,9 @@
 package main
 
-import "fmt"
-import "os"
-import "strlib"
-import "time"
+impt "fmt"
+impt "os"
+impt "strlib"
+impt "time"
 
 // SPSC 通道基准：1 生产者 → 1 消费者，容量 1024，传 0..n-1 求和。
 //

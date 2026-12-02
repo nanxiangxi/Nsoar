@@ -3,7 +3,7 @@
 // 判定点: 宿主后续改写不影响容器里的副本。
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

@@ -2,7 +2,7 @@
 // 设计要求: 结构体函数参数是函数内可变绑定，可直接修改字段（与数组/Map 一致）
 // 判定点: 参数 p 的 p.x 赋值合法，修改在函数内可见
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

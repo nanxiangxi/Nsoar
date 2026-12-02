@@ -2,7 +2,7 @@
 // 设计要求: 别名可像数值类型一样显式转换，转换按底层类型位宽截断
 // 判定点: Small(100) 得 i8 100；Small(i64 200) 截断为 -56；ID(7) 与链式别名 Tiny(100) 可用；u8/u8 别名同样可显式转换
 package main
-import "fmt"
+impt "fmt"
 
 type Small i8
 type Tiny i8

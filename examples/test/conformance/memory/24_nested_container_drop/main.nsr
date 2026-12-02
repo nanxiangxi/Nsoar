@@ -4,7 +4,7 @@
 // 判定点: 10 轮构造/释放三种嵌套容器，长度累加正确
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Bag
 {

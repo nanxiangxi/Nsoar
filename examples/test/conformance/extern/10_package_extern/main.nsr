@@ -4,8 +4,8 @@
 //           (b) 调用点查不到声明、漏掉 unsafe 门禁与参数校验。
 // 判定点: 包内封装 extern 后可跨包正常调用
 package main
-import "fmt"
-import "extpkg/lib"
+impt "fmt"
+impt "extpkg/lib"
 
 fn main()
 {

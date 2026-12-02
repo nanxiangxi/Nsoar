@@ -8,7 +8,7 @@
 // 这正合适 —— 调用方拿到的只有 Ast，不需要也不应该再碰原树。
 package parser
 
-import "nsoar/lexer"
+impt "nsoar/lexer"
 
 // ParseArena 解析并把结果展开成 arena。
 //
@@ -26,7 +26,7 @@ fn ParseArena(tokens []lexer.Token, filePath string) : (Ast, Diags, []DeclPos) {
     r> ast, p.diags, p.declPositions
 }
 
-// flattenProgram 展开 Program 节点（顶层语句与 import 分别进 roots/imports）。
+// flattenProgram 展开 Program 节点（顶层语句与 impt 分别进 roots/imports）。
 fn flattenProgram(mut ast Ast, n Node) {
     match n
     {
@@ -81,7 +81,7 @@ fn flattenNode(mut ast Ast, n Node) : i64 {
     val mut isEmpty := false
     match n
     {
-        // Program 由 flattenProgram 处理（顶层语句/import 分别入 roots/imports），
+        // Program 由 flattenProgram 处理（顶层语句/impt 分别入 roots/imports），
         // 这里只为让 match 穷尽；正常不会走到。
         Node.Program(pkg, imports, stmts) =>
         {

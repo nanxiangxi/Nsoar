@@ -4,7 +4,7 @@
 //           裸指针 ptr<T> 已从用户语法移除，用户看不到任何地址。
 // 判定点: string 直接传给 C 函数，C 侧读到正确字节；调用后字符串照常可用
 package main
-import "fmt"
+impt "fmt"
 
 extern fn strlen(s string) : i64
 extern fn abs(x i64) : i64

@@ -2,7 +2,7 @@
 // 设计要求: 函数体内不修改的参数是只读借用，调用后源变量仍可用，只由源变量析构
 // 判定点: 同一变量可连续两次只读传参；作用域结束时只输出一次 drop r
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

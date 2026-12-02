@@ -7,7 +7,7 @@
 // None 时不打印 "%v = " 前缀。BasicBlock（控制流/状态机）另行建模。
 package nir
 
-import "fmt"
+impt "fmt"
 
 
 // CancelDefer 取消清理时需执行的 defer 调用（供无栈状态机发清理链）。

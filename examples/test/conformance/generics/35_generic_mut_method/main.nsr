@@ -3,7 +3,7 @@
 // 判定点: Box<i64>.set / Box<string>.set 各自修改自身字段
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

@@ -3,7 +3,7 @@
 // 判定点: f(false) 进入处理块，打印错误并得到两个回退值
 
 package main
-import "fmt"
+impt "fmt"
 
 fn f(ok bool) : (i64, string) !E
 {

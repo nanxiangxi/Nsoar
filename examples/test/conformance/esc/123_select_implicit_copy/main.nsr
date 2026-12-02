@@ -3,7 +3,7 @@
 //           分支未命中时源变量不受影响，命中后源仍可用。
 // 判定点: 打印 sent；收到长度 3；源数组 len 仍为 3。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

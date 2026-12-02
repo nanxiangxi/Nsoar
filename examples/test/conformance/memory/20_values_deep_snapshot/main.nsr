@@ -2,7 +2,7 @@
 // 设计要求: Map.values() 深克隆容器值，覆盖写不影响快照
 // 判定点: m.set 覆盖 a 后，快照里 a 的元素仍为 2
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

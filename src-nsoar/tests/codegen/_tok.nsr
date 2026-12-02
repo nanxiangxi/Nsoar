@@ -1,6 +1,6 @@
 package main
-import "fmt"
-import "nsoar/lexer"
+impt "fmt"
+impt "nsoar/lexer"
 fn scan(s string)
 {
     val toks := lexer.Tokenize(s, "t")

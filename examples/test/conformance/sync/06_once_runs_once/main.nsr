@@ -8,8 +8,8 @@
 //       「函数值 + 挂起」共存（见 docs/语言文档/04_并发/README.md §11）。
 
 package main
-import "fmt"
-import "sync"
+impt "fmt"
+impt "sync"
 
 fn main()
 {

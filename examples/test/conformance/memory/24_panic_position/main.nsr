@@ -5,7 +5,7 @@
 //           panic 的位置信息同等精确。
 // 判定点: 编译失败，诊断含 "main.nsr:11" 与「S5 静态边界」。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

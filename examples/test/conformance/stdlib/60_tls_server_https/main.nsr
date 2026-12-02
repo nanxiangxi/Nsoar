@@ -3,7 +3,7 @@
 //         在 TLS 连接上完成一次 HTTPS 请求/响应（外部 openssl s_client 验对端）。
 package main
 
-import (
+impt (
     "fmt"
     "http"
     "os"

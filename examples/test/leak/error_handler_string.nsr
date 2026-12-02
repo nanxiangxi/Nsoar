@@ -4,7 +4,7 @@
 // StringFresh（S8 看不见），也没有在处理块出口释放它 → 每个处理过的错误
 // 泄漏一份字符串。现在所有处理块出口先经清理块 release，move 路径除外。
 package main
-import "fmt"
+impt "fmt"
 
 fn mayFail(ok bool) : i64 !AppError
 {

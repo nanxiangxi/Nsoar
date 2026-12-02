@@ -2,7 +2,7 @@
 // 设计要求: 结构体字段容器传给会修改参数的被调方时自动深拷贝，宿主不受影响
 // 判定点: 被调方 push 后长度 3；调用方 b.items 仍为 2 个元素且可读
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

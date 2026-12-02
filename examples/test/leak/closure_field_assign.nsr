@@ -2,7 +2,7 @@
 // 内存循环不可构造（捕获是副本、Shared 只读），这里验证字段赋值/替换
 // 的 ARC 平衡。
 package main
-import "fmt"
+impt "fmt"
 
 struct Holder
 {

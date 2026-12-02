@@ -2,7 +2,7 @@
 // 设计要求: val mut 视图 + 可变宿主允许写穿透；写的是宿主对象。
 // 判定点: b.xs 改为 [9]；宿主 a[0].xs[0] 读到 9。
 package main
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

@@ -4,7 +4,7 @@
 
 package main
 
-import "fmt"
+impt "fmt"
 
 fn Map<T, U>(arr []T, f fn(T) : U) : []U {
     val mut out := []U{}

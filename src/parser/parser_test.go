@@ -239,7 +239,7 @@ val x := 1 + 2 * 3`)
 
 func TestParseImportStmt(t *testing.T) {
 	program, errCount := parseHelper(`package test
-import "fmt"`)
+impt "fmt"`)
 
 	if errCount > 0 {
 		t.Fatalf("解析错误: %d 个错误", errCount)
@@ -256,7 +256,7 @@ import "fmt"`)
 
 func TestParseImportWithAlias(t *testing.T) {
 	program, errCount := parseHelper(`package test
-import f "fmt"`)
+impt f "fmt"`)
 
 	if errCount > 0 {
 		t.Fatalf("解析错误: %d 个错误", errCount)

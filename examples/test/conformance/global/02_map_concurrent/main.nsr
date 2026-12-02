@@ -3,7 +3,7 @@
 // 判定点: 两个任务各写 3000 个键，最终 len == 6000，无 panic
 
 package main
-import "fmt"
+impt "fmt"
 
 val mut M map[string]i64 = {}
 

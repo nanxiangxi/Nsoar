@@ -2,7 +2,7 @@
 // 设计要求: 单行块声明用逗号分隔；变异性由块级 val / val mut 决定，mut 不写在括号内
 // 判定点: val 单行块（含类型标注与推断）正常编译并可用
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val ( MaxRetries i64 = 3, timeout := 30 )

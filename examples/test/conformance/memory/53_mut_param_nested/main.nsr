@@ -3,7 +3,7 @@
 // 判定点: 三层转发后，源数组长度 3、末元素 30
 
 package main
-import "fmt"
+impt "fmt"
 
 fn inner(mut xs []i64, v i64)
 {

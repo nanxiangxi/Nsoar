@@ -7,7 +7,7 @@
 // 由下方各 *Usage 函数提供，与 Go 的 Command 接口三方法一一对应。
 package registry
 
-import (
+impt (
     "fmt"
     "os"
     "nsoar/cli"

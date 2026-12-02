@@ -2,7 +2,7 @@
 // 设计要求: 循环体内 defer 每轮执行一次
 // 判定点: body/0/body/1/body/2/done
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

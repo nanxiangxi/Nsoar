@@ -45,7 +45,7 @@ interface Drawable {
 ```nsr
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Item {
     name string

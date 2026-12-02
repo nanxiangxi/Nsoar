@@ -4,7 +4,7 @@
 // 判定点: identity([1,2]) 推断为 identity<[2]i64>，取回 2
 
 package main
-import "fmt"
+impt "fmt"
 
 fn identity<T>(x T) : T
 {

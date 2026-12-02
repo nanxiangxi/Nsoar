@@ -6,8 +6,8 @@
 // 1 亿次迭代。判据是「整体耗时远小于跑完循环」，以及输出正确。
 
 package main
-import "fmt"
-import "time"
+impt "fmt"
+impt "time"
 
 fn work() : i64 {
     val mut i := 0

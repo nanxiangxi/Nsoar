@@ -2,7 +2,7 @@
 // 设计要求: continue 离开循环体前执行已注册的 defer；未经过 defer 语句的轮次不执行
 // 判定点: b1/d1/b3/d3/b4/d4
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

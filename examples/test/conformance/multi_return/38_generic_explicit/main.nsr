@@ -2,7 +2,7 @@
 // 设计要求: 泛型多返回值调用可使用显式类型实参
 // 判定点: pair<i64>(...) 与 pair<string>(...) 均正确解包
 package main
-import "fmt"
+impt "fmt"
 
 fn pair<T>(a T, b T) : (T, T) { r> b, a }
 

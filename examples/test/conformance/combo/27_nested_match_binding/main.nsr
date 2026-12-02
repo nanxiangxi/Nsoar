@@ -3,7 +3,7 @@
 //           泛型枚举实例（如 Box<i64>）即使构造点尚未翻译也要能识别（时序补登）
 // 判定点: 递归下降两层嵌套 match 正确解出最内层载荷
 package main
-import "fmt"
+impt "fmt"
 
 enum Box<T>
 {

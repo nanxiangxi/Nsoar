@@ -2,7 +2,7 @@
 // 设计要求: 循环体内嵌套块的 defer 按「内层先」每轮执行
 // 判定点: body/B/A/body/B/A
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

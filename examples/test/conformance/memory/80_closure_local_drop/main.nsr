@@ -1,7 +1,7 @@
 // 设计来源: 05_内存管理 §3（闭包体是独立作用域）
 // 判定点: 闭包局部变量每次调用都执行析构（不能因 marker 归属外层函数而泄漏）。
 package main
-import "fmt"
+impt "fmt"
 
 struct S
 {

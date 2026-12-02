@@ -4,7 +4,7 @@
 //           元素、泛型结构体字段、结构体数组。此前这些位置退化/报类型不一致。
 // 判定点: 数组=4；Map=40；Option数组(跳过None)=12；泛型结构体=19；结构体数组=1
 package main
-import "fmt"
+impt "fmt"
 enum Box<T> { Empty, Wrap(v T) }
 struct Holder<T>
 {

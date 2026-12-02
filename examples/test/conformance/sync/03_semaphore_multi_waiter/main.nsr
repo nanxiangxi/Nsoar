@@ -3,8 +3,8 @@
 // 判定点: 4 个等待者 × 1 次 Acquire，主任务 Release 4 次后计数恰为 4
 
 package main
-import "fmt"
-import "sync"
+impt "fmt"
+impt "sync"
 
 fn waiter(s sync.Semaphore, out sync.Atomic)
 {

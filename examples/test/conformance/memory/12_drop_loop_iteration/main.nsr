@@ -2,7 +2,7 @@
 // 设计要求: 循环体局部变量在每轮迭代结束时释放
 // 判定点: 三轮循环输出三次 drop a，再输出 end
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

@@ -2,7 +2,7 @@
 // 设计要求: 多返回值可返回容器；val mut 解包后可继续修改容器
 // 判定点: 解包出的数组/Map 可 push/set，长度按修改后统计
 package main
-import "fmt"
+impt "fmt"
 
 fn two() : ([]i64, map[string]i64)
 {

@@ -2,7 +2,7 @@
 // 判定点: 两个通道同时唤醒同一 select 任务、任务先完成并被释放后，
 //         另一条唤醒路径仍能安全执行（不得对已回收任务对象 taskWakeTo）。
 package main
-import "fmt"
+impt "fmt"
 
 fn pick(a Chan<i64>, b Chan<i64>) : i64
 {

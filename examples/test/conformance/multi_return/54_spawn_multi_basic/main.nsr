@@ -3,7 +3,7 @@
 // 判定点: 两个任务各返回 (i64,i64)，main 顺序 wait 校验结果
 
 package main
-import "fmt"
+impt "fmt"
 
 fn add(x i64) : (i64, i64)
 {

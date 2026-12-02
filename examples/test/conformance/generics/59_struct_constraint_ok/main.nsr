@@ -1,7 +1,7 @@
 // 判定点: 泛型结构体类型参数约束（struct Wrap<T: Display>）在实参实现接口时通过
 package main
 
-import "fmt"
+impt "fmt"
 
 interface Display {
     fn toString(self) : string

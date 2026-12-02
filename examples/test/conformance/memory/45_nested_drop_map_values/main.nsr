@@ -2,7 +2,7 @@
 // 设计要求: Map 值为带自定义析构的结构体时，Map 释放对每个值调用 drop
 // 判定点: Map 长度 2；作用域结束时输出 drop a、drop b
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

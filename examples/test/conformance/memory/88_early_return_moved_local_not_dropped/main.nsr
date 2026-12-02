@@ -4,7 +4,7 @@
 //           会给已返回的本体补一条 drop，返回值的长度字段读成垃圾。
 // 判定点: 早退返回的空数组长度为 0，且 ASan 下无释放后使用
 package main
-import "fmt"
+impt "fmt"
 
 fn pick(n i64) : []i64
 {

@@ -3,7 +3,7 @@
 // 判定点: p.get_first() 返回 A=i64，p.get_second() 返回 B=string
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Pair<A, B>
 {

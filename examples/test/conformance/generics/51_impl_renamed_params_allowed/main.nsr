@@ -3,7 +3,7 @@
 // 判定点: impl<X, Y> Pair<X, Y> 正常编译并输出 1
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Pair<A, B>
 {

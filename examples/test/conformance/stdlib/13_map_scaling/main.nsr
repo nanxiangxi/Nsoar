@@ -3,8 +3,8 @@
 // 判定点: 历史缺陷 —— 固定 64 桶时 20 万键每桶 3125 个，退化为 O(n²)
 //         （插入 4.6 秒、查找 4.5 秒）。本用例用 5 万键 + 时间上限锁死。
 package main
-import "fmt"
-import "time"
+impt "fmt"
+impt "time"
 
 fn main()
 {

@@ -3,7 +3,7 @@
 // 判定点: pair(1, "x") 推断 A=i64、B=string；pair(true, 7) 推断 A=bool、B=i64
 
 package main
-import "fmt"
+impt "fmt"
 
 fn pair<A, B>(a A, b B) : string
 {

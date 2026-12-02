@@ -3,7 +3,7 @@
 // 判定点: maybe(true) 返回值 "ok" 经 try_scope 传播，main 输出 ok
 
 package main
-import "fmt"
+impt "fmt"
 
 fn maybe(flag bool) : string !AppError
 {

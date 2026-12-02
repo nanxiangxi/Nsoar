@@ -2,7 +2,7 @@
 // 设计要求: 无 subject 的条件匹配 switch，case 后为布尔条件，按顺序取第一个为真
 // 判定点: x=5 命中 "positive"
 package main
-import "fmt"
+impt "fmt"
 
 fn sign_text(x i64) : string
 {

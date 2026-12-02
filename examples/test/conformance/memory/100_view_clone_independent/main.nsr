@@ -2,7 +2,7 @@
 // 设计要求: .clone() 是唯一显式复制入口；克隆后宿主改写不影响副本。
 // 判定点: clone 读 1，宿主改写后读 9。
 package main
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

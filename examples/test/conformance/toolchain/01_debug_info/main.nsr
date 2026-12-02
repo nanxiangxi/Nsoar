@@ -7,7 +7,7 @@
 //         DWARF 内容由 examples/bench 的调试信息检查脚本验证）
 
 package main
-import "fmt"
+impt "fmt"
 
 fn add(a i64, b i64) : i64
 {

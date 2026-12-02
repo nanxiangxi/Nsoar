@@ -3,7 +3,7 @@
 // 判定点: && 左假、|| 左真时右侧不求值（除零不触发）
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -6,7 +6,7 @@
 //       写 `!>` 又要求 `!`），并发与错误处理最自然的结合点写不出来
 
 package main
-import "fmt"
+impt "fmt"
 
 fn compute(ch Chan<i64>) : i64 !ValueError
 {

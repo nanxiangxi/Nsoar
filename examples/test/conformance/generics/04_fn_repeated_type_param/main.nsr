@@ -3,7 +3,7 @@
 // 判定点: add(1, 2) 两处均推断 i64；add("a", "b") 两处均推断 string
 
 package main
-import "fmt"
+impt "fmt"
 
 fn add<T>(a T, b T) : T
 {

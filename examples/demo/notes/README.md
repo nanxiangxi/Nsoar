@@ -29,7 +29,7 @@ notes/
     └── store.nsr       # package store：Note 结构体、Load/Save/Add/MarkDone/Remove
 ```
 
-- 内部包：`import "notes/store"`，调用写 `store.Add(...)`、类型写 `store.Note`。
+- 内部包：`impt "notes/store"`，调用写 `store.Add(...)`、类型写 `store.Note`。
 - 数据格式：`<dir>/notes.txt`，每行 `id|done|text`。
 
 ## 用到的语言特性

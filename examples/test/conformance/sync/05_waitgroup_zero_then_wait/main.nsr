@@ -3,8 +3,8 @@
 // 判定点: 计数已归零时 Wait 立即返回；10 个任务各 Done 一次后计数为 10
 
 package main
-import "fmt"
-import "sync"
+impt "fmt"
+impt "sync"
 
 fn wgWorker(wg sync.WaitGroup, n sync.Atomic)
 {

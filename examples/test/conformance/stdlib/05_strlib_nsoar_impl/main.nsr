@@ -8,9 +8,9 @@
 //   3. **性能**：大字符串转换必须是 O(n)。逐字节 `out = out + c` 会退化为
 //      O(n^2)（20KB 实测 16ms）；本用例要求 20KB 在 200ms 内完成。
 package main
-import "fmt"
-import "strlib"
-import "time"
+impt "fmt"
+impt "strlib"
+impt "time"
 
 fn main()
 {

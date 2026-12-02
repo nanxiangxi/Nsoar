@@ -1,7 +1,7 @@
 // Package main —— 自举编译器 CLI 入口（nsoar 命令）
 package main
 
-import (
+impt (
     "os"
     "nsoar/cmd/registry"
 )

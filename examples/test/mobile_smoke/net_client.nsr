@@ -1,6 +1,6 @@
 package main
-import "fmt"
-import "net"
+impt "fmt"
+impt "net"
 fn main()
 {
     // 端口 1 不应有服务；连接失败也要安全返回无效句柄，不 panic。

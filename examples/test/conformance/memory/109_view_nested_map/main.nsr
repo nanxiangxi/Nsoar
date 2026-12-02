@@ -2,7 +2,7 @@
 // 设计要求: 嵌套宿主 m["k"][0] 以最外层根变量为生命周期宿主，视图不复制。
 // 判定点: 读到 x.xs[0] = 7。
 package main
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

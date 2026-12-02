@@ -7,7 +7,7 @@
 //       缺陷（盘点报告 B5），不在本用例覆盖范围
 
 package main
-import "fmt"
+impt "fmt"
 
 fn take(o Option<i64>) : i64
 {

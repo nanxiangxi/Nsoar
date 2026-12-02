@@ -2,7 +2,7 @@
 // 设计要求: 顶层不可变标量常量可用（数值 / 布尔字面量）
 // 判定点: 函数内可引用顶层常量；混合浮点运算正常
 package main
-import "fmt"
+impt "fmt"
 
 val MaxRetries := 3
 val Pi f64 = 3.14159

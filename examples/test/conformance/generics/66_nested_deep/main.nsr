@@ -3,7 +3,7 @@
 // 判定点: Box<Box<Box<i64>>> 取到 5；Task<Option<i64>> 取到 42
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

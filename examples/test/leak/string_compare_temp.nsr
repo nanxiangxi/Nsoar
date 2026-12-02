@@ -1,8 +1,8 @@
 // 字符串比较的操作数是新建临时串（拼接/方法返回）：比较只借用，
 // 比较后必须释放（曾因方法按别名处理导致 `r.ReadLine() == ""` 泄漏）。
 package main
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn mk(i i64) : string
 {

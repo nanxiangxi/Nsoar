@@ -3,7 +3,7 @@
 // 判定点: make(5) 中闭包返回 T 并捕获 x，结果为 5
 
 package main
-import "fmt"
+impt "fmt"
 
 fn make<T>(x T) : T
 {

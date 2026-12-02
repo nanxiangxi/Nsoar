@@ -1,7 +1,7 @@
 // 方法返回字符串（含泛型特化方法）作为只读实参：ARC ABI 归调用方所有，
 // 调用返回后必须 release。曾因翻译层把方法一律按别名 → 每轮泄漏一个串。
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

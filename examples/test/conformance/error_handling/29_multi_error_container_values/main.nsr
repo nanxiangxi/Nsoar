@@ -3,7 +3,7 @@
 // 判定点: 同时返回数组与 Map 并正常读取
 
 package main
-import "fmt"
+impt "fmt"
 
 fn build() : ([]i64, map[string]i64) !Built
 {

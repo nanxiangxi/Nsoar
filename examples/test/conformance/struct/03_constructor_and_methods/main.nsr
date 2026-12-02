@@ -2,7 +2,7 @@
 // 设计要求: impl 绑定行为；静态构造函数无 self；fn self 只读；fn self mut 可写
 // 判定点: 构造函数 + 只读方法 + 可变方法协同工作
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

@@ -2,7 +2,7 @@
 // 设计要求: type 关键字定义类型别名，别名与其底层类型等价（可声明、传参、返回、参与拓宽）
 // 判定点: type UserID i64 / type Small i8 / type Distance f64 均可使用
 package main
-import "fmt"
+impt "fmt"
 
 type UserID i64
 type Small i8

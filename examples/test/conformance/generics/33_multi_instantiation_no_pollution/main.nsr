@@ -3,7 +3,7 @@
 // 判定点: make 先实例化 i64 再实例化 string，字面量推断与字段访问均正确
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

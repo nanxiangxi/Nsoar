@@ -2,7 +2,7 @@
 // 设计要求: i128 经泛型结构体/泛型函数/数组往返保真
 // 判定点: Box<i128>.v、泛型函数返回、[]i128 求和（含回绕）全部正确
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

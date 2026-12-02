@@ -2,7 +2,7 @@
 // 设计要求: 所有整数类型未初始化时取零值 0
 // 判定点: i64/i8/i16/i32/i64/i128/u64*/u8/u8 声明后读出均为 0
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val a i64

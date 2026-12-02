@@ -2,7 +2,7 @@
 // 设计要求: 返回类型列表可以使用类型别名
 // 判定点: type Distance i64 作为返回类型时与底层类型互通
 package main
-import "fmt"
+impt "fmt"
 
 type Distance i64
 

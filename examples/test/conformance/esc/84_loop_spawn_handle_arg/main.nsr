@@ -3,9 +3,9 @@
 // 判定点: 4 个任务各 Add 一次，主任务读到 4（D178 回归）
 
 package main
-import "fmt"
-import "sync"
-import "time"
+impt "fmt"
+impt "sync"
+impt "time"
 
 fn bump(a sync.Atomic, id i64)
 {

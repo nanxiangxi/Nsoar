@@ -2,7 +2,7 @@
 // 设计要求: 超 int64 的整数字面量传 i128 形参、作数组元素不截断
 // 判定点: take(大数) 与 []i128{大数}[0] 均返回原值
 package main
-import "fmt"
+impt "fmt"
 
 fn take(x i128) : i128
 {

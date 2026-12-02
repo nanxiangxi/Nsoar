@@ -2,7 +2,7 @@
 // 判定点: FileModTimeMs 对真实文件返回正数（秒级精度）、缺失路径返回 -1。
 package main
 
-import (
+impt (
     "fmt"
     "os"
 )

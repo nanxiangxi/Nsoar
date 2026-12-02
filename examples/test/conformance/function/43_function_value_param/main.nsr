@@ -2,7 +2,7 @@
 // 设计要求: 具名函数可直接作实参，也可经函数值变量作实参（对象间接 ABI）
 // 判定点: apply(inc,1)=2；val g := inc; apply(g,2)=3
 package main
-import "fmt"
+impt "fmt"
 
 fn inc(x i64) : i64
 {

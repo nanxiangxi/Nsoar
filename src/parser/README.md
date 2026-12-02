@@ -10,7 +10,7 @@
 parser/
 ├── ast.go            # AST 节点定义（语句/表达式/辅助类型）
 ├── parser.go         # Pratt 解析器主干、Token 游标、诊断
-├── parser_decl.go    # 声明解析（fn/struct/impl/interface/enum/type/import）
+├── parser_decl.go    # 声明解析（fn/struct/impl/interface/enum/type/impt）
 ├── parser_stmt.go    # 语句解析（val/if/for/switch/match/select/defer/unsafe）
 ├── parser_expr.go    # 表达式解析（Pratt 前缀/中缀函数表）
 ├── parser_expr2.go   # 表达式解析补充（字面量、复合表达式）
@@ -156,8 +156,8 @@ func Parse(tokens []lexer.Token, filePath string) (*Program, *core.Diagnostics)
 | `TestParseInterfaceStmt` | 接口声明 |
 | `TestParseTypeAlias` | 类型别名 |
 | `TestParseExpressionPrecedence` | 表达式优先级 |
-| `TestParseImportStmt` | import 语句 |
-| `TestParseImportWithAlias` | import 别名 |
+| `TestParseImportStmt` | impt 语句 |
+| `TestParseImportWithAlias` | impt 别名 |
 | `TestParseImplStmt` | impl 块（含接收者） |
 | `TestParseMultiReturn` | 多参数函数 |
 | `TestParseForInStmt` | for-in 遍历 |

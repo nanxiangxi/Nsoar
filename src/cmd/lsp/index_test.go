@@ -46,7 +46,7 @@ func TestProjectIndexDefinitionAndCompletion(t *testing.T) {
 }
 
 func TestImportsAndMemberContext(t *testing.T) {
-	text := "package main\n\nimport \"fmt\"\nimport f \"strlib\"\n\nfn main()\n{\n    fmt.Pri\n}\n"
+	text := "package main\n\nimpt \"fmt\"\nimpt f \"strlib\"\n\nfn main()\n{\n    fmt.Pri\n}\n"
 	imps := importsOf(text, "x.nsr")
 	if imps["fmt"] != "fmt" || imps["f"] != "strlib" {
 		t.Fatalf("imports=%v", imps)

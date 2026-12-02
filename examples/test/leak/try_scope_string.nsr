@@ -5,7 +5,7 @@
 // 每次调用泄漏一份（5M 轮 240MB）。现在：消费者按新引用接管，
 // 槽内提前 return/错误路径由 setFnReturn 释放。
 package main
-import "fmt"
+impt "fmt"
 
 fn make() : string
 {

@@ -8,7 +8,7 @@
 //   - Go 用 `parser.Expr` 接口 + 类型断言；自举用 arena 下标 + `KindAt` 分派。
 package constexpr
 
-import (
+impt (
     "fmt"
     "nsoar/core"
     "nsoar/parser"

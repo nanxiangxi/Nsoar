@@ -13,7 +13,7 @@
 // 向外逐层找，找到第一个即停（内层遮蔽外层）。
 package semantic
 
-import (
+impt (
     "fmt"
     "nsoar/core"
     "nsoar/parser"

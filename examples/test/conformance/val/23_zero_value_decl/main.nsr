@@ -3,7 +3,7 @@
 // 判定点: i64 为零 0、string 长度为 0；val mut 零值可重新赋值
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val alpha i64

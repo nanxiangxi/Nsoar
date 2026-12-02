@@ -4,8 +4,8 @@
 
 package main
 
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn main() {
     fmt.Println(strlib.ToFloat("2.5"))

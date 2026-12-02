@@ -3,8 +3,8 @@
 // 延迟回收链在热循环里永不清空，每轮泄漏一段静态数据（20 万轮 +60MB）。
 // 判定：8MB 上限下平内存。
 package main
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn work()
 {

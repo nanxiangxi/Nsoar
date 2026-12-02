@@ -1,6 +1,6 @@
 package main
-import "fmt"
-import "nsoar/nir"
+impt "fmt"
+impt "nsoar/nir"
 fn eq(name string, got string, want string) : i64
 {
     if got == want

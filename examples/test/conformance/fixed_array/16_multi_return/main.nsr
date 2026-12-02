@@ -3,7 +3,7 @@
 // 判定点: 解包后元素正确，调用方持有独立副本
 
 package main
-import "fmt"
+impt "fmt"
 
 fn two() : ([2]i64, string)
 {

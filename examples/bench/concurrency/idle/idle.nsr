@@ -1,8 +1,8 @@
 package main
-import "fmt"
-import "os"
-import "strlib"
-import "time"
+impt "fmt"
+impt "os"
+impt "strlib"
+impt "time"
 
 // 长生命周期「挂起」任务基准：K 个任务各自阻塞在空通道的 recv 上（同时挂起），
 // 主线程再发送 K 个值把它们逐个唤醒，任务把收到的值回发到结果通道。

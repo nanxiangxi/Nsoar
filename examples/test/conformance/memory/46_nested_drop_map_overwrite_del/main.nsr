@@ -2,7 +2,7 @@
 // 设计要求: Map 覆盖已有键、del 删除键时，旧值立即按值类型析构
 // 判定点: 覆盖输出 drop old；del 输出 drop new；最终长度 0
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

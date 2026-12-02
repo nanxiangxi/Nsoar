@@ -3,7 +3,7 @@
 // 判定点: 导入 samepkgprivate 时，b.nsr 参数类型 secret 必须编译失败
 
 package main
-import "nsoartest/test/fixtures/samepkgprivate"
+impt "nsoartest/test/fixtures/samepkgprivate"
 
 fn main()
 {

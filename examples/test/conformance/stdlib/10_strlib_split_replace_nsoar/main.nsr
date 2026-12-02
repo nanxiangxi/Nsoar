@@ -8,8 +8,8 @@
 //   2. Replace：全部替换 / 只换首个 / 空 old 返回原串 / 未命中返回原串 /
 //      替换为空串 / 替换串内含分隔符 / 多字节匹配且不重叠。
 package main
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn dump(tag string, arr []string)
 {

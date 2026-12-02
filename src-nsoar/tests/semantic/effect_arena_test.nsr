@@ -3,10 +3,10 @@
 // 每个用例的每个形参都用两版遍历器判定，断言效果完全相同。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 fn effectName(e semantic.ParamEffect) : string
 {

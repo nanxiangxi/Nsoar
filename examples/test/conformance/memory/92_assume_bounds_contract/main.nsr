@@ -3,7 +3,7 @@
 //           形参上的契约（稳定变量）与循环体内的契约（写回前）都成立
 // 判定点: pick(a,2)=30；sumN(a,3)=60
 package main
-import "fmt"
+impt "fmt"
 
 fn pick(xs []i64, k i64) : i64
 {

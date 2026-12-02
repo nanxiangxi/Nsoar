@@ -3,7 +3,7 @@
 // 判定点: identity(42) 推断 T=i64、identity("hello") 推断 T=string，各自正确返回
 
 package main
-import "fmt"
+impt "fmt"
 
 fn identity<T>(x T) : T
 {

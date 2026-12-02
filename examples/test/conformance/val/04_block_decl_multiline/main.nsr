@@ -2,7 +2,7 @@
 // 设计要求: 多行块声明用换行分隔、不加逗号；变异性由 val / val mut 决定
 // 判定点: val 块内条目共享不可变性，条目可独立类型标注或推断
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val (

@@ -3,7 +3,7 @@
 // 判定点: 1 << n（n = -1）触发 panic「移位位数为负」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

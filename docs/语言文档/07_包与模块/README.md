@@ -23,7 +23,7 @@ package mathx
 
 - 同一目录内所有文件的 `package` 名必须一致。
 - 非 `main` 包的包名必须等于目录名（即导入路径的末段）：
-  `import "myproject/utils"` 解析到的目录必须声明 `package utils`。
+  `impt "myproject/utils"` 解析到的目录必须声明 `package utils`。
 - 入口包固定为 `package main`。
 - `main` 包不能作为导入目标。
 
@@ -33,7 +33,7 @@ package mathx
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {
@@ -63,22 +63,22 @@ fn greeting() : string
 ### 3.1 基本形式
 
 ```nsr
-import "fmt"
-import "myproject/utils"
-import "github.com/user/pkg"
+impt "fmt"
+impt "myproject/utils"
+impt "github.com/user/pkg"
 ```
 
 多行与单行块：
 
 ```nsr
-import (
+impt (
     "fmt"
     "myproject/utils"
 )
 ```
 
 ```nsr
-import ("fmt", "myproject/utils")
+impt ("fmt", "myproject/utils")
 ```
 
 块语法沿用 [../01_语法/12_block_syntax.md](../01_语法/12_block_syntax.md)：
@@ -87,7 +87,7 @@ import ("fmt", "myproject/utils")
 ### 3.2 别名
 
 ```nsr
-import g "myproject/geometry"
+impt g "myproject/geometry"
 
 val p g.Point = g.Point.New(3, 4)
 ```
@@ -108,9 +108,9 @@ val p g.Point = g.Point.New(3, 4)
 
 | 导入写法 | 解析位置 |
 |---|---|
-| `import "fmt"` | 标准库 `pkg/std/fmt/<version>/` |
-| `import "myproject/utils"` | 项目根 `utils/` |
-| `import "github.com/user/pkg"` | 本地依赖 `pkg/deps/github.com/user/pkg/` |
+| `impt "fmt"` | 标准库 `pkg/std/fmt/<version>/` |
+| `impt "myproject/utils"` | 项目根 `utils/` |
+| `impt "github.com/user/pkg"` | 本地依赖 `pkg/deps/github.com/user/pkg/` |
 
 - 标准库导入无需在 `nsoar.mod` 中声明。
 - 外部导入必须先在 `[dependencies]` 中声明，否则编译错误并提示

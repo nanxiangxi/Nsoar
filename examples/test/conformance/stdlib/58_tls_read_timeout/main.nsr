@@ -2,7 +2,7 @@
 // 判定点: SetReadTimeout 让 TLS Read 在无数据时快速返回空串并置 TimedOut。
 package main
 
-import (
+impt (
     "fmt"
     "net"
     "os"

@@ -3,7 +3,7 @@
 //           容器析构按堆描述释放元素，不能 free arena 内存。
 // 判定点: 注册 2 项后长度 2、字段可读（此前 ASan bad-free）
 package main
-import "fmt"
+impt "fmt"
 
 struct Entry
 {

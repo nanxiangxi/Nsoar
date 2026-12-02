@@ -2,7 +2,7 @@
 // 设计要求: 未显式初始化的字段自动取类型零值
 // 判定点: i64=0 / f64=0 / bool=false / string=""
 package main
-import "fmt"
+impt "fmt"
 
 struct Values
 {

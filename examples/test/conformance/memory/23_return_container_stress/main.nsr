@@ -2,7 +2,7 @@
 // 设计要求: 循环中反复构建并返回局部数组，所有权交接稳定
 // 判定点: 2000 轮 x 64 元素，总和 128000
 package main
-import "fmt"
+impt "fmt"
 
 fn build(n i64) : []i64
 {

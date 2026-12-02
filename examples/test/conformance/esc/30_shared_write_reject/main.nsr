@@ -3,7 +3,7 @@
 // 判定点: 编译报错「共享只读值不能被修改」
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Config
 {

@@ -5,7 +5,7 @@
 //           `for i < n { xs[i] }` 的 n 与 xs 长度无关，静态证不出。
 // 判定点: 编译失败，诊断含 "main.nsr:14" 与「S5 静态边界」。
 package main
-import "fmt"
+impt "fmt"
 
 fn f(xs []i64, n i64) : i64
 {

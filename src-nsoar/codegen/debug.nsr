@@ -15,7 +15,7 @@
 // 标量是 90% 的调试需求（循环计数、下标、标志位）。
 package codegen
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

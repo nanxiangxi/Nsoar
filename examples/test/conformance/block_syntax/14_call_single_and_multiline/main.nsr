@@ -2,7 +2,7 @@
 // 设计要求: 函数调用单行用逗号、多行用换行（用户文档 §6.6）
 // 判定点: add(1, 2) 与多行 add(3 4) 都正确，输出 10
 package main
-import "fmt"
+impt "fmt"
 
 fn add(a i64, b i64) : i64
 {

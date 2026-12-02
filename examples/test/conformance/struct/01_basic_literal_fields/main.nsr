@@ -2,7 +2,7 @@
 // 设计要求: struct 只定义数据；值流实例化 Struct { field: value }；字段用点号访问
 // 判定点: 字面量创建实例，字段值可读
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

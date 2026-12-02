@@ -4,7 +4,7 @@
 //           仍不能跨边界——C 侧无法正确读写它们的头部与析构信息
 // 判定点: []i64 作 extern 参数编译失败
 package main
-import "fmt"
+impt "fmt"
 
 extern fn consume(xs []i64) : i64
 

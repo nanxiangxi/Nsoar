@@ -4,7 +4,7 @@
 //           （编译器自动 pin 成 C 可见 char*），用户看不到裸地址。
 // 判定点: abs / atoi 调用结果正确
 package main
-import "fmt"
+impt "fmt"
 
 extern fn abs(x i64) : i64
 

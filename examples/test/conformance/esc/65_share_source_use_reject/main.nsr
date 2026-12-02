@@ -3,7 +3,7 @@
 // 判定点: spawn worker(cfg.share()) 后读取 cfg，报错「所有权已经被转移」
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Config
 {

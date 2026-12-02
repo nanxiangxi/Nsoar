@@ -3,7 +3,7 @@
 // 判定点: sumAll([1,2,3]) 推断 T=i64 并正确求和
 
 package main
-import "fmt"
+impt "fmt"
 
 fn sumAll<T>(a [3]T) : T
 {

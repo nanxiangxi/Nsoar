@@ -910,7 +910,7 @@ func CompileSourcePackage(pkgName string, files []SourceFile, opts Options) (*Co
 	// 文件私有可见性规则不适用。在这里强制打开，调用方不必传。
 	cfg.mergedPackage = true
 	// 包加载器：内存源码没有真实路径，用一个稳定的虚拟路径作为 cwd 语义锚点，
-	// 使 import 解析落到可执行文件/源码树的目录上（运行时本身不 import 用户包）。
+	// 使 impt 解析落到可执行文件/源码树的目录上（运行时本身不 impt 用户包）。
 	anchorPath := files[0].Name
 	loader := module.NewStandaloneLoader(anchorPath, module.LoaderOptions{
 		Target: targetFromPlatform(opts.TargetPlatform),
@@ -2948,9 +2948,9 @@ func writeASTLog(logDir string, program *parser.Program) {
 	// 输出导入
 	for _, imp := range program.Imports {
 		if imp.Alias != nil {
-			sb.WriteString(fmt.Sprintf("import %s \"%s\"\n", imp.Alias.Value, imp.Path))
+			sb.WriteString(fmt.Sprintf("impt %s \"%s\"\n", imp.Alias.Value, imp.Path))
 		} else {
-			sb.WriteString(fmt.Sprintf("import \"%s\"\n", imp.Path))
+			sb.WriteString(fmt.Sprintf("impt \"%s\"\n", imp.Path))
 		}
 	}
 

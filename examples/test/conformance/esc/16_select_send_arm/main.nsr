@@ -3,7 +3,7 @@
 // 判定点: send 分支就绪时执行发送，随后 recv 得到 7
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

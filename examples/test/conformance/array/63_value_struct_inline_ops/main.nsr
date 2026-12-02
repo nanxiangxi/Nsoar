@@ -4,7 +4,7 @@
 // 判定点: 切片深拷贝独立、pop 所有权转移、remove 后内容正确、元素赋值值语义。
 
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

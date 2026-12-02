@@ -3,7 +3,7 @@
 // 判定点: 参数内 push 成功，返回修改后的元素与长度
 
 package main
-import "fmt"
+impt "fmt"
 
 fn fill(a []i64) : i64
 {

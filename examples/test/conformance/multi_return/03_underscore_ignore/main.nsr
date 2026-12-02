@@ -2,7 +2,7 @@
 // 设计要求: 用 `_` 忽略不需要的返回值，且 `_` 可在同一解包中重复出现
 // 判定点: 忽略首个返回值、重复忽略多个位置的返回值均合法
 package main
-import "fmt"
+impt "fmt"
 
 fn divide(a i64, b i64) : (i64, string)
 {

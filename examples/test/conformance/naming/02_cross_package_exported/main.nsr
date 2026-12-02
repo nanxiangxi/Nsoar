@@ -2,8 +2,8 @@
 // 设计要求: 全局导出（PascalCase）符号可跨包访问
 // 判定点: ok.Exported() 正常调用
 package main
-import "fmt"
-import "nsoartest/test/fixtures/naming/ok"
+impt "fmt"
+impt "nsoartest/test/fixtures/naming/ok"
 
 fn main()
 {

@@ -2,7 +2,7 @@
 // 设计要求: try_scope 产出块内局部数组时，所有权交给调用方，不提前释放
 // 判定点: 块值为 [1,2,3]，调用方读到长度 3、末元素 3
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -4,7 +4,7 @@
 // 判定点: 声明、运算、与 i64 的显式互转都正确；宽度与目标平台一致
 
 package main
-import "fmt"
+impt "fmt"
 
 fn takeSize(a isize) : isize
 {

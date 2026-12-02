@@ -3,7 +3,7 @@
 // 判定点: "abc" 遍历出 97/98/99；双变量形式给 (下标, 字节值)；空串零次
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -2,7 +2,7 @@
 // 设计要求: 会修改的参数拥有所有权，返回其字段容器时搬移（调用方不再持有）
 // 判定点: push 后返回的数组包含新元素（xs[0] + xs[2] = 5）
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

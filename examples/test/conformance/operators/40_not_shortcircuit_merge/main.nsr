@@ -1,6 +1,6 @@
 package main
 
-import "fmt"
+impt "fmt"
 
 // 回归：`!` 作用于短路 &&/|| 链时，取反指令必须发在合流块。
 // 此前生成 `not` 在旧块中引用定义于 cond.end 的值 → LLVM 报

@@ -5,7 +5,7 @@
 //         若误判 SPSC，第二个发送者身份会 panic
 
 package main
-import "fmt"
+impt "fmt"
 
 fn sender(ch Chan<i64>, n i64)
 {

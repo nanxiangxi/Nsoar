@@ -2,7 +2,7 @@
 // 设计要求: 数组遍历 `for value in arr` 与 `for index, value in arr`
 // 判定点: 值遍历与索引遍历都按 0 起始下标访问
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val names := ["alice", "bob"]

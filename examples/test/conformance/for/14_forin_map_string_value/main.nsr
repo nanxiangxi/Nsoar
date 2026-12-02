@@ -3,7 +3,7 @@
 //          遍历顺序未指定（测试不依赖顺序）
 // 判定点: 每个键值对恰好访问一次，字符串值可正常读取
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val labels := {"a": "alpha", "b": "beta"}

@@ -1,8 +1,8 @@
 package main
-import "fmt"
-import "os"
-import "strlib"
-import "time"
+impt "fmt"
+impt "os"
+impt "strlib"
+impt "time"
 
 fn producer(ch Chan<i64>, count i64) {
     val mut index := 0

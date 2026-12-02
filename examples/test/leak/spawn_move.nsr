@@ -1,7 +1,7 @@
 // spawn 实参（.move()）所有权移交给任务：隐藏实参直接转移进任务闭包，
 // 由任务 drop 释放；不得在捕获点再克隆（否则源副本泄漏）。
 package main
-import "fmt"
+impt "fmt"
 
 fn w(a []i64)
 {

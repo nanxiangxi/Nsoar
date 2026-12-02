@@ -3,7 +3,7 @@
 //            （否则 string 值按指针数值打印、i128 值被截断）
 // 判定点: map[i64]string 取到 "hello"；map[Color]string 取到 "hi"
 package main
-import "fmt"
+impt "fmt"
 
 enum Color
 {

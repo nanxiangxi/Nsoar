@@ -4,7 +4,7 @@
 // 判定点: 连续 push 后逐项读回、常量填充、切片、Map 窄键值快照、数组值克隆
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -3,7 +3,7 @@
 //           源变量随调用方 arena 帧回收，闭包仍能读到正确值
 // 判定点: keep() 返回的闭包在 churn() 之后调用仍返回 22（不是已释放内存里的垃圾）
 package main
-import "fmt"
+impt "fmt"
 
 fn build() : []i64
 {

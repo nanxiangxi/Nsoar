@@ -1,5 +1,5 @@
 package main
-import "fmt"
+impt "fmt"
 fn worker(ch Chan<i64>)
 {
     ch.send(42)!

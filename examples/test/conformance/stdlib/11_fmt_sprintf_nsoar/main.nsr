@@ -9,8 +9,8 @@
 //   2. 无占位符、空格式、单个 "{"、反转的 "}{" 等边界
 //   3. 性能：50k 次三段替换必须在上限内（防将来退化成 O(n^2)）
 package main
-import "fmt"
-import "time"
+impt "fmt"
+impt "time"
 
 fn main()
 {

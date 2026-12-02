@@ -2,7 +2,7 @@
 // 设计要求: 任务结果槽是 16 字节双字槽；128 位整数可无损搬运
 // 判定点: spawn big() 的 i128 结果经 wait 完整取回（低/高 64 位都正确）
 package main
-import "fmt"
+impt "fmt"
 
 fn big() : i128
 {

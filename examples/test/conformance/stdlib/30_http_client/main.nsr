@@ -6,10 +6,10 @@
 
 package main
 
-import "fmt"
-import "http"
-import "net"
-import "strlib"
+impt "fmt"
+impt "http"
+impt "net"
+impt "strlib"
 
 fn handle(c net.Conn)
 {

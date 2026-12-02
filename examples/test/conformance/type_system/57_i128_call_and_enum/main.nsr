@@ -2,7 +2,7 @@
 // 设计要求: 超出 int64 的 128 位字面量传参 / 枚举载荷 / 数组元素都要保真
 // 判定点: 大数经函数实参、枚举载荷、数组元素往返一致
 package main
-import "fmt"
+impt "fmt"
 
 enum Big
 {

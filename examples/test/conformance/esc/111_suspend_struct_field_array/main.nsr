@@ -4,7 +4,7 @@
 //           `icmp ne i8* %ld, null` 而 %ld 是 i64 → 非法 IR。
 // 判定点: 收到 1 条消息，payload 求和 = 15（7+8）
 package main
-import "fmt"
+impt "fmt"
 
 struct Job
 {

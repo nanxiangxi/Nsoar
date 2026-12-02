@@ -1,7 +1,7 @@
 // 内联值结构体字段赋值的字面量：栈上构造源本体，字段级 inlinecopy 复制后
 // 释放源引用的字段（堆源本体在复制后无人释放 → 逐轮泄漏）。
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

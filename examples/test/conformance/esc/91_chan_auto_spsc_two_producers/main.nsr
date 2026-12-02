@@ -4,7 +4,7 @@
 // 判定点: 两个 spawn 目标都只 send → 发送者计数 2 → 不降级，程序正常求和
 
 package main
-import "fmt"
+impt "fmt"
 
 fn senderA(ch Chan<i64>, n i64)
 {

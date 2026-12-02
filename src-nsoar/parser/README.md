@@ -10,7 +10,7 @@
 parser/
 ├── ast.nsr           # AST 节点定义（Node 枚举 + 辅助类型）
 ├── parser.nsr        # Pratt 解析器主干、Token 游标、诊断
-├── parser_decl.nsr   # 声明解析（fn/struct/impl/interface/enum/type/import）
+├── parser_decl.nsr   # 声明解析（fn/struct/impl/interface/enum/type/impt）
 ├── parser_stmt.nsr   # 语句解析（val/if/for/switch/match/select/defer/unsafe）
 ├── parser_expr.nsr   # 表达式解析（Pratt 前缀/中缀函数表）
 ├── parser_expr2.nsr  # 表达式解析补充（字面量、复合表达式）
@@ -90,7 +90,7 @@ struct Parser {
     diags     Diags
     filePath  string
     // 自举特有：
-    pendingImports []Node        // import ( ... ) 的待并入项
+    pendingImports []Node        // impt ( ... ) 的待并入项
     noStructLit    bool
     matchShorthand bool
     blockDepth     i64
@@ -188,7 +188,7 @@ fn Parse(tokens []lexer.Token, filePath string) : (Node, Diags)
 // ParseWithDecls 同 Parse，额外返回声明位置表
 fn ParseWithDecls(tokens []lexer.Token, filePath string) : (Node, Diags, []DeclPos)
 
-// ParseFull 一次性取出顶层语句与 import 列表（各自独立副本）
+// ParseFull 一次性取出顶层语句与 impt 列表（各自独立副本）
 fn ParseFull(tokens []lexer.Token, filePath string) : ([]Node, []Node, Diags, []DeclPos)
 ```
 
@@ -209,8 +209,8 @@ fn ParseFull(tokens []lexer.Token, filePath string) : ([]Node, []Node, Diags, []
 | `testParseInterfaceStmt` | 接口声明 |
 | `testParseTypeAlias` | 类型别名 |
 | `testParseExpressionPrecedence` | 表达式优先级 |
-| `testParseImportStmt` | import 语句 |
-| `testParseImportWithAlias` | import 别名 |
+| `testParseImportStmt` | impt 语句 |
+| `testParseImportWithAlias` | impt 别名 |
 | `testParseImplStmt` | impl 块（含接收者） |
 | `testParseMultiReturn` | 多参数函数 |
 | `testParseForInStmt` | for-in 遍历 |

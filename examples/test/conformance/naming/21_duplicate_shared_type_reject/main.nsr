@@ -3,7 +3,7 @@
 // 判定点: duptypes 的 a.nsr/b.nsr 都声明 struct SharedType，导入即报错
 
 package main
-import "nsoartest/test/fixtures/naming/duptypes"
+impt "nsoartest/test/fixtures/naming/duptypes"
 
 fn main()
 {

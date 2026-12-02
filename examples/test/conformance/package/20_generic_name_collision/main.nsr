@@ -1,8 +1,8 @@
 // 判定点: 主程序 Box<T> 与 lib.Box<T> 同名共存，实例化/字段互不串扰
 package main
 
-import "fmt"
-import "gcollidedemo/lib"
+impt "fmt"
+impt "gcollidedemo/lib"
 
 struct Box<T> {
     tag T

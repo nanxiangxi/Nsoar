@@ -4,7 +4,7 @@
 // 判定点: u8 赋给 u8、u8+100 回绕为 44、u8 200 转 i64 为 200、
 //         u8 100+100=200、显式 u8(-1) 截断为 255、未初始化 u8 为 0
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

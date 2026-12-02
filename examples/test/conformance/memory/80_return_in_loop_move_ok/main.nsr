@@ -4,7 +4,7 @@
 //           释放值」）——此前被误报为「不能在循环内转移循环外声明的变量」。
 // 判定点: 循环内的 `r>` 把形参 move 进返回值，编译通过，输出形参字符串
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

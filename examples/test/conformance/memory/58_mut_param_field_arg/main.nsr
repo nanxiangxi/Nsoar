@@ -6,7 +6,7 @@
 //         指针写 → 段错误（访问 0 地址）。
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

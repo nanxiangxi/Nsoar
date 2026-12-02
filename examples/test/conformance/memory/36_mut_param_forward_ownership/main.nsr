@@ -2,7 +2,7 @@
 // 设计要求: 可变参数转交给另一个可变参数时，所有权继续转移，只由最内层持有者析构
 // 判定点: inner 返回时输出 drop inner（在 after inner 之前），且全程只 drop 一次
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

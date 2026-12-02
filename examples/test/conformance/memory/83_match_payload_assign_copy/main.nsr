@@ -6,7 +6,7 @@
 //         → ASan: attempting double-free（默认运行也可能崩溃）。
 package main
 
-import "fmt"
+impt "fmt"
 
 enum NodeK
 {

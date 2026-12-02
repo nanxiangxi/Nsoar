@@ -3,7 +3,7 @@
 // 判定点: first_over([1,5,9], 4) 为 1；找不到返回 -1
 
 package main
-import "fmt"
+impt "fmt"
 
 fn first_over(arr []i64, limit i64) : i64
 {

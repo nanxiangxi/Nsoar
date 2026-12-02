@@ -1,7 +1,7 @@
 // 判定点: 泛型 impl 按签名实现接口（impl<T> Box<T> : Display），打印可用
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Box<T> {
     value T

@@ -4,7 +4,7 @@
 // 消费者再 retain 一次，槽本身从不释放 → 1M 轮 51MB。现在 `!>` 字符串
 // 结果按隐藏结果槽的移交处理（isStringFreshExpr(ErrorHandlerExpr)=true）。
 package main
-import "fmt"
+impt "fmt"
 
 fn f(i i64) : string !AppError
 {

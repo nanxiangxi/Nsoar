@@ -3,7 +3,7 @@
 // 判定点: 子任务输出 'w' 一定先于 scope 之后的 'done'
 
 package main
-import "fmt"
+impt "fmt"
 
 fn work()
 {

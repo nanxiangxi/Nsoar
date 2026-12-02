@@ -2,7 +2,7 @@
 // 设计要求: 数组传给会修改参数的函数时按移动处理，被调函数可继续 push
 // 判定点: 被调函数看到 2 个元素（push 生效）；调用后源不再使用，程序正常结束
 package main
-import "fmt"
+impt "fmt"
 
 fn addOne(xs []i64) : i64
 {

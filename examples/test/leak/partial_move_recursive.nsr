@@ -2,7 +2,7 @@
 // 字段读到「已屏蔽」的片段 → 深层字符串少释放（泄漏方向）。
 // 判定：8MB 上限下平内存。
 package main
-import "fmt"
+impt "fmt"
 
 struct Node
 {

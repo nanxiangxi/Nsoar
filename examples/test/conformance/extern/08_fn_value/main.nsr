@@ -3,7 +3,7 @@
 //           无需 unsafe 标记（声明式契约）
 // 判定点: val f := abs 后调用得到正确结果
 package main
-import "fmt"
+impt "fmt"
 
 extern fn abs(x i64) : i64
 

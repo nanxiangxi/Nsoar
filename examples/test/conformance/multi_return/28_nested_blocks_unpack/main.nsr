@@ -2,7 +2,7 @@
 // 设计要求: 解包声明可作为普通语句出现在 if / for 等嵌套块内
 // 判定点: 嵌套块中的解包各自生效、作用域互不干扰
 package main
-import "fmt"
+impt "fmt"
 
 fn swap(a i64, b i64) : (i64, i64) { r> b, a }
 

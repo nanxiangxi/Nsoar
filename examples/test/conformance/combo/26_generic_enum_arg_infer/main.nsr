@@ -3,7 +3,7 @@
 //           且内层嵌套构造再次从变体载荷字段类型推断（此前生成非法 IR）
 // 判定点: unwrap2(Box.Wrap(Box.Wrap(7))) 解出 7
 package main
-import "fmt"
+impt "fmt"
 
 enum Box<T>
 {

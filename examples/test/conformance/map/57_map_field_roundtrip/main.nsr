@@ -3,7 +3,7 @@
 // 判定点: 曾经段错误的「struct 的 map 字段保存→重置→恢复」「map.clone」
 //         「fn 返回 map 一经使用」三条路径全部正常
 package main
-import "fmt"
+impt "fmt"
 
 struct Holder
 {

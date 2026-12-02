@@ -2,7 +2,7 @@
 // 判定点: 安全整数范围内的数字按整数精确序列化，不再被 %g 的 6 位有效数字截断。
 package main
 
-import (
+impt (
     "fmt"
     "json"
 )

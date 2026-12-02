@@ -7,7 +7,7 @@
 // 自举按「先值、后指令」分层推进。本文件先落地 Value 层（8 种）。
 package nir
 
-import (
+impt (
     "fmt"
     "strlib"
 )

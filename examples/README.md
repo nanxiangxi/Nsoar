@@ -9,7 +9,7 @@ examples/
   demo/        # 可运行示例项目
   test/        # 测试（不参与编译器构建）
     conformance/   # 设计符合性测试（手写，期望值来自 docs/语言文档/）
-    fixtures/      # 被用例 import 的包夹具（非测试，见 fixtures/README.md）
+    fixtures/      # 被用例 impt 的包夹具（非测试，见 fixtures/README.md）
 ```
 
 约定：

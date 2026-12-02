@@ -5,8 +5,8 @@
 //         每条断言对应 C 版 nsr_is_unicode_space / nsr_utf8_width 的一个分支。
 
 package main
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn show(tag string, s string)
 {

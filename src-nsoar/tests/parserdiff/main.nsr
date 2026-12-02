@@ -8,13 +8,13 @@
 // 用法：parserdiff <root>
 package main
 
-import "fmt"
-import "io"
-import "os"
-import "sort"
-import "strlib"
-import "nsoar/lexer"
-import "nsoar/parser"
+impt "fmt"
+impt "io"
+impt "os"
+impt "sort"
+impt "strlib"
+impt "nsoar/lexer"
+impt "nsoar/parser"
 
 // collect 递归收集目录下所有 .nsr 文件（排序后返回，保证两侧顺序一致）
 fn collect(dir string, out []string) : []string

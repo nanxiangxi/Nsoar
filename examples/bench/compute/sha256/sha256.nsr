@@ -1,7 +1,7 @@
 package main
-import "fmt"
-import "os"
-import "strlib"
+impt "fmt"
+impt "os"
+impt "strlib"
 
 // SHA-256：对 N 字节的重复缓冲区做 M 次哈希。
 // 考察 32 位整数位运算（rotr/xor/and/add 混合）+ 固定大小状态数组。

@@ -1,7 +1,7 @@
 package main
-import "fmt"
-import "nsoar/nir"
-import "nsoar/codegen"
+impt "fmt"
+impt "nsoar/nir"
+impt "nsoar/codegen"
 
 fn eq(name string, got string, want string) : i64
 {

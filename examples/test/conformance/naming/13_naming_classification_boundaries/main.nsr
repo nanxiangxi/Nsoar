@@ -3,7 +3,7 @@
 // 判定点: X/A（全局导出）、aB/a1B（本包共享）、x1/temp_buffer（本文件私有）均合法
 
 package main
-import "fmt"
+impt "fmt"
 
 val X := 1
 val aB := 2

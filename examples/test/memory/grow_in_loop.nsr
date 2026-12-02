@@ -1,8 +1,8 @@
 package main
 
-import "fmt"
-import "os"
-import "strlib"
+impt "fmt"
+impt "os"
+impt "strlib"
 
 // 循环体内数组扩容的 arena 复用（D264 回归用例）。
 //

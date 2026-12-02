@@ -5,7 +5,7 @@
 //           此前 `self.clone()`（含 []Node 递归枚举）多轮会 ASan double-free。
 // 判定点: 多次 clone 并各自 drop，原值与副本都完整正确、无崩溃
 package main
-import "fmt"
+impt "fmt"
 
 struct Param
 {

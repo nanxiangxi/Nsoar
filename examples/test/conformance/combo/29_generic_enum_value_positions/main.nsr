@@ -4,7 +4,7 @@
 //           （此前这些位置退化成普通函数调用/字段访问，生成非法 IR）
 // 判定点: push 累加=4；字段=77；Map 值=10；返回=9；Option 元素=55
 package main
-import "fmt"
+impt "fmt"
 enum Box<T> { Empty, Wrap(v T) }
 struct Holder
 {

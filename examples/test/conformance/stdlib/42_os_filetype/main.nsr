@@ -2,7 +2,7 @@
 // 判定点: IsFile 只对普通文件为真；目录 IsDir=true/IsFile=false；缺失路径均为 false。
 package main
 
-import (
+impt (
     "fmt"
     "os"
 )

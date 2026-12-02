@@ -1,8 +1,8 @@
 // 所有权与借用检查单元测试。
 package main
 
-import "fmt"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/semantic"
 
 fn check(name string, got bool, want bool) : i64
 {

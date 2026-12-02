@@ -3,7 +3,7 @@
 // 判定点: 算术与优先级在编译期求值
 
 package main
-import "fmt"
+impt "fmt"
 
 val A := 1 + 2 * 3
 val B i64 = 10 / 2

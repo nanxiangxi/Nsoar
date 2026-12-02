@@ -3,9 +3,9 @@
 //           （链接符号本来就是全局的）
 // 判定点: 两个包各自声明 abs，构建通过且两边结果正确
 package main
-import "fmt"
-import "redecl/pa"
-import "redecl/pb"
+impt "fmt"
+impt "redecl/pa"
+impt "redecl/pb"
 
 fn main()
 {

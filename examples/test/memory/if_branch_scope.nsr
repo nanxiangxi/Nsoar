@@ -1,8 +1,8 @@
 package main
 
-import "fmt"
-import "os"
-import "strlib"
+impt "fmt"
+impt "os"
+impt "strlib"
 
 // if/else 分支作用域回收（D264 回归用例）。
 //

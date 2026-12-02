@@ -2,7 +2,7 @@
 // 设计要求: 字面量按自身类别推断类型（整数 i64、浮点 f64、字符串 string、布尔 bool）
 // 判定点: 推断变量可直接参与同类运算；整数/浮点表达式分别得出 i64 与 f64
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val x := 42

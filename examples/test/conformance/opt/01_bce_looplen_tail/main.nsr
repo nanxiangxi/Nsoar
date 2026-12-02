@@ -8,7 +8,7 @@
 //   2. 越界仍必须 panic（证明不得过宽）；
 //   3. 循环内 push 改变长度时，长度缓存必须自动放弃（否则读到旧长度）。
 package main
-import "fmt"
+impt "fmt"
 
 // ① BCE + ② 长度缓存：标准遍历形态
 fn sumAll(xs []i64) : i64

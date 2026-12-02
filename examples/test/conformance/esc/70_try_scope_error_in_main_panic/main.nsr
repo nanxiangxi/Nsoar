@@ -4,7 +4,7 @@
 // 判定点: main 中 try_scope 内未 wait 的失败任务，panic「未处理的任务错误」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn boom() : i64 !AppError
 {

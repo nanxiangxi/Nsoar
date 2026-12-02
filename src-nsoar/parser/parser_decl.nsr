@@ -1,19 +1,19 @@
-// 顶层声明解析：import/val/fn/struct/enum/impl/interface/type alias/error/thread_local/linkname/intrinsic。
+// 顶层声明解析：impt/val/fn/struct/enum/impl/interface/type alias/error/thread_local/linkname/intrinsic。
 package parser
 
-import (
+impt (
     "nsoar/lexer"
 )
 
 impl Parser {
-    // parseImportStmt import "path" / import alias "path" / import ( ... )
+    // parseImportStmt impt "path" / impt alias "path" / impt ( ... )
     fn self mut parseImportStmt() : Node {
-        self.nextToken() // 跳过 import
+        self.nextToken() // 跳过 impt
         if self.curIs(lexer.TokenType.LPAREN)
         {
             val openLine := self.cur.pos.line
             self.nextToken()
-            // 批量 import 与其它括号块同一套布局规则：
+            // 批量 impt 与其它括号块同一套布局规则：
             // 多行 = 首项不在 `(` 行；此时项之间不能写逗号、`)` 独占一行。
             val mut multi := false
             if !self.curIs(lexer.TokenType.RPAREN)
@@ -65,7 +65,7 @@ impl Parser {
         }
         r> self.parseOneImport()
     }
-    // parseOneImport 单条 import（可带别名）
+    // parseOneImport 单条 impt（可带别名）
     fn self mut parseOneImport() : Node {
         val mut alias := ""
         if self.curIs(lexer.TokenType.IDENT)
@@ -81,7 +81,7 @@ impl Parser {
         }
         else
         {
-            self.errHere("import 期望字符串路径")
+            self.errHere("impt 期望字符串路径")
         }
         r> Node.Import(path, alias)
     }

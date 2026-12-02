@@ -26,7 +26,7 @@ const (
 
 	// 关键字
 	PACKAGE         // package
-	IMPORT          // import
+	IMPORT          // impt
 	TYPE            // type
 	STRUCT          // struct
 	ENUM            // enum
@@ -153,7 +153,7 @@ var keywords = map[string]TokenType{
 	"in":              IN,
 	"match":           MATCH,
 	"package":         PACKAGE,
-	"import":          IMPORT,
+	"impt":          IMPORT,
 	"type":            TYPE,
 	"struct":          STRUCT,
 	"enum":            ENUM,
@@ -219,7 +219,7 @@ var tokenTypeNames = map[TokenType]string{
 	CHAR_LIT:   "CHAR_LIT",
 
 	PACKAGE:         "package",
-	IMPORT:          "import",
+	IMPORT:          "impt",
 	TYPE:            "type",
 	STRUCT:          "struct",
 	ENUM:            "enum",

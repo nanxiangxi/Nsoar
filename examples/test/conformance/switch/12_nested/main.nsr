@@ -2,7 +2,7 @@
 // 设计要求: switch 可以嵌套，内层匹配独立
 // 判定点: 外层命中 1 后，内层再按 2 命中
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

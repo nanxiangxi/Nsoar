@@ -3,7 +3,7 @@
 // 判定点: []i8 / map[string]i8 的多返回值元素布局正确（2 / 15）
 
 package main
-import "fmt"
+impt "fmt"
 
 fn pair() : ([]i8, map[string]i8)
 {

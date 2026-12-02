@@ -2,7 +2,7 @@
 // 设计要求: 内层作用域先于外层释放，同一作用域按声明顺序释放
 // 判定点: outer -> inner -> drop b -> after -> drop a
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

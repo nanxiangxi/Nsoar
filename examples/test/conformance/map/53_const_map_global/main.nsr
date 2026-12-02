@@ -3,7 +3,7 @@
 // 判定点: 常量 Map 的每个键都能取到正确值，len 正确（此前 KeyType 缺失
 //         会落到不存在的无后缀入口 → 链接失败）
 package main
-import "fmt"
+impt "fmt"
 
 val CODE := {"a": 1, "b": 2, "c": 3}
 

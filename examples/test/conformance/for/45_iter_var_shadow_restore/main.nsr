@@ -4,8 +4,8 @@
 //         内层循环同名声明不能读到外层上一轮的残留值
 // 注意: Map 遍历顺序未指定，本用例排序后再打印，只验证作用域/别名语义。
 package main
-import "fmt"
-import "sort"
+impt "fmt"
+impt "sort"
 
 fn main()
 {

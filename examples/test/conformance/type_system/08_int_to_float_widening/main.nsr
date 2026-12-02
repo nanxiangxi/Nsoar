@@ -2,7 +2,7 @@
 // 设计要求: 整数可隐式拓宽为浮点（含整数字面量初始化浮点变量）；f32→f64 可拓宽
 // 判定点: i64→f64、i8→f32、f32→f64 均可编译且数值正确
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val i i64 = 42

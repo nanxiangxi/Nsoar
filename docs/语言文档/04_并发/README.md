@@ -527,7 +527,7 @@ intrinsic；② 挂起效果由编译器登记，标准库封装必须写 `!`，
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn produce(ch Chan<string>)
 {

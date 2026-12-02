@@ -3,7 +3,7 @@
 // 判定点: 成功得到 5,ok；失败走处理块得到 -1,caught
 
 package main
-import "fmt"
+impt "fmt"
 
 fn mayFail(n i64) : (i64, string) !WorkError
 {

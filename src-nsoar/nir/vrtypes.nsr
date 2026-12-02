@@ -5,7 +5,7 @@
 // 与发射顺序无关、与是否发生状态机变换无关。
 package nir
 
-import "strlib"
+impt "strlib"
 
 // VrInfo 一条指令其定义值的 (LLVM 类型, 寄存器值)。无定义时 typ="" reg=VNone。
 struct VrInfo
@@ -87,7 +87,7 @@ fn MapTypeToLLVM(typ string) : string
     r> "i8*"
 }
 
-// IsPrefix 字符串前缀判断（strlib.StartsWith 的薄封装，避免各处 import）。
+// IsPrefix 字符串前缀判断（strlib.StartsWith 的薄封装，避免各处 impt）。
 fn IsPrefix(s string, pfx string) : bool
 {
     r> strlib.StartsWith(s, pfx)

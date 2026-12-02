@@ -3,7 +3,7 @@
 // 判定点: 数组元素与 Map 值解包均正确
 
 package main
-import "fmt"
+impt "fmt"
 
 fn pair(x i64) : (i64, i64)
 {

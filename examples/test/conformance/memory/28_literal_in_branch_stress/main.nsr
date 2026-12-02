@@ -2,7 +2,7 @@
 // 设计要求: 分支内的数组/Map 字面量每轮正确回收，长循环稳定
 // 判定点: 2000 轮总和 3000
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

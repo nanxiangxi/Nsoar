@@ -6,7 +6,7 @@
 //         差分对照：200,000 个 (i*1.5) 的输出与 glibc %g 逐字节相同。
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

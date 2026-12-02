@@ -4,7 +4,7 @@
 // Go 里直接用 strings/filepath/内联判断，arena 版抽成函数供多个文件复用。
 package semantic
 
-import (
+impt (
     "nsoar/core"
     "nsoar/lexer"
     "nsoar/parser"
@@ -216,7 +216,7 @@ fn isRelativeImport(path string) : bool {
     r> strlib.StartsWith(path, "./") || strlib.StartsWith(path, "../")
 }
 
-// importPos import 出错时的位置。Go 用 ImportStmt.GetPos()；
+// importPos impt 出错时的位置。Go 用 ImportStmt.GetPos()；
 // arena 版只把路径传进来，这里用导入路径作为 file，行号为 0。
 fn importPos(path string) : parser.Pos {
     r> parser.Pos { file: path, line: 0, column: 0 }

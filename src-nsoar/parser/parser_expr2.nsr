@@ -1,7 +1,7 @@
 // 表达式解析补充：中缀/后缀表达式（调用、索引/切片、结构体字面量、赋值）。
 package parser
 
-import (
+impt (
     "fmt"
     "nsoar/lexer"
 )

@@ -3,7 +3,7 @@
 // 判定点: A 依赖后声明的 B，B 先初始化
 
 package main
-import "fmt"
+impt "fmt"
 
 val mut A := B + 1
 val mut B := 2

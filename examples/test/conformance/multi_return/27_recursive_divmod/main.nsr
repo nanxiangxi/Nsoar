@@ -2,7 +2,7 @@
 // 设计要求: 多返回值函数可递归调用自身并解包递归结果
 // 判定点: 递归 divmod(17, 5) 得到商 3、余 2
 package main
-import "fmt"
+impt "fmt"
 
 fn divmod(a i64, b i64) : (i64, i64)
 {

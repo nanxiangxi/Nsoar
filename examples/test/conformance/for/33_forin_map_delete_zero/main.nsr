@@ -3,7 +3,7 @@
 // 判定点: 首轮删除全部键后，第二轮读到零值；总计不受顺序影响
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

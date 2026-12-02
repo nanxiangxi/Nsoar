@@ -2,7 +2,7 @@
 // 设计要求: 使用 fn 声明；返回类型写在参数列表右括号之后，以冒号分隔
 // 判定点: fn 名称(参数 类型, ...) : 返回类型 { r> ... }
 package main
-import "fmt"
+impt "fmt"
 
 fn add_values(left i64, right i64) : i64 {
     r> left + right

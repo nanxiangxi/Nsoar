@@ -4,7 +4,7 @@
 // 回归点: 元素实参曾退化成「传值」→ 段错误。
 package main
 
-import "fmt"
+impt "fmt"
 
 fn bump(mut n i64, k i64)
 {

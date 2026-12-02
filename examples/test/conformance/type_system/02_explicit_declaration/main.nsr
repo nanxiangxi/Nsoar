@@ -2,7 +2,7 @@
 // 设计要求: 显式声明类型优先于推断；字面量可初始化对应类型的变量
 // 判定点: i64/f64/i8/u16/f32/string/bool 显式声明均可编译并输出正确值
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val x i64 = 42

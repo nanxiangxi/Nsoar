@@ -4,7 +4,7 @@
 // 回归点: 与 memory/63 同一根因（效果查询名错位），mut 形参被当成移动。
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Bag
 {

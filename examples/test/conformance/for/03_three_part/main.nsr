@@ -2,7 +2,7 @@
 // 设计要求: for init, condition, update { ... }，逗号分隔三段
 // 判定点: 推断式初始化 val mut i := 0 正常工作
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     for val mut index := 0, index < 3, index = index + 1

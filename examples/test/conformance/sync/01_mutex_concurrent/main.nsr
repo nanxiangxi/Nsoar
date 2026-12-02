@@ -3,8 +3,8 @@
 //           结果必须精确等于 N*M（无丢失更新）；Atomic 的原子加同样精确
 // 判定点: ① Mutex 保护共享计数 ② Atomic.FetchAdd 并发精确 ③ Semaphore 许可计数
 package main
-import "fmt"
-import "sync"
+impt "fmt"
+impt "sync"
 
 fn workerMutex(m sync.Mutex, c sync.Atomic, rounds i64)
 {

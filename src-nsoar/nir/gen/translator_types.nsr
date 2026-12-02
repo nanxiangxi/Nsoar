@@ -11,7 +11,7 @@
 //      （cloneFixedArrayValue）依赖 translator_memory 的 desc 克隆链，未移植。
 package gen
 
-import (
+impt (
     "nsoar/nir"
     "strlib"
     "nsoar/core"

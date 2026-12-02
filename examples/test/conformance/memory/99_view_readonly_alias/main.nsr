@@ -3,7 +3,7 @@
 //           对象身份，视图仍读到同一个对象。
 // 判定点: b.xs[0] = 1；宿主长度 2。
 package main
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

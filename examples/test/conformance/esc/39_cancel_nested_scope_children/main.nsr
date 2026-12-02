@@ -3,7 +3,7 @@
 // 判定点: 父任务与外层取消后，child/parent 都不会自然完成，仅输出 end
 
 package main
-import "fmt"
+impt "fmt"
 
 fn child()
 {

@@ -2,9 +2,9 @@
 // 设计要求: 重复声明同一个 C 符号但签名不一致必须报错
 // 判定点: 两个包对 abs 的参数类型不同 → 编译失败
 package main
-import "fmt"
-import "redeclbad/pa"
-import "redeclbad/pb"
+impt "fmt"
+impt "redeclbad/pa"
+impt "redeclbad/pb"
 
 fn main()
 {

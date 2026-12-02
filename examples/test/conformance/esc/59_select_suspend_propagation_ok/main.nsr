@@ -3,7 +3,7 @@
 // 判定点: waitOne 内的 select 立即就绪，main 用 waitOne(ch)! 调用，输出 4
 
 package main
-import "fmt"
+impt "fmt"
 
 fn waitOne(ch Chan<i64>)
 {

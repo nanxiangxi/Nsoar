@@ -2,7 +2,7 @@
 // 设计要求: 可变参数作为返回值交出所有权时，被调函数不得再次析构（返回后归调用方）
 // 判定点: 先输出 hold q 与 end，最后才输出一次 drop q
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

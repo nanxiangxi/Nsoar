@@ -1,7 +1,7 @@
 // 词法分析，按码点推进（标识符允许 Unicode）
 package lexer
 
-import (
+impt (
     "strlib"
     "fmt"
 )

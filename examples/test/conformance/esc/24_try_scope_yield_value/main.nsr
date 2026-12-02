@@ -3,7 +3,7 @@
 // 判定点: try_scope 结果为 i64，输出 2
 
 package main
-import "fmt"
+impt "fmt"
 
 fn work(x i64) : i64
 {

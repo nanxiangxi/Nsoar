@@ -2,7 +2,7 @@
 // 设计要求: 函数体内会修改的参数视为移动（调用后原变量不可再用）
 // 判定点: 调用修改参数的 bump 后再读 p 必须编译失败
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

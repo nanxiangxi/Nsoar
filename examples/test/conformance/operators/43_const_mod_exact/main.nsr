@@ -3,7 +3,7 @@
 // 判定点: 负数、零、INT64_MIN 的余数；非常量除数仍走原语义
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

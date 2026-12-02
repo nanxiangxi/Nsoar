@@ -4,7 +4,7 @@
 // 判定点: 子任务内读取 Shared<string>，输出 hello / 5 / hello!
 
 package main
-import "fmt"
+impt "fmt"
 
 fn worker(s Shared<string>)
 {

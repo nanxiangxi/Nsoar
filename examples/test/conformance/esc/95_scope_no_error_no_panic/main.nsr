@@ -3,7 +3,7 @@
 // 判定点: i16 错误标签传给 i64 形参时必须符号扩展（ABI 高位垃圾回归）；
 //         此用例在 debug 构建下曾稳定 panic，release 正常
 package main
-import "fmt"
+impt "fmt"
 
 fn worker(ch Chan<i64>, id i64)
 {

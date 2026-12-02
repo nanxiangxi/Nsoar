@@ -3,7 +3,7 @@
 //           值语义持有副本，源宿主随后被改写不得影响容器里的值。
 // 判定点: box[0].x 仍为 1（视图在绑定后被 push，逃逸 → 保留深拷贝）。
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

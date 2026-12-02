@@ -5,7 +5,7 @@
 // 判定点: f(1, 2,) 编译失败，诊断为「单行调用实参不能使用尾随逗号」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn add(a i64, b i64) : i64
 {

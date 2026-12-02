@@ -4,8 +4,8 @@
 // 判定点: scope 内建 20 个原子槽 + 5 个信号量，退出后 Live 增量均为 0
 
 package main
-import "fmt"
-import "sync"
+impt "fmt"
+impt "sync"
 
 fn main()
 {

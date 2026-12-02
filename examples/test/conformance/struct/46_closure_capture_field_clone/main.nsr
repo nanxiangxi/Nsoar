@@ -2,7 +2,7 @@
 // 设计要求: 闭包捕获的变量是借用（不归闭包体所有），返回其字段容器时深拷贝
 // 判定点: 返回值与原捕获变量同时可用（ys[0] + b.items[1] = 7）
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

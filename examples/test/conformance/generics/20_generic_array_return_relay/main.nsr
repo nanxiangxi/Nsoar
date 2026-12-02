@@ -3,7 +3,7 @@
 // 判定点: relay 经变量转发 makeArray 的数组返回值，调用方读取不崩溃
 
 package main
-import "fmt"
+impt "fmt"
 
 fn makeArray<T>(x T) : []T
 {

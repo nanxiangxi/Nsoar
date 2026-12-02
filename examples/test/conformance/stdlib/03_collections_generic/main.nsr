@@ -4,10 +4,10 @@
 
 package main
 
-import "fmt"
-import "collections"
-import "sort"
-import "slices"
+impt "fmt"
+impt "collections"
+impt "sort"
+impt "slices"
 
 struct Score {
     name string

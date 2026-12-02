@@ -2,7 +2,7 @@
 // 判定点: 字面量里 Option.None 从容器声明类型获得元素类型；
 //         []Option<i64> / map[K]Option<i64> 字面量可含 Some/None 混合。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

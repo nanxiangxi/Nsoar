@@ -3,7 +3,7 @@
 // 判定点: dup<i64>/dup<string> 各自返回 []T 的具体实例，元素读取类型正确
 
 package main
-import "fmt"
+impt "fmt"
 
 fn dup<T>(x T) : []T
 {

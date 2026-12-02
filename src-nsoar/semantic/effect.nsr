@@ -28,7 +28,7 @@
 // 放行一次 use-after-free。
 package semantic
 
-import (
+impt (
     "nsoar/core"
     "nsoar/parser"
 )

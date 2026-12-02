@@ -3,7 +3,7 @@
 // 判定点: 只在 if 分支返回的 pick 编译失败
 
 package main
-import "fmt"
+impt "fmt"
 
 fn pick(flag bool) : i64
 {

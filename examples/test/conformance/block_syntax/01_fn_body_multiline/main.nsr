@@ -2,7 +2,7 @@
 // 设计要求: 函数体多行写法；空体 {} 允许（用户文档 §3）
 // 判定点: 多行函数体与空函数体均编译运行，输出 5
 package main
-import "fmt"
+impt "fmt"
 
 fn add(a i64, b i64) : i64
 {

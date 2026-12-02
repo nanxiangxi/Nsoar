@@ -3,7 +3,7 @@
 // 判定点: alpha、beta 都可重新赋值，且赋值生效
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val mut ( alpha := 1, beta := 2 )

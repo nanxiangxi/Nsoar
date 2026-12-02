@@ -10,7 +10,7 @@
 // 外部依赖目录优先级：项目根 pkg/deps → 编译器安装目录 pkg/deps → NSOAR_PATH。
 package module
 
-import (
+impt (
     "os"
     "strlib"
 )
@@ -79,7 +79,7 @@ fn NewResolver(mod ModFile, hasMod bool, modDir string) : Resolver {
     r> r
 }
 
-// ResolveImport 解析 import 路径。
+// ResolveImport 解析 impt 路径。
 fn ResolveImport(mut r Resolver, importPath string, importerFile string) : (ResolvedPackage, string) {
     val vErr := ValidateImportPath(importPath)
     if vErr != ""

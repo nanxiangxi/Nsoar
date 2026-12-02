@@ -9,8 +9,8 @@ package json
 // Value 是递归枚举；对象用 map[string]Value，数组用 []Value。
 // 数字统一 f64（JSON 只有一种 number 类型），序列化保留整数/小数形态。
 // ============================================================================
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 enum Value
 {

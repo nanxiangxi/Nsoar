@@ -2,7 +2,7 @@
 // 设计要求: 字符串 subject；多值 case 用逗号分隔，任一命中即匹配
 // 判定点: Saturday/Sunday 命中周末，Monday 命中 default
 package main
-import "fmt"
+impt "fmt"
 
 fn weekend(day string) : bool
 {

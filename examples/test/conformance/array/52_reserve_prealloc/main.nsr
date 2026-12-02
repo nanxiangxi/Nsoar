@@ -7,7 +7,7 @@
 //   3. 重复 reserve 更小值不改 cap（只增不减）；
 //   4. 堆数组与 arena 数组（局部零值 + 逐次 push）两条路径都正确。
 package main
-import "fmt"
+impt "fmt"
 
 fn heapCase() : i64
 {

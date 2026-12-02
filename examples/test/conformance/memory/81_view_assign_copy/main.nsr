@@ -2,7 +2,7 @@
 // 判定点: `val y := x` / `y = x`（x 是视图）物化独立副本，y 的 push
 //         不影响宿主，两边各自释放。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

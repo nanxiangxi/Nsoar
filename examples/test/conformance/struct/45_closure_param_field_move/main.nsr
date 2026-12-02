@@ -2,7 +2,7 @@
 // 设计要求: 闭包形参拥有所有权（调用点 move 实参），返回其字段容器时搬移
 // 判定点: 闭包返回的数组元素完整（1 + 2 = 3）
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

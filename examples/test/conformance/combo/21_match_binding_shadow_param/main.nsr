@@ -2,7 +2,7 @@
 // 设计要求: 分支绑定用内部唯一名，LLVM 局部名不冲突；分支外参数/变量类型不被覆盖
 // 判定点: 典型 AST 求值器：fn eval(e) + Expr.Neg(e) 分支 + match 后复用 e
 package main
-import "fmt"
+impt "fmt"
 
 enum Expr
 {

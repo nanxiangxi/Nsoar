@@ -3,7 +3,7 @@
 //           闭包体（不能泄漏到外层函数），闭包的 r> 正常返回
 // 判定点: for-in 累加 = 6；三段式捕获初值/条件/更新步长，循环后返回 42
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

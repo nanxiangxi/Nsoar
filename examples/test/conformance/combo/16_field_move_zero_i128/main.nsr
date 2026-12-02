@@ -3,7 +3,7 @@
 //            偏移写零，不能误写 i128 字段
 // 判定点: name 移入 list；h.b=222、h.n=7 未被置零破坏
 package main
-import "fmt"
+impt "fmt"
 
 struct Holder
 {

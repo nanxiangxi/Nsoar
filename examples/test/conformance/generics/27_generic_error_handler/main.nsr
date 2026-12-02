@@ -3,7 +3,7 @@
 // 判定点: parse(5) 成功得到 5；parse("bad") 失败进入处理块得到 "fallback"
 
 package main
-import "fmt"
+impt "fmt"
 
 enum NumError
 {

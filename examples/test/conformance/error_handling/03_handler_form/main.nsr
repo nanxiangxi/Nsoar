@@ -2,7 +2,7 @@
 // 设计要求: `!> { ... }` 在本地处理错误；块内 `error` 是可读错误字符串，`r>` 给出回退值
 // 判定点: 错误字符串为 `组名.标签`；块内可执行多条语句；回退值继续参与后续流程
 package main
-import "fmt"
+impt "fmt"
 
 fn findUser(id i64) : i64 !AppError
 {

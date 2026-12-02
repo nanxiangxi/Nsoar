@@ -15,7 +15,7 @@
 // 因此恢复后不需要重放任何求值链，跨挂起点的临时值天然可用。
 package codegen
 
-import (
+impt (
     "fmt"
     "strlib"
     "nsoar/core"

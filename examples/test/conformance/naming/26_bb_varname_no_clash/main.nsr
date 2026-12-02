@@ -5,7 +5,7 @@
 //           修复：内部块标签改为 `bb.N` 前缀，用户变量名空间不受影响。
 // 判定点: bb/bb2/bb3 作局部变量 + 控制流，正常编译运行
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

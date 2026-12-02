@@ -3,7 +3,7 @@
 //           深拷贝发送：接收方拿到独立副本，发送方源变量仍可继续使用。
 // 判定点: 收到长度 3；源数组 len 仍为 3，push 后为 4。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

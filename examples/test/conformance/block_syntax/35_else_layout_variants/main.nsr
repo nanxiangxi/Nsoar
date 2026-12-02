@@ -2,7 +2,7 @@
 // 设计要求: else 与 '}' 之间可换行、可空格、也可紧贴，均合法
 // 判定点: `} else {`、换行 `else {`、`}else{` 三种布局都能正确分支
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -4,7 +4,7 @@
 // 判定点: 方法与自由函数两条路径都能把修改写回 self 的字段。
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

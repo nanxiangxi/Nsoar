@@ -3,7 +3,7 @@
 // 判定点: shout("hi") 返回 "hi!"，调用方 x 仍为 "hi"
 
 package main
-import "fmt"
+impt "fmt"
 
 fn shout(s string) : string
 {

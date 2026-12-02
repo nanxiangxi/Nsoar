@@ -3,7 +3,7 @@
 // 判定点: spawn 返回 f64 / f32 结果，wait()! 读回 1.5 / 2.5
 
 package main
-import "fmt"
+impt "fmt"
 
 fn floatWork() : f64
 {

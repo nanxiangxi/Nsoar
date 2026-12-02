@@ -5,7 +5,7 @@
 // 说明: 递归上限约 8–10 万层（每帧 ~80 字节）。真实源码嵌套很少超 100 层。
 
 package main
-import "fmt"
+impt "fmt"
 
 fn deep(k i64) : i64
 {

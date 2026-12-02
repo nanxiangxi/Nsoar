@@ -2,7 +2,7 @@
 // 设计要求: 泛型多返回值中的字符串各自独立可用
 // 判定点: two<string>("hello") 解包后分别拼接互不影响
 package main
-import "fmt"
+impt "fmt"
 
 fn two<T>(a T) : (T, T) { r> a, a }
 

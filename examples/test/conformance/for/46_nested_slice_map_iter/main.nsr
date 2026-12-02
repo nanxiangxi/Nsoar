@@ -2,7 +2,7 @@
 // 设计要求: `[]map[K]V` 是数组，不是 Map；for-in 必须按数组遍历
 // 判定点: 外层遍历 []map 元素、内层遍历 Map 的键值；数组 .len() 不能被误判为 Map
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

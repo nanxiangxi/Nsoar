@@ -3,7 +3,7 @@
 // 判定点: copyOne<i64>/copyOne<string> 中的 identity<T> 解析为对应具体类型
 
 package main
-import "fmt"
+impt "fmt"
 
 fn identity<T>(x T) : T
 {

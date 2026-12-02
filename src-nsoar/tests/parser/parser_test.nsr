@@ -8,7 +8,7 @@
 // package main 不能和 package parser 同目录。文件名与 Go 一致。
 package main
 
-import (
+impt (
     "fmt"
     "nsoar/lexer"
     "nsoar/parser"

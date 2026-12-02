@@ -1,6 +1,6 @@
 // Map 字面量的内联值结构体值：运行期按 desc 字段级复制 + 释放源本体。
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

@@ -5,7 +5,7 @@
 // 旧实现从不登记作用域释放，RSS 持续增长（8MB 上限内很快失败）。
 // 现在 RegisterVariable 在被遮蔽的旧实例仍持有所有权时先定型释放。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

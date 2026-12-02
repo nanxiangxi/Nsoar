@@ -3,7 +3,7 @@
 // 判定点: 单发送者发送 1 并 close，接收方读到 1，随后 ok=false
 
 package main
-import "fmt"
+impt "fmt"
 
 fn sender(ch Chan<i64>)
 {

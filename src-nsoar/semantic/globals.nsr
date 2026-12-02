@@ -11,7 +11,7 @@
 // 对应 Go 版 semantic/globals.go 的 evalGlobalConst / buildGlobalInitOrder。
 package semantic
 
-import (
+impt (
     "nsoar/core"
     "nsoar/parser"
 )

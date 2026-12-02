@@ -1,6 +1,6 @@
 package main
-import "fmt"
-import "tls"
+impt "fmt"
+impt "tls"
 fn main()
 {
     fmt.Println(fmt.ToString(tls.Available()))

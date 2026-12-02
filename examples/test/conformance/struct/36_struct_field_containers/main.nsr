@@ -2,7 +2,7 @@
 // 设计要求: 结构体字段可以是数组/Map；val mut 绑定的字段容器可原地修改
 // 判定点: p.xs[0] 与 p.m 的修改保持
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

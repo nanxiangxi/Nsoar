@@ -2,7 +2,7 @@
 // 设计要求: 函数类型可用于类型别名，并作为变量/参数类型
 // 判定点: type Callback fn(i64) : i64；val f Callback = twice；f(9)=18
 package main
-import "fmt"
+impt "fmt"
 
 type Callback fn(i64) : i64
 

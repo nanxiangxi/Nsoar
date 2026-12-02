@@ -3,7 +3,7 @@
 // 判定点: bump(10) 返回 11，调用方 n 仍为 10
 
 package main
-import "fmt"
+impt "fmt"
 
 fn bump(x i64) : i64
 {

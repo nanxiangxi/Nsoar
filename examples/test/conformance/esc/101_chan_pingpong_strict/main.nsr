@@ -6,7 +6,7 @@
 //       只能靠「挂起前 flush」把唤醒补出去
 
 package main
-import "fmt"
+impt "fmt"
 
 fn peer(a Chan<i64>, b Chan<i64>, n i64)
 {

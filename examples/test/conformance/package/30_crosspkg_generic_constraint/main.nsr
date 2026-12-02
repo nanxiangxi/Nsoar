@@ -2,8 +2,8 @@
 // 设计要求: 跨包泛型结构体的类型参数约束在校验中生效；字段能拿到真实类型
 // 判定点: b.item 的类型是 Circle（不是未解析的 T）；链式 b.item.area() 得 12
 package main
-import "fmt"
-import "gxconstraint/lib"
+impt "fmt"
+impt "gxconstraint/lib"
 
 fn main()
 {

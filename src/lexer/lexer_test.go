@@ -34,7 +34,9 @@ func TestTokenizeKeywords(t *testing.T) {
 		{"r>", RETURN},
 		{"struct", STRUCT},
 		{"impl", IMPL},
-		{"import", IMPORT},
+		{"impt", IMPORT},
+		// 旧关键字不再是保留字：会作为普通标识符，随后导入语句解析失败。
+		{"import", IDENT},
 		{"switch", SWITCH},
 		{"case", CASE},
 		{"interface", INTERFACE},

@@ -2,7 +2,7 @@
 // 判定点: 嵌套深度上限（防止深递归栈溢出）、重复键后者覆盖、畸形输入拒绝。
 package main
 
-import (
+impt (
     "fmt"
     "json"
     "strlib"

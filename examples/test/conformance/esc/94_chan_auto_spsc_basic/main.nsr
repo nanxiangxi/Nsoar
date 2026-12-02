@@ -5,7 +5,7 @@
 //         结果等于 0..99 之和；发送方 close 后接收方读到 ok=false
 
 package main
-import "fmt"
+impt "fmt"
 
 fn sender(ch Chan<i64>, n i64)
 {

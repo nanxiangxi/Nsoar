@@ -6,9 +6,9 @@ package core
 // 所有命令幂等：重复 add 跳过、重复 done 不变 —— 可放心反复执行
 // ============================================================================
 
-import "fmt"
-import "os"
-import "strlib"
+impt "fmt"
+impt "os"
+impt "strlib"
 
 // Run 执行一条 todo 命令（cmd: add/list/done；arg: 条目内容或编号）
 fn Run(file string, cmd string, arg string) {

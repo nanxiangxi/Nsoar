@@ -3,7 +3,7 @@
 // 判定点: 分支体缺少 {}，编译报错「期望 '{'」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

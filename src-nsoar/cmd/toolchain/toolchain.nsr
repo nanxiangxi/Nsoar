@@ -6,7 +6,7 @@
 //（自举侧缺 archive/zip），参数解析完整、Bundle/ExtractZip 占位报错。
 package toolchain
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

@@ -3,7 +3,7 @@
 // 判定点: spawn worker(cfg.share()) 后读取结构体字段，输出 srv
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Config
 {

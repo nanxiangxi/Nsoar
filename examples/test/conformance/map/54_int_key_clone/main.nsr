@@ -4,7 +4,7 @@
 //           键值当指针 → 段错误）。
 // 判定点: int 键 map 克隆后键值齐全、原 map 与新 map 独立
 package main
-import "fmt"
+impt "fmt"
 fn main()
 {
     val mut a map[i64]i64 = {}

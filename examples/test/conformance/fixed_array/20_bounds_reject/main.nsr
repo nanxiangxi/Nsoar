@@ -2,7 +2,7 @@
 // 设计要求: 定长数组的常量越界下标 → 编译错误（MAL §3.9）
 // 判定点: a[5]（长度 2）必须编译失败
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

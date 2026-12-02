@@ -3,8 +3,8 @@
 // 判定点: 返回片段数组后，调用方可安全读取
 
 package main
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn parts() : []string
 {

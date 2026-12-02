@@ -4,7 +4,7 @@
 //           此前报「无法推断类型参数 T」或生成 `call void @Box_Wrap` 非法 IR。
 // 判定点: 推断版=Wrap(123)；显式版=Wrap(1)；多参数 Pair=7,hi
 package main
-import "fmt"
+impt "fmt"
 enum Box<T> { Empty, Wrap(v T) }
 enum Pair<A, B> { P(a A, b B) }
 impl<T: fmt.Display> Box<T>

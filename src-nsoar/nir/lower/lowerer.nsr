@@ -9,7 +9,7 @@
 // （实测 RenderFunction 段错误）。改为把 `mut m nir.Module` 直接递归传递。
 package lower
 
-import "nsoar/nir"
+impt "nsoar/nir"
 
 // Lower 将模块内所有函数的高级指令降级为核心指令（原地改写）。
 fn Lower(mut m nir.Module)

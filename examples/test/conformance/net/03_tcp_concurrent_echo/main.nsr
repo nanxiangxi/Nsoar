@@ -5,9 +5,9 @@
 // 判定点: 200 个客户端任务全部拿到原样回显，计数 200
 
 package main
-import "fmt"
-import "net"
-import "sync"
+impt "fmt"
+impt "net"
+impt "sync"
 
 fn handle(c net.Conn)
 {

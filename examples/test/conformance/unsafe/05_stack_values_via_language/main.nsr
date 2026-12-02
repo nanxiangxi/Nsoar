@@ -3,7 +3,7 @@
 //           现在直接写普通变量/字段/下标即可——编译器自动维护引用
 // 判定点: 普通变量、结构体字段、数组元素三处的读写都正确
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

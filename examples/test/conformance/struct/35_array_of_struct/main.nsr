@@ -2,7 +2,7 @@
 // 设计要求: 结构体可作数组元素，val mut 数组的元素字段可修改
 // 判定点: a[0].x 赋值只影响该元素
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

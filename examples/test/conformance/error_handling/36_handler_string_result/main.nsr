@@ -3,7 +3,7 @@
 //         拼接串 r> 作回退值时，结果槽拥有一份引用并移交给消费者，
 //         不能额外 retain（每次调用泄漏），也不能悬垂。
 package main
-import "fmt"
+impt "fmt"
 
 fn f(i i64) : string !AppError
 {

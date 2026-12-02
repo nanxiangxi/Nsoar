@@ -2,7 +2,7 @@
 // 设计要求: 递归枚举的析构按 tag 分派并自递归释放载荷，不得进 desc 解释器
 // 判定点: 30 轮深度 4 的完全二叉树（每轮 15 个节点、名字长度合计 30）
 package main
-import "fmt"
+impt "fmt"
 
 enum Tree
 {

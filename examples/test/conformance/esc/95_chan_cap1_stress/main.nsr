@@ -5,7 +5,7 @@
 // 说明: 交接点落点策略（D290 小容量 SPSC 分核）改动后回归此用例
 
 package main
-import "fmt"
+impt "fmt"
 
 fn sender(ch Chan<i64>, n i64)
 {

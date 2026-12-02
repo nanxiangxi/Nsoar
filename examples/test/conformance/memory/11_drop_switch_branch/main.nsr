@@ -2,7 +2,7 @@
 // 设计要求: switch 命中分支结束时释放该分支局部变量
 // 判定点: after switch 之前出现 drop b，且不出现 drop c
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

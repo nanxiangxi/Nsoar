@@ -3,7 +3,7 @@
 //            字段偏移按前缀和算（否则越界写 + nClone 读越界崩溃）
 // 判定点: 读 C.name / C.big（大数）/ C.n 全部正确
 package main
-import "fmt"
+impt "fmt"
 
 struct Config
 {

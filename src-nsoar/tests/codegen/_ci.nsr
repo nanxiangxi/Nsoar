@@ -1,6 +1,6 @@
 package main
-import "fmt"
-import "nsoar/core"
+impt "fmt"
+impt "nsoar/core"
 fn elemOf(t core.DataType) : []core.DataType
 {
     val mut out []core.DataType = []

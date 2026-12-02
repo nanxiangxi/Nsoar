@@ -3,7 +3,7 @@
 // 判定点: `for i < n { a.push }` 后，`for blk < n/4 { a[blk*4+t] }` 逐项求和
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

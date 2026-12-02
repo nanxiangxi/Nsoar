@@ -2,7 +2,7 @@
 // 设计要求: 全程序扫描 `Name::Tag` 构建全局索引；同名错误组/标签共享同一索引
 // 判定点: 两个函数返回同名错误标签，处理块中的 error 字符串一致
 package main
-import "fmt"
+impt "fmt"
 
 fn loadA() : i64 !AppError
 {

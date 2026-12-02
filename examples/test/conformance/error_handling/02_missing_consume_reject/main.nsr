@@ -2,7 +2,7 @@
 // 设计要求: 返回 `!T` 的函数调用后面必须有 `!>`，否则编译报错
 // 判定点: 缺少 `!>` 的调用必须编译失败，报错信息指明签名未声明错误类型
 package main
-import "fmt"
+impt "fmt"
 
 fn riskyOp(x i64) : i64 !AppError
 {

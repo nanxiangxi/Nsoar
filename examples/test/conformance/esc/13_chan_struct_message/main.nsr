@@ -3,7 +3,7 @@
 // 判定点: Chan<Msg> 发送结构体，recv 后读到 text == hi
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Msg
 {

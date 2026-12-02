@@ -3,7 +3,7 @@
 // 判定点: boom 的错误被 fetch 返回，main 用 !> 处理，输出 handled/0
 
 package main
-import "fmt"
+impt "fmt"
 
 fn boom() : i64 !AppError
 {

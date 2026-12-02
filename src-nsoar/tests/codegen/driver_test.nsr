@@ -1,8 +1,8 @@
 // 自举编译器端到端：源码 → IR 文本，检查关键结构。
 package main
-import "fmt"
-import "strlib"
-import "nsoar/driver"
+impt "fmt"
+impt "strlib"
+impt "nsoar/driver"
 
 fn has(hay string, needle string) : bool
 {

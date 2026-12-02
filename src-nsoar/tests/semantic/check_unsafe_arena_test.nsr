@@ -7,10 +7,10 @@
 // 覆盖：下标类型、切片、类型转换、unsafe 门禁（mem.* / ptr.*）。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 // CtxArena 解析 + 建表 + 注入形参后的 arena 视图。
 struct CtxArena

@@ -3,7 +3,7 @@
 // 判定点: 返回的 Map 可正常读取
 
 package main
-import "fmt"
+impt "fmt"
 
 fn build() : map[string]i64
 {

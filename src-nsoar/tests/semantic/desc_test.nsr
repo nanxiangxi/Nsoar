@@ -1,8 +1,8 @@
 package main
 
-import "fmt"
-import "nsoar/core"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/core"
+impt "nsoar/semantic"
 
 fn eq(name string, got string, want string) : i64
 {

@@ -4,7 +4,7 @@
 // 判定点: show<i64>(42) 与 show<string>("hi") 都通过
 
 package main
-import "fmt"
+impt "fmt"
 
 fn show<T: fmt.Display>(v T) : string
 {

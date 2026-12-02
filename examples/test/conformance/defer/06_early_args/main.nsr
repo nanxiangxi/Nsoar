@@ -2,7 +2,7 @@
 // 设计要求: defer 实参在语句处求值（早求值），之后修改不影响
 // 判定点: body/1
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

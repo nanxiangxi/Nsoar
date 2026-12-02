@@ -5,7 +5,7 @@
 // "chan" / "shared" / "string" / "fn"），供 borrow/check 判自动释放。
 package semantic
 
-import (
+impt (
     "nsoar/core"
     "nsoar/parser"
     "strlib"

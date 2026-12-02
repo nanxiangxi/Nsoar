@@ -5,7 +5,7 @@
 //         数组/结构体 arena 分配与 push 扩容正确；对象内容可正常读写。
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

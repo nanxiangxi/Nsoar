@@ -2,7 +2,7 @@
 // 设计要求: 闭包可捕获外部函数值变量并在体内间接调用（别名槽）
 // 判定点: outer(5)=15；base(1)=11（base 仍可用）
 package main
-import "fmt"
+impt "fmt"
 
 fn makeAdder(n i64) : fn(i64) : i64
 {

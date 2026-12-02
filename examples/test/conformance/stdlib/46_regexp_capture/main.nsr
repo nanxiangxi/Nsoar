@@ -2,7 +2,7 @@
 // 判定点: FindStringSubmatch 返回整体匹配 + 各捕获组；未参与匹配的组为空串。
 package main
 
-import (
+impt (
     "fmt"
     "regexp"
 )

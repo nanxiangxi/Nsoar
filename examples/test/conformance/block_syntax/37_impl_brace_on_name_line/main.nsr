@@ -2,7 +2,7 @@
 // 设计要求: impl 块的多行块只要求 '{' 右边换行；类型名可留在 '{' 左侧
 // 判定点: `impl P {` + 换行方法 + 独占一行 '}' 合法
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

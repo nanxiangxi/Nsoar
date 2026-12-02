@@ -1,8 +1,8 @@
 // Map 的字符串表达式键（拼接/调用结果/动态字面量）由 Map 内部拷贝一份，
 // 调用方临时引用在写入后释放；get/del/has 同理。
 package main
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn key(i i64) : string
 {

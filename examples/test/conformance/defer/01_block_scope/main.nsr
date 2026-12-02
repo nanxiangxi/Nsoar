@@ -2,7 +2,7 @@
 // 设计要求: defer 是块作用域：离开 if 块时执行，而非函数退出
 // 判定点: 输出 start/in-if/defer-if/end
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -4,10 +4,10 @@
 // 保证「换数据访问层不改行为」（docs/开发流程/自举AST架构.md §3）。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 fn check(name string, got string, want string) : i64
 {

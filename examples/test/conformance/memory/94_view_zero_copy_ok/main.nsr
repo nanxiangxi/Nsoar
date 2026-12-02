@@ -4,7 +4,7 @@
 //           （编译期区间包含证明；`NSOAR_REGION_ZEROCOPY=1` 时生效）。
 // 判定点: b 读取发生在宿主改写之前；无论零拷贝开关是否开启，输出一致。
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

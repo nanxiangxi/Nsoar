@@ -3,7 +3,7 @@
 //           赋值是复制，源变量保持可用（没有堆资源就没有所有权可转移）。
 // 判定点: val b := a 之后读取 a 合法，输出 1 1
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

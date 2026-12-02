@@ -3,7 +3,7 @@
 // 判定点: 块内局部析构后结果仍可读；源变量（块外）与结果互不影响
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

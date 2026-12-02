@@ -2,7 +2,7 @@
 // 设计要求: 循环 + if 内提前返回的局部数组所有权交接正确
 // 判定点: pick(5) 在 i=2 返回 [2,3]，输出 3
 package main
-import "fmt"
+impt "fmt"
 
 fn pick(n i64) : []i64
 {

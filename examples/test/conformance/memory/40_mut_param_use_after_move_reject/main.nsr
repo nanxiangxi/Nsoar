@@ -2,7 +2,7 @@
 // 设计要求: 可变参数按移动处理，调用后源变量不可再用
 // 判定点: 调用 addOne(xs) 之后读取 xs 必须编译失败（所有权已转移）
 package main
-import "fmt"
+impt "fmt"
 
 fn addOne(xs []i64)
 {

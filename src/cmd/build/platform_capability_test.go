@@ -8,7 +8,7 @@ import (
 )
 
 func TestCheckPlatformCapabilities(t *testing.T) {
-	src := "package main\nimport \"tls\"\nimport \"http\"\nfn main() {}\n"
+	src := "package main\nimpt \"tls\"\nimpt \"http\"\nfn main() {}\n"
 	prog, diags := parser.Parse(lexer.Tokenize(src, "x.nsr"), "x.nsr")
 	if diags.HasErrors() {
 		t.Fatalf("parse: %v", diags.Errors())

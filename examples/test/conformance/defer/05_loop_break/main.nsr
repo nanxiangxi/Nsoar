@@ -2,7 +2,7 @@
 // 设计要求: break 离开循环体前执行已注册的 defer
 // 判定点: b/d/b/d/end
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -3,7 +3,7 @@
 // 判定点: 容量 1 已满，接收者取走旧消息后 send 分支完成，输出 sent
 
 package main
-import "fmt"
+impt "fmt"
 
 fn receiver(ch Chan<i64>)
 {

@@ -6,7 +6,7 @@
 // 挂起判定递归（blockHasSuspend / stmtHasSuspend / exprHasSuspend）。
 package semantic
 
-import (
+impt (
     "nsoar/core"
     "nsoar/parser"
 )

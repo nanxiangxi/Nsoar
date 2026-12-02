@@ -3,7 +3,7 @@
 // 判定点: A 的初始化经 initA → doubleB 读取后声明的 B，B 必须先初始化
 
 package main
-import "fmt"
+impt "fmt"
 
 fn doubleB() : i64
 {

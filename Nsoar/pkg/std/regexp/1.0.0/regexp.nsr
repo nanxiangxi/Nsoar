@@ -31,7 +31,7 @@
 //	(?=...)        lookahead（RE2 也不支持）
 package regexp
 
-import "strlib"
+impt "strlib"
 
 // ── 指令（编译产物）──────────────────────────────────────────────────
 //

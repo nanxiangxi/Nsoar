@@ -3,7 +3,7 @@
 // 判定点: is_even 与 is_odd 互相调用，is_even(10) 为 true
 
 package main
-import "fmt"
+impt "fmt"
 
 fn is_even(n i64) : bool
 {

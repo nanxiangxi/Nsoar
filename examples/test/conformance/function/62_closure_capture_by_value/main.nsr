@@ -2,7 +2,7 @@
 // 设计要求: 捕获发生在闭包创建时；之后修改原变量不影响闭包内的副本。
 //           这条值语义是“内存循环不可构造”的基础之一。
 package main
-import "fmt"
+impt "fmt"
 
 struct H
 {

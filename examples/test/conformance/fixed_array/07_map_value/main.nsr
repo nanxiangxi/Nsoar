@@ -3,7 +3,7 @@
 // 判定点: Map 持有独立副本，源变量后续修改不影响 Map，反之亦然
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

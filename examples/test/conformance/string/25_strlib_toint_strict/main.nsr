@@ -3,8 +3,8 @@
 // 判定点: 前缀非数字、尾随空白、溢出均为 0；边界整数可解析
 
 package main
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn main()
 {

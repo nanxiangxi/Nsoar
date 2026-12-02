@@ -8,7 +8,7 @@
 // 判定点: 三层方法递归（run→scanOne→scanFn→effectOfParam）遍历递归枚举，
 //         只读的 body 不被释放，多轮求值正确、原数据完好、ASan 无报错
 package main
-import "fmt"
+impt "fmt"
 
 struct Param
 {

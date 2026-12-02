@@ -17,12 +17,12 @@ package http
 //   val resp, err := http.Get("http://127.0.0.1:8080/api/ping")
 //   if err == "" { fmt.Println(resp.Body()) }
 // ============================================================================
-import "fmt"
-import "mime"
-import "net"
-import "os"
-import "strlib"
-import "tls"
+impt "fmt"
+impt "mime"
+impt "net"
+impt "os"
+impt "strlib"
+impt "tls"
 
 struct Response
 {

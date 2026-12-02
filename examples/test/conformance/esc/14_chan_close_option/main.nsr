@@ -3,7 +3,7 @@
 // 判定点: 关闭空通道后 recv 得到 None，输出 closed
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

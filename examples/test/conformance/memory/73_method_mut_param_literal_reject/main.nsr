@@ -2,7 +2,7 @@
 // 设计要求: 方法的 mut 形参实参必须是可写左值；字面量没有存储位置
 // 判定点: `r.add(5)` 必须编译失败（此前被静默放行并生成错误 ABI → 段错误）
 package main
-import "fmt"
+impt "fmt"
 
 struct Acc
 {

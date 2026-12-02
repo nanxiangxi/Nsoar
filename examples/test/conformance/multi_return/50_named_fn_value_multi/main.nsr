@@ -3,7 +3,7 @@
 // 判定点: val f := pair; val a, b := f(3) 得到 3,4
 
 package main
-import "fmt"
+impt "fmt"
 
 fn pair(x i64) : (i64, i64)
 {

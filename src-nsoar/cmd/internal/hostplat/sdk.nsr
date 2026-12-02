@@ -12,7 +12,7 @@
 // 所以每种平台各有一个 resolver。
 package hostplat
 
-import (
+impt (
     "os"
     "strlib"
     "nsoar/codegen"

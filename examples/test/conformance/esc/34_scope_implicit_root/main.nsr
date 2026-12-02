@@ -3,7 +3,7 @@
 // 判定点: 不写显式 scope，spawn + wait()! 仍合法，输出 2
 
 package main
-import "fmt"
+impt "fmt"
 
 fn work(x i64) : i64
 {

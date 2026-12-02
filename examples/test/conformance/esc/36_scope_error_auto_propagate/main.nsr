@@ -4,7 +4,7 @@
 // 判定点: caller 的 !AppError 接住 scope 错误，main 的 !> 输出 handled/7
 
 package main
-import "fmt"
+impt "fmt"
 
 fn boom() : i64 !AppError
 {

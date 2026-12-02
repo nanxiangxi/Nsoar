@@ -2,7 +2,7 @@
 // 判定点: Clean 折叠分隔符/./..（绝对路径不越根）、IsAbs、Abs 结果绝对且已规范化。
 package main
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

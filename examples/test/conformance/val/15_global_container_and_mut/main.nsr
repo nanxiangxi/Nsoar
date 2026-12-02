@@ -3,7 +3,7 @@
 // 判定点: 全局数组可读、全局可变变量可赋值
 
 package main
-import "fmt"
+impt "fmt"
 
 val Items []string = ["a", "b"]
 val mut Count := 0

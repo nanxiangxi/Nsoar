@@ -2,7 +2,7 @@
 // 设计要求: impl 方法与普通函数规则相同，`!>` 的消费/传播要求不变
 // 判定点: 返回 `!LookupError` 的方法可被处理块消费并给出回退值
 package main
-import "fmt"
+impt "fmt"
 
 struct Store
 {

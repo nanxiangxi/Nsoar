@@ -2,7 +2,7 @@
 // 设计要求: 未初始化的切片与 Map 长度为 0；i128/u128 零值为 0
 // 判定点: 零值切片 len 为 0、零值 Map len 为 0、128 位整数零值可参与输出
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

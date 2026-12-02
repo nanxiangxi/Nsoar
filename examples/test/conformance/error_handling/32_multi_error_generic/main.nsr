@@ -3,7 +3,7 @@
 // 判定点: pair<i64> 成功解包两个 i64
 
 package main
-import "fmt"
+impt "fmt"
 
 fn pair<T>(a T, b T) : (T, T) !E
 {

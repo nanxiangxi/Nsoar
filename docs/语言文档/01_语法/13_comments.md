@@ -11,7 +11,7 @@
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 // 整行注释
 fn main()
@@ -30,7 +30,7 @@ fn main()
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 /*
 这是多行注释
@@ -67,7 +67,7 @@ fn main()
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {
@@ -85,7 +85,7 @@ fn main()
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {
@@ -101,7 +101,7 @@ fn main()
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -10,7 +10,7 @@
 //           本用例用两次 push（跨越初始容量 4 的扩容）守住两条路径。
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Cell
 {

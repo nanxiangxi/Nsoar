@@ -3,7 +3,7 @@
 // 判定点: 编译报错「调用不会挂起，不能使用挂起标记 '!'」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

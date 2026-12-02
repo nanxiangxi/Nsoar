@@ -2,7 +2,7 @@
 // 设计要求: 只执行第一个匹配的 case，后续 case 不再执行
 // 判定点: 命中 case 2 时只累加 10，不累加其他分支
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

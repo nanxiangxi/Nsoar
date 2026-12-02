@@ -2,7 +2,7 @@
 // 设计要求: for-in 循环体内 defer 每轮执行一次
 // 判定点: a/da/b/db/c/dc
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

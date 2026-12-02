@@ -17,7 +17,7 @@ trap 'rm -rf "$TMP"' EXIT
 cd "$TMP"
 mkdir -p pkg/deps/github.com/acme/lib/1.0.0
 printf 'name = "demo"\nversion = "0.1.0"\nnsoar = "0.0.1"\n' > nsoar.mod
-printf 'package main\nimport "github.com/acme/lib"\nfn main()\n{\n lib.Hello()\n}\n' > main.nsr
+printf 'package main\nimpt "github.com/acme/lib"\nfn main()\n{\n lib.Hello()\n}\n' > main.nsr
 printf 'name = "lib"\nversion = "1.0.0"\n' > pkg/deps/github.com/acme/lib/1.0.0/nsoar.mod
 printf 'package lib\nfn Hello() : string\n{\n r> "hi"\n}\n' > pkg/deps/github.com/acme/lib/1.0.0/lib.nsr
 

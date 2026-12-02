@@ -1,6 +1,6 @@
 package main
 
-import "fmt"
+impt "fmt"
 
 // D266：chan.recv 的 Option 本体在任务帧内（无分配路径），结果一旦读成
 // 标量就与帧无关。本用例验证三条常见路径都正确：

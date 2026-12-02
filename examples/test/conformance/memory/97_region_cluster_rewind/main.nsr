@@ -3,7 +3,7 @@
 //           时于第一个分量结束后插入 arena rewind（提前回收），结果不变。
 // 判定点: 两个数组长度均为 2；零拷贝/聚类开关关闭时同样通过。
 package main
-import "fmt"
+impt "fmt"
 
 fn mk(n i64) : []i64
 {

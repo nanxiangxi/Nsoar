@@ -4,7 +4,7 @@
 // 判定点: val 初始化、调用实参、结构体字段、变量/字段赋值、数组/Map 元素、
 //         单/多返回值都接受可表示的窄类型字面量
 package main
-import "fmt"
+impt "fmt"
 
 type Small i8
 type ID u32

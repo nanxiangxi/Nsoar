@@ -1,9 +1,9 @@
 // 设计来源: docs/开发流程/命名与类型身份契约.md
 // 判定点: 两个包的同名泛型 Box<T> 各自单态化，方法/布局互不串用。
 package main
-import "fmt"
-import ga "gensame/a"
-import gb "gensame/b"
+impt "fmt"
+impt ga "gensame/a"
+impt gb "gensame/b"
 
 fn main()
 {

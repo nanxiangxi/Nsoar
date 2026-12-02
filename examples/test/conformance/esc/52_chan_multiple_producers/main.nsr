@@ -3,7 +3,7 @@
 // 判定点: 两个生产者分别发送 1/2，作用域收尾后两次 recv 求和为 3
 
 package main
-import "fmt"
+impt "fmt"
 
 fn produce(ch Chan<i64>, v i64)
 {

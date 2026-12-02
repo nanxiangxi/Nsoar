@@ -168,7 +168,7 @@ nsoar build --link-lib m --link-lib z .  # 项目模式，可重复
 ```nsr
 package runtime
 
-// 编译器为 `m[k]` 生成的 IR 直接调用 nsoar_map_get，不需要用户 import
+// 编译器为 `m[k]` 生成的 IR 直接调用 nsoar_map_get，不需要用户 impt
 // 任何包。这里用 linkname 把 Nsoar 实现挂到那个符号名上。
 linkname("nsoar_map_get")
 fn mapGet(m Map, key string) : OptionValue
@@ -190,7 +190,7 @@ fn mapGet(m Map, key string) : OptionValue
 
 **为什么需要它**：把运行时算法（哈希表、字符串、容器）迁到 Nsoar 时，
 编译器生成的 IR 仍然按既有 ABI 名（`nsoar_map_get` 等）发起调用——
-因为**用户程序不该被迫 import 标准库**才能用 `m[k]`。`linkname` 让
+因为**用户程序不该被迫 impt 标准库**才能用 `m[k]`。`linkname` 让
 "实现是 Nsoar、ABI 名不变"两者同时成立，是运行时自举的关键机制。
 
 与三种声明的对比：

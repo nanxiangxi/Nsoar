@@ -2,7 +2,7 @@
 // 设计要求: val mut ( ... ) 声明的块内所有条目都可变
 // 判定点: 多行可变块中的变量可以重新赋值
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val mut (

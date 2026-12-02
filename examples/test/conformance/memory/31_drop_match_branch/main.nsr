@@ -2,7 +2,7 @@
 // 设计要求: match 命中分支结束时释放该分支的局部变量
 // 判定点: after match 之前出现 drop a，且不出现 drop b
 package main
-import "fmt"
+impt "fmt"
 
 enum Kind
 {

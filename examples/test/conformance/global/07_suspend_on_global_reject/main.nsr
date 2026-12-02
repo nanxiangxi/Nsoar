@@ -3,7 +3,7 @@
 // 判定点: G.work()! 中 work 内部 sleep，编译报“跨越挂起点”
 
 package main
-import "time"
+impt "time"
 
 struct Job
 {

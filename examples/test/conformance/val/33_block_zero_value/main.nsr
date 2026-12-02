@@ -3,7 +3,7 @@
 // 判定点: 多行块中 i64/string 零值分别为 0 与空串（长度 0）
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val (

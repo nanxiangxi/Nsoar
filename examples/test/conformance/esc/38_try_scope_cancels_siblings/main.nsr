@@ -4,7 +4,7 @@
 // 说明: slow 的 30 亿次循环远超测试超时；未被取消时会输出 sibling-done
 
 package main
-import "fmt"
+impt "fmt"
 
 fn boom() : i64 !AppError
 {

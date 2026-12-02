@@ -23,7 +23,7 @@ Nsoar 用**换行**分隔语句，不需要分号。代码块和表达式块统�
 | 表达式块 | Map 字面量 `{}` | ✅ 逗号分隔 | ✅ 换行分隔 |
 | 表达式块 | 数组字面量 `[]` | ✅ 逗号分隔 | ✅ 换行分隔 |
 | 表达式块 | `val` 块声明 `()` | ✅ 逗号分隔 | ✅ 换行分隔 |
-| 表达式块 | 批量 `import ()` | ✅ 逗号分隔 | ✅ 换行分隔 |
+| 表达式块 | 批量 `impt ()` | ✅ 逗号分隔 | ✅ 换行分隔 |
 | 表达式块 | 函数参数 `()` | ✅ 逗号分隔 | ✅ 换行分隔 |
 | 表达式块 | 函数调用实参 `()` | ✅ 逗号分隔 | ✅ 换行分隔 |
 | 表达式块 | 函数返回类型 `()` | ✅ 逗号分隔 | ✅ 换行分隔 |
@@ -74,7 +74,7 @@ fn bad() : i64 { r> 1
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {
@@ -90,7 +90,7 @@ fn main()
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {
@@ -193,7 +193,7 @@ impl Point
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {
@@ -216,7 +216,7 @@ fn main()
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {
@@ -267,7 +267,7 @@ fn main()
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {
@@ -281,13 +281,13 @@ fn main()
 }
 ```
 
-### 6.4 批量 `import`
+### 6.4 批量 `impt`
 
 单行用逗号：
 
 ```nsr
 package main
-import ("fmt", "strlib")
+impt ("fmt", "strlib")
 
 fn main()
 {
@@ -299,7 +299,7 @@ fn main()
 
 ```nsr
 package main
-import (
+impt (
     "fmt"
     "strlib"
 )
@@ -313,7 +313,7 @@ fn main()
 多行里写逗号是编译错误：
 
 ```nsr
-import (
+impt (
     "fmt",    // 编译错误：多行导入列表的导入项之间不能用逗号分隔
     "strlib"
 )
@@ -325,7 +325,7 @@ import (
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn add(
     a i64
@@ -362,7 +362,7 @@ fn add(a i64,
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn add(a i64, b i64) : i64
 {
@@ -434,7 +434,7 @@ fn f(a i64,)                 // ❌ 函数参数列表拒绝尾随逗号
 - 函数体单行与多行均可（含空体 `{}`），混用与多行布局错误会报错；
 - `if` / `else` / `for` 单行与多行均可，多行布局错误会报错；
 - `struct` / `impl` 定义仅多行，字段逗号与单行定义拒绝；
-- 结构体实例化、Map、数组、`val` 块、`import`、参数、调用、返回类型
+- 结构体实例化、Map、数组、`val` 块、`impt`、参数、调用、返回类型
   均支持单行逗号与多行换行两种写法，混用与多行逗号均拒绝。
 - 代码块只约束开括号的右边：`fn` / `if` / `for` / `struct` / `impl` 的
   `{` 都可以留在签名、条件或名字同一行；`else` 与 `}` 之间的换行/空格/紧贴

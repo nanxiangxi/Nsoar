@@ -8,7 +8,7 @@
 //           修好后 8 个元素（两次扩容：4→8→16）全部可读，且副本修改不回写。
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Cell
 {

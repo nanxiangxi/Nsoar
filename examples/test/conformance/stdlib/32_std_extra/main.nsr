@@ -2,7 +2,7 @@
 // 判定点: hex.EncodeUpper、sort.Search 二分边界、slices Clone/Delete/Insert。
 package main
 
-import (
+impt (
     "fmt"
     "hex"
     "sort"

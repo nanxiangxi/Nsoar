@@ -2,7 +2,7 @@
 // 设计要求: 条件循环 for condition { ... }（类似 while）
 // 判定点: 条件为 false 时退出
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val mut count := 0

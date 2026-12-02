@@ -3,7 +3,7 @@
 // 判定点: 从 Map 取出 twice 后传 6 得到 12
 
 package main
-import "fmt"
+impt "fmt"
 
 fn twice(x i64) : i64
 {

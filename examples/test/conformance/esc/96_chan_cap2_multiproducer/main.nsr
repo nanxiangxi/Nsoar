@@ -5,7 +5,7 @@
 //       只对 SPSC 生效，此用例守住 MPMC 侧的行为不变
 
 package main
-import "fmt"
+impt "fmt"
 
 fn sender(ch Chan<i64>, base i64, n i64)
 {

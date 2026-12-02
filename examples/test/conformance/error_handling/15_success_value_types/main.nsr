@@ -2,7 +2,7 @@
 // 设计要求: 成功值可以是 string / bool / 结构体，失败时处理块回退值同类型
 // 判定点: 三种类型的成功值与回退值都被正确传递和读取
 package main
-import "fmt"
+impt "fmt"
 
 struct User
 {

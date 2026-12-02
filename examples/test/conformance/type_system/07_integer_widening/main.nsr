@@ -3,7 +3,7 @@
 //           无符号整数沿 u8→u16→u32→u64 隐式拓宽
 // 判定点: 逐级拓宽的赋值均可编译，值保持不变
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val a i8 = 100

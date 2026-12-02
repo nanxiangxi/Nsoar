@@ -2,7 +2,7 @@
 // 设计要求: 只会在退出分支中发生的移动不影响后续路径
 // 判定点: true/false 两条路径都输出 1
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

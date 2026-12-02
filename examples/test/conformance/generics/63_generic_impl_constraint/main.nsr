@@ -4,7 +4,7 @@
 // 判定点: 约束满足时实例化并调用方法，输出 7
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T: fmt.Display>
 {

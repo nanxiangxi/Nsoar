@@ -2,7 +2,7 @@
 // 设计要求: 递归构建并返回自引用结构体容器，区域继承正确
 // 判定点: 根值 4、两个子树、叶子值之和 11
 package main
-import "fmt"
+impt "fmt"
 
 struct Node
 {

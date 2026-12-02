@@ -1,8 +1,8 @@
 // json.Stringify 高负载循环：递归 Value + Builder + 浮点格式化。
 // 曾因 fmt 浮点缓冲区泄漏 + 数组逃逸段未释放，10 万轮 +30MB。
 package main
-import "fmt"
-import "json"
+impt "fmt"
+impt "json"
 
 fn main()
 {

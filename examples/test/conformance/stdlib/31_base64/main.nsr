@@ -2,7 +2,7 @@
 // 判定点: RFC 4648 标准/URL 字母表、带/不带填充、严格解码错误。
 package main
 
-import (
+impt (
     "fmt"
     "base64"
 )

@@ -5,7 +5,7 @@
 //         （stderr 内容不参与 main.expected 比对）
 
 package main
-import "io"
+impt "io"
 
 fn main()
 {

@@ -2,7 +2,7 @@
 // 设计要求: switch 可作为表达式，case 中的 y> 产出值
 // 判定点: val result := switch ... 得到命中分支的值
 package main
-import "fmt"
+impt "fmt"
 
 fn label(code i64) : string
 {

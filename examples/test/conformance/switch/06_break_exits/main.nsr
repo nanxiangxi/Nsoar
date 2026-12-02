@@ -2,7 +2,7 @@
 // 设计要求: break 结束当前 switch，case 中 break 之后的语句不得执行
 // 判定点: 只输出 one 与 after，不能输出 unreachable
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

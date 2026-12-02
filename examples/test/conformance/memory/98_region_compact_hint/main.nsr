@@ -3,7 +3,7 @@
 //           时插入 compact 提示（运行时 no-op，不改变语义）。
 // 判定点: 输出 7 / 42；compact 开关关闭时同样通过。
 package main
-import "fmt"
+impt "fmt"
 
 fn mk(n i64) : []i64
 {

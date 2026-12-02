@@ -3,7 +3,7 @@
 // 判定点: 子任务关闭通道后 select 解除挂起，输出 closed
 
 package main
-import "fmt"
+impt "fmt"
 
 fn closer(ch Chan<i64>)
 {

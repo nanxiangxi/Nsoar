@@ -12,7 +12,7 @@
 //     拿不到就退化成 i64——语义层已对 `val x := Option.None` 报过「无法推断」
 package gen
 
-import (
+impt (
     "strlib"
     "nsoar/nir"
     "nsoar/parser"

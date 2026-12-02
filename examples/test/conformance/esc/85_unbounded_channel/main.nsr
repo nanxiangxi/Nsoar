@@ -4,7 +4,7 @@
 // 判定点: 初容量 2 经 8 次倍增扩容后可容纳 1000 条；消费者收齐 1000 条，求和 499500
 
 package main
-import "fmt"
+impt "fmt"
 
 fn producer(ch Chan<i64>, n i64) {
     val mut i := 0

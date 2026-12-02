@@ -3,7 +3,7 @@
 //           闭包对象持有的是捕获时刻的副本，修改不会写回外层，必须编译期报错
 // 判定点: `c.inc()` 在闭包内被拒绝
 package main
-import "fmt"
+impt "fmt"
 
 struct Counter
 {

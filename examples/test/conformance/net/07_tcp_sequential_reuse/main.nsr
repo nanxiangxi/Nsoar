@@ -4,8 +4,8 @@
 // 判定点: 200 轮全部 echo 成功，计数 200
 
 package main
-import "fmt"
-import "net"
+impt "fmt"
+impt "net"
 
 fn handle(c net.Conn)
 {

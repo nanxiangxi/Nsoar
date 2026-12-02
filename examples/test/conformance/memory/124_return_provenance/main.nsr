@@ -5,7 +5,7 @@
 //         后调用方拿到有效对象（ASan 必须干净）。
 
 package main
-import "fmt"
+impt "fmt"
 
 fn tail(xs []i64) : []i64
 {

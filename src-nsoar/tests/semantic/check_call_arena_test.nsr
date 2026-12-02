@@ -4,10 +4,10 @@
 // mut 实参必须可写左值、实参个数/类型匹配。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 struct Ctx
 {

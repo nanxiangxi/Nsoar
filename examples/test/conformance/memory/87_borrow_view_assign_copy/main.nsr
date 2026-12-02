@@ -4,7 +4,7 @@
 //           显式 `.clone()`（否则编译错误）。clone 后副本独立、无双释放。
 // 判定点: 三类视图各显式 clone 一次，运行期不崩溃、值正确。
 package main
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

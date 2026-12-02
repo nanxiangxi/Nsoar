@@ -3,8 +3,8 @@
 //           MAL 落地后访问外部全局无需 unsafe 标记
 // 判定点: 编译通过并读到 555
 package main
-import "fmt"
-import "gextvar/lib"
+impt "fmt"
+impt "gextvar/lib"
 
 extern val g_shared_ext i64
 

@@ -3,7 +3,7 @@
 //           消费者在缓冲排空后自然收到 ok=false。
 // 判定点: 不写 close()，主线程 spawn 生产者后自己收，得到 10 并正常结束
 package main
-import "fmt"
+impt "fmt"
 
 fn producer(ch Chan<i64>, n i64)
 {

@@ -2,7 +2,7 @@
 // 设计要求: 跨包可以使用 PascalCase 全局导出类型
 // 判定点: 参数类型 ok.ExportedType 正常编译
 package main
-import "nsoartest/test/fixtures/naming/ok"
+impt "nsoartest/test/fixtures/naming/ok"
 
 fn take(value ok.ExportedType) : i64
 {

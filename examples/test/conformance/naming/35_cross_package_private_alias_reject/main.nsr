@@ -3,7 +3,7 @@
 // 判定点: 参数类型 exportedtypes.hidden_id 必须编译失败
 
 package main
-import "nsoartest/test/fixtures/exportedtypes"
+impt "nsoartest/test/fixtures/exportedtypes"
 
 fn take(value exportedtypes.hidden_id) : i64
 {

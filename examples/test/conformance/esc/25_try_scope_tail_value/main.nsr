@@ -3,7 +3,7 @@
 // 判定点: 最后表达式作为块值，输出 3
 
 package main
-import "fmt"
+impt "fmt"
 
 fn work(x i64) : i64
 {

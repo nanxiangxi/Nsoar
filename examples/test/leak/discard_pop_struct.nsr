@@ -1,6 +1,6 @@
 // 丢弃 pop 的返回值：元素所有权已交给调用方，无人接收 → 调用方负责释放。
 package main
-import "fmt"
+impt "fmt"
 
 struct Item
 {

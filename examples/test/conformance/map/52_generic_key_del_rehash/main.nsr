@@ -3,7 +3,7 @@
 //           del 必须真正从桶链摘除，后续查找/扩容不得命中已释放节点
 // 判定点: 大量删除后剩余键仍可正确查找；扩容与删除交错不出错
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

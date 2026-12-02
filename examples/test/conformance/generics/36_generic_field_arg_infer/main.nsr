@@ -3,7 +3,7 @@
 // 判定点: firstOf(b.items, 9) 推断 T=i64 而非误报推断冲突
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

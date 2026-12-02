@@ -1,7 +1,7 @@
 // 设计来源: docs/语言文档/09_Map（内联值结构体节点的链式遍历）
 // 判定点: has/keys/for-in 用内联本体宽度计算 next 偏移，不漏查/不崩。
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

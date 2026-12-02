@@ -2,7 +2,7 @@
 // 设计要求: Map 值槽统一按机器字（8 字节）存放
 // 判定点: bool 值 false 不能因槽高字节未初始化而读成 true；i8/u8 窄值写满槽
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

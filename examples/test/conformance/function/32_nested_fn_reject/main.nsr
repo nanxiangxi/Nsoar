@@ -3,7 +3,7 @@
 // 判定点: 函数体内再写 fn inner() 编译失败
 
 package main
-import "fmt"
+impt "fmt"
 
 fn outer() : i64
 {

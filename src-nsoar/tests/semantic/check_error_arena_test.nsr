@@ -4,10 +4,10 @@
 // 正确写法必须不报。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 struct Ctx
 {

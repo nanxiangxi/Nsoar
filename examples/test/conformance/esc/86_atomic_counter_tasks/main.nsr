@@ -7,8 +7,8 @@
 //          DCE 整条删除 —— 两种都表现为计数恒为 0）
 
 package main
-import "fmt"
-import "sync"
+impt "fmt"
+impt "sync"
 
 fn work(c sync.Atomic)
 {

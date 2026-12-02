@@ -18,15 +18,15 @@ version = "0.1.0"
 	mustWrite(t, filepath.Join(root, "pkg", "std", "fmt", "1.0.0", "fmt.nsr"), "package fmt\n")
 	mustWrite(t, filepath.Join(root, "pkg", "deps", "ext", "lib", "1.0.0", "lib.nsr"), "package lib\n")
 	mustWrite(t, filepath.Join(root, "main.nsr"), `package main
-import "fmt"
-import "demo/util"
+impt "fmt"
+impt "demo/util"
 fn main()
 {
     fmt.Println(util.Name())
 }
 `)
 	mustWrite(t, filepath.Join(root, "util", "util.nsr"), `package util
-import "demo/util/deep"
+impt "demo/util/deep"
 fn Name() : string
 {
     r> deep.Name()
@@ -65,7 +65,7 @@ func TestScanFileDecls(t *testing.T) {
 		t.Errorf("imports = %+v", decl.Imports)
 	}
 	if decl.Imports[1].Line != 3 {
-		t.Errorf("import line = %d", decl.Imports[1].Line)
+		t.Errorf("impt line = %d", decl.Imports[1].Line)
 	}
 }
 

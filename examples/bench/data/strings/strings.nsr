@@ -1,7 +1,7 @@
 package main
-import "fmt"
-import "os"
-import "strlib"
+impt "fmt"
+impt "os"
+impt "strlib"
 
 // 字符串拼接 + 替换基准。
 // 考察：字符串 ARC 分配、拼接拷贝、替换扫描。

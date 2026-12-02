@@ -3,7 +3,7 @@
 // 判定点: 返回后读取元素；局部变量离开作用域不影响返回值
 
 package main
-import "fmt"
+impt "fmt"
 
 fn make() : [3]i64
 {

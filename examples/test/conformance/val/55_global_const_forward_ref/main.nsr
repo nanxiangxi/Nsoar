@@ -3,7 +3,7 @@
 // 判定点: A := B + 1 在 B 之后声明仍可求值
 
 package main
-import "fmt"
+impt "fmt"
 
 val A := B + 1
 val B := 2

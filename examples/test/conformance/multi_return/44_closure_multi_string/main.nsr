@@ -2,7 +2,7 @@
 // 设计要求: 闭包多返回值支持字符串类型
 // 判定点: 返回 (string, string) 的闭包解包后两值都可用
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

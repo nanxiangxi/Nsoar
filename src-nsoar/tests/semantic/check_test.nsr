@@ -1,10 +1,10 @@
 // 语句检查单元测试：声明/赋值/返回/控制流/所有权转移。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 fn check(name string, got bool, want bool) : i64
 {

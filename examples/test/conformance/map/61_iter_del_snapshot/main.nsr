@@ -1,7 +1,7 @@
 // 设计来源: docs/语言文档/09_Map（遍历期间破坏性改写 → 快照）
 // 判定点: for k,v 中 del(k) 后本轮 v 仍可安全读取（值已深克隆）。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

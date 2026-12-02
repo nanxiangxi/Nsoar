@@ -1,6 +1,6 @@
 package lib
 
-import "fmt"
+impt "fmt"
 
 // 跨包泛型结构体 + 自定义析构：验证 drop marker 按规范包名对齐（lib.Res_i64.drop）
 

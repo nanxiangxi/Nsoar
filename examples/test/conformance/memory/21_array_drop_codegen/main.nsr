@@ -4,7 +4,7 @@
 // 判定点: 50 轮各自构造并释放，长度累加正确
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Item
 {

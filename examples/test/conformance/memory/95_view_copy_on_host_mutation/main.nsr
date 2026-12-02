@@ -3,7 +3,7 @@
 //           （b 读到绑定时的副本），编译器不得把这次克隆改成零拷贝视图。
 // 判定点: 两次读取 b.x 都是 1；宿主改为 9 后 b 不变。
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

@@ -7,7 +7,7 @@
 //         逃逸处理 → 只读形参链式传递后退化成移动。
 package main
 
-import "fmt"
+impt "fmt"
 
 struct D
 {

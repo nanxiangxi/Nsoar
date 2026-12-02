@@ -2,7 +2,7 @@
 // 判定点: Option 的 value 可以是容器/字符串；克隆深拷贝值，drop 释放
 //         值本体与 Option 池块（ASan 无双重释放/泄漏路径）。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -1,7 +1,7 @@
 // Package hex —— 十六进制编解码（对应 Go 的 encoding/hex）
 package hex
 
-import "strlib"
+impt "strlib"
 
 // digitByte 0–15 → ASCII 十六进制字符；upper=true 用 A–F。
 fn digitByte(d i64, upper bool) : i64 {

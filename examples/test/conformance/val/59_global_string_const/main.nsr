@@ -3,7 +3,7 @@
 // 判定点: val Name string = "hero" 与 val Greeting := "hi" 均可引用
 
 package main
-import "fmt"
+impt "fmt"
 
 val Name string = "hero"
 val Greeting := "hi"

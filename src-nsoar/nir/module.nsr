@@ -8,7 +8,7 @@
 // 带载荷枚举无法作 map 键，改为 4 组平行数组（LineFn/LineBlk/LineIdx/LineVal）。
 package nir
 
-import (
+impt (
     "fmt"
     "strlib"
 )

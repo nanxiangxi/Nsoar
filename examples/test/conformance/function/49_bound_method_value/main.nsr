@@ -3,7 +3,7 @@
 // 判定点: 只读方法值读 5；可变方法值自增后读 6；方法值也可存入容器
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Counter
 {

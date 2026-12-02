@@ -16,7 +16,7 @@
 // source 取值：stdlib / local（兼容设计文档中的 registry）。
 package module
 
-import (
+impt (
     "fmt"
     "hash"
     "os"

@@ -2,7 +2,7 @@
 // 设计要求: for { ... } 无限循环；break 跳出当前循环
 // 判定点: 计数到 3 时 break，循环终止
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val mut count := 0

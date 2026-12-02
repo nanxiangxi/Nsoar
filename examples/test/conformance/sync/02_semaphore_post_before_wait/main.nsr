@@ -4,8 +4,8 @@
 // 判定点: 0 许可的信号量先 Release 两次再 Acquire 两次，全部立即返回
 
 package main
-import "fmt"
-import "sync"
+impt "fmt"
+impt "sync"
 
 fn main()
 {

@@ -3,7 +3,7 @@
 // 判定点: get(m, "b") 推断 T=i64 并返回 2
 
 package main
-import "fmt"
+impt "fmt"
 
 fn get<T>(m map[string]T, k string) : T
 {

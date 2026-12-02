@@ -3,7 +3,7 @@
 // 判定点: 只收 1 个值参的泛型函数传 2 个实参必须编译失败（D179）
 
 package main
-import "fmt"
+impt "fmt"
 
 fn id2<T>(a T) : T
 {

@@ -2,8 +2,8 @@
 // 设计要求: 全部块类型在同一程序内混合使用，单行与多行写法各自合法
 // 判定点: struct/impl 强制多行，函数体与其余块两种写法均可，运行结果一致
 package main
-import ("fmt", "strlib")
-import (
+impt ("fmt", "strlib")
+impt (
     "sync"
 )
 

@@ -2,7 +2,7 @@
 // 设计要求: 提前返回经过的所有作用域局部变量都被释放
 // 判定点: 返回前出现 drop a，未声明 b，随后输出 1 和 end
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

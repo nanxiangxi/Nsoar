@@ -3,7 +3,7 @@
 // 判定点: Wrap<i64> { inner Box<i64> } 正常编译并输出 7
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

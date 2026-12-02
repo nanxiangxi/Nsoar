@@ -97,7 +97,7 @@ func TestDiagnoseProjectFactsRecordsGenericAndInterface(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"generic\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
 	src := `package main
 
-import "fmt"
+impt "fmt"
 
 interface Display
 {

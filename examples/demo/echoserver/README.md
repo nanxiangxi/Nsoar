@@ -14,7 +14,7 @@ nsoar build                 # 输出 main.exe
 
 ```bash
 printf 'hello\n' | python -c "
-import socket,sys
+impt socket,sys
 s=socket.create_connection(('127.0.0.1',8080)); s.sendall(sys.stdin.buffer.read())
 print(s.recv(4096))"
 ```

@@ -1,7 +1,7 @@
 // 判定点: 别名导入可用于函数/结构体类型/静态方法/方法/枚举/全局值
 package main
-import "fmt"
-import g "pkgdemo/geo"
+impt "fmt"
+impt g "pkgdemo/geo"
 
 fn main()
 {

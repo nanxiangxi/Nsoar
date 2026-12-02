@@ -7,12 +7,12 @@
 //（Options.emitObject），随后用 llvm-ar 归成 .a。
 //
 // 目录职责（规范 09_编译器/05 §10.0）：
-//   Nsoar/pkg/std/<pkg>/<ver>/*.nsr  标准库（用户可 import）
+//   Nsoar/pkg/std/<pkg>/<ver>/*.nsr  标准库（用户可 impt）
 //   src/runtime/nsr/*.nsr            运行时内核（用户不可见，D244）
 // 两者的产物都落在 Nsoar/pkg/lib/ 下。
 package std
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

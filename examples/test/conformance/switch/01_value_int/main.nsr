@@ -2,7 +2,7 @@
 // 设计要求: 整数值匹配；顺序匹配第一个满足的 case；default 兜底；无穿透
 // 判定点: 200 / 404 / 999 分别命中对应分支
 package main
-import "fmt"
+impt "fmt"
 
 fn label(code i64) : string
 {

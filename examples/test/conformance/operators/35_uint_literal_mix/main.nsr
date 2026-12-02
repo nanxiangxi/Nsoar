@@ -3,7 +3,7 @@
 // 判定点: i8 127+1 为 -128；1 < u8 200 为 true
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

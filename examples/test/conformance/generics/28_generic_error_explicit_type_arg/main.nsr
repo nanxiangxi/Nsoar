@@ -3,7 +3,7 @@
 // 判定点: positive<i64>(2) 成功返回 2；失败路径回退 9，结果为 11
 
 package main
-import "fmt"
+impt "fmt"
 
 enum NumError
 {

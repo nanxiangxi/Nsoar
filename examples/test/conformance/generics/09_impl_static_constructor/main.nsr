@@ -3,7 +3,7 @@
 // 判定点: Pair<i64, string>.new(42, "hello") 得到 first=42、second="hello"
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Pair<A, B>
 {

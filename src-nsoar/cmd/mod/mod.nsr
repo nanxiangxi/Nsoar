@@ -6,7 +6,7 @@
 // 校验（verify）在 verify.nsr。
 package mod
 
-import (
+impt (
     "fmt"
 )
 
@@ -101,15 +101,15 @@ fn subUsage(sub string) : string {
     }
     if sub == "add"
     {
-        r> "用法: nsoar mod add <import-path>[@constraint] [more...]\n  constraint 支持 1.0 / ^1.2.0 / ~1.5.0 / latest（默认 latest）。\n  仅使用本地 pkg/deps 与标准库；无网络下载。"
+        r> "用法: nsoar mod add <impt-path>[@constraint] [more...]\n  constraint 支持 1.0 / ^1.2.0 / ~1.5.0 / latest（默认 latest）。\n  仅使用本地 pkg/deps 与标准库；无网络下载。"
     }
     if sub == "remove"
     {
-        r> "用法: nsoar mod remove <import-path> [more...]"
+        r> "用法: nsoar mod remove <impt-path> [more...]"
     }
     if sub == "update"
     {
-        r> "用法: nsoar mod update [import-path...]\n  忽略当前锁，按清单约束重新选择本地最高满足版本。"
+        r> "用法: nsoar mod update [impt-path...]\n  忽略当前锁，按清单约束重新选择本地最高满足版本。"
     }
     if sub == "tidy"
     {

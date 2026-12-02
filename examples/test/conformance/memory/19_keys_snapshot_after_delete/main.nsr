@@ -2,7 +2,7 @@
 // 设计要求: Map.keys() 返回独立快照，后续 del/set 不影响快照
 // 判定点: 删除 b、覆盖 a 后 keys 仍为 a,b
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -1,6 +1,6 @@
 package main
 
-import "fmt"
+impt "fmt"
 
 // D264：循环体内反复 push 的数组，其 arena **扩容**必须原地进行
 // （旧块被复用），否则每轮泄漏 4+8+16+…+cap 个槽。

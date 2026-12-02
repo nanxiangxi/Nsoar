@@ -219,7 +219,7 @@ fn main()
 
 ## 7. 标准库 `strlib`
 
-`import "strlib"` 后可用：
+`impt "strlib"` 后可用：
 
 | 函数 | 返回 | 说明 |
 |---|---|---|
@@ -243,7 +243,7 @@ fn main()
 | `strlib.ToInt(s)` | `i64` | **整串严格解析**：可带正负号且全为数字；非法或溢出返回 `0` |
 
 ```nsr
-import "strlib"
+impt "strlib"
 
 fn main()
 {

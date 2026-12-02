@@ -3,7 +3,7 @@
 // 判定点: false&&f、true||f 不调用 f；true&&f 调用一次
 
 package main
-import "fmt"
+impt "fmt"
 
 val mut calls i64 = 0
 

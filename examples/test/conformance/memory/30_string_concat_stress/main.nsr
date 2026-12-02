@@ -2,7 +2,7 @@
 // 设计要求: 字符串拼接赋值正确释放旧引用，长循环不泄漏不崩溃
 // 判定点: 2000 次拼接 ab，长度 4000
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

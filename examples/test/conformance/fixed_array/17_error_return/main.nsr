@@ -3,7 +3,7 @@
 // 判定点: 成功分支读到 [7,8]；失败分支使用回退值 [0,0]
 
 package main
-import "fmt"
+impt "fmt"
 
 fn maybe(ok bool) : [2]i64 !E
 {

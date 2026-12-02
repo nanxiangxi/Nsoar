@@ -2,7 +2,7 @@
 // 设计要求: 方法返回 self 字段容器时自动深拷贝，接收者（只读或 mut）仍归调用方
 // 判定点: get/drain 的返回值与调用方的 b.items / c.items 同时可用
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

@@ -2,7 +2,7 @@
 // 设计要求: 传播形态把原错误交给调用者；成功值只需满足当前函数的使用方式
 // 判定点: 外层函数成功类型与内层不同也能传播同一错误组
 package main
-import "fmt"
+impt "fmt"
 
 fn inner(ok bool) : string !InnerError
 {

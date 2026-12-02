@@ -2,7 +2,7 @@
 // 设计要求: 结构体未初始化时，每个字段取各自类型的零值
 // 判定点: 未初始化的结构体字段读出 0 / false / 空串，而不是未定义内存
 package main
-import "fmt"
+impt "fmt"
 
 struct Small {
     a i8

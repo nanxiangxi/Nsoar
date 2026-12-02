@@ -3,8 +3,8 @@
 // 判定点: 两个任务各调用 counter.Inc() 10000 次，Get == 20000
 
 package main
-import "fmt"
-import "gpkgsync/counter"
+impt "fmt"
+impt "gpkgsync/counter"
 
 fn bump(n i64)
 {

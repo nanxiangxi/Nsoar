@@ -3,7 +3,7 @@
 // 判定点: init_value() 的返回值成为全局变量初值
 
 package main
-import "fmt"
+impt "fmt"
 
 fn init_value() : i64
 {

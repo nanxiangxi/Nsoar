@@ -2,7 +2,7 @@
 // 设计要求: 结构体字段的整数字面量按字段类型窄化（字面量与可变字段赋值均适用）
 // 判定点: Rec { n: 100, id: 7 }；m.n = -100、m.id = 4000000000 均按字段类型解释
 package main
-import "fmt"
+impt "fmt"
 
 struct Rec {
     n i8

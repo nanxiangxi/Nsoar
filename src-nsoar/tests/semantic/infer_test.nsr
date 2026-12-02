@@ -1,11 +1,11 @@
 // 表达式类型推断测试。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
-import "nsoar/core"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
+impt "nsoar/core"
 
 fn check(name string, got bool, want bool) : i64
 {

@@ -1,7 +1,7 @@
 // 数组字面量的内联值结构体元素：元素按字段内联复制；源字面量在栈上构造，
 // 不得为每个元素泄漏一份堆本体。
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

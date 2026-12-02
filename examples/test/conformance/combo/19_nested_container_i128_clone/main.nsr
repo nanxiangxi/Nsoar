@@ -3,7 +3,7 @@
 //            16 字节拷贝（desc 'w'），高 64 位不丢
 // 判定点: 各路径取出的 i128 元素保真
 package main
-import "fmt"
+impt "fmt"
 
 struct Holder
 {

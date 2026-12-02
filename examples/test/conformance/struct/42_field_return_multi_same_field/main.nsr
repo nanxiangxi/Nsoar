@@ -2,7 +2,7 @@
 // 设计要求: 多返回值中同一字段出现两次：第一次搬移，后续出现改为深拷贝
 // 判定点: 两个返回值各自拥有独立数组（x[0] + y[1] = 11）
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

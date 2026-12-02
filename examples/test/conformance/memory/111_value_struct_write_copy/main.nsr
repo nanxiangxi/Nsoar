@@ -3,7 +3,7 @@
 //           不能因宿主只读而共享本体。
 // 判定点: 写 n.x = 9 后 a[0].x 仍为 1。
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

@@ -4,7 +4,7 @@
 // 内建容器方法（.len/.cap/.push…）、调用名解析。
 package gen
 
-import (
+impt (
     "nsoar/nir"
     "fmt"
     "strlib"

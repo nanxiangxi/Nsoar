@@ -5,7 +5,7 @@
 //          （连长度都打印不出来，stdout 缓冲随进程一起丢）。此处逐元素核对。
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Pair
 {

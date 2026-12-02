@@ -3,7 +3,7 @@
 // 判定点: rec(9, 3) 递归三次后返回 9
 
 package main
-import "fmt"
+impt "fmt"
 
 fn rec<T>(x T, n i64) : T
 {

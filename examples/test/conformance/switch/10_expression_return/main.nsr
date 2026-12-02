@@ -2,7 +2,7 @@
 // 设计要求: switch 表达式可直接作为 r> 的返回值
 // 判定点: r> switch ... 返回命中分支的 y> 值
 package main
-import "fmt"
+impt "fmt"
 
 fn label(code i64) : string
 {

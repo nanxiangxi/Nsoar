@@ -3,7 +3,7 @@
 // 判定点: 1 << 64、-1 >> 64、1 << -1 编译失败
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

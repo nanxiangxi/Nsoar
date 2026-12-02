@@ -3,7 +3,7 @@
 // 判定点: absolute(-5) 走 if 内提前返回，absolute(5) 走末尾返回
 
 package main
-import "fmt"
+impt "fmt"
 
 fn absolute(value i64) : i64
 {

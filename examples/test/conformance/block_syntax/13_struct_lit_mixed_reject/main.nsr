@@ -2,7 +2,7 @@
 // 设计要求: 单行与多行写法不能混用（用户文档 §6.2、§7）
 // 判定点: Point { x: 1, 换行 y: 2 } 必须被拒绝
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

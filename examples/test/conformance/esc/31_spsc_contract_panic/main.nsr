@@ -3,7 +3,7 @@
 // 判定点: 两个发送者写同一 spsc 通道，panic「只能有一个发送者」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn sender(ch Chan<i64>, v i64)
 {

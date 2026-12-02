@@ -3,7 +3,7 @@
 // 判定点: val f := Point.new 后调用 f(9) 构造对象
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

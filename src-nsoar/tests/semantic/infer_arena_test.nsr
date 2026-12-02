@@ -4,11 +4,11 @@
 // 这是迁移的正确性硬标准：换数据访问层不改行为。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
-import "nsoar/core"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
+impt "nsoar/core"
 
 fn typeText(t []core.DataType) : string
 {

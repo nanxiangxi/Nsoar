@@ -2,7 +2,7 @@
 // 设计要求: 注释不产生 Token，可出现在表达式中间
 // 判定点: 42 /* ... */ + 1 等价于 42 + 1，输出 43
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

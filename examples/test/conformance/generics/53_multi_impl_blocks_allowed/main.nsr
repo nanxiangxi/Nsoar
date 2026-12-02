@@ -3,7 +3,7 @@
 // 判定点: 两个 impl 块分别声明 f/g，Pair<i64,string> 都能调用，输出 1 与 a
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Pair<A, B>
 {

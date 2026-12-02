@@ -4,7 +4,7 @@
 // 判定点: Item 实现了 Display，describe(item) 通过并返回 "item"
 
 package main
-import "fmt"
+impt "fmt"
 
 interface Display
 {

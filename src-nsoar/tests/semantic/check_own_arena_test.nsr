@@ -3,10 +3,10 @@
 // 断言：不可变赋值拒绝、复合赋值类型、赋值类型兼容、已转移变量再读拒绝。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 struct Ctx
 {

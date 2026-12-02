@@ -3,7 +3,7 @@
 // 判定点: 调用后调用方仍可使用数组
 
 package main
-import "fmt"
+impt "fmt"
 
 fn size(a []i64) : i64
 {

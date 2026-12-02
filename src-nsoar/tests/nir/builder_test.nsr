@@ -1,6 +1,6 @@
 package main
-import "fmt"
-import "nsoar/nir"
+impt "fmt"
+impt "nsoar/nir"
 fn main()
 {
     val mut b := nir.NewBuilder()

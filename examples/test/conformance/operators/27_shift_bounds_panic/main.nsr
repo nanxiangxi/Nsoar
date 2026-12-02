@@ -3,7 +3,7 @@
 // 判定点: i8 的 1 << 8 触发 panic「移位位数越界」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

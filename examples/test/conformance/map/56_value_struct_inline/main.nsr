@@ -4,7 +4,7 @@
 // 判定点: 读写独立、快照深拷贝、缺失键返回零值、删除后内容正确。
 
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

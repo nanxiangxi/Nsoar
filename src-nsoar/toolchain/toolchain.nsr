@@ -16,7 +16,7 @@
 //  4. `os.CreateTemp` / `os.Remove` / `os.TempDir` → 标准库对应 API。
 package toolchain
 
-import (
+impt (
     "fmt"
     "os"
     "regexp"

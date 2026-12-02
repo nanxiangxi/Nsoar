@@ -7,7 +7,7 @@
 //（05_内存管理/README.md §2.1 的字段递归判定）。
 // 判定点: for 体内（move 后继续循环，非 `r>`）move box 进 wrap，编译失败
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

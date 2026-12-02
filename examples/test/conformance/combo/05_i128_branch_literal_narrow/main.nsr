@@ -2,7 +2,7 @@
 // 设计要求: if / switch 值位置的分支里，无注解整数字面量按首分支类型(i128)窄化
 // 判定点: pick(1) 得大数、pick(-1) 得 0、sw(0) 得大数、sw(5) 得 0
 package main
-import "fmt"
+impt "fmt"
 
 fn pick(n i64) : i128
 {

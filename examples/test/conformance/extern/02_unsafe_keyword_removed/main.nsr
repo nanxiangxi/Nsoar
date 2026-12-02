@@ -3,7 +3,7 @@
 //           底层能力由编译器自动生成（FFI 走声明式契约，见 20_extern.md §3）
 // 判定点: 用户代码中出现 unsafe 块 → 编译失败
 package main
-import "fmt"
+impt "fmt"
 
 extern fn abs(x i64) : i64
 

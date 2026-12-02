@@ -2,7 +2,7 @@
 // 设计要求: impl 方法可以声明并返回多个值，调用处用 val 解包
 // 判定点: fn self pair() : (i64, i64) 可编译并返回正确结果
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

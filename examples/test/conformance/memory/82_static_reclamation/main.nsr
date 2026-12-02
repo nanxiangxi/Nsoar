@@ -2,7 +2,7 @@
 // 判定点: 反复创建/删除/克隆 Map 与数组后仍可正常读写（ASan 下无双重
 //         释放/越界；静态存储由 drop 回收而不是只增不减）。
 package main
-import "fmt"
+impt "fmt"
 
 fn buildMap(n i64) : map[i64]i64
 {

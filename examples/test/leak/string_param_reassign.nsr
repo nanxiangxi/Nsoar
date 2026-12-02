@@ -5,7 +5,7 @@
 // 返回值的副本 → 每次调用泄漏一份 concat 引用（5M 轮 240MB）。
 // 现在：入口 retain、赋值释放旧值、出口释放当前值（move 除外）。
 package main
-import "fmt"
+impt "fmt"
 
 fn shout(s string) : string
 {

@@ -2,7 +2,7 @@
 // 设计要求: 函数值存入数组/结构体字段，容器收尾按引用计数释放，读取别名 retain
 // 判定点: fs[0](10)=11；fs[1](10)=12；h.f(5)=15；g 与 h.f 各自独立可用
 package main
-import "fmt"
+impt "fmt"
 
 fn makeAdder(n i64) : fn(i64) : i64
 {

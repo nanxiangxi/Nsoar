@@ -3,7 +3,7 @@
 // 判定点: 有消息时取出数组元素；通道关闭/空时走 default
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

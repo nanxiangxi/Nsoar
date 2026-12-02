@@ -1,7 +1,7 @@
 package main
-import "fmt"
-import "os"
-import "strlib"
+impt "fmt"
+impt "os"
+impt "strlib"
 
 // 素数筛法（Sieve of Eratosthenes）：统计 N 以内的素数个数。
 // CLBG 标准题库之一，考察整数数组随机写 + 除法/取模。

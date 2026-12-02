@@ -6,7 +6,7 @@
 //         （D339 前：字段析构在 arena 内存上 free，ASan bad-free / 段错误）。
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Pos
 {

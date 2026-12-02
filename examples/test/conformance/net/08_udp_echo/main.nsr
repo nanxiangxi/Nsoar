@@ -2,7 +2,7 @@
 // 判定点: UDP 双向收发、PeerAddr/PeerPort、读超时与 TimedOut。
 package main
 
-import (
+impt (
     "fmt"
     "net"
 )

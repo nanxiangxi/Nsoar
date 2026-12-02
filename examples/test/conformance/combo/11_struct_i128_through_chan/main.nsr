@@ -3,7 +3,7 @@
 //            这与 Chan<i128>（直接 128 位元素，编译期拒绝）形成对照
 // 判定点: 经 Chan<Big> 收到结构体，其 v 字段=大数
 package main
-import "fmt"
+impt "fmt"
 
 struct Big
 {

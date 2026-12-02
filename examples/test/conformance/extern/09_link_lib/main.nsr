@@ -3,7 +3,7 @@
 //           非 libc 默认库的符号（这里用数学库的 sqrt）；调用点无需 unsafe
 // 判定点: --link-lib m 下 sqrt 可链接并返回正确结果
 package main
-import "fmt"
+impt "fmt"
 
 extern fn sqrt(x f64) : f64
 

@@ -3,7 +3,7 @@
 //   2. 标签是开放集合（没有声明位置，拼错就是一个新标签）；
 //   3. 错误组名按普通标识符处理，不强制 PascalCase。
 package main
-import "fmt"
+impt "fmt"
 
 fn failA(x i64) : i64 !io_error
 {

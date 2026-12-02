@@ -2,7 +2,7 @@
 // 设计要求: 成功值可以是数组/Map；失败时处理块返回同类型回退值
 // 判定点: 成功与失败两条路径返回的容器都能正常下标读取
 package main
-import "fmt"
+impt "fmt"
 
 fn nums(ok bool) : []i64 !NumError
 {

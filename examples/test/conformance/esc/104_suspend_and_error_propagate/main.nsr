@@ -5,7 +5,7 @@
 // 说明: 与 103 互补——103 是本地处理，104 是逐层传播
 
 package main
-import "fmt"
+impt "fmt"
 
 fn compute(ch Chan<i64>) : i64 !ValueError
 {

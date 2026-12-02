@@ -3,7 +3,7 @@
 //            字段寻址必须用真实偏移（否则读到 i128 高位，数组越界）
 // 判定点: h.b=222、h.items[0]=大数、h.c=333，互不覆盖
 package main
-import "fmt"
+impt "fmt"
 
 struct Holder
 {

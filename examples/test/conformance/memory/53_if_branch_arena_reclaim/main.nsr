@@ -1,6 +1,6 @@
 package main
 
-import "fmt"
+impt "fmt"
 
 // D264：if/else 分支内（且分支体里套着 for 循环）的数组分配，
 // 其 arena push 必须落在**分支入口块**——否则分配发生在 push 之前，

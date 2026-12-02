@@ -3,7 +3,7 @@
 // 判定点: `val r Result<i64> = Result { value: 42, ok: true }` 合法且字段类型为 i64
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Result<T>
 {

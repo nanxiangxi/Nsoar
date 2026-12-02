@@ -4,8 +4,8 @@
 //           整串严格解析、溢出返回 0、INT64_MIN 特例、只有符号/非法字符返回 0。
 // 判定点: 28 项边界值与原 C 实现（src/runtime 基线）的差分对照完全一致。
 package main
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn t(s string)
 {

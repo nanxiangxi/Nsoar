@@ -4,7 +4,7 @@
 // 判定点: 20 轮累加：结构体字段 Map 2 键、[]Map 元素 1 键、
 //         枚举载荷 1 键、map[string]map 外层 1 键内层 1 键 → 每轮 4
 package main
-import "fmt"
+impt "fmt"
 
 enum Box
 {

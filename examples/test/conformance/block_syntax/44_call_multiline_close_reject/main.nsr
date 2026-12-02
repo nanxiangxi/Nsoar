@@ -2,7 +2,7 @@
 // 设计要求: 多行调用实参的 ')' 必须独占一行
 // 判定点: 最后一个实参与 ')' 同行必须被拒绝
 package main
-import "fmt"
+impt "fmt"
 
 fn add(a i64, b i64) : i64
 {

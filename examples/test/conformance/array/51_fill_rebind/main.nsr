@@ -1,7 +1,7 @@
 // 设计来源: docs/语言文档/05_内存管理（fill/append 合并只适用于本 region 新建数组）
 // 判定点: 变量被重绑定到外来数组后，push 循环不得走 arena 填充合并路径。
 package main
-import "fmt"
+impt "fmt"
 
 fn fill(mut src []i64, n i64)
 {

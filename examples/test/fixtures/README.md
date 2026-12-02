@@ -1,6 +1,6 @@
 # 测试夹具（fixtures）
 
-这里存放被符合性用例 `import` 的**包夹具**，不是独立测试用例。
+这里存放被符合性用例 `impt` 的**包夹具**，不是独立测试用例。
 
 ## naming/
 
@@ -19,10 +19,10 @@
 导入路径以 `examples/nsoar.mod` 的模块名为前缀（模块根在 `examples/`）：
 
 ```nsr
-import "nsoartest/test/fixtures/naming/ok"
+impt "nsoartest/test/fixtures/naming/ok"
 ```
 
 注意：
 
-- `filebad` 是故意编译失败的夹具，只能被期望失败的用例 import；
+- `filebad` 是故意编译失败的夹具，只能被期望失败的用例 impt；
 - 夹具包内的命名必须符合 `docs/语言文档/01_语法/05_naming.md`，否则夹具自身无法加载。

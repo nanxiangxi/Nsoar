@@ -2,7 +2,7 @@
 // 设计要求: break / continue 跳出循环前释放循环体局部变量
 // 判定点: 第 1 轮正常结束、第 2 轮 continue、第 3 轮 break，各释放一次
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

@@ -2,7 +2,7 @@
 // 判定点: 302 + Location 自动跟随，最终返回 200 与目标正文。
 package main
 
-import (
+impt (
     "fmt"
     "http"
     "net"

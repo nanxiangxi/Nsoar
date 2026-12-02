@@ -3,7 +3,7 @@
 // 判定点: spawn 返回 true / false，wait()! 读回原值
 
 package main
-import "fmt"
+impt "fmt"
 
 fn yes() : bool
 {

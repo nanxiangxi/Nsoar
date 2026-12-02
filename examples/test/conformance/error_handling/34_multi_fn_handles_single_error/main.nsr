@@ -3,7 +3,7 @@
 // 判定点: 处理块回退 42 后，outer 成功返回两个值
 
 package main
-import "fmt"
+impt "fmt"
 
 fn inner(ok bool) : i64 !E
 {

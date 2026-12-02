@@ -6,7 +6,7 @@
 // 本次构建。[excludes] 中的模式按「/」分隔的相对路径匹配。
 package module
 
-import (
+impt (
     "fmt"
     "os"
     "sort"

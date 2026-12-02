@@ -4,7 +4,7 @@
 // 判定点: half()=0.5 与 tiny()=9 经 try_scope 汇聚，输出 9.5
 
 package main
-import "fmt"
+impt "fmt"
 
 fn half() : f64 !CalcError
 {

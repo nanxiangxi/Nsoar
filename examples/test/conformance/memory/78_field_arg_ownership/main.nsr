@@ -1,7 +1,7 @@
 // 设计来源: docs/语言文档/05_内存管理（字段读取是借用视图）
 // 判定点: take(s.xs) 传参前自动深拷贝，被调方释放后宿主仍持有独立对象。
 package main
-import "fmt"
+impt "fmt"
 
 struct S
 {

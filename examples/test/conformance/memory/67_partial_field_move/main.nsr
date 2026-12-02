@@ -2,7 +2,7 @@
 // 设计要求: `s.a.move()` 只移走字段 a，宿主 s 与其余字段仍可用
 // 判定点: 移走的字段不可再读；未移走的字段正常；全部移走后整体失效
 package main
-import "fmt"
+impt "fmt"
 
 struct Pair
 {

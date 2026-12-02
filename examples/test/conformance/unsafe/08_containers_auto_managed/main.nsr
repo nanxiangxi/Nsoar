@@ -3,7 +3,7 @@
 //           现在直接用 []u8 / []string 等容器——分配、扩容、回收全自动
 // 判定点: 增量构建缓冲区、读取、长度都正确
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

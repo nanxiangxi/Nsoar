@@ -14,7 +14,7 @@
 //           修好后：函数正常返回，调用方与全局计数都不受影响。
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Vec2
 {

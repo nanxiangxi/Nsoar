@@ -2,7 +2,7 @@
 // 设计要求: Box<i128> 字段与 []Box<i128> 元素（堆副本）读写保真
 // 判定点: b.v=大数；arr[0].v=大数-5
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

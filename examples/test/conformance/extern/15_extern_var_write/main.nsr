@@ -2,7 +2,7 @@
 // 设计要求: extern mut 声明可写外部全局；MAL 落地后读写无需 unsafe 标记
 // 判定点: 写入 777 后读回 777
 package main
-import "fmt"
+impt "fmt"
 
 extern mut g_ext_write i64
 

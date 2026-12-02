@@ -2,7 +2,7 @@
 // 设计要求: 函数体内被修改的参数按移动处理，最终持有者（被调函数）在返回前调用析构
 // 判定点: 先输出 in take，再输出 drop z，最后 after；drop 只出现一次
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

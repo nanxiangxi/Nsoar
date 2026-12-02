@@ -1,10 +1,10 @@
 // 符号表单元测试：作用域进出、遮蔽、同名冲突、查找。
 package main
 
-import "fmt"
-import "nsoar/core"
-import "nsoar/semantic"
-import "nsoar/parser"
+impt "fmt"
+impt "nsoar/core"
+impt "nsoar/semantic"
+impt "nsoar/parser"
 
 fn check(name string, got bool, want bool) : i64
 {

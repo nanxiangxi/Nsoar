@@ -3,7 +3,7 @@
 // 判定点: dup 包的 a.nsr/b.nsr 都声明 sharedName/ExportedName，导入即报错
 
 package main
-import "nsoartest/test/fixtures/naming/dup"
+impt "nsoartest/test/fixtures/naming/dup"
 
 fn main()
 {

@@ -1,8 +1,8 @@
 package main
-import "fmt"
-import "os"
-import "strlib"
-import "time"
+impt "fmt"
+impt "os"
+impt "strlib"
+impt "time"
 
 // 长生命周期并发基准：K 个长生命周期任务，每个跑 M 轮，
 // 每轮分配一个长度 L 的动态数组（堆）、填充、求和；

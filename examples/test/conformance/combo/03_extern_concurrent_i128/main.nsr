@@ -3,7 +3,7 @@
 //           MAL 落地后 FFI 走声明式契约（调用点无需 unsafe 标记）
 // 判定点: ext_double(21)=42；spawn task<i128>(大数) 保真；ext_counter_w 写 88 读回 88
 package main
-import "fmt"
+impt "fmt"
 
 extern mut ext_counter_w i64
 extern fn ext_double(x i64) : i64

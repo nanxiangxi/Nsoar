@@ -15,7 +15,7 @@
 // 不需要任何 `.clone()` 补丁（见 docs/开发流程/自举AST架构.md）。
 package driver
 
-import (
+impt (
     "nsoar/lexer"
     "nsoar/parser"
     "nsoar/semantic"
@@ -75,7 +75,7 @@ fn Compile(src string, filePath string, denyUnsafe bool) : CompileResult {
         r> CompileResult { ir: "", nir1: "", ok: false, diags: empty }
     }
 
-    // ② 语义：第一遍收集声明（import 先行，再把本文件的声明收进来）
+    // ② 语义：第一遍收集声明（impt 先行，再把本文件的声明收进来）
     // 用 CollectProjectArenaInto：同目录同包的其他 .nsr 也要收进来
     // （`main.nsr` + `helper.nsr` 是常规工程形态，同包共享 camelCase 符号）。
     val mut c := semantic.NewCollector(filePath, "main")

@@ -12,8 +12,8 @@
 //           两条都必须由本用例守住：prog 长度、逐条指令、贪心最长匹配。
 
 package main
-import "fmt"
-import "regexp"
+impt "fmt"
+impt "regexp"
 
 fn main()
 {

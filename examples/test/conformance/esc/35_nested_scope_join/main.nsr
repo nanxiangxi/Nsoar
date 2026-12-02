@@ -3,7 +3,7 @@
 // 判定点: 内层任务结果先输出，随后 inner-done、outer-done
 
 package main
-import "fmt"
+impt "fmt"
 
 fn work(x i64) : i64
 {

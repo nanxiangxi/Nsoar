@@ -3,7 +3,7 @@
 // 判定点: Box<[]i64> / Box<[3]i64> 都能构造并取值，输出 2 与 8
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

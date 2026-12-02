@@ -27,7 +27,7 @@ todo/
     └── task.nsr     # 包 core：Run/PrintList/AddItem/MarkDone
 ```
 
-- 内部包：`import "todo/core"`（模块名/子路径 → 项目根/core/）
+- 内部包：`impt "todo/core"`（模块名/子路径 → 项目根/core/）
 - 依赖标准库：`fmt` / `os` / `strlib`（含 Split/Join/Replace/ToInt）
 
 ## 用到的语言特性
@@ -40,4 +40,4 @@ todo/
 | 字符串处理（Split/Join/Replace/Equal/Contains/ToInt） | 各处 |
 | Map 计数、for 循环、if/else-if 链、`||` 短路、`!` 取反 | MarkDone / AddItem |
 | 数组 `[]string{}` + push、字符串拼接 | AddItem / MarkDone |
-| 内部包 + 标准库混合 import | 两个文件 |
+| 内部包 + 标准库混合 impt | 两个文件 |

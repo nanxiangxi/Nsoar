@@ -3,7 +3,7 @@
 // 判定点: 两个任务各调用 G.inc() 10000 次，最终 20000
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Counter
 {

@@ -2,7 +2,7 @@
 // 设计要求: `for x in arr` 遍历区域所有者元素时，x 是借用视图（不复制）。
 // 判定点: 每个元素的字段可读，输出 1 / 2。
 package main
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

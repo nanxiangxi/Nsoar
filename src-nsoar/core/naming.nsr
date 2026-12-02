@@ -3,7 +3,7 @@
 // 对应 Go 版 src/core/naming.go。
 package core
 
-import "strlib"
+impt "strlib"
 
 // IsFilePrivateName 判断包级名字是否属于「本文件私有」可见级别
 // （05_naming.md：全小写，可含下划线与数字；首字符非大写）。

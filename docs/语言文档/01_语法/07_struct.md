@@ -76,7 +76,7 @@ fn main()
 ```nsr
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Point
 {

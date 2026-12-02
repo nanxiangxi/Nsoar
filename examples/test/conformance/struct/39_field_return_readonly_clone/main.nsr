@@ -2,7 +2,7 @@
 // 设计要求: 返回只读参数的字段容器：自动深拷贝，调用方保留原字段所有权
 // 判定点: 返回值与参数各自可用（xs[0] + b.items[2] = 4），不崩溃
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

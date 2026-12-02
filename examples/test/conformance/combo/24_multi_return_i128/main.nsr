@@ -1,7 +1,7 @@
 // 设计来源: docs/语言文档/07_函数（多返回值 sret ABI）
 // 判定点: i128 返回值占 16 字节槽，后续返回值不得覆盖高 64 位。
 package main
-import "fmt"
+impt "fmt"
 
 fn pair1() : (i128, i64)
 {

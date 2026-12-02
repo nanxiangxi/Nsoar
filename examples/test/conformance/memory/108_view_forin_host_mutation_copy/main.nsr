@@ -3,7 +3,7 @@
 // 判定点: pop 后本轮迭代变量仍读到快照元素（长度 1），无借用错误。
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

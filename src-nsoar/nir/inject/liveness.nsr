@@ -20,7 +20,7 @@
 //   8. 收割点前 scope 深度必须恰为 1（仅 fn 层）
 package inject
 
-import (
+impt (
     "nsoar/nir"
     "nsoar/semantic"
 )

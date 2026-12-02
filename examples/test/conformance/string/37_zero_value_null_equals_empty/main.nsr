@@ -5,7 +5,7 @@
 // 判定点: null 字段 == "" 为 true、'' == null 为 true、'' < "a" 与 null < "a" 为 true、
 //         零值 string 变量 == "" 为 true、非空字段比较正确
 package main
-import "fmt"
+impt "fmt"
 struct Rec
 {
     name string

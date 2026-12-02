@@ -4,10 +4,10 @@
 // suspend `!` 只能标记会挂起的调用、未标记的挂起调用要报。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 struct Ctx
 {

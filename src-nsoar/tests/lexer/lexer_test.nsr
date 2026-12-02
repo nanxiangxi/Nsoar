@@ -7,7 +7,7 @@
 // package main 不能和 package lexer 同目录。文件名与 Go 一致。
 package main
 
-import (
+impt (
     "fmt"
     "nsoar/lexer"
 )
@@ -77,7 +77,7 @@ fn testTokenizeKeywords() : i64
     fails = fails + kwCase("r>", lexer.TokenType.RETURN)
     fails = fails + kwCase("struct", lexer.TokenType.STRUCT)
     fails = fails + kwCase("impl", lexer.TokenType.IMPL)
-    fails = fails + kwCase("import", lexer.TokenType.IMPORT)
+    fails = fails + kwCase("impt", lexer.TokenType.IMPORT)
     fails = fails + kwCase("switch", lexer.TokenType.SWITCH)
     fails = fails + kwCase("case", lexer.TokenType.CASE)
     fails = fails + kwCase("interface", lexer.TokenType.INTERFACE)

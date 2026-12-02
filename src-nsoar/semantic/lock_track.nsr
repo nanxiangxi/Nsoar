@@ -18,7 +18,7 @@
 // 跨闭包传递的锁都不追踪（不报错）——漏报只损失检查，误报会拒绝合法程序。
 package semantic
 
-import (
+impt (
     "fmt"
     "strlib"
 )

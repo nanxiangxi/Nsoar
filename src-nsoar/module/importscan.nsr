@@ -2,11 +2,11 @@
 //
 // 对应 Go 版 src/module/importscan.go。
 //
-// 不做语义分析：读取 package 声明与顶层 import，递归跟进项目内部包。
+// 不做语义分析：读取 package 声明与顶层 impt，递归跟进项目内部包。
 // 扫描会经过 Loader，因此具备与编译一致的路径解析、版本选择与过滤规则。
 package module
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

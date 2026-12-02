@@ -2,7 +2,7 @@
 // 设计要求: 结构体可作为函数参数与返回值（按值移动）
 // 判定点: 构造 → 传入 → 返回，字段值保持正确
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

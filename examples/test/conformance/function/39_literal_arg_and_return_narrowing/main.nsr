@@ -2,7 +2,7 @@
 // 设计要求: 调用实参与返回值的整数字面量按形参/返回类型窄化
 // 判定点: take(100)、takeU(200)、r> 100、r> -100, 200 均按声明类型解释
 package main
-import "fmt"
+impt "fmt"
 
 fn take(x i8) : i64 {
     r> i64(x)

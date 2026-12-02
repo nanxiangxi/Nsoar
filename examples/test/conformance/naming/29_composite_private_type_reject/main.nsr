@@ -3,7 +3,7 @@
 // 判定点: []values.private_box 必须编译失败
 
 package main
-import "nsoartest/test/fixtures/naming/values"
+impt "nsoartest/test/fixtures/naming/values"
 
 fn take(xs []values.private_box) : i64
 {

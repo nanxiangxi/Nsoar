@@ -4,7 +4,7 @@
 // 判定点: 3 条消息全部取到，第 4 次 recv 得到 ok=false
 
 package main
-import "fmt"
+impt "fmt"
 
 fn sender(ch Chan<i64>)
 {

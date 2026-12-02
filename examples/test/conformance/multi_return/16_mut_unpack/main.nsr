@@ -2,7 +2,7 @@
 // 设计要求: 解包出的变量遵循普通 val 规则；val mut 可重新赋值
 // 判定点: val mut a, b := f() 的两个变量都能修改且互不影响
 package main
-import "fmt"
+impt "fmt"
 
 fn pair() : (i64, i64) { r> 1, 2 }
 

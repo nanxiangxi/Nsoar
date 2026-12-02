@@ -4,7 +4,7 @@
 // 判定点: fill(ch)! 后 ch 仍可用；recv 读到 fill 发送的数组
 
 package main
-import "fmt"
+impt "fmt"
 
 fn fill(ch Chan<[]i64>)
 {

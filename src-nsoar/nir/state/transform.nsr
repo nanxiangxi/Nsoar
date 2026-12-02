@@ -23,7 +23,7 @@
 //   - 不支持：scope 收尾（隐式等待）、select、I/O 卸载、net、sync.Parker
 package state
 
-import (
+impt (
     "fmt"
     "strlib"
     "nsoar/nir"

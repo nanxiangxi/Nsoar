@@ -7,7 +7,7 @@
 //   2. 作用域结束后整个数组随 arena 回收，无 bad-free（ASan 必须干净）；
 //   3. 元素赋值 `xs[0] = xs[1]` 仍是值语义（释放旧值不得 free arena 内存）。
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

@@ -3,7 +3,7 @@
 //           静默失效属于内存语义缺陷，必须编译期报错
 // 判定点: `count = count + 1` 在闭包内被拒绝
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

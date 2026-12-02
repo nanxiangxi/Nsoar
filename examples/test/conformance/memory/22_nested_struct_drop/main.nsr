@@ -4,7 +4,7 @@
 // 判定点: 50 轮构造/释放嵌套结构体与 []Pair，字符串长度累加正确
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

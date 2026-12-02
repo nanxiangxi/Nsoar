@@ -2,7 +2,7 @@
 // 设计要求: main 允许传播形态（错误边界）；错误离开程序时打印标签并以退出码 1 结束
 // 判定点: stderr 输出 'unhandled error: E.Bad' 且退出码非 0
 package main
-import "fmt"
+impt "fmt"
 
 fn f(ok bool) : i64 !E
 {

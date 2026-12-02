@@ -2,7 +2,7 @@
 // 设计要求: 方法返回类型由签名决定；返回字段不是内置容器方法
 // 判定点: 名为 get 的用户方法返回 i64（不能按 Map.get 推断为 i8*）
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

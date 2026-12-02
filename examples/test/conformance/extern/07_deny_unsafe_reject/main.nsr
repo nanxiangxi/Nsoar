@@ -3,7 +3,7 @@
 //           声明本身即不安全面，必须一并拒绝
 // 判定点: --deny-unsafe 下 extern 声明编译失败
 package main
-import "fmt"
+impt "fmt"
 
 extern fn abs(x i64) : i64
 

@@ -2,7 +2,7 @@
 // 设计要求: 多行 for 块 { 右边换行、} 独占一行（用户文档 §4）
 // 判定点: 多行循环体按序输出 0 1 2，循环结束后 i 为 3
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

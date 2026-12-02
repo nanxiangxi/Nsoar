@@ -2,7 +2,7 @@
 // 设计要求: Nsoar 用换行分隔语句，不需要也不能使用分号
 // 判定点: 语句末尾写 ';' 必须被拒绝
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

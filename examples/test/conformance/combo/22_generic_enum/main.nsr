@@ -2,7 +2,7 @@
 // 设计要求: 泛型枚举支持显式实参构造、上下文推断、递归泛型、多实例共存
 // 判定点: Maybe<i64>/Maybe<string> 各实例正确；递归 Tree<i64> 求值
 package main
-import "fmt"
+impt "fmt"
 
 enum Maybe<T>
 {

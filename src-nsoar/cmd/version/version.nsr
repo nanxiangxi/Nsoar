@@ -4,7 +4,7 @@
 //（nsoar.mod 的版本校验也用它），故从此处取值。
 package version
 
-import "nsoar/module"
+impt "nsoar/module"
 
 // Version 编译器版本。
 val Version string = module.CompilerVersion

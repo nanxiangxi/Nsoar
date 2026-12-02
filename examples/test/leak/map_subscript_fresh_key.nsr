@@ -4,7 +4,7 @@
 // （实测 stdlib/13 的 5 万次 `m[ToString(j)]` 每次泄漏一份字符串）。
 // 现在 translator 的 Map 下标读取同样发射 disposeFreshStringKey。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

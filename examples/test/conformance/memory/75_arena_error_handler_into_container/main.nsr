@@ -3,7 +3,7 @@
 //           存入容器前同样要晋升为堆副本。
 // 判定点: 成功/失败分支各注册一项，长度 2、内容正确（此前 ASan bad-free）
 package main
-import "fmt"
+impt "fmt"
 
 struct Entry
 {

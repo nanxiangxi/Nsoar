@@ -1,9 +1,9 @@
 // 降级 pass 测试：高级指令 → 核心指令（Call/Load）。
 package main
-import "fmt"
-import "strlib"
-import "nsoar/nir"
-import nirlower "nsoar/nir/lower"
+impt "fmt"
+impt "strlib"
+impt "nsoar/nir"
+impt nirlower "nsoar/nir/lower"
 
 fn has(hay string, needle string) : bool
 {

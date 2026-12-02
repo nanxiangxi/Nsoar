@@ -3,7 +3,7 @@
 // 判定点: val g := apply 后通过函数值调用 apply，具名函数参数转发正确
 
 package main
-import "fmt"
+impt "fmt"
 
 fn twice(x i64) : i64
 {

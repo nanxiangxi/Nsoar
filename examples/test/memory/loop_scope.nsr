@@ -1,8 +1,8 @@
 package main
 
-import "fmt"
-import "os"
-import "strlib"
+impt "fmt"
+impt "os"
+impt "strlib"
 
 // 循环体作用域回收（D264 回归用例，配合 tools/memcheck.py 测峰值）。
 //

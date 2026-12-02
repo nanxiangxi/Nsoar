@@ -2,7 +2,7 @@
 // 设计要求: Map 双变量遍历绑定 (key, value)；遍历顺序未指定
 // 判定点: 键是 string、值是 i64，且每个键值对恰好访问一次
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val scores := {"alice": 90, "bob": 85}

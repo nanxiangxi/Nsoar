@@ -1,7 +1,7 @@
 // 判定点: 泛型 impl 实现接口时签名不符（返回类型错误）→ 拒绝
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Box<T> {
     value T

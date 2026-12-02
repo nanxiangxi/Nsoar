@@ -72,9 +72,9 @@ func TestRequiredDeps(t *testing.T) {
 func TestFindImportCycles(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "nsoar.mod"), "name = \"demo\"\nversion = \"0.1.0\"\n")
-	writeFile(t, filepath.Join(root, "main.nsr"), "package main\nimport \"demo/a\"\nfn main()\n{\n}\n")
-	writeFile(t, filepath.Join(root, "a", "a.nsr"), "package a\nimport \"demo/b\"\nfn A() : int\n{\n    r> b.B()\n}\n")
-	writeFile(t, filepath.Join(root, "b", "b.nsr"), "package b\nimport \"demo/a\"\nfn B() : int\n{\n    r> a.A()\n}\n")
+	writeFile(t, filepath.Join(root, "main.nsr"), "package main\nimpt \"demo/a\"\nfn main()\n{\n}\n")
+	writeFile(t, filepath.Join(root, "a", "a.nsr"), "package a\nimpt \"demo/b\"\nfn A() : int\n{\n    r> b.B()\n}\n")
+	writeFile(t, filepath.Join(root, "b", "b.nsr"), "package b\nimpt \"demo/a\"\nfn B() : int\n{\n    r> a.A()\n}\n")
 	loader, err := module.NewLoader(root, module.LoaderOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +95,7 @@ func TestFindImportCycles(t *testing.T) {
 func TestFindImportCyclesNone(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "nsoar.mod"), "name = \"demo\"\nversion = \"0.1.0\"\n")
-	writeFile(t, filepath.Join(root, "main.nsr"), "package main\nimport \"demo/a\"\nfn main()\n{\n}\n")
+	writeFile(t, filepath.Join(root, "main.nsr"), "package main\nimpt \"demo/a\"\nfn main()\n{\n}\n")
 	writeFile(t, filepath.Join(root, "a", "a.nsr"), "package a\nfn A() : int\n{\n    r> 1\n}\n")
 	loader, err := module.NewLoader(root, module.LoaderOptions{})
 	if err != nil {

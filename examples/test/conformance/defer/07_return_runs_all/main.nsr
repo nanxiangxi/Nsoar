@@ -2,7 +2,7 @@
 // 设计要求: 提前 return 按最内层先执行所有已离开块的 defer
 // 判定点: d2/d1/end
 package main
-import "fmt"
+impt "fmt"
 
 fn f()
 {

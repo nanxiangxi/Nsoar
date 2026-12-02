@@ -2,7 +2,7 @@
 // 设计要求: 结构体容器字段经函数返回后可用，嵌套释放无崩溃
 // 判定点: 长度 3、标签 bundle、末元素 2
 package main
-import "fmt"
+impt "fmt"
 
 fn build(n i64) : []i64
 {

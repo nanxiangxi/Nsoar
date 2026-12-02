@@ -2,7 +2,7 @@
 // 设计要求: 带载荷枚举的 128 位载荷构造/解构保真；闭包捕获 128 位可用
 // 判定点: Big(大数) 解构得大数；闭包捕获 x=42 返回 1042
 package main
-import "fmt"
+impt "fmt"
 
 enum Val
 {

@@ -3,7 +3,7 @@
 // 判定点: 接收方通过 Option.value 读到数组元素；关闭后 recv 得到 None
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -2,7 +2,7 @@
 // 设计要求: 函数体不再强制多行——单行与多行都支持（接口等场景的极简函数）
 // 判定点: 单行函数体 fn double(value i64) : i64 { r> value * 2 } 正常编译运行
 package main
-import "fmt"
+impt "fmt"
 
 fn double(value i64) : i64 { r> value * 2 }
 

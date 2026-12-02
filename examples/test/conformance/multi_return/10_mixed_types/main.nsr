@@ -2,7 +2,7 @@
 // 设计要求: 返回值可以是基本类型、结构体、数组与 Map
 // 判定点: 7 种类型的返回值解包后均按声明类型正常使用
 package main
-import "fmt"
+impt "fmt"
 
 struct Point
 {

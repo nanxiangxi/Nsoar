@@ -2,7 +2,7 @@
 // 设计要求: if/else 是表达式；分支内 y> 产出该分支的值且不终止执行
 // 判定点: val 初始化直接接收 if 表达式的产出值
 package main
-import "fmt"
+impt "fmt"
 
 fn main() {
     val flag := true

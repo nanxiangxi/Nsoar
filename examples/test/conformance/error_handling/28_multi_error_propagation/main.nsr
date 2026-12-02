@@ -3,7 +3,7 @@
 // 判定点: inner(false) 的错误经 outer 传播到 main 的处理块
 
 package main
-import "fmt"
+impt "fmt"
 
 fn inner(ok bool) : (i64, string) !E
 {

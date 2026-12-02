@@ -2,7 +2,7 @@
 // 设计要求: else 分支结束即释放该分支的局部变量
 // 判定点: 进入 else 分支并输出 drop c，再输出 after else
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

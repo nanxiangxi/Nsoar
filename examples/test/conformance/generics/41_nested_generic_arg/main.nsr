@@ -3,7 +3,7 @@
 // 判定点: Pair<Box<i64>, i64> 编译并输出 3
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

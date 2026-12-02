@@ -3,7 +3,7 @@
 //           （读写性由声明 val/mut 静态决定）
 // 判定点: 读到 C 定义的 g_ext_read == 12345
 package main
-import "fmt"
+impt "fmt"
 
 extern val g_ext_read i64
 

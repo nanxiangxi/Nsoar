@@ -2,7 +2,7 @@
 // 设计要求: 可变参数在提前（错误）返回路径上也由被调函数析构一次
 // 判定点: 先输出 drop z（错误返回前的释放），再输出 handler 回退值 7，最后 end
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

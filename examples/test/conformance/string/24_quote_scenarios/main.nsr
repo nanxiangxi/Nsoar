@@ -3,7 +3,7 @@
 //           字符串里的单引号无需转义；容器/switch/比较等场景都正常
 // 判定点: 各场景输出与预期一致
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

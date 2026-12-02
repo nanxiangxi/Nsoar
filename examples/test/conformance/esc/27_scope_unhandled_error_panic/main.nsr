@@ -3,7 +3,7 @@
 // 判定点: 运行时 panic「scope 中存在未处理的任务错误」
 
 package main
-import "fmt"
+impt "fmt"
 
 fn boom() : i64 !AppError
 {

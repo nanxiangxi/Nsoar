@@ -2,7 +2,7 @@
 // 判定点: 任务内 `spawn f()` 语句（句柄丢弃、无法 detached）批量执行后
 //         任务对象可被回收复用，不随派生次数线性泄漏。
 package main
-import "fmt"
+impt "fmt"
 
 fn noop()
 {

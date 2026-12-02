@@ -2,8 +2,8 @@
 // 设计要求: 「本包共享」（camelCase）符号对同包所有文件可见
 // 判定点: fileok 的 b.nsr 能调用 a.nsr 的 sharedHelper()
 package main
-import "fmt"
-import "nsoartest/test/fixtures/naming/fileok"
+impt "fmt"
+impt "nsoartest/test/fixtures/naming/fileok"
 
 fn main()
 {

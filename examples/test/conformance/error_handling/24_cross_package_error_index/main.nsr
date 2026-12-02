@@ -2,8 +2,8 @@
 // 设计要求: 全程序错误索引跨包共享；跨包返回的 `组名.标签` 可正确显示
 // 判定点: 另一个包返回的错误在 main 的处理块中显示为 `ReadError.Missing`
 package main
-import "fmt"
-import "nsoartest/test/fixtures/errors/source"
+impt "fmt"
+impt "nsoartest/test/fixtures/errors/source"
 
 fn main()
 {

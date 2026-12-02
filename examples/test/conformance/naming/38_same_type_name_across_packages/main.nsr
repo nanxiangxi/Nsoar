@@ -5,9 +5,9 @@
 //         同一程序中按限定名各自匹配；同名别名目标分别为 Color 与 i64
 
 package main
-import "fmt"
-import "nsoartest/test/fixtures/naming/typea"
-import "nsoartest/test/fixtures/naming/typeb"
+impt "fmt"
+impt "nsoartest/test/fixtures/naming/typea"
+impt "nsoartest/test/fixtures/naming/typeb"
 
 fn main()
 {

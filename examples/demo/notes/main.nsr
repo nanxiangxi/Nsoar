@@ -1,9 +1,9 @@
 package main
 
-import "fmt"
-import "os"
-import "strlib"
-import "notes/store"
+impt "fmt"
+impt "os"
+impt "strlib"
+impt "notes/store"
 
 // ============================================================================
 // notes — 文件持久化的笔记工具（Nsoar 演示项目）

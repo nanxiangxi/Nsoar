@@ -2,7 +2,7 @@
 // 设计要求: 多行块不能在 { 同一行写语句（用户文档 §4）
 // 判定点: if true { a() 后换行继续写语句必须被拒绝
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

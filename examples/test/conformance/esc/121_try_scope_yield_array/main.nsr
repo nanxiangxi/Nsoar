@@ -3,7 +3,7 @@
 //           离开 try_scope 后仍然有效（region.transfer，不深拷贝）
 // 判定点: 长度 3、元素 1/2/3 可读
 package main
-import "fmt"
+impt "fmt"
 
 fn make() : []i64
 {

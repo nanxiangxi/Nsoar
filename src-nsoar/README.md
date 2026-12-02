@@ -29,7 +29,7 @@ src-nsoar/
 │   └── token.nsr         Token 与关键字表
 ├── parser/               语法层（对应 src/parser/）
 │   ├── parser.nsr        Pratt 解析器主干、Token 游标、诊断、Parse 入口
-│   ├── parser_decl.nsr   声明解析（fn/struct/impl/interface/enum/type/import）
+│   ├── parser_decl.nsr   声明解析（fn/struct/impl/interface/enum/type/impt）
 │   ├── parser_stmt.nsr   语句解析（val/if/for/switch/match/select/defer/unsafe）
 │   ├── parser_expr.nsr   表达式解析（Pratt 前缀/中缀函数表）
 │   ├── parser_expr2.nsr  表达式解析补充（字面量、复合表达式）
@@ -85,7 +85,7 @@ enum Node
   中缀分派（二元/调用/索引/切片/成员/赋值/`!>`）
 - **语句**：val / return / if / for（三段式 + for-in）/ match / switch /
   break / continue / defer / unsafe / 表达式语句
-- **声明**：import（含块）/ fn（含方法与泛型）/ struct / enum（含载荷）/
+- **声明**：impt（含块）/ fn（含方法与泛型）/ struct / enum（含载荷）/
   impl / interface / type 别名 / error
 - **块布局规则**：单行用逗号、多行用换行（与 `12_block_syntax.md` §6 一致）
 

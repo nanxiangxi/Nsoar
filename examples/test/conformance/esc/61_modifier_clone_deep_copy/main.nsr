@@ -3,7 +3,7 @@
 // 判定点: b := a.clone() 后修改 a[0]=9，b[0] 仍为 1
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

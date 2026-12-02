@@ -6,8 +6,8 @@
 //       `a//b`；而 `PathJoin("a", "\b")` 保持 `a\b` 是对的，不能被一并改掉。
 
 package main
-import "fmt"
-import "os"
+impt "fmt"
+impt "os"
 
 fn main()
 {

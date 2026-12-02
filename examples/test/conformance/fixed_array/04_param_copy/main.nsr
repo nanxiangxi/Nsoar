@@ -3,7 +3,7 @@
 // 判定点: 只读/可变参数都能读取；被调方修改后调用方原值不变
 
 package main
-import "fmt"
+impt "fmt"
 
 fn take(a [3]i64) : i64
 {

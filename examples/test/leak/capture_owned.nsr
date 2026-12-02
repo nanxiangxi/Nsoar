@@ -1,7 +1,7 @@
 // 闭包捕获按**值**复制：字符串 retain / 容器深克隆，由闭包对象 drop 释放；
 // 源变量照常作用域收尾释放。每次循环构造+调用+释放闭包必须平内存。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -11,7 +11,7 @@
 //   5. 未被闭包捕获（闭包可能逃逸 → 泄漏优先于悬垂）
 package inject
 
-import (
+impt (
     "strlib"
     "nsoar/core"
     "nsoar/nir"

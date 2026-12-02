@@ -16,7 +16,7 @@
 ```nsr
 package main
 
-import "fmt"
+impt "fmt"
 
 fn identity<T>(x T) : T
 {
@@ -91,7 +91,7 @@ impl<T: fmt.Display> Box<T>              // 泛型 impl 的类型参数也带约
 ```nsr
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Pair<A, B>
 {
@@ -161,7 +161,7 @@ val d := Box<Box<Box<i64>>> { … }     // 任意深度
 ```nsr
 package main
 
-import "fmt"
+impt "fmt"
 
 struct Pair<A, B>
 {

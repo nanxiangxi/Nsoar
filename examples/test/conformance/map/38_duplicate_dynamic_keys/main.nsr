@@ -3,7 +3,7 @@
 // 判定点: 长度只算一个键，值为最后一次写入
 
 package main
-import "fmt"
+impt "fmt"
 
 fn get() : string
 {

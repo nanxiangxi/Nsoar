@@ -1,7 +1,7 @@
 // 判定点: 包内嵌套导入按当前包文件解析（pkgdemo/inner），跨包调用链可用
 package main
-import "fmt"
-import "pkgdemo/outer"
+impt "fmt"
+impt "pkgdemo/outer"
 
 fn main()
 {

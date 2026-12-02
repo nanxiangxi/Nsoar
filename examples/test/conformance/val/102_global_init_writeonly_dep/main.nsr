@@ -3,7 +3,7 @@
 // 判定点: writeB 写 B 不读 B；A 不依赖 B，B 依赖 A，输出 2（而非循环依赖）
 
 package main
-import "fmt"
+impt "fmt"
 
 fn writeB() : i64
 {

@@ -3,8 +3,8 @@
 // 判定点: SubStr("abc",1,10)="bc"；SubStr("abc",3,0)=""
 
 package main
-import "fmt"
-import "strlib"
+impt "fmt"
+impt "strlib"
 
 fn main()
 {

@@ -2,7 +2,7 @@
 // 判定点: StartProcessArgv 不走 shell 的 argv 启动；FileMode/Stat.mode 一致。
 package main
 
-import (
+impt (
     "fmt"
     "os"
     "strlib"

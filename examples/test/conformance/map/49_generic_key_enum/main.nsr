@@ -2,7 +2,7 @@
 // 设计要求: 枚举可作 Map 键（按 tag 比较）
 // 判定点: 三个枚举值作键，各自独立存取；未设置的枚举键返回零值
 package main
-import "fmt"
+impt "fmt"
 
 enum Color
 {

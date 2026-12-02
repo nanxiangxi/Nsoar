@@ -3,7 +3,7 @@
 // 判定点: Some/None 存取、map.clone、数组遍历、ToString(bool/value) 均正确；
 //         Option 池对象在容器析构时由 nsoar_option_free 回收（不崩溃）
 package main
-import "fmt"
+impt "fmt"
 
 struct Holder
 {

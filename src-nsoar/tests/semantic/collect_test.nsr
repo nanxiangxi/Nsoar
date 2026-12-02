@@ -1,10 +1,10 @@
 // 声明收集测试：结构体/枚举/函数/全局/别名/重复定义/前向引用。
 package main
 
-import "fmt"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
+impt "fmt"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
 
 fn check(name string, got bool, want bool) : i64
 {

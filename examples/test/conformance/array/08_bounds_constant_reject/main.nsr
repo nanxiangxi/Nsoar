@@ -2,7 +2,7 @@
 // 设计要求: 常量下标可证越界 → 编译错误（MAL §3.9），不存在运行时 panic
 // 判定点: a[5]（字面量长度 2）必须编译失败
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

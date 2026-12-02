@@ -3,7 +3,7 @@
 // 判定点: 赋值/返回/结构体字段/数组元素/拼接都能正常使用且互不影响
 
 package main
-import "fmt"
+impt "fmt"
 
 val Name string = "hero"
 

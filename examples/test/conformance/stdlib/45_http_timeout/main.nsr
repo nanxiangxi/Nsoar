@@ -2,7 +2,7 @@
 // 判定点: GetTimeout 在服务端不响应时按超时返回错误（不永久阻塞）。
 package main
 
-import (
+impt (
     "fmt"
     "http"
     "net"

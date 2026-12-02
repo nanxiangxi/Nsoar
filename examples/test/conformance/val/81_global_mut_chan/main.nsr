@@ -3,7 +3,7 @@
 // 判定点: 全局通道可收发
 
 package main
-import "fmt"
+impt "fmt"
 
 val mut CH Chan<i64> = chan.new(2)
 

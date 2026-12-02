@@ -2,7 +2,7 @@
 // 设计要求: 继承函数返回的容器存入 Map 时晋升为独立所有权
 // 判定点: Map 覆盖 a 后，values 快照里的旧值仍然有效
 package main
-import "fmt"
+impt "fmt"
 
 fn build(n i64) : []i64
 {

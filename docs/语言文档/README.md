@@ -13,7 +13,7 @@
 | [04_并发/](04_并发/README.md) | ESC：scope / spawn / chan / select / sync | 已重写（84/84；`sync` API 见 06） |
 | [05_内存管理/](05_内存管理/README.md) | region、句柄、所有权、drop 的用户可见语义（**用户零内存思考**） | 已重写 |
 | [06_标准库/](06_标准库/README.md) | fmt / os / io / strlib / sort / collections / net / sync 等 12 包 | 已重写 |
-| [07_包与模块/](07_包与模块/README.md) | package / import / nsoar.mod / 可见性 / 锁 | 已重写 |
+| [07_包与模块/](07_包与模块/README.md) | package / impt / nsoar.mod / 可见性 / 锁 | 已重写 |
 | [08_工具链/](08_工具链/README.md) | new / build / test / std / mod / 交叉编译 | 已重写 |
 | [09_编译器/](09_编译器/README.md) | 流水线、NIR 指令集、内存注入、无栈状态机、代码生成、运行时与并发架构（**实现规范**） | 新写（6 篇） |
 | [已知限制总览.md](已知限制总览.md) | 全部已知限制的汇总（设计决定 vs 待实现，含实测状态） | 新写 |

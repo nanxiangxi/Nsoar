@@ -5,7 +5,7 @@
 //       ABI 上按引用传递（形参是 T**），所以写回对调用方可见。
 
 package main
-import "fmt"
+impt "fmt"
 
 fn pushTwice(mut xs []i64)
 {

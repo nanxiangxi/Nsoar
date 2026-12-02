@@ -19,7 +19,7 @@
 //   switch       → subject 必须是简单类型（枚举走 match）
 package semantic
 
-import (
+impt (
     "fmt"
     "io"
     "nsoar/core"

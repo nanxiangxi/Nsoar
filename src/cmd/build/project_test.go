@@ -24,7 +24,7 @@ func setupProject(t *testing.T) string {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "nsoar.mod"), "name = \"demo\"\nversion = \"0.1.0\"\n")
 	writeFile(t, filepath.Join(root, "main.nsr"), `package main
-import "fmt"
+impt "fmt"
 fn main()
 {
     fmt.Println(greeting())
@@ -65,8 +65,8 @@ func TestMergeMainFiles(t *testing.T) {
 
 func TestMergeMainFilesDedupImports(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "a.nsr"), "package main\nimport \"fmt\"\nfn main()\n{\n    fmt.Println(\"a\")\n}\n")
-	writeFile(t, filepath.Join(root, "b.nsr"), "package main\nimport \"fmt\"\nfn b()\n{\n    fmt.Println(\"b\")\n}\n")
+	writeFile(t, filepath.Join(root, "a.nsr"), "package main\nimpt \"fmt\"\nfn main()\n{\n    fmt.Println(\"a\")\n}\n")
+	writeFile(t, filepath.Join(root, "b.nsr"), "package main\nimpt \"fmt\"\nfn b()\n{\n    fmt.Println(\"b\")\n}\n")
 	program, _, err := mergeMainFiles([]string{
 		filepath.Join(root, "a.nsr"), filepath.Join(root, "b.nsr"),
 	}, logConfig{})
@@ -80,8 +80,8 @@ func TestMergeMainFilesDedupImports(t *testing.T) {
 
 func TestMergeMainFilesImportConflict(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "a.nsr"), "package main\nimport \"x/d1/dup\"\nfn main()\n{\n}\n")
-	writeFile(t, filepath.Join(root, "b.nsr"), "package main\nimport \"x/d2/dup\"\nfn b()\n{\n}\n")
+	writeFile(t, filepath.Join(root, "a.nsr"), "package main\nimpt \"x/d1/dup\"\nfn main()\n{\n}\n")
+	writeFile(t, filepath.Join(root, "b.nsr"), "package main\nimpt \"x/d2/dup\"\nfn b()\n{\n}\n")
 	_, _, err := mergeMainFiles([]string{
 		filepath.Join(root, "a.nsr"), filepath.Join(root, "b.nsr"),
 	}, logConfig{})

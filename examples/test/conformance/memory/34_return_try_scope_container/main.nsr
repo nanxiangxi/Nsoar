@@ -2,7 +2,7 @@
 // 设计要求: 函数返回 try_scope 产出的容器时区域继承，调用方可用
 // 判定点: make() 返回 [1,2]，main 读到长度 2、末元素 2
 package main
-import "fmt"
+impt "fmt"
 
 fn make() : []i64
 {

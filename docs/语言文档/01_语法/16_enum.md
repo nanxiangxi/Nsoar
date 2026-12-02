@@ -293,7 +293,7 @@ val b Color = Red           // 编译错误：未定义的标识符 'Red'
 **跨包访问**：导入包中全局导出的枚举（PascalCase）写全限定名：
 
 ```nsr
-import "example/colors"
+impt "example/colors"
 
 val c colors.Color = colors.Color.Red
 ```
@@ -541,7 +541,7 @@ fn move(dir Direction)
 ```nsr
 package main
 
-import "fmt"
+impt "fmt"
 
 enum Direction
 {

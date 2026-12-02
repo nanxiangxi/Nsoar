@@ -2,7 +2,7 @@
 // 设计要求: 字段可以是另一个结构体；嵌套字段可读可写
 // 判定点: self.inner.n 的读写正常
 package main
-import "fmt"
+impt "fmt"
 
 struct Inner
 {

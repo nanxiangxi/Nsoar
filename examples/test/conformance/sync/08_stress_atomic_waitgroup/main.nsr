@@ -2,7 +2,7 @@
 // 判定点: 100 个并发任务的 Atomic.Add 与 WaitGroup Add/Done 配对，最终计数恰为 100。
 package main
 
-import (
+impt (
     "fmt"
     "sync"
 )

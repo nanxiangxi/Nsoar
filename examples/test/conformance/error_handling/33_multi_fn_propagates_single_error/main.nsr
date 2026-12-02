@@ -3,7 +3,7 @@
 // 判定点: inner(false) 的 !E 经 outer 传播，处理块收到 E.Bad
 
 package main
-import "fmt"
+impt "fmt"
 
 fn inner(ok bool) : i64 !E
 {

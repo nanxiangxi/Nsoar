@@ -3,7 +3,7 @@
 // 判定点: val ch := chan.new(4) 后 send 字符串，recv 得到 hello
 
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

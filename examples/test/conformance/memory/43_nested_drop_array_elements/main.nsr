@@ -2,7 +2,7 @@
 // 设计要求: 数组元素为带自定义析构的结构体时，容器释放对每个元素调用 drop
 // 判定点: 数组长度 2；作用域结束时按元素顺序输出 drop a、drop b
 package main
-import "fmt"
+impt "fmt"
 
 struct Res
 {

@@ -8,9 +8,9 @@ package store
 //   done  "x" 表示已完成，空字符串表示未完成
 // ============================================================================
 
-import "os"
-import "strlib"
-import "fmt"
+impt "os"
+impt "strlib"
+impt "fmt"
 
 struct Note {
     id   i64

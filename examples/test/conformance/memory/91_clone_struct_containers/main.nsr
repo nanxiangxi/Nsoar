@@ -3,7 +3,7 @@
 //           mapclone/arrclone），副本与原值互不影响
 // 判定点: 副本初始 n,2,2；修改副本后变为 n,3,3，原值仍是 2,2
 package main
-import "fmt"
+impt "fmt"
 
 struct Box
 {

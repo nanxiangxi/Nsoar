@@ -3,9 +3,9 @@
 // 判定点: 挂起前、挂起后各 Add 一次，主任务读到 2（D178 回归）
 
 package main
-import "fmt"
-import "sync"
-import "time"
+impt "fmt"
+impt "sync"
+impt "time"
 
 fn bump(a sync.Atomic, id i64)
 {

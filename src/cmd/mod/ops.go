@@ -44,7 +44,7 @@ func runInit(args []string) error {
 
 	mainFile := filepath.Join(cwd, "main.nsr")
 	if _, err := os.Stat(mainFile); os.IsNotExist(err) {
-		content := "package main\n\nimport \"fmt\"\n\nfn main()\n{\n    fmt.Println(\"Hello, " + name + "!\")\n}\n"
+		content := "package main\n\nimpt \"fmt\"\n\nfn main()\n{\n    fmt.Println(\"Hello, " + name + "!\")\n}\n"
 		if err := os.WriteFile(mainFile, []byte(content), 0644); err != nil {
 			return fmt.Errorf("无法创建 main.nsr: %v", err)
 		}

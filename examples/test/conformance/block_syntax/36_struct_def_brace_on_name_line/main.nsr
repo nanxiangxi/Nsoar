@@ -2,7 +2,7 @@
 // 设计要求: struct 定义的多行块只要求 '{' 右边换行；名字可留在 '{' 左侧
 // 判定点: `struct P {` + 换行字段 + 独占一行 '}' 合法
 package main
-import "fmt"
+impt "fmt"
 
 struct P {
     x i64

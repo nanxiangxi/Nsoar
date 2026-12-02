@@ -4,7 +4,7 @@
 // 判定点: spawn worker(s.share()) 正常执行并输出 worker（不崩溃/不双释放）
 
 package main
-import "fmt"
+impt "fmt"
 
 fn worker(s Shared<string>)
 {

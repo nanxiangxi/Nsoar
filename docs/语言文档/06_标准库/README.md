@@ -3,9 +3,9 @@
 标准库位于安装目录 `pkg/std/<包>/<版本>/`，导入时不写版本：
 
 ```nsr
-import "fmt"
-import "os"
-import "strlib"
+impt "fmt"
+impt "os"
+impt "strlib"
 ```
 
 | 包 | 内容 |

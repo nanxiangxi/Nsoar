@@ -3,10 +3,10 @@
 // 对应 Go 版 src/cmd/mod/verify.go。
 //
 // 清单/约束/锁校验完整迁移；循环依赖检测（findImportCycles 的 DFS + map）
-// 因平行数组复杂度，暂未迁移——TODO(import-cycles)。
+// 因平行数组复杂度，暂未迁移——TODO(impt-cycles)。
 package mod
 
-import (
+impt (
     "fmt"
     "sort"
     "strlib"

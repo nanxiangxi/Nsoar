@@ -2,7 +2,7 @@
 // 设计要求: 浮点字面量支持科学计数法（e/E，可带正负号）
 // 判定点: 1e6 / 2.5E-2 / 3e+2 都能正确解析；字段访问 p.e 不被误判为指数
 package main
-import "fmt"
+impt "fmt"
 
 struct P
 {

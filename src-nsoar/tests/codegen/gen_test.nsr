@@ -1,13 +1,13 @@
 package main
-import "fmt"
-import "strlib"
-import "nsoar/lexer"
-import "nsoar/parser"
-import "nsoar/semantic"
-import "nsoar/nir"
-import nirgen "nsoar/nir/gen"
-import nirlower "nsoar/nir/lower"
-import "nsoar/codegen"
+impt "fmt"
+impt "strlib"
+impt "nsoar/lexer"
+impt "nsoar/parser"
+impt "nsoar/semantic"
+impt "nsoar/nir"
+impt nirgen "nsoar/nir/gen"
+impt nirlower "nsoar/nir/lower"
+impt "nsoar/codegen"
 
 fn has(hay string, needle string) : bool
 {

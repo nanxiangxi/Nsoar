@@ -2,7 +2,7 @@
 // 设计要求: Map 与数组多行用换行分隔（用户文档 §6.2）
 // 判定点: 多行 Map / 数组均可取值与 len，输出 6
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

@@ -283,7 +283,7 @@ val mut B := 2
 
 ```nsr
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

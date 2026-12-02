@@ -3,7 +3,7 @@
 // 判定点: identity<Box<i64>>(x) 编译并输出 1
 
 package main
-import "fmt"
+impt "fmt"
 
 struct Box<T>
 {

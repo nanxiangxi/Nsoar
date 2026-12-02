@@ -6,7 +6,7 @@
 //           此前递归匹配遍历此类枚举会崩溃。
 // 判定点: 递归遍历含 params([]Param)+body(递归 Node) 的枚举，多轮求值正确
 package main
-import "fmt"
+impt "fmt"
 
 struct Param
 {

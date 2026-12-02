@@ -4,7 +4,7 @@
 //           否则两处释放同一块内存 → 双重释放（ASan: attempting double-free）。
 // 判定点: 两次从 subject 取载荷字段赋给局部变量，运行期不得崩溃、值正确
 package main
-import "fmt"
+impt "fmt"
 
 struct Bag
 {

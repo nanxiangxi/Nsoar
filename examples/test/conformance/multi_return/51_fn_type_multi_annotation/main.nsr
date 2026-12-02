@@ -3,7 +3,7 @@
 // 判定点: val g fn(i64) : (i64, i64) = pair; 解包得到 5,6
 
 package main
-import "fmt"
+impt "fmt"
 
 fn pair(x i64) : (i64, i64)
 {

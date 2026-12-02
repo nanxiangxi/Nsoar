@@ -2,7 +2,7 @@
 // 在 stringNew 之后 memFree，否则每格式化一个 f64 泄漏 ~72B
 // （100 万轮 Stringify 循环实测 +64MB）。
 package main
-import "fmt"
+impt "fmt"
 
 fn main()
 {

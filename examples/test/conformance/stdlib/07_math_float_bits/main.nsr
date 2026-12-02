@@ -3,8 +3,8 @@
 // 设计要求: 用户层没有 unsafe；标量位重解释由 std/math 的 TCB 实现提供。
 // 判定点: 1.5 / 负零 / NaN 的位模式往返一致；frombits 还原数值。
 package main
-import "fmt"
-import "math"
+impt "fmt"
+impt "math"
 
 fn main()
 {

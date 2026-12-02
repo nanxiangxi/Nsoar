@@ -2,8 +2,8 @@
 // 设计要求: 「先调函数值 body() 再 park」的方法（sync.Once.Do）可放进 spawn 任务
 // 判定点: 4 个 worker 并发调用 Do，body 只执行一次（计数=1）；4 个结果正确
 package main
-import "fmt"
-import "sync"
+impt "fmt"
+impt "sync"
 
 fn worker(o sync.Once, hits sync.Atomic, id i64) : i64
 {
