@@ -671,7 +671,33 @@ fn uint128ToString(value u128) : ptr
 linkname("nsoar_uint_to_string")
 fn uintToString(value i64) : ptr
 {
-    r> intToStr(value)
+    // u64 按无符号格式化：直接复用 intToStr 会把 > 2^63 的值打印成负数。
+    val mut v := u64(value)
+    val mut digits := 1
+    val mut t := v
+    for t >= u64(10)
+    {
+        t = t / u64(10)
+        digits = digits + 1
+    }
+    val out := stringNew(nilStr(), digits)
+    if out.isNull()
+    {
+        r> out
+    }
+    val mut pos := digits - 1
+    val mut x := v
+    if x == u64(0)
+    {
+        out.offset(0).cast<u8>().store(48)
+    }
+    for x > u64(0)
+    {
+        out.offset(pos).cast<u8>().store(u8(48 + i64(x % u64(10))))
+        x = x / u64(10)
+        pos = pos - 1
+    }
+    r> out
 }
 
 // ---------------------------------------------------------------------------

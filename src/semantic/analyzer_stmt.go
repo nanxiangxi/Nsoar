@@ -238,22 +238,21 @@ func (a *Analyzer) analyzeVal(stmt *parser.ValStmt) {
 		if valType == nil {
 			valType = core.I64Type
 		}
-		// Big 字面量（超出 int64）声明/推断为 128 位整数时也要校验范围：
-		// LLVM 对超宽的 i128/u128 常量会静默截断高位（`val x i128 = 2^127`
-		// 回绕成 -2^127）。窄目标（i64 等）走下面的兼容性/窄化检查，
-		// 那里已经会调用 constexpr.Convert；若它已报告过错误则不重复。
-		if valType != nil && (valType.Kind == core.TypeI128 || valType.Kind == core.TypeU128) && initEx != nil {
-			if cv, err := constexpr.Eval(initEx, &globalConstEnv{a: a}); err == nil &&
-				cv.Kind == constexpr.KindInt && cv.Big != "" {
-				before := a.diags.Count()
-				if _, err := constexpr.Convert(cv, valType, initEx.GetPos()); err != nil &&
-					a.diags.Count() == before {
-					var ce *constexpr.Error
-					if errors.As(err, &ce) {
-						a.diags.Error(ce.Pos, "%s", ce.Msg)
-					} else {
-						a.diags.Error(initEx.GetPos(), "%v", err)
-					}
+		// Big 常量按目标类型校验范围（未标注时按推断类型）。目标类型已知
+		// 才能区分 i128 与 u128 的合法上限；单独的字面量上限检查只拦
+		// 明显超出 128 位整数的值。
+		if valType != nil && valType.IsInteger() && initEx != nil {
+			a.checkBigLiteralTarget(initEx, valType, initEx.GetPos())
+		}
+		// 常量运算溢出（`val x := 9223372036854775807 + 1`）必须报编译错误：
+		// 不能交给 int64 回绕后静默得到错误值。只报告「非法常量」类错误，
+		// 「不是编译期常量」由常规类型检查流程处理。
+		if initEx != nil && valType != nil && valType.IsNumeric() {
+			if _, isConst, err := constexpr.EvalConstant(initEx, &globalConstEnv{a: a}); isConst && err != nil {
+				var ce *constexpr.Error
+				if errors.As(err, &ce) &&
+					(strings.Contains(ce.Msg, "超出类型") || strings.Contains(ce.Msg, "溢出")) {
+					a.diags.Error(ce.Pos, "%s", ce.Msg)
 				}
 			}
 		}

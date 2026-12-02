@@ -2127,6 +2127,11 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 		os.Stderr.Write(linkOut)
 	}
 	if linkErr != nil {
+		// clang 在**输入 IR 本身非法**时给出的也是非零退出码；这类失败是
+		// 编译器缺陷，不应伪装成「链接失败/需要 sysroot」。
+		if out := string(linkOut); strings.Contains(out, ".ll:") && strings.Contains(out, "error:") {
+			return nil, fmt.Errorf("生成的 LLVM IR 无效（编译器缺陷，请报告）: %v", linkErr)
+		}
 		return nil, withCrossHint(platform, fmt.Errorf("链接失败: %v", linkErr))
 	}
 

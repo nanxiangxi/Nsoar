@@ -1295,7 +1295,11 @@ func (cg *Codegen) emitGuardedDivMod(resultVR *nir.VirtualRegister, lhs, rhs nir
 			return
 		}
 		if ci.Val == 0 {
-			// 常量 0：保留运行时 panic（消息一致）
+			// 常量 0：语义层已报编译错误；这里仍发射 panic 是为了让任何
+			// 绕过语义检查的路径在运行期明确失败。必须先给 result 一个定义：
+			// 后续 reachable 块里的 store 会引用它，LLVM 对未定义 SSA 值
+			// 直接拒绝（错误信息还会伪装成链接失败）。
+			cg.output.WriteString(fmt.Sprintf("  %s = %s "+ll+" %s, 1\n", result, op, lhsS))
 			cg.emitPanicCall(msg)
 			cg.output.WriteString("  unreachable\n")
 			return

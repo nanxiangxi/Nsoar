@@ -736,7 +736,8 @@ func (a *Analyzer) analyzeReturn(stmt *parser.ReturnStmt) {
 	// 检查返回值类型
 	if len(stmt.Values) > 0 {
 		actualType := InferExprType(stmt.Values[0], a.st)
-		if actualType != nil && !actualType.Equals(expectedRetType) {
+		if !a.checkBigLiteralTarget(stmt.Values[0], expectedRetType, stmt.Values[0].GetPos()) &&
+			actualType != nil && !actualType.Equals(expectedRetType) {
 			if !a.isTypeCompatible(actualType, expectedRetType) &&
 				!a.literalCompatHandled(stmt.Values[0], expectedRetType, stmt.Values[0].GetPos()) {
 				a.diags.Error(stmt.Values[0].GetPos(), "返回值类型不匹配: 期望 '%s', 得到 '%s'",

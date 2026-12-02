@@ -186,12 +186,26 @@ func evalArith(x *parser.InfixExpr, l, r Value) (Value, error) {
 		}
 	}
 	switch x.Operator {
-	case "+":
-		return Value{Kind: KindInt, Type: t, Int: a + b}, nil
-	case "-":
-		return Value{Kind: KindInt, Type: t, Int: a - b}, nil
-	case "*":
-		return Value{Kind: KindInt, Type: t, Int: a * b}, nil
+	case "+", "-", "*":
+		// 用 math/big 做精确运算：int64 原生运算会静默回绕
+		// （`val x i64 = 9223372036854775807 + 1` 曾得到 min i64）。
+		// 这里**不按操作数类型报错**：字面量在带目标类型的上下文里应按
+		// 目标类型解释（`val x u64 = maxi64 + 1` 合法）。结果超出 int64
+		// 时以 Big 承载，由 Convert 按最终目标类型校验范围。
+		ba, bb := big.NewInt(a), big.NewInt(b)
+		res := new(big.Int)
+		switch x.Operator {
+		case "+":
+			res.Add(ba, bb)
+		case "-":
+			res.Sub(ba, bb)
+		case "*":
+			res.Mul(ba, bb)
+		}
+		if !res.IsInt64() {
+			return Value{Kind: KindInt, Type: t, Big: res.String()}, nil
+		}
+		return Value{Kind: KindInt, Type: t, Int: res.Int64()}, nil
 	case "/":
 		return Value{Kind: KindInt, Type: t, Int: a / b}, nil
 	case "%":

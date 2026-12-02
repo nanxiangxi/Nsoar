@@ -12,6 +12,18 @@ func Convert(v Value, target *core.Type, pos core.SourcePos) (Value, error) {
 	if target == nil {
 		return Value{}, Errorf(pos, "目标类型未知")
 	}
+	// Big 常量的范围校验必须在「类型相同就直接返回」之前做：
+	// `val z := maxi64 + 1` 的推断类型正是 i64，若先命中 v.Type 相等
+	// 捷径，超宽常量会原样落进 IR，被 LLVM 静默截断。
+	if v.Kind == KindInt && v.Big != "" && target.IsInteger() {
+		n, ok := new(big.Int).SetString(v.Big, 10)
+		if !ok {
+			return Value{}, Errorf(pos, "无效的整数字面量: %s", v.Big)
+		}
+		if !bigFits(n, target) {
+			return Value{}, Errorf(pos, "常量 %s 超出类型 '%s' 的表示范围", v.Big, target)
+		}
+	}
 	if v.Type != nil && v.Type.Equals(target) {
 		v.Type = target
 		return v, nil

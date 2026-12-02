@@ -196,6 +196,31 @@ func literalCompatible(expr parser.Expr, target *core.Type) (isLiteral, ok bool,
 	return false, false, 0, nil
 }
 
+// checkBigLiteralTarget 在**目标类型已知**的位置校验 Big 常量能否由
+// target 表示。Big 常量的推断类型是 i128；当声明/目标类型也是 i128 时，
+// 常规「类型不相等才检查」的分支会直接跳过（`val a := [2^127]`、
+// `S { x: 2^127 }`），超宽常量会一路生成被 LLVM 截断的 IR。
+// 返回 true 表示「这是 Big 常量且已按目标类型处理」，调用方跳过常规检查。
+func (a *Analyzer) checkBigLiteralTarget(expr parser.Expr, target *core.Type, pos core.SourcePos) bool {
+	if expr == nil || target == nil || !target.IsInteger() {
+		return false
+	}
+	v, err := constexpr.Eval(expr, &globalConstEnv{a: a})
+	if err != nil || v.Kind != constexpr.KindInt || v.Big == "" {
+		return false
+	}
+	before := a.diags.Count()
+	if _, err := constexpr.Convert(v, target, pos); err != nil && a.diags.Count() == before {
+		var ce *constexpr.Error
+		if errors.As(err, &ce) {
+			a.diags.Error(ce.Pos, "%s", ce.Msg)
+		} else {
+			a.diags.Error(pos, "%v", err)
+		}
+	}
+	return true
+}
+
 // literalCompatHandled 处理字面量的目标类型窄化：
 // 是字面量且可表示 → 返回 true（调用方不再报类型不兼容）；
 // 是字面量但越界 → 报错并返回 true（避免再报重复的泛化错误）；

@@ -1,0 +1,16 @@
+package main
+import "fmt"
+
+fn main()
+{
+    val a u64 = 18446744073709551615
+    fmt.Println(fmt.ToString(a))
+    val b u64 = 9223372036854775808
+    fmt.Println(fmt.ToString(b))
+    val c u64 = 9223372036854775807
+    fmt.Println(fmt.ToString(c))
+    val d u128 = 340282366920938463463374607431768211455
+    fmt.Println(fmt.ToString(d))
+    val e u64 = 0
+    fmt.Println(fmt.ToString(e))
+}

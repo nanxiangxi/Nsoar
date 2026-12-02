@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"Nsoar/constexpr"
 	"Nsoar/core"
 	"Nsoar/parser"
 	"math/big"
@@ -35,10 +36,10 @@ func (a *Analyzer) checkFunctionValueUsable(name string, pos core.SourcePos) {
 }
 
 // analyzeExpr 分析表达式（类型检查 + 所有权分析）
-// checkBigIntLit 校验超出 int64 的整数字面量是否落在 i128 可表示范围内。
-// underMinus 表示字面量直接位于一元 '-' 之下——此时允许 2^127，
-// 因为 `-2^127` 正是 i128 的最小值。LLVM 对超宽的 i128 常量会静默截断，
-// 必须在语义层拒绝，而不是让错误值进入 IR。
+// checkBigIntLit 校验超出 int64 的整数字面量上限（u128 可表示的最大值）。
+// 具体目标类型（i8/i64/i128/u128…）的范围由使用位置按目标类型再校验
+// （checkBigLiteralTarget / constexpr.Convert）；这里只拦明显超出所有
+// 128 位整数类型的字面量。underMinus 允许 2^127（i128 最小值）。
 func (a *Analyzer) checkBigIntLit(lit *parser.IntLit, underMinus bool) {
 	if lit == nil || lit.BigValue == "" {
 		return
@@ -48,18 +49,35 @@ func (a *Analyzer) checkBigIntLit(lit *parser.IntLit, underMinus bool) {
 		a.diags.Error(lit.GetPos(), "无效的整数字面量: %s", lit.BigValue)
 		return
 	}
-	max := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 127), big.NewInt(1))
+	// u128 上限 2^128-1；underMinus 时额外允许 2^128（用于 -2^128？不，
+	// 负数最小只到 -2^127，i128）。保守取 2^128-1 为硬上限。
+	max := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(1))
 	if n.Cmp(max) <= 0 {
 		return
 	}
-	if underMinus && n.Cmp(new(big.Int).Lsh(big.NewInt(1), 127)) == 0 {
-		return // -2^127 可表示
-	}
-	a.diags.Error(lit.GetPos(), "整数字面量 %s 超出 i128 的表示范围", lit.BigValue)
+	a.diags.Error(lit.GetPos(), "整数字面量 %s 超出 128 位整数的表示范围", lit.BigValue)
 }
 
-func (a *Analyzer) analyzeExpr(expr parser.Expr) {
-	if expr == nil {
+// checkConstDivZero 对整数常量除数为 0 的 `/`、`%` 报编译错误。
+// 浮点除法不在此列（IEEE 754 得到 inf/nan，规范明确允许）。
+func (a *Analyzer) checkConstDivZero(e *parser.InfixExpr) {
+	lt := InferExprType(e.Left, a.st)
+	rt := InferExprType(e.Right, a.st)
+	if lt == nil || rt == nil || !lt.IsInteger() || !rt.IsInteger() {
+		return
+	}
+	v, err := constexpr.Eval(e.Right, &globalConstEnv{a: a})
+	if err != nil || v.Kind != constexpr.KindInt || v.Big != "" || v.Int != 0 {
+		return
+	}
+	msg := "常量表达式除以零"
+	if e.Operator == "%" {
+		msg = "常量表达式对零取模"
+	}
+	a.diags.Error(e.Right.GetPos(), "%s", msg)
+}
+
+func (a *Analyzer) analyzeExpr(expr parser.Expr) {	if expr == nil {
 		return
 	}
 	if a.RecordTypes {
@@ -170,6 +188,13 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {
 			a.analyzeDotAccess(e)
 		} else {
 			a.analyzeExpr(e.Right)
+			// 规范 01_val.md §6 / 11_operators.md §5：**整数常量**除零/对零取模
+			// 是编译错误（运行时除零才 panic）。常量折叠已经能发现，但此前
+			// 只在带类型标注的窄化路径里被消费；`val x := 10 / 0` 会一路
+			// 生成非法 IR。这里在所有二元位置统一检查。
+			if e.Operator == "/" || e.Operator == "%" {
+				a.checkConstDivZero(e)
+			}
 			// 比较运算不可链式（1<2<3、true==false==false、1<2==true）
 			if isComparisonOperator(e.Operator) &&
 				(isComparisonExpr(e.Left) || isComparisonExpr(e.Right)) {
@@ -377,6 +402,15 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {
 			a.moveExprIfIdent(elem)
 		}
 		// 检查数组元素类型一致性
+		if len(e.Elems) > 0 {
+			// 元素类型以首元素推断值为准：Big 字面量（2^127 等）推断为 i128，
+			// 逐元素按该类型校验，避免越过 i128 上限的值被 LLVM 截断。
+			if elemType := InferExprType(e.Elems[0], a.st); elemType != nil {
+				for _, el := range e.Elems {
+					a.checkBigLiteralTarget(el, elemType, el.GetPos())
+				}
+			}
+		}
 		if len(e.Elems) > 1 {
 			firstType := InferExprType(e.Elems[0], a.st)
 			for i := 1; i < len(e.Elems); i++ {
@@ -408,6 +442,13 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {
 			a.moveExprIfIdent(e.Vals[i])
 		}
 		// 检查 Map 键类型一致性
+		if len(e.Vals) > 0 {
+			if valType := InferExprType(e.Vals[0], a.st); valType != nil {
+				for i := range e.Vals {
+					a.checkBigLiteralTarget(e.Vals[i], valType, e.Vals[i].GetPos())
+				}
+			}
+		}
 		if len(e.Keys) > 1 {
 			firstKeyType := InferExprType(e.Keys[0], a.st)
 			for i := 1; i < len(e.Keys); i++ {
@@ -506,6 +547,11 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {
 					if fieldType == nil {
 						a.diags.Error(e.GetPos(), "结构体 '%s' 没有字段 '%s'",
 							sym.Type.Name, name)
+						continue
+					}
+					// Big 字面量的推断类型与字段类型同为 i128 时下面的
+					// 「类型不相等才检查」不会触发，必须按目标类型单独校验。
+					if a.checkBigLiteralTarget(val, fieldType, val.GetPos()) {
 						continue
 					}
 					if at := InferExprType(val, a.st); at != nil &&
@@ -1464,7 +1510,8 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 						}
 					}
 				}
-				if argType != nil && !argType.Equals(paramType) {
+				if !a.checkBigLiteralTarget(expr.Args[i], paramType, expr.Args[i].GetPos()) &&
+					argType != nil && !argType.Equals(paramType) {
 					// 允许规范定义的隐式拓宽；字面量按形参类型解释
 					if !a.isTypeCompatible(argType, paramType) &&
 						!a.literalCompatHandled(expr.Args[i], paramType, expr.Args[i].GetPos()) {

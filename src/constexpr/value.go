@@ -8,6 +8,7 @@ import (
 	"Nsoar/core"
 	"Nsoar/parser"
 	"fmt"
+	"strings"
 )
 
 // Kind 常量值的种类。
@@ -54,6 +55,20 @@ type Value struct {
 type Error struct {
 	Pos core.SourcePos
 	Msg string
+}
+
+// EvalConstant 区分「不是常量表达式」（isConst=false，不是错误）与
+// 「常量表达式本身非法」（isConst=true 且 err != nil）。
+// 语义层只应报告后者：前者是普通运行时表达式，按常规类型检查处理。
+func EvalConstant(e parser.Expr, env Env) (v Value, isConst bool, err error) {
+	v, err = Eval(e, env)
+	if err == nil {
+		return v, true, nil
+	}
+	if ce, ok := err.(*Error); ok && strings.Contains(ce.Msg, "不是编译期常量") {
+		return Value{}, false, nil
+	}
+	return Value{}, true, err
 }
 
 func (e *Error) Error() string { return e.Msg }
