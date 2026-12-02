@@ -1,0 +1,42 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §3（S5 静态边界）
+// 设计要求: 早退守卫（if cond { r> ... }）之后的块里 !cond 成立，
+//           可以直接用于数组访问的边界证明，不必写嵌套 if /
+//           assume。
+// 判定点: 长度早退守卫后 parts[1] 可证；下标越界早退守卫后 xs[i] 可证。
+package main
+impt "fmt"
+impt "strlib"
+
+// second 返回第 2 个字段；不足 2 个字段返回空串。
+fn second(parts []string) : string
+{
+    if parts.len() < 2
+    {
+        r> ""
+    }
+    r> parts[1]
+}
+
+// at 越界返回 -1；正常路径的两个早退守卫让 xs[i] 在界内可证。
+fn at(xs []i64, i i64) : i64
+{
+    if i >= xs.len()
+    {
+        r> -1
+    }
+    if i < 0
+    {
+        r> -1
+    }
+    r> xs[i]
+}
+
+fn main()
+{
+    val parts := strlib.Split("a b c", " ")
+    fmt.Println(second(parts))
+    fmt.Println(second(["x"]))
+    val xs := [10, 20, 30]
+    fmt.Println(fmt.ToString(at(xs, 1)))
+    fmt.Println(fmt.ToString(at(xs, 9)))
+}

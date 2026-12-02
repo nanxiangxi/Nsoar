@@ -113,10 +113,11 @@ jobs:
         if: runner.os == 'Linux'
         run: ../Nsoar/bin/nsoar test --asan ../examples/test/conformance
 
-      - name: Toolchain e2e (fmt + mod verify)
+      - name: Toolchain & productivity e2e
         run: |
           bash ../examples/test/fmt_semantics.sh
           bash ../examples/test/mod_verify.sh
+          bash ../examples/test/webapp_smoke.sh
 
   bench-linux:
     name: bench-linux
@@ -237,10 +238,11 @@ jobs:
         working-directory: src
         run: ../examples/test/leak/run.sh
 
-      - name: Toolchain e2e (fmt + mod verify)
+      - name: Toolchain & productivity e2e
         run: |
           bash examples/test/fmt_semantics.sh
           bash examples/test/mod_verify.sh
+          bash examples/test/webapp_smoke.sh
 
       - name: Performance gate
         run: go run examples/bench/ci_bench.go -rounds 3

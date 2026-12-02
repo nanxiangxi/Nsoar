@@ -56,7 +56,10 @@ val count := numbers.len()
   **不存在「运行时越界 panic」**。
 - 当前编译器已证明的形态：常量下标（接收者为数组字面量、不可变 `val` 的
   字面量数组、定长数组 `[N]T`）、常量切片边界、`for i < xs.len()` 循环体、
-  显式守卫、以及**编译期契约 `assume(cond)`**（见下节）。证不出的访问一律
+  显式守卫（`if i >= 0 { if i < xs.len() { xs[i] } }`）、**早退守卫**
+  （`if i >= xs.len() { r> ... }` 之后的 `xs[i]`，以及
+  `if xs.len() < 2 { r> ... }` 之后的 `xs[1]` 这类常量下标）、以及
+  **编译期契约 `assume(cond)`**（见下节）。证不出的访问一律
   编译错误（S5，默认强制）。标准库是随编译器分发的信任计算基（TCB），
   其内部访问保留运行期检查、不进入该门禁（见 §12）。
 - 只有数组/Map 支持下标访问；对其他类型写 `x[i]` 是编译错误。
@@ -245,6 +248,7 @@ c[0] = 9                // 只影响 c
 | 常量下标可证越界 = 编译错误 | ✅（S5 阶段 1） | `array/08_bounds_constant_reject`、`array/25_negative_index_reject` |
 | 数组下标 / 切片的动态边界（证不出 → 编译错误） | ✅（S5 阶段 2，默认强制） | `memory/24_panic_position`、`opt/02_bce_oob_still_panics`（编译错误）；`memory/92_assume_bounds_contract` |
 | 编译期契约 `assume(cond)` | ✅ | `memory/92_assume_bounds_contract`、`memory/93_assume_non_bool_reject` |
+| 早退守卫（`if cond { r> ... }` 之后的 `!cond` 事实） | ✅ | `memory/108_early_return_guard` |
 | 标准库 TCB 豁免（保留运行期检查） | ✅ | `stdlib/18_sort_edge_cases`、`stdlib/19_slices_edge_cases` |
 | `len` / `cap` | ✅ | `array/02`、`array/18` |
 | `push` / `pop` | ✅ | `array/05` |

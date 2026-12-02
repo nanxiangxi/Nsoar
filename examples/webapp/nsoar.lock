@@ -5,25 +5,25 @@ lock_version = 1
 name = "fmt"
 version = "1.0.0"
 source = "stdlib"
-checksum = "sha256:87ade5a8a6929c9c3eb387093be5808ce86775ee873ea2a27f8db6abcc8bbfe5"
+checksum = "sha256:560a3fc04a7eca2a67ef0f59f43873222aa3c72fb8cdd99b42b652fce2a8efcb"
 
 [[packages]]
 name = "net"
 version = "1.0.0"
 source = "stdlib"
-checksum = "sha256:92403e9b763eafd3e8af3626e43b20a05da1edec6197f672a342bb252cdf6e0f"
+checksum = "sha256:960256deecbbfdaa47b421c7a266000d1ef737ed2427b901ff72ee21047049f7"
 
 [[packages]]
 name = "os"
 version = "1.0.0"
 source = "stdlib"
-checksum = "sha256:37a0a8d94fe832e8ccd552306919c2ee4c098d850e7d9c7414c2b0ea6138b598"
+checksum = "sha256:ac5f62075b34dca6de86c1ba9cddd0fc513718d34b27f61d120025fefde30a6c"
 
 [[packages]]
 name = "strlib"
 version = "1.0.0"
 source = "stdlib"
-checksum = "sha256:17b616ba925755697f823c5a4d2f95a250669a6fae86ef591e5f49a769e452e1"
+checksum = "sha256:c4d26a44e8430602877ae2e8fe7d62623fa2e32eb32e9b4485c455908473511e"
 
 [[packages]]
 name = "sync"
@@ -35,4 +35,4 @@ checksum = "sha256:ecb5a436dadc1828ed4d228da6635bd6489d4f3319068565db3b516d8221a
 name = "time"
 version = "1.0.0"
 source = "stdlib"
-checksum = "sha256:c5b78ed1a5e6006efdaebd0228fdbe5a2e174e5d4cbe123243ff38863153cc34"
+checksum = "sha256:72fd522d796db331f9376e0761a298f9a806bf20dccefb986b47b9c464fcf2b4"

@@ -81,11 +81,34 @@ func (o *optimizer) collectGuardFacts(fn *nir.Function) []guardFact {
 			continue
 		}
 		partials := o.guardFactsFromCmp(cmp)
-		if len(partials) == 0 {
-			continue
-		}
 		tIdx := indexOfBlock(fn, cond.ThenBlock)
 		if tIdx < 0 {
+			continue
+		}
+		// 早退守卫：`if cond { return }` ⇒ 后续块里 !cond 成立。
+		// 只有 then 分支必然终止（return，或一路 branch 到 return）才可靠：
+		// 否则 then 会 fallthrough 到汇合块，而那里 cond 可能为真。
+		// 注意：与正向事实相互独立——`k >= len` 的正向事实为空，
+		// 但它的否定 `k < len` 正是早退路径需要的。
+		if o.blockAlwaysTerminates(fn, tIdx) {
+			if eIdx := indexOfBlock(fn, cond.ElseBlock); eIdx >= 0 && eIdx != tIdx {
+				negs := o.negatedGuardFacts(cmp)
+				if len(negs) > 0 {
+					escope := make(map[int]bool)
+					for bIdx, ds := range dom {
+						if ds[eIdx] {
+							escope[bIdx] = true
+						}
+					}
+					for _, p := range negs {
+						p.scope = escope
+						p.startBlock = -1
+						addFact(p)
+					}
+				}
+			}
+		}
+		if len(partials) == 0 {
 			continue
 		}
 		scope := make(map[int]bool)
@@ -154,6 +177,75 @@ func (o *optimizer) collectGuardFacts(fn *nir.Function) []guardFact {
 				}
 				addFact(p)
 			}
+		}
+	}
+	return out
+}
+
+// blockAlwaysTerminates 判断从该块出发的路径是否都直接 return。
+// 只沿无条件 branch 追（有界）；遇到条件分支即保守返回 false。
+func (o *optimizer) blockAlwaysTerminates(fn *nir.Function, idx int) bool {
+	for steps := 0; steps < 64; steps++ {
+		if idx < 0 || idx >= len(fn.Blocks) {
+			return false
+		}
+		switch t := fn.Blocks[idx].Terminator.(type) {
+		case *nir.ReturnInst:
+			return true
+		case *nir.BranchInst:
+			idx = indexOfBlock(fn, t.Target)
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// negatedGuardFacts 提取「条件为假」时成立的区间事实。
+// 只实现可安全表达的部分；拿不准的一律不产生事实（保守方向）。
+//
+// 典型形态：`if parts.len() < 3 { r> ... }` 之后访问 parts[1]，
+// 需要在后续块里知道 `len(parts) >= 3`。
+func (o *optimizer) negatedGuardFacts(cmp *nir.ICmpInst) []guardFact {
+	if cmp == nil {
+		return nil
+	}
+	rhsConst, rhsIsConst := cmp.RHS.(*nir.ConstInt)
+	lhsVar := o.valueName(cmp.LHS)
+	lhsLen := o.arrLenKeyOf(cmp.LHS)
+	rhsLen := o.arrLenKeyOf(cmp.RHS)
+	var out []guardFact
+	switch cmp.Cond {
+	case "slt": // lhs < rhs 为假 ⇒ lhs >= rhs
+		if lhsLen != "" && rhsIsConst {
+			// len < C 为假 ⇒ len >= C
+			out = append(out, guardFact{lenKey: lhsLen, lenMin: rhsConst.Val})
+		}
+		if rhsIsConst && lhsVar != "" && lhsLen == "" {
+			// i < C 为假 ⇒ i >= C
+			out = append(out, guardFact{varName: lhsVar, hasLower: true, lower: rhsConst.Val})
+		}
+	case "sle": // lhs <= rhs 为假 ⇒ lhs > rhs
+		if lhsLen != "" && rhsIsConst {
+			// len <= C 为假 ⇒ len >= C+1
+			out = append(out, guardFact{lenKey: lhsLen, lenMin: rhsConst.Val + 1})
+		}
+		if rhsIsConst && lhsVar != "" && lhsLen == "" {
+			out = append(out, guardFact{varName: lhsVar, hasLower: true, lower: rhsConst.Val + 1})
+		}
+	case "sgt": // lhs > rhs 为假 ⇒ lhs <= rhs
+		if rhsIsConst && lhsVar != "" && lhsLen == "" {
+			// i > C 为假 ⇒ i <= C ⇒ i < C+1
+			out = append(out, guardFact{varName: lhsVar, hasUpperConst: true, upperConst: rhsConst.Val + 1})
+		}
+	case "sge": // lhs >= rhs 为假 ⇒ lhs < rhs
+		if rhsIsConst && lhsVar != "" && lhsLen == "" {
+			// i >= C 为假 ⇒ i < C
+			out = append(out, guardFact{varName: lhsVar, hasUpperConst: true, upperConst: rhsConst.Val})
+		}
+		if lhsVar != "" && rhsLen != "" {
+			// i >= len 为假 ⇒ i < len（早退越界守卫的常见写法）
+			out = append(out, guardFact{varName: lhsVar, upperKey: rhsLen})
 		}
 	}
 	return out

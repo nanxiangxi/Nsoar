@@ -577,3 +577,73 @@ func TestGlobalCloneLenFact(t *testing.T) {
 		t.Fatal("assume(Items.len() > 0) 之后克隆的 Items[0] 应被证明")
 	}
 }
+
+// 早退守卫：`if i >= xs.len() { return }` 之后访问 xs[i]，
+// 条件为假给出 `i < len(xs)`。
+func TestNegatedGuardFactsEarlyReturn(t *testing.T) {
+	lenVR := &nir.VirtualRegister{ID: 10}
+	iVR := &nir.VirtualRegister{ID: 11}
+	cmp := &nir.ICmpInst{Result: &nir.VirtualRegister{ID: 12}, Cond: "sge", LHS: iVR, RHS: lenVR}
+	o := &optimizer{
+		valRefNames:    map[int]string{11: "i", 10: "xs__ln"},
+		arrLenKeyLen:   map[int]string{},
+		arrLenSrc:      map[int]string{},
+		stableVars:     map[string]bool{"i": true},
+	}
+	negs := o.negatedGuardFacts(cmp)
+	if len(negs) != 1 || negs[0].varName != "i" || negs[0].upperKey != "xs" {
+		t.Fatalf("negated facts = %+v", negs)
+	}
+	// 长度早退：`if xs.len() < 3 { return }` ⇒ len(xs) >= 3。
+	lenVR2 := &nir.VirtualRegister{ID: 20}
+	cmp2 := &nir.ICmpInst{Result: &nir.VirtualRegister{ID: 21}, Cond: "slt", LHS: lenVR2, RHS: &nir.ConstInt{Val: 3}}
+	o.valRefNames[20] = "ys__ln"
+	negs2 := o.negatedGuardFacts(cmp2)
+	if len(negs2) != 1 || negs2[0].lenKey != "ys" || negs2[0].lenMin != 3 {
+		t.Fatalf("len negated facts = %+v", negs2)
+	}
+}
+
+// 早退守卫：`if k >= xs.len() { return -1 }` 之后的 xs[k] 必须证明。
+func TestEarlyReturnGuardProvesAccess(t *testing.T) {
+	m := nir.NewModule("t")
+	fn := nir.NewFunction("f", "i64")
+	entry := fn.NewBlock("entry")
+	body := fn.NewBlock("body")
+
+	xsv := &nir.VirtualRegister{ID: 1}
+	entry.AddInst(&nir.ValDeclInst{Name: "xs", Typ: "[]i64", Init: xsv})
+	entry.AddInst(&nir.ValDeclInst{Name: "k", Typ: "i64", Init: &nir.ConstInt{Val: 3}})
+
+	kRef := &nir.VirtualRegister{ID: 3}
+	entry.AddInst(&nir.ValRefInst{Result: kRef, Name: "k", Typ: "i64"})
+	xsRef := &nir.VirtualRegister{ID: 4}
+	entry.AddInst(&nir.ValRefInst{Result: xsRef, Name: "xs", Typ: "[]i64"})
+	ln := &nir.VirtualRegister{ID: 5}
+	entry.AddInst(&nir.ArrLenInst{Result: ln, Arr: xsRef})
+	ge := &nir.ICmpInst{Result: &nir.VirtualRegister{ID: 6}, Cond: "sge", LHS: kRef, RHS: ln, Typ: "i64"}
+	entry.AddInst(ge)
+	early := fn.NewBlock("early")
+	entry.SetTerminator(&nir.CondBranchInst{Cond: ge.Result, ThenBlock: early, ElseBlock: body})
+	early.SetTerminator(&nir.ReturnInst{Val: &nir.ConstInt{Val: -1}})
+
+	kRef2 := &nir.VirtualRegister{ID: 7}
+	body.AddInst(&nir.ValRefInst{Result: kRef2, Name: "k", Typ: "i64"})
+	xsRef2 := &nir.VirtualRegister{ID: 8}
+	body.AddInst(&nir.ValRefInst{Result: xsRef2, Name: "xs", Typ: "[]i64"})
+	// 下界单独给（assume k >= 0），只验证早退守卫提供上界。
+	geZero := &nir.ICmpInst{Result: &nir.VirtualRegister{ID: 9}, Cond: "sge", LHS: kRef2, RHS: &nir.ConstInt{Val: 0}, Typ: "i64"}
+	body.AddInst(geZero)
+	body.AddInst(&nir.AssumeInst{Cond: geZero.Result})
+	get := &nir.ArrGetInst{Result: &nir.VirtualRegister{ID: 10}, Arr: xsRef2, Index: kRef2, ElemType: "i64"}
+	body.AddInst(get)
+	body.SetTerminator(&nir.ReturnInst{Val: get.Result})
+	m.AddFunction(fn)
+
+	o := &optimizer{module: m, bulkFillByFunc: map[string]map[string]fillFact{}}
+	o.proveBoundsInFunction(fn)
+	if !get.BoundsProven {
+		t.Fatal("早退守卫 k >= len(xs) 应证明 xs[k] 的 k < len(xs)")
+	}
+}
+
