@@ -34,6 +34,10 @@ impt "strlib"
 | [`regexp`](#regexp) | 正则表达式（编译为 NFA 指令数组） |
 | [`hash`](#hash) / [`hex`](#hex) | 哈希 / 十六进制编解码 |
 | [`base64`](#base64) | RFC 4648 base64（标准 / URL 安全，带/不带填充） |
+
+> `crypto`（HMAC/AES/安全随机）与 `compress`（gzip/zip）尚未实现；
+> 新增前必须遵守 `docs/开发流程/加密与压缩安全边界.md`（平台后端、测试向量、
+> 解压上限与 zip 路径安全等约束）。
 | [`big`](#big) | 任意精度十进制整数 |
 | [`builtins`](#builtins) | 字符串/整数底层内置函数 |
 | [`tls`](#tls) | TLS 桥接（openssl s_client，外部依赖） |

@@ -255,6 +255,12 @@ func TestStdNewAPIsVisibleToCompletion(t *testing.T) {
 		{"http", "WriteResponse", []string{"WriteResponse", "WriteResponseTLS"}},
 		{"os", "Start", []string{"StartProcessArgv"}},
 		{"os", "File", []string{"FileMode"}},
+		{"os", "Argv", []string{"Argv"}},
+		{"time", "Unix", []string{"UnixMs"}},
+		{"log", "Level", []string{"LevelDebug", "LevelInfo", "LevelWarn", "LevelError"}},
+		{"log", "", []string{"SetLevel", "Debug", "Info", "Warn", "Error"}},
+		{"rand", "", []string{"Rng", "Seed", "Int", "Intn", "Float", "Bool"}},
+		{"flag", "", []string{"Parse", "Args"}},
 	}
 	for _, c := range cases {
 		dir := versionedDir(filepath.Join(std, c.pkg))
@@ -271,5 +277,22 @@ func TestStdNewAPIsVisibleToCompletion(t *testing.T) {
 				t.Errorf("%s.%s 补全缺少 %s（候选 %v）", c.pkg, c.prefix, name, got)
 			}
 		}
+	}
+}
+
+// TestCompletionUsesImptKeyword 补全关键字表必须是 impt，不能残留旧关键字。
+func TestCompletionUsesImptKeyword(t *testing.T) {
+	dir := t.TempDir()
+	idx := buildProjectIndex(dir)
+	items := idx.completions("package main\n\nimp", "imp")
+	got := map[string]bool{}
+	for _, it := range items {
+		got[it["label"].(string)] = true
+	}
+	if !got["impt"] {
+		t.Fatalf("补全缺少 impt（候选 %v）", got)
+	}
+	if got["import"] {
+		t.Fatalf("补全不应再提供旧关键字 import（候选 %v）", got)
 	}
 }

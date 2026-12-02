@@ -61,9 +61,11 @@ LSP 的类型索引以语义声明事实为准，AST 扫描仅用于声明位置
 不是 LSP 类型推断缺口。
 简写 `match` 分支的绑定作用域到本行结尾；跨行表达式回退到块级近似。
 新增标准库 API（`tls.ConnectInsecure` / `tls.ListenPFX`、`http.DoInsecure` /
-`ReadRequestTLS` / `WriteResponseTLS`、`os.StartProcessArgv` / `FileMode`）
+`ReadRequestTLS` / `WriteResponseTLS`、`os.StartProcessArgv` / `FileMode` /
+`os.Argv`、`time.UnixMs`、`log` / `rand` / `flag` 包）
 由 `go test ./cmd/lsp`（`TestStdNewAPIsVisibleToCompletion`）断言出现在
-`qual.` 补全候选中。大项目延迟实测：200 文件/2 万符号索引约 23ms，
+`qual.` 补全候选中。关键字补全使用 `impt`（旧 `import` 不再出现），由
+`TestCompletionUsesImptKeyword` 固化。大项目延迟实测：200 文件/2 万符号索引约 23ms，
 100 文件/5000 函数完整语义事实约 40ms；事实按项目缓存，保存后失效重算。
 
 ## 1.2 nsoar fmt
