@@ -1001,13 +1001,15 @@ func (a *Analyzer) analyzeSelect(stmt *parser.SelectStmt) {
 			// send 分支：值在真正选中该分支时才求值/发送（懒求值）。
 			// 所有权按「retain 副本」处理（不把来源变量标记为 move）——
 			// 分支未必命中，条件性 move 无法在编译期表达，泄漏方向安全。
-			if vt := InferExprType(arm.SendValue, a.st); vt != nil &&
-				!vt.Equals(chanType.ElemType) && !a.isTypeCompatible(vt, chanType.ElemType) {
-				// 未定型字面量按通道元素类型窄化（与普通 send 一致）。
-				if !a.literalCompatHandled(arm.SendValue, chanType.ElemType, arm.SendValue.GetPos()) {
-					a.diags.Error(arm.SendValue.GetPos(),
-						"select send 值类型不匹配: 通道元素 '%s'，得到 '%s'",
-						chanType.ElemType.String(), vt.String())
+			if !a.checkBigLiteralTarget(arm.SendValue, chanType.ElemType, arm.SendValue.GetPos()) {
+				if vt := InferExprType(arm.SendValue, a.st); vt != nil &&
+					!vt.Equals(chanType.ElemType) && !a.isTypeCompatible(vt, chanType.ElemType) {
+					// 未定型字面量按通道元素类型窄化（与普通 send 一致）。
+					if !a.literalCompatHandled(arm.SendValue, chanType.ElemType, arm.SendValue.GetPos()) {
+						a.diags.Error(arm.SendValue.GetPos(),
+							"select send 值类型不匹配: 通道元素 '%s'，得到 '%s'",
+							chanType.ElemType.String(), vt.String())
+					}
 				}
 			}
 			arm.OptTyp = ""

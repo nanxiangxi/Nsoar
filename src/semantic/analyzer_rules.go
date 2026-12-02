@@ -1035,7 +1035,8 @@ func (a *Analyzer) analyzeAssignOwnership(expr *parser.AssignExpr) {
 	// 检查赋值类型兼容性
 	leftType := InferExprType(expr.Left, a.st)
 	rightType := InferExprType(expr.Right, a.st)
-	if leftType != nil && rightType != nil {
+	if leftType != nil && rightType != nil &&
+		!a.checkBigLiteralTarget(expr.Right, leftType, expr.Right.GetPos()) {
 		if !leftType.Equals(rightType) && !a.isTypeCompatible(rightType, leftType) &&
 			!a.literalCompatHandled(expr.Right, leftType, expr.GetPos()) {
 			a.diags.Error(expr.GetPos(), "赋值类型不兼容: 不能将 '%s' 赋值给 '%s'",

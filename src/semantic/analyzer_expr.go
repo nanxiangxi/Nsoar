@@ -901,13 +901,15 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 							// 显式 .move() 的所有权转移在跨界修饰符分析处处理。
 							// 元素类型检查
 							if recv.ElemType != nil {
-								if at := InferExprType(expr.Args[0], a.st); at != nil && !at.Equals(recv.ElemType) &&
-									!a.isTypeCompatible(at, recv.ElemType) {
-									// 未定型字面量按元素类型窄化（与数组 push/Map set 一致）：
-									// Chan<int8> 发送 127 不应因字面量默认 int 而报错。
-									if !a.literalCompatHandled(expr.Args[0], recv.ElemType, expr.Args[0].GetPos()) {
-										a.diags.Error(expr.Args[0].GetPos(), "通道元素类型不匹配: 期望 '%s', 得到 '%s'",
-											recv.ElemType.String(), at.String())
+								if !a.checkBigLiteralTarget(expr.Args[0], recv.ElemType, expr.Args[0].GetPos()) {
+									if at := InferExprType(expr.Args[0], a.st); at != nil && !at.Equals(recv.ElemType) &&
+										!a.isTypeCompatible(at, recv.ElemType) {
+										// 未定型字面量按元素类型窄化（与数组 push/Map set 一致）：
+										// Chan<int8> 发送 127 不应因字面量默认 int 而报错。
+										if !a.literalCompatHandled(expr.Args[0], recv.ElemType, expr.Args[0].GetPos()) {
+											a.diags.Error(expr.Args[0].GetPos(), "通道元素类型不匹配: 期望 '%s', 得到 '%s'",
+												recv.ElemType.String(), at.String())
+										}
 									}
 								}
 							}
@@ -1383,11 +1385,13 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 				}
 				// set 的值类型必须与 Map 值类型一致
 				if right.Value == "set" && len(expr.Args) == 2 && recvType.ValueType != nil {
-					if at := InferExprType(expr.Args[1], a.st); at != nil &&
-						!at.Equals(recvType.ValueType) && !a.isTypeCompatible(at, recvType.ValueType) &&
-						!a.literalCompatHandled(expr.Args[1], recvType.ValueType, expr.Args[1].GetPos()) {
-						a.diags.Error(expr.Args[1].GetPos(), "Map 值类型不匹配: 期望 '%s'，得到 '%s'",
-							recvType.ValueType.String(), at.String())
+					if !a.checkBigLiteralTarget(expr.Args[1], recvType.ValueType, expr.Args[1].GetPos()) {
+						if at := InferExprType(expr.Args[1], a.st); at != nil &&
+							!at.Equals(recvType.ValueType) && !a.isTypeCompatible(at, recvType.ValueType) &&
+							!a.literalCompatHandled(expr.Args[1], recvType.ValueType, expr.Args[1].GetPos()) {
+							a.diags.Error(expr.Args[1].GetPos(), "Map 值类型不匹配: 期望 '%s'，得到 '%s'",
+								recvType.ValueType.String(), at.String())
+						}
 					}
 				}
 			}
@@ -1404,6 +1408,7 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 				}
 				// 元素类型检查：push 的值必须与元素类型一致
 				if right.Value == "push" && len(expr.Args) == 1 && recvType.ElemType != nil {
+					a.checkBigLiteralTarget(expr.Args[0], recvType.ElemType, expr.Args[0].GetPos())
 					if at := InferExprType(expr.Args[0], a.st); at != nil &&
 						!at.Equals(recvType.ElemType) && !a.isTypeCompatible(at, recvType.ElemType) &&
 						!a.literalCompatHandled(expr.Args[0], recvType.ElemType, expr.Args[0].GetPos()) {

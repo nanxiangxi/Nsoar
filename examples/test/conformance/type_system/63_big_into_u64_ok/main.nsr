@@ -1,0 +1,15 @@
+package main
+import "fmt"
+
+fn main()
+{
+    val mut a []u64 = []
+    a.push(18446744073709551615)
+    fmt.Println(fmt.ToString(a[0]))
+    val mut x u64 = 0
+    x = 18446744073709551615
+    fmt.Println(fmt.ToString(x))
+    val mut m map[string]u64 = {}
+    m.set("k", 18446744073709551615)
+    fmt.Println(fmt.ToString(m["k"]))
+}

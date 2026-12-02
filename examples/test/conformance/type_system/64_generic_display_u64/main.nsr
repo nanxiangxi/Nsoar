@@ -1,0 +1,19 @@
+package main
+import "fmt"
+
+fn show<T: fmt.Display>(v T) : string
+{
+    r> v.toString()
+}
+
+fn main()
+{
+    val a u64 = 18446744073709551615
+    val b u128 = 340282366920938463463374607431768211455
+    val c u64 = 9223372036854775808
+    val d u8 = 200
+    fmt.Println(show(a))
+    fmt.Println(show(b))
+    fmt.Println(show(c))
+    fmt.Println(show(d))
+}

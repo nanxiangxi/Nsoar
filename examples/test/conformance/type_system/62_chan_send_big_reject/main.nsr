@@ -1,0 +1,6 @@
+package main
+fn main()
+{
+    val ch Chan<i64> = chan.new(1)
+    ch.send(9223372036854775808)!
+}
