@@ -65,7 +65,7 @@ static int nsoar_bcrypt_load(void) {
     return 1;
 }
 
-static int nsoar_aes_gcm_win(int enc, const unsigned char* key, int keylen,
+static int nsoar_aead_win(int kind, int enc, const unsigned char* key, int keylen,
                               const unsigned char* iv, int ivlen,
                               const unsigned char* aad, int aadlen,
                               const unsigned char* in, int n,
@@ -76,8 +76,8 @@ static int nsoar_aes_gcm_win(int enc, const unsigned char* key, int keylen,
     unsigned long got = 0;
     nsoar_ntstatus st;
     if (!nsoar_bcrypt_load()) return 0;
-    if (g_bc_open(&alg, L"AES", NULL, 0) != 0) return 0;
-    if (g_bc_prop((void*)alg, L"ChainingMode", (unsigned char*)L"ChainingModeGCM", (unsigned long)sizeof(L"ChainingModeGCM"), 0) != 0) {
+    if (g_bc_open(&alg, kind ? L"CHACHA20_POLY1305" : L"AES", NULL, 0) != 0) return 0;
+    if (!kind && g_bc_prop((void*)alg, L"ChainingMode", (unsigned char*)L"ChainingModeGCM", (unsigned long)sizeof(L"ChainingModeGCM"), 0) != 0) {
         g_bc_close(alg);
         return 0;
     }
@@ -122,7 +122,7 @@ typedef int (*fn_evp_ctrl)(void*, int, int, void*);
 typedef int (*fn_evp_ctrl_ptr)(void*, int, int, void*);
 
 static fn_evp_ctx_new e_new; static fn_evp_ctx_free e_free;
-static fn_evp_cipher e_aes128, e_aes192, e_aes256;
+static fn_evp_cipher e_aes128, e_aes192, e_aes256, e_chacha;
 static fn_evp_init e_enc_init, e_dec_init;
 static fn_evp_update e_enc_upd, e_dec_upd;
 static fn_evp_final e_enc_fin, e_dec_fin;
@@ -145,6 +145,7 @@ static int nsoar_evp_load(void) {
     NS_EVP_SYM(e_aes128, "EVP_aes_128_gcm");
     NS_EVP_SYM(e_aes192, "EVP_aes_192_gcm");
     NS_EVP_SYM(e_aes256, "EVP_aes_256_gcm");
+    NS_EVP_SYM(e_chacha, "EVP_chacha20_poly1305");
     NS_EVP_SYM(e_enc_init, "EVP_EncryptInit_ex");
     NS_EVP_SYM(e_dec_init, "EVP_DecryptInit_ex");
     NS_EVP_SYM(e_enc_upd, "EVP_EncryptUpdate");
@@ -160,14 +161,15 @@ static int nsoar_evp_load(void) {
     return 1;
 }
 
-static const void* nsoar_evp_cipher_for(int keylen) {
+static const void* nsoar_evp_cipher_for(int kind, int keylen) {
+    if (kind) return e_chacha ? e_chacha() : NULL;
     if (keylen == 16) return e_aes128();
     if (keylen == 24) return e_aes192();
     if (keylen == 32) return e_aes256();
     return NULL;
 }
 
-static int nsoar_aes_gcm_posix(int enc, const unsigned char* key, int keylen,
+static int nsoar_aead_posix(int kind, int enc, const unsigned char* key, int keylen,
                                const unsigned char* iv, int ivlen,
                                const unsigned char* aad, int aadlen,
                                const unsigned char* in, int n,
@@ -177,7 +179,7 @@ static int nsoar_aes_gcm_posix(int enc, const unsigned char* key, int keylen,
     int len = 0, total = 0;
     unsigned char one = 0;
     if (!nsoar_evp_load()) return 0;
-    cipher = nsoar_evp_cipher_for(keylen);
+    cipher = nsoar_evp_cipher_for(kind, keylen);
     if (!cipher || ivlen <= 0) return 0;
     ctx = e_new();
     if (!ctx) return 0;
@@ -221,15 +223,15 @@ int nsoar_aes_gcm_available(void) {
 #endif
 }
 
-static int nsoar_aes_gcm_run(int enc, const unsigned char* key, int keylen,
+static int nsoar_aead_run(int kind, int enc, const unsigned char* key, int keylen,
                              const unsigned char* iv, int ivlen,
                              const unsigned char* aad, int aadlen,
                              const unsigned char* in, int n,
                              unsigned char* out, unsigned char* tag) {
 #ifdef _WIN32
-    return nsoar_aes_gcm_win(enc, key, keylen, iv, ivlen, aad, aadlen, in, n, out, tag);
+    return nsoar_aead_win(kind, enc, key, keylen, iv, ivlen, aad, aadlen, in, n, out, tag);
 #else
-    return nsoar_aes_gcm_posix(enc, key, keylen, iv, ivlen, aad, aadlen, in, n, out, tag);
+    return nsoar_aead_posix(kind, enc, key, keylen, iv, ivlen, aad, aadlen, in, n, out, tag);
 #endif
 }
 
@@ -243,7 +245,7 @@ char* nsoar_aes_gcm_encrypt_str(const char* key, const char* iv, const char* aad
     if (n < 0 || n > 0x7fffffff) return nsoar_string_new("", 0);
     buf = (unsigned char*)malloc((size_t)n + 16);
     if (!buf) return nsoar_string_new("", 0);
-    if (!nsoar_aes_gcm_run(1, (const unsigned char*)key, (int)kl, (const unsigned char*)iv, (int)il,
+    if (!nsoar_aead_run(0, 1, (const unsigned char*)key, (int)kl, (const unsigned char*)iv, (int)il,
                            (const unsigned char*)aad, (int)al, (const unsigned char*)pt, (int)n,
                            buf, buf + n)) {
         free(buf);
@@ -266,7 +268,7 @@ char* nsoar_aes_gcm_decrypt_str(const char* key, const char* iv, const char* aad
     cn = n - 16;
     buf = (unsigned char*)malloc((size_t)cn + 1);
     if (!buf) return nsoar_string_new("", 0);
-    if (!nsoar_aes_gcm_run(0, (const unsigned char*)key, (int)kl, (const unsigned char*)iv, (int)il,
+    if (!nsoar_aead_run(0, 0, (const unsigned char*)key, (int)kl, (const unsigned char*)iv, (int)il,
                            (const unsigned char*)aad, (int)al, (const unsigned char*)data, (int)cn,
                            buf, (unsigned char*)data + cn)) {
         free(buf);
@@ -274,6 +276,55 @@ char* nsoar_aes_gcm_decrypt_str(const char* key, const char* iv, const char* aad
     }
     buf[cn] = 1;
     /* 把标志放在末尾，避免与明文前缀冲突。 */
+    s = nsoar_string_new((const char*)buf, cn + 1);
+    free(buf);
+    return s;
+}
+
+/* ChaCha20-Poly1305（同为平台后端；key 必须 32 字节）。 */
+int nsoar_chacha20_poly1305_available(void);
+int nsoar_chacha20_poly1305_available(void) {
+    return nsoar_aes_gcm_available();
+}
+
+char* nsoar_chacha20_poly1305_encrypt_str(const char* key, const char* iv, const char* aad, const char* pt);
+char* nsoar_chacha20_poly1305_encrypt_str(const char* key, const char* iv, const char* aad, const char* pt) {
+    long long kl = nsoar_cstr_len(key), il = nsoar_cstr_len(iv);
+    long long al = nsoar_cstr_len(aad), n = nsoar_cstr_len(pt);
+    unsigned char* buf;
+    char* s;
+    if (kl != 32 || n < 0 || n > 0x7fffffff) return nsoar_string_new("", 0);
+    buf = (unsigned char*)malloc((size_t)n + 16);
+    if (!buf) return nsoar_string_new("", 0);
+    if (!nsoar_aead_run(1, 1, (const unsigned char*)key, (int)kl, (const unsigned char*)iv, (int)il,
+                        (const unsigned char*)aad, (int)al, (const unsigned char*)pt, (int)n,
+                        buf, buf + n)) {
+        free(buf);
+        return nsoar_string_new("", 0);
+    }
+    s = nsoar_string_new((const char*)buf, n + 16);
+    free(buf);
+    return s;
+}
+
+char* nsoar_chacha20_poly1305_decrypt_str(const char* key, const char* iv, const char* aad, const char* data);
+char* nsoar_chacha20_poly1305_decrypt_str(const char* key, const char* iv, const char* aad, const char* data) {
+    long long kl = nsoar_cstr_len(key), il = nsoar_cstr_len(iv);
+    long long al = nsoar_cstr_len(aad), n = nsoar_cstr_len(data);
+    long long cn;
+    unsigned char* buf;
+    char* s;
+    if (kl != 32 || n < 16 || n > 0x7fffffff) return nsoar_string_new("", 0);
+    cn = n - 16;
+    buf = (unsigned char*)malloc((size_t)cn + 1);
+    if (!buf) return nsoar_string_new("", 0);
+    if (!nsoar_aead_run(1, 0, (const unsigned char*)key, (int)kl, (const unsigned char*)iv, (int)il,
+                        (const unsigned char*)aad, (int)al, (const unsigned char*)data, (int)cn,
+                        buf, (unsigned char*)data + cn)) {
+        free(buf);
+        return nsoar_string_new("", 0);
+    }
+    buf[cn] = 1;
     s = nsoar_string_new((const char*)buf, cn + 1);
     free(buf);
     return s;

@@ -1,0 +1,25 @@
+// 流式 gzip 压缩：分块 Write 立即产出非最终块，Finish 写最终块与尾。
+package main
+impt "compress"
+impt "fmt"
+fn main()
+{
+    val mut gw := compress.GzipWriter.New()
+    gw.Write("hello hello hello ")
+    gw.Write("world world")
+    gw.Write("")
+    val gz := gw.Finish()
+    fmt.Println(fmt.ToString(gz.len() > 0))
+    fmt.Println(compress.Decompress(gz, 1000) !> { r> "E" })
+    val mut gw2 := compress.GzipWriter.New()
+    val mut i := 0
+    for i < 10
+    {
+        gw2.Write("abcdefghij")
+        i = i + 1
+    }
+    val gz2 := gw2.Finish()
+    val back := compress.Decompress(gz2, 10000) !> { r> "E" }
+    fmt.Println(fmt.ToString(back.len()))
+    fmt.Println(fmt.ToString(back == "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"))
+}

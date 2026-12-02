@@ -142,3 +142,56 @@ fn AesGcmDecrypt(key string, nonce string, aad string, blob string) : string !Ae
     }
     r> strlib.SubStr(resp, 0, resp.len() - 1)
 }
+
+// ============================================================================
+// ChaCha20-Poly1305（RFC 8439；平台后端，key 32 字节、nonce 12 字节）
+// ============================================================================
+
+intrinsic fn __chacha20_poly1305_encrypt_str(key string, iv string, aad string, pt string) : string
+intrinsic fn __chacha20_poly1305_decrypt_str(key string, iv string, aad string, data string) : string
+intrinsic fn __chacha20_poly1305_available() : i64
+
+fn ChaCha20Poly1305Available() : bool
+{
+    r> __chacha20_poly1305_available() != 0
+}
+
+fn ChaCha20Poly1305Encrypt(key string, nonce string, aad string, plaintext string) : string !AesError
+{
+    if key.len() != 32
+    {
+        r> AesError::BadKey
+    }
+    if nonce.len() != 12
+    {
+        r> AesError::BadNonce
+    }
+    val blob := __chacha20_poly1305_encrypt_str(key, nonce, aad, plaintext)
+    if blob.len() == 0
+    {
+        r> AesError::Unavailable
+    }
+    r> blob
+}
+
+fn ChaCha20Poly1305Decrypt(key string, nonce string, aad string, blob string) : string !AesError
+{
+    if key.len() != 32
+    {
+        r> AesError::BadKey
+    }
+    if nonce.len() != 12
+    {
+        r> AesError::BadNonce
+    }
+    if blob.len() < 16
+    {
+        r> AesError::BadCiphertext
+    }
+    val resp := __chacha20_poly1305_decrypt_str(key, nonce, aad, blob)
+    if resp.len() == 0
+    {
+        r> AesError::AuthFailed
+    }
+    r> strlib.SubStr(resp, 0, resp.len() - 1)
+}

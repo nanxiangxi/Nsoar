@@ -368,6 +368,26 @@ func (c *ownerCtx) classify(v nir.Value, depth int, seen map[int]bool) (OwnerVer
 			return OwnerUnknown, "调用结果来源未知 " + x.Func
 		case *nir.TupleGetInst:
 			return c.classifyTupleGet(x, depth, seen)
+		case *nir.StructGetInst:
+			// 错误元组的成功值：`struct.get %call, value` 的值就是被调方的
+			// 返回值。按被调方摘要判定「新建」——否则 `val xs := f() !> {...}`
+			// 的区域继承容器永远证不出独占，S7 只能报泄漏。
+			if x.Field == "value" {
+				if bvr, ok := x.Obj.(*nir.VirtualRegister); ok && bvr != nil {
+					if d := c.defs[bvr.ID]; d != nil {
+						if call, ok := d.(*nir.CallInst); ok {
+							if ownerFreshCtor(call.Func) {
+								return OwnerProven, "错误元组成功值来自分配调用 " + call.Func
+							}
+							if s := c.sumFor(call.Func); s != nil &&
+								(s.Return == RegionSrcFresh || s.Return == RegionSrcNewStatic || s.allNewReturn) {
+								return OwnerProven, "错误元组成功值新建 " + call.Func
+							}
+						}
+					}
+				}
+			}
+			return OwnerUnknown, "结构体字段来源未知"
 		}
 	}
 	return OwnerUnknown, "分配点不在本函数可追溯范围"

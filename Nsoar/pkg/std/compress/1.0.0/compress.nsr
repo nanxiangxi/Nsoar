@@ -656,6 +656,108 @@ impl Deflate
         }
         self.Bit(rev, 5)
     }
+    // Block 写一个固定 Huffman 的 DEFLATE 块。buf[0..start) 是历史窗口
+    // （只参与匹配，不重复输出）；final 决定 BFINAL。
+    fn self mut Block(buf string, start i64, final bool)
+    {
+        if final
+        {
+            self.Bit(1, 1)
+        }
+        else
+        {
+            self.Bit(0, 1)
+        }
+        self.Bit(1, 2)
+        val head := mem.alloc(65536 * 8)
+        val prev := mem.alloc(32768 * 8)
+        val mut i := 0
+        for i < 65536
+        {
+            tSet(head, i, -1)
+            i = i + 1
+        }
+        i = 0
+        for i < 32768
+        {
+            tSet(prev, i, -1)
+            i = i + 1
+        }
+        i = 0
+        for i < buf.len() && self.err == 0
+        {
+            val mut bestLen := 0
+            val mut bestDist := 0
+            if i + 2 < buf.len()
+            {
+                val b0 := strlib.ByteAt(buf, i)
+                val b1 := strlib.ByteAt(buf, i + 1)
+                val b2 := strlib.ByteAt(buf, i + 2)
+                val h := ((b0 << 10) ^ (b1 << 5) ^ b2) & 0xffff
+                if i >= start
+                {
+                    val mut cand := tGet(head, h)
+                    val mut chain := 0
+                    for cand >= 0 && chain < 32
+                    {
+                        val dis := i - cand
+                        if dis <= 0 || dis > 32768
+                        {
+                            cand = -1
+                            continue
+                        }
+                        val mut maxl := buf.len() - i
+                        if maxl > 258
+                        {
+                            maxl = 258
+                        }
+                        val mut l := 0
+                        for l < maxl && strlib.ByteAt(buf, cand + l) == strlib.ByteAt(buf, i + l)
+                        {
+                            l = l + 1
+                        }
+                        if l > bestLen
+                        {
+                            bestLen = l
+                            bestDist = dis
+                        }
+                        cand = tGet(prev, cand & 32767)
+                        chain = chain + 1
+                    }
+                }
+                tSet(prev, i & 32767, tGet(head, h))
+                tSet(head, h, i)
+            }
+            if i < start
+            {
+                i = i + 1
+                continue
+            }
+            val mut used := false
+            if bestLen >= 3
+            {
+                val lc, eb, ev := lenCode(bestLen)
+                val dc, db, dv := distCode(bestDist)
+                if lc >= 0 && dc >= 0
+                {
+                    self.Huff(lc)
+                    self.Bit(ev, eb)
+                    self.DistCode(dc)
+                    self.Bit(dv, db)
+                    i = i + bestLen
+                    used = true
+                }
+            }
+            if !used
+            {
+                self.Huff(strlib.ByteAt(buf, i))
+                i = i + 1
+            }
+        }
+        self.Huff(256)
+        mem.free(head)
+        mem.free(prev)
+    }
 }
 
 fn lenCode(l i64) : (i64, i64, i64)
@@ -2156,4 +2258,295 @@ impl GzipReader
     {
         r> self.phase == 2 && self.err == 0 && self.state == 7
     }
+}
+
+struct ZipEntry
+{
+    name string
+    method i64
+    crc i64
+    compSize i64
+    uncompSize i64
+    localOffset i64
+}
+
+// ZipEntries 返回中央目录条目列表（元数据）。
+fn ZipEntries(data string) : []ZipEntry !ZipError
+{
+    if data.len() < 22
+    {
+        r> ZipError::BadFormat
+    }
+    val mut eocd := -1
+    val mut i := data.len() - 22
+    for i >= 0
+    {
+        if rdU32(data, i) == 0x06054b50
+        {
+            eocd = i
+            i = -1
+        }
+        else
+        {
+            i = i - 1
+        }
+    }
+    if eocd < 0
+    {
+        r> ZipError::BadFormat
+    }
+    val total := rdU16(data, eocd + 10)
+    val cdOff := rdU32(data, eocd + 16)
+    if total > 10000
+    {
+        r> ZipError::TooLarge
+    }
+    if cdOff < 0 || cdOff + 4 > data.len()
+    {
+        r> ZipError::BadFormat
+    }
+    val mut out []ZipEntry = []
+    val mut p := cdOff
+    val mut n := 0
+    for n < total
+    {
+        if p + 46 > data.len() || rdU32(data, p) != 0x02014b50
+        {
+            r> ZipError::BadFormat
+        }
+        val nameLen := rdU16(data, p + 28)
+        if nameLen > 1024
+        {
+            r> ZipError::TooLarge
+        }
+        if p + 46 + nameLen > data.len()
+        {
+            r> ZipError::BadFormat
+        }
+        out.push(ZipEntry {
+            name: strlib.SubStr(data, p + 46, nameLen)
+            method: rdU16(data, p + 10)
+            crc: rdU32(data, p + 16)
+            compSize: rdU32(data, p + 20)
+            uncompSize: rdU32(data, p + 24)
+            localOffset: rdU32(data, p + 42)
+        })
+        p = p + 46 + nameLen + rdU16(data, p + 30) + rdU16(data, p + 32)
+        n = n + 1
+    }
+    r> out
+}
+
+// deflateRaw 返回原始 DEFLATE 流（无 gzip 头尾）。
+fn deflateRaw(data string) : (string, i64)
+{
+    val mut d := Deflate.New()
+    d.Block(data, 0, true)
+    d.Flush()
+    val mut s := ""
+    val mut code := d.err
+    if code == 0
+    {
+        s = mem.stringFrom(d.p, d.n)
+    }
+    d.Free()
+    r> s, code
+}
+
+fn le16(v i64) : string
+{
+    val b := mem.alloc(2)
+    b.offset(0).cast<u8>().store(u8(v & 0xff))
+    b.offset(1).cast<u8>().store(u8((v >> 8) & 0xff))
+    val s := mem.stringFrom(b, 2)
+    mem.free(b)
+    r> s
+}
+
+fn le32(v i64) : string
+{
+    val b := mem.alloc(4)
+    b.offset(0).cast<u8>().store(u8(v & 0xff))
+    b.offset(1).cast<u8>().store(u8((v >> 8) & 0xff))
+    b.offset(2).cast<u8>().store(u8((v >> 16) & 0xff))
+    b.offset(3).cast<u8>().store(u8((v >> 24) & 0xff))
+    val s := mem.stringFrom(b, 4)
+    mem.free(b)
+    r> s
+}
+
+// ============================================================================
+// 流式 gzip 压缩：Write 立即产出非最终块，Finish 写最终块 + 尾。
+// 每个块只保留 32KB 历史窗口用于跨块匹配。
+// ============================================================================
+
+struct GzipWriter
+{
+    d Deflate
+    window string
+    crc i64
+    total i64
+    started bool
+    err i64
+}
+
+impl GzipWriter
+{
+    fn New() : GzipWriter
+    {
+        r> GzipWriter { d: Deflate.New(), window: "", crc: 0xffffffff, total: 0, started: false, err: 0 }
+    }
+
+    fn self mut Header()
+    {
+        self.d.Byte(0x1f)
+        self.d.Byte(0x8b)
+        self.d.Byte(8)
+        self.d.Byte(0)
+        self.d.Byte(0)
+        self.d.Byte(0)
+        self.d.Byte(0)
+        self.d.Byte(0)
+        self.d.Byte(0)
+        self.d.Byte(3)
+    }
+
+    fn self mut Write(chunk string)
+    {
+        if self.err != 0
+        {
+            r>
+        }
+        if !self.started
+        {
+            self.Header()
+            self.started = true
+        }
+        if chunk.len() == 0
+        {
+            r>
+        }
+        val buf := self.window + chunk
+        self.d.Block(buf, self.window.len(), false)
+        if self.d.err != 0
+        {
+            self.err = 1
+            r>
+        }
+        if buf.len() > 32768
+        {
+            self.window = strlib.SubStr(buf, buf.len() - 32768, 32768)
+        }
+        else
+        {
+            self.window = buf
+        }
+        val mut i := 0
+        for i < chunk.len()
+        {
+            self.crc = crcByte(self.crc, strlib.ByteAt(chunk, i))
+            i = i + 1
+        }
+        self.total = self.total + chunk.len()
+    }
+
+    fn self mut Finish() : string
+    {
+        if self.err != 0
+        {
+            r> ""
+        }
+        if !self.started
+        {
+            self.Header()
+            self.started = true
+        }
+        self.d.Bit(1, 1)
+        self.d.Bit(1, 2)
+        self.d.Huff(256)
+        self.d.Flush()
+        val c := self.crc ^ 0xffffffff
+        self.d.Byte(c & 0xff)
+        self.d.Byte((c >> 8) & 0xff)
+        self.d.Byte((c >> 16) & 0xff)
+        self.d.Byte((c >> 24) & 0xff)
+        val n := self.total
+        self.d.Byte(n & 0xff)
+        self.d.Byte((n >> 8) & 0xff)
+        self.d.Byte((n >> 16) & 0xff)
+        self.d.Byte((n >> 24) & 0xff)
+        val s := mem.stringFrom(self.d.p, self.d.n)
+        self.d.Free()
+        r> s
+    }
+}
+
+// ============================================================================
+// zip 写入：ZipCreate 接收文件列表，返回 zip 字节串。
+// ============================================================================
+
+struct ZipFile
+{
+    name string
+    data string
+}
+
+fn ZipCreate(files []ZipFile) : string
+{
+    val mut body := strlib.NewBuilder()
+    val mut cd := strlib.NewBuilder()
+    val mut n := 0
+    val mut i := 0
+    for i < files.len()
+    {
+        val f := files[i]
+        val crc := crc32(f.data)
+        val compRaw, code := deflateRaw(f.data)
+        val mut comp := compRaw
+        val mut method := 8
+        if code != 0 || comp.len() >= f.data.len()
+        {
+            comp = f.data
+            method = 0
+        }
+        val localOff := body.Size()
+        body.Push(le32(0x04034b50))
+        body.Push(le16(20))
+        body.Push(le16(0))
+        body.Push(le16(method))
+        body.Push(le16(0))
+        body.Push(le16(0))
+        body.Push(le32(crc))
+        body.Push(le32(comp.len()))
+        body.Push(le32(f.data.len()))
+        body.Push(le16(f.name.len()))
+        body.Push(le16(0))
+        body.Push(f.name)
+        body.Push(comp)
+        cd.Push(le32(0x02014b50))
+        cd.Push(le16(20))
+        cd.Push(le16(20))
+        cd.Push(le16(0))
+        cd.Push(le16(method))
+        cd.Push(le16(0))
+        cd.Push(le16(0))
+        cd.Push(le32(crc))
+        cd.Push(le32(comp.len()))
+        cd.Push(le32(f.data.len()))
+        cd.Push(le16(f.name.len()))
+        cd.Push(le16(0))
+        cd.Push(le16(0))
+        cd.Push(le16(0))
+        cd.Push(le16(0))
+        cd.Push(le32(0))
+        cd.Push(le32(localOff))
+        cd.Push(f.name)
+        n = n + 1
+        i = i + 1
+    }
+    val bodyBytes := body.Build()
+    val cdBytes := cd.Build()
+    val eocd := le32(0x06054b50) + le16(0) + le16(0) + le16(n) + le16(n) +
+        le32(cdBytes.len()) + le32(bodyBytes.len()) + le16(0)
+    r> bodyBytes + cdBytes + eocd
 }

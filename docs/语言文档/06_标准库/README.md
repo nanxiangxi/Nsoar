@@ -615,6 +615,9 @@ if ok {
 | `crypto.AesGcmEncrypt(key, nonce, aad, pt) : string !AesError` | AES-GCM（16/24/32 字节 key，12 字节 nonce）；返回 ct || tag(16) |
 | `crypto.AesGcmDecrypt(key, nonce, aad, blob) : string !AesError` | 校验 tag；失败 `AuthFailed` |
 | `crypto.AesGcmAvailable() : bool` | 平台后端（BCrypt / OpenSSL）是否可用 |
+| `crypto.ChaCha20Poly1305Encrypt(key, nonce, aad, pt) : string !AesError` | RFC 8439；key 32、nonce 12；返回 ct || tag(16) |
+| `crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, blob) : string !AesError` | 校验 tag |
+| `crypto.ChaCha20Poly1305Available() : bool` | ChaCha20-Poly1305 后端是否可用 |
 
 `crypto` 不提供 AES/非对称/TLS；这些必须走平台后端。`std/rand` 是非安全 PRNG，
 不能用于密钥、nonce、令牌。
@@ -642,8 +645,16 @@ if ok {
 内部是可恢复状态机，只保留 32KB 解压历史窗口与未消费输入。
 `Err()`：0 正常、2 数据错误、3 超上限、4 CRC/ISIZE 失败。
 
-不支持 Zip64 与加密条目。结构体数组（含堆字段）跨函数返回目前被 S8
-出口证明拒绝，因此列表 API 用 `ZipCount` + `ZipNameAt`。
+`ZipEntries(data) : []ZipEntry !ZipError` 返回完整元数据（name/method/crc/
+sizes/localOffset）；含堆字段的结构体数组已由 S8 唯一所有者证明支持。
+
+**zip 写入**：`ZipCreate(files) : string`，`ZipFile { name, data }`；
+自动选择 stored/deflate 并写中央目录。
+
+**流式压缩**：`GzipWriter.New()` + `Write(chunk)` + `Finish() : string`，
+每次 Write 产出非最终块，仅保留 32KB 历史窗口。
+
+不支持 Zip64 与加密条目。
 
 ---
 
@@ -803,5 +814,9 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `74_zip` | 中央目录遍历、stored/deflate 条目、路径穿越拒绝、大小上限、CRC |
 | `75_gzip_stream` | GzipReader 分块 Feed/Read、超上限与 CRC 错误 |
 | `76_aes_gcm` | NIST AES-128/256-GCM 向量、解密、tag 篡改、非法 key/nonce |
+| `77_chacha20_poly1305` | RFC 8439 向量、解密、tag 篡改、非法 key |
+| `78_zip_entries` | ZipEntries 结构体数组、元数据、S8 出口释放证明 |
+| `79_zip_write` | ZipCreate：local header、中央目录、EOCD、回读 |
+| `80_gzip_writer` | GzipWriter 分块 Write/Finish、往返 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |
