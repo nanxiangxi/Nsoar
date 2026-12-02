@@ -623,8 +623,19 @@ if ok {
 | `compress.Compress(data) : string` | gzip 压缩（固定 Huffman + LZ77） |
 | `compress.Decompress(data, maxBytes) : string !GzipError` | 解压；超过 `maxBytes` 返回 `GzipError.TooLarge`，校验 CRC32/ISIZE；错误：`BadHeader`/`BadData`/`TooLarge`/`Checksum` |
 
-解压必须给输出上限（防压缩炸弹）。`zip` 尚未提供；路径穿越校验是
-zip 读取实现的前置条件。
+解压必须给输出上限（防压缩炸弹）。
+
+### zip（只读）
+
+| 函数 | 说明 |
+|---|---|
+| `compress.ZipCount(data) : i64 !ZipError` | 中央目录条目数（上限 10000） |
+| `compress.ZipNameAt(data, i) : string !ZipError` | 第 i 个条目名 |
+| `compress.ZipSafeName(name) : bool` | 拒绝 `..` 段、绝对路径、盘符、反斜杠 |
+| `compress.ZipExtract(data, name, maxBytes) : string !ZipError` | 解压条目；名称不安全返回 `UnsafePath`，上限/CRC 校验 |
+
+不支持 Zip64 与加密条目。结构体数组（含堆字段）跨函数返回目前被 S8
+出口证明拒绝，因此列表 API 用 `ZipCount` + `ZipNameAt`。
 
 ---
 
@@ -781,5 +792,6 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `71_flag` | `--k=v` / `--k v` / 布尔开关 / 位置参数 |
 | `72_crypto_hmac` | RFC 4231 HMAC 向量、二进制安全 SHA-256、CSPRNG、常量时间比较 |
 | `73_gzip` | 跨实现 gzip 解码、往返、解压上限、CRC 错误、二进制安全 |
+| `74_zip` | 中央目录遍历、stored/deflate 条目、路径穿越拒绝、大小上限、CRC |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

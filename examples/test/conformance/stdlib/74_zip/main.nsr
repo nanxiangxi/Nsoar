@@ -1,0 +1,26 @@
+package main
+impt "fmt"
+impt "compress"
+impt "hex"
+impt "strlib"
+fn main()
+{
+    val z, ok := hex.Decode("504b0304140008000800000000000000000000000000000000000900000068656c6c6f2e747874ca48cdc9c957a8ca2c5028cf2fca49e102040000ffff504b070853e9d7271600000010000000504b030414000800080000000000000000000000000000000000090000006469722f612e62696e626064627674627006040000ffff504b0708da795e760e00000008000000504b0304140008000800000000000000000000000000000000000b0000002e2e2f6576696c2e7478744a2dcbcc01040000ffff504b07085231fb8d0a00000004000000504b010214001400080008000000000053e9d727160000001000000009000000000000000000000000000000000068656c6c6f2e747874504b0102140014000800080000000000da795e760e0000000800000009000000000000000000000000004d0000006469722f612e62696e504b01021400140008000800000000005231fb8d0a000000040000000b00000000000000000000000000920000002e2e2f6576696c2e747874504b05060000000003000300a7000000d50000000000")
+    val cnt := compress.ZipCount(z) !> { r> 0 }
+    fmt.Println(fmt.ToString(cnt))
+    val mut i := 0
+    for i < cnt
+    {
+        fmt.Println(compress.ZipNameAt(z, i) !> { r> "?" })
+        i = i + 1
+    }
+    val a := compress.ZipExtract(z, "hello.txt", 1000) !> { r> "E:" + error }
+    fmt.Println(fmt.ToString(a == "hello zip world\n"))
+    val b := compress.ZipExtract(z, "dir/a.bin", 1000) !> { r> "E:" + error }
+    fmt.Println(fmt.ToString(b.len()))
+    fmt.Println(fmt.ToString(strlib.ByteAt(b, 4)))
+    fmt.Println(fmt.ToString(strlib.ByteAt(b, 6)))
+    fmt.Println(compress.ZipExtract(z, "../evil.txt", 1000) !> { r> "E:" + error })
+    fmt.Println(compress.ZipExtract(z, "hello.txt", 3) !> { r> "E:" + error })
+    fmt.Println(compress.ZipExtract(z, "missing.txt", 1000) !> { r> "E:" + error })
+}

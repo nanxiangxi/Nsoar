@@ -1,4 +1,5 @@
 package compress
+impt "strlib"
 
 // ============================================================================
 // compress —— gzip（RFC 1952）压缩与解压
@@ -53,6 +54,348 @@ fn Decompress(data string, maxBytes i64) : string !GzipError
             r> GzipError::Checksum
         }
         r> GzipError::BadData
+    }
+    r> out
+}
+
+// crc32 标准 CRC-32（IEEE 802.3，zip/gzip 共用）。
+fn crc32(data string) : i64
+{
+    val mut crc := 0xffffffff
+    val mut i := 0
+    for i < data.len()
+    {
+        crc = crc ^ strlib.ByteAt(data, i)
+        val mut k := 0
+        for k < 8
+        {
+            if crc & 1 != 0
+            {
+                crc = (crc >> 1) ^ 0xedb88320
+            }
+            else
+            {
+                crc = crc >> 1
+            }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    r> crc ^ 0xffffffff
+}
+
+// ============================================================================
+// zip（只读）—— 中央目录解析 + 条目解压
+//
+// 安全规则（docs/开发流程/加密与压缩安全边界.md）：
+//   - 条目数 <= 10000，条目名 <= 1024 字节；
+//   - 解压必须传输出上限，超过即 TooLarge；
+//   - 解包前用 ZipSafeName 拒绝 `..` 段、绝对路径、盘符、反斜杠；
+//   - 校验 CRC32 与声明的解压大小。
+// 不支持 Zip64（0xFFFFFFFF 尺寸/偏移）与加密条目。
+// ============================================================================
+
+intrinsic fn __inflate_raw_str(data string, max i64) : string
+
+fn zipU16(s string, off i64) : i64
+{
+    r> strlib.ByteAt(s, off) | (strlib.ByteAt(s, off + 1) << 8)
+}
+
+fn zipU32(s string, off i64) : i64
+{
+    r> strlib.ByteAt(s, off) | (strlib.ByteAt(s, off + 1) << 8) |
+        (strlib.ByteAt(s, off + 2) << 16) | (strlib.ByteAt(s, off + 3) << 24)
+}
+
+// ZipSafeName 条目名是否可安全落盘：拒绝绝对路径、盘符、`..` 段与反斜杠。
+fn ZipSafeName(name string) : bool
+{
+    if name.len() == 0 || name.len() > 1024
+    {
+        r> false
+    }
+    val first := strlib.ByteAt(name, 0)
+    if first == 47 || first == 92
+    {
+        r> false
+    }
+    if name.len() >= 2 && name.len() >= 2 && strlib.ByteAt(name, 1) == 58
+    {
+        r> false
+    }
+    val mut i := 0
+    val mut seg := 0
+    for i <= name.len()
+    {
+        val atEnd := i == name.len()
+        val mut c := 47
+        if !atEnd
+        {
+            c = strlib.ByteAt(name, i)
+        }
+        if !atEnd && c == 92
+        {
+            r> false
+        }
+        if atEnd || c == 47
+        {
+            val segLen := i - seg
+            if segLen == 2 && strlib.ByteAt(name, seg) == 46 && strlib.ByteAt(name, seg + 1) == 46
+            {
+                r> false
+            }
+            seg = i + 1
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// ZipCount 返回中央目录条目数。
+fn ZipCount(data string) : i64 !ZipError
+{
+    if data.len() < 22
+    {
+        r> ZipError::BadFormat
+    }
+    val mut eocd := -1
+    val mut i := data.len() - 22
+    for i >= 0
+    {
+        if zipU32(data, i) == 0x06054b50
+        {
+            eocd = i
+            i = -1
+        }
+        else
+        {
+            i = i - 1
+        }
+    }
+    if eocd < 0
+    {
+        r> ZipError::BadFormat
+    }
+    val total := zipU16(data, eocd + 10)
+    if total > 10000
+    {
+        r> ZipError::TooLarge
+    }
+    r> total
+}
+
+// ZipNameAt 返回第 index 个条目的名字（不做路径安全判定）。
+// 逐条扫描中央目录，避免跨函数返回含堆字段的数组。
+fn ZipNameAt(data string, index i64) : string !ZipError
+{
+    if data.len() < 22
+    {
+        r> ZipError::BadFormat
+    }
+    val mut eocd := -1
+    val mut i := data.len() - 22
+    for i >= 0
+    {
+        if zipU32(data, i) == 0x06054b50
+        {
+            eocd = i
+            i = -1
+        }
+        else
+        {
+            i = i - 1
+        }
+    }
+    if eocd < 0
+    {
+        r> ZipError::BadFormat
+    }
+    val total := zipU16(data, eocd + 10)
+    val cdOff := zipU32(data, eocd + 16)
+    if total > 10000
+    {
+        r> ZipError::TooLarge
+    }
+    if index < 0 || index >= total
+    {
+        r> ZipError::NotFound
+    }
+    if cdOff < 0 || cdOff + 4 > data.len()
+    {
+        r> ZipError::BadFormat
+    }
+    val mut p := cdOff
+    val mut n := 0
+    for n < total
+    {
+        if p + 46 > data.len() || zipU32(data, p) != 0x02014b50
+        {
+            r> ZipError::BadFormat
+        }
+        val nameLen := zipU16(data, p + 28)
+        if nameLen > 1024
+        {
+            r> ZipError::TooLarge
+        }
+        if p + 46 + nameLen > data.len()
+        {
+            r> ZipError::BadFormat
+        }
+        if n == index
+        {
+            r> strlib.SubStr(data, p + 46, nameLen)
+        }
+        val extraLen := zipU16(data, p + 30)
+        val commentLen := zipU16(data, p + 32)
+        p = p + 46 + nameLen + extraLen + commentLen
+        n = n + 1
+    }
+    r> ZipError::NotFound
+}
+// zipFindEntry 在中央目录中查找条目，返回其目录记录偏移（未找到 -1）。
+// 只做扫描、不构造数组：避免把「区域继承数组 + 堆字段」跨函数持有。
+fn zipFindEntry(data string, name string) : i64
+{
+    if data.len() < 22
+    {
+        r> -2
+    }
+    val mut eocd := -1
+    val mut i := data.len() - 22
+    for i >= 0
+    {
+        if zipU32(data, i) == 0x06054b50
+        {
+            eocd = i
+            i = -1
+        }
+        else
+        {
+            i = i - 1
+        }
+    }
+    if eocd < 0
+    {
+        r> -2
+    }
+    val total := zipU16(data, eocd + 10)
+    val cdOff := zipU32(data, eocd + 16)
+    if total > 10000
+    {
+        r> -3
+    }
+    if cdOff < 0 || cdOff + 4 > data.len()
+    {
+        r> -2
+    }
+    val mut p := cdOff
+    val mut n := 0
+    for n < total
+    {
+        if p + 46 > data.len() || zipU32(data, p) != 0x02014b50
+        {
+            r> -2
+        }
+        val nameLen := zipU16(data, p + 28)
+        if nameLen > 1024
+        {
+            r> -3
+        }
+        if p + 46 + nameLen > data.len()
+        {
+            r> -2
+        }
+        if strlib.Equal(strlib.SubStr(data, p + 46, nameLen), name)
+        {
+            r> p
+        }
+        val extraLen := zipU16(data, p + 30)
+        val commentLen := zipU16(data, p + 32)
+        p = p + 46 + nameLen + extraLen + commentLen
+        n = n + 1
+    }
+    r> -1
+}
+
+// ZipExtract 解压指定条目；条目名不安全时返回 UnsafePath。
+fn ZipExtract(data string, name string, maxBytes i64) : string !ZipError
+{
+    if !ZipSafeName(name)
+    {
+        r> ZipError::UnsafePath
+    }
+    if maxBytes <= 0
+    {
+        r> ZipError::TooLarge
+    }
+    val cd := zipFindEntry(data, name)
+    if cd == -2
+    {
+        r> ZipError::BadFormat
+    }
+    if cd == -3
+    {
+        r> ZipError::TooLarge
+    }
+    if cd < 0
+    {
+        r> ZipError::NotFound
+    }
+    val method := zipU16(data, cd + 10)
+    val crc := zipU32(data, cd + 16)
+    val compSize := zipU32(data, cd + 20)
+    val uncompSize := zipU32(data, cd + 24)
+    val localOff := zipU32(data, cd + 42)
+    if compSize == 0x7fffffff || uncompSize == 0x7fffffff || localOff == 0x7fffffff
+    {
+        r> ZipError::Unsupported
+    }
+    if uncompSize > maxBytes
+    {
+        r> ZipError::TooLarge
+    }
+    val off := localOff
+    if off < 0 || off + 30 > data.len() || zipU32(data, off) != 0x04034b50
+    {
+        r> ZipError::BadFormat
+    }
+    val nl := zipU16(data, off + 26)
+    val el := zipU16(data, off + 28)
+    val start := off + 30 + nl + el
+    if start < 0 || start + compSize > data.len()
+    {
+        r> ZipError::BadFormat
+    }
+    val comp := strlib.SubStr(data, start, compSize)
+    val mut out := ""
+    if method == 0
+    {
+        out = comp
+    }
+    else if method == 8
+    {
+        out = __inflate_raw_str(comp, maxBytes)
+        if out.len() == 0 && __gzip_error() != 0
+        {
+            if __gzip_error() == 3
+            {
+                r> ZipError::TooLarge
+            }
+            r> ZipError::BadData
+        }
+    }
+    else
+    {
+        r> ZipError::Unsupported
+    }
+    if out.len() != uncompSize
+    {
+        r> ZipError::BadData
+    }
+    if crc32(out) != crc
+    {
+        r> ZipError::BadData
     }
     r> out
 }

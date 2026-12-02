@@ -456,3 +456,26 @@ char* nsoar_gzip_compress_str(const char* data) {
         return s;
     }
 }
+
+/* 原始 DEFLATE 解压（zip 条目用；无 gzip 头/尾）。 */
+char* nsoar_inflate_raw_str(const char* data, long long maxOut);
+char* nsoar_inflate_raw_str(const char* data, long long maxOut) {
+    nsoar_br b;
+    nsoar_ob o;
+    char* s;
+    nsoar_gzip_last_error = 0;
+    if (maxOut <= 0) maxOut = 64 * 1024 * 1024;
+    memset(&b, 0, sizeof(b));
+    b.in = (const unsigned char*)data;
+    b.inlen = (size_t)nsoar_cstr_len(data);
+    memset(&o, 0, sizeof(o));
+    o.max = (size_t)maxOut;
+    if (nsoar_inflate_block(&b, &o) < 0) {
+        free(o.p);
+        nsoar_gzip_last_error = o.err ? o.err : 2;
+        return nsoar_string_new("", 0);
+    }
+    s = nsoar_string_new((const char*)o.p, (long long)o.n);
+    free(o.p);
+    return s;
+}
