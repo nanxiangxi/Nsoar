@@ -1508,7 +1508,15 @@ func (cg *Codegen) emitGuardedShift(resultVR *nir.VirtualRegister, lhs, rhs nir.
 	// 此前只判 `ll == "i64"`，i128 落进 else 分支被 trunc i64→i128
 	// → LLVM 报 invalid cast opcode（D377）。
 	if ll == "i64" || ll == "i128" {
-		cg.output.WriteString(fmt.Sprintf("  %s = %s %s %s, %s\n", result, op, ll, lhsS, rhsS))
+		// i128 的移位量在 NIR 里仍是 i64（位数本身很小）：LLVM 要求
+		// 两个操作数同宽，必须先扩到 i128；否则 `shl i128 %x, i64 %n`
+		// 直接是非法 IR（实测 i128/u128 变量移位编译失败）。
+		amt := rhsS
+		if ll == "i128" {
+			amt = fmt.Sprintf("%%sh.amt.%d", n)
+			cg.output.WriteString(fmt.Sprintf("  %s = sext i64 %s to i128\n", amt, rhsS))
+		}
+		cg.output.WriteString(fmt.Sprintf("  %s = %s %s %s, %s\n", result, op, ll, lhsS, amt))
 	} else {
 		tmp := fmt.Sprintf("%%sh.v.%d", n)
 		cg.output.WriteString(fmt.Sprintf("  %s = %s i64 %s, %s\n", tmp, op, lhsS, rhsS))
@@ -2825,7 +2833,13 @@ func (cg *Codegen) emitSitToFp(inst *nir.SitToFpInst) {
 	} else {
 		to = cg.llvmType(to)
 	}
-	cg.output.WriteString(fmt.Sprintf("  %s = sitofp %s %s to %s\n", result, from, cg.resolve(inst.Val), to))
+	// 无符号源必须走 uitofp：sitofp 会把 u64 高半区当负数
+	// （u64 最大值 → -1.0）。NIR 里 u8..u128 的类型串保留符号性。
+	op := "sitofp"
+	if _, unsigned, ok := intTypeInfo(inst.From); ok && unsigned {
+		op = "uitofp"
+	}
+	cg.output.WriteString(fmt.Sprintf("  %s = %s %s %s to %s\n", result, op, from, cg.resolve(inst.Val), to))
 	cg.vrTypes[inst.Result.ID] = to
 }
 
@@ -2904,7 +2918,13 @@ func (cg *Codegen) emitGuardedFPToInt(result, x, from, to string, bits int, unsi
 	cg.output.WriteString("  unreachable\n")
 
 	cg.output.WriteString(fmt.Sprintf("%s:\n", lblOf(okBB)))
-	cg.output.WriteString(fmt.Sprintf("  %s = fptosi %s %s to %s\n", result, from, x, to))
+	// 无符号目标必须 fptoui：fptosi 对 [2^63, 2^64) 的 u64 值会得到负数
+	// （u64(1e19) 实测为 0）。区间检查已保证 [0, 2^bits)。
+	toOp := "fptosi"
+	if unsigned {
+		toOp = "fptoui"
+	}
+	cg.output.WriteString(fmt.Sprintf("  %s = %s %s %s to %s\n", result, toOp, from, x, to))
 	_ = lo
 	_ = hi
 }

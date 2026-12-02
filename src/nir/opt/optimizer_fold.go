@@ -360,6 +360,14 @@ func (o *optimizer) foldBlock(block *nir.BasicBlock, crossBlock map[int]bool) {
 	for _, inst := range block.Instrs {
 		rewriteOperands(inst, subst)
 
+		// 128 位整数运算不在此处折叠：tryFoldIntBinop 用 int64 计算，
+		// 会把 `i128 常量 + 1` 折成 i64 回绕值（实测 val x i128 =
+		// maxi64 + 1 变成 -2^63）。留给 LLVM 用真正的 i128 常量折叠。
+		if is128IntInst(inst) {
+			keep = append(keep, inst)
+			continue
+		}
+
 		// 尝试折叠
 		var result *nir.VirtualRegister
 		var folded nir.Value
@@ -724,4 +732,35 @@ func crossBlockUsed(fn *nir.Function) map[int]bool {
 		}
 	}
 	return cross
+}
+
+// is128IntInst 判断整数运算指令是否是 128 位类型。
+// 这类指令禁止用 int64 折叠（会静默回绕 / 符号错误）。
+func is128IntInst(inst nir.Instruction) bool {
+	typ := ""
+	switch i := inst.(type) {
+	case *nir.AddInst:
+		typ = i.Typ
+	case *nir.SubInst:
+		typ = i.Typ
+	case *nir.MulInst:
+		typ = i.Typ
+	case *nir.DivInst:
+		typ = i.Typ
+	case *nir.ModInst:
+		typ = i.Typ
+	case *nir.ShlInst:
+		typ = i.Typ
+	case *nir.ShrInst:
+		typ = i.Typ
+	case *nir.BitAndInst:
+		typ = i.Typ
+	case *nir.BitOrInst:
+		typ = i.Typ
+	case *nir.BitXorInst:
+		typ = i.Typ
+	default:
+		return false
+	}
+	return typ == "i128" || typ == "u128"
 }

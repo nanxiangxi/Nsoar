@@ -208,7 +208,21 @@ func (a *Analyzer) analyzeVal(stmt *parser.ValStmt) {
 			// 的类型实参在分析阶段才归一化/实例化，提前推断只能得到 nil。
 			// val 初始化是显式赋值转移点：允许 .move()/.clone()/.share()（规范 §2.4）。
 			a.crossModifierAllowed++
+			// 显式数组注解为字面量元素提供目标类型（分析期优先于首元素推断）。
+			savedElemHint := a.arrayElemTypeHint
+			savedIntHint := a.intExprTypeHint
+			if i < len(stmt.Types) && stmt.Types[i] != nil {
+				if t := a.resolveTypeNameAt(stmt.Types[i].Value, stmt.Types[i].GetPos()); t != nil {
+					if t.Kind == core.TypeArray && t.ElemType != nil {
+						a.arrayElemTypeHint = t.ElemType
+					} else if t.Kind == core.TypeI128 || t.Kind == core.TypeU128 {
+						a.intExprTypeHint = t
+					}
+				}
+			}
 			a.analyzeExpr(initEx)
+			a.arrayElemTypeHint = savedElemHint
+			a.intExprTypeHint = savedIntHint
 			a.crossModifierAllowed--
 		}
 		if valType == nil && initEx != nil {
@@ -241,8 +255,9 @@ func (a *Analyzer) analyzeVal(stmt *parser.ValStmt) {
 		// Big 常量按目标类型校验范围（未标注时按推断类型）。目标类型已知
 		// 才能区分 i128 与 u128 的合法上限；单独的字面量上限检查只拦
 		// 明显超出 128 位整数的值。
+		bigChecked := false
 		if valType != nil && valType.IsInteger() && initEx != nil {
-			a.checkBigLiteralTarget(initEx, valType, initEx.GetPos())
+			bigChecked = a.checkBigLiteralTarget(initEx, valType, initEx.GetPos())
 		}
 		// 常量运算溢出（`val x := 9223372036854775807 + 1`）必须报编译错误：
 		// 不能交给 int64 回绕后静默得到错误值。只报告「非法常量」类错误，
@@ -273,7 +288,7 @@ func (a *Analyzer) analyzeVal(stmt *parser.ValStmt) {
 		if ml, ok := initEx.(*parser.MapLit); ok && len(ml.Keys) == 0 && valType != nil && valType.Kind == core.TypeMap {
 			declaredEmptyMap = true
 		}
-		if i < len(stmt.Types) && stmt.Types[i] != nil && initEx != nil && !declaredChanNew && !declaredEmptyMap {
+		if i < len(stmt.Types) && stmt.Types[i] != nil && initEx != nil && !declaredChanNew && !declaredEmptyMap && !bigChecked {
 			if initType := InferExprType(initEx, a.st); initType != nil &&
 				!valType.Equals(initType) && !a.isTypeCompatible(initType, valType) {
 				if !a.literalCompatHandled(initEx, valType, initEx.GetPos()) {

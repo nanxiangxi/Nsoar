@@ -1401,6 +1401,14 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 		}
 	}
 	defer func() { t.enumInstanceHint = savedEnumHint }()
+	// 128 位返回类型：常量返回值按目标宽度计算（`r> maxi64 + 1`）。
+	savedIntHint := t.intExprHint
+	t.intExprHint = ""
+	t.constExprTyp = ""
+	if fn.ReturnType == "i128" || fn.ReturnType == "u128" {
+		t.intExprHint = fn.ReturnType
+	}
+	defer func() { t.intExprHint = savedIntHint }()
 	// 多返回值 !> { ... } 块内的 r>：逐个写入 sret 缓冲，再跳到汇合块。
 	if t.errHandlerMultiBuf != nil {
 		multiOffsets := t.multiRetOffsets(t.errHandlerMultiTypes)
@@ -1411,8 +1419,7 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 			sa, sv, sk := t.applyContainerHints(val, t.errHandlerMultiTypes[i])
 			v := t.translateExpr(fn, block, val)
 			t.restoreContainerHints(sa, sv, sk)
-			v = t.coerceNumeric(block, v, t.inferTypeFromExprWithContext(val),
-				t.errHandlerMultiTypes[i])
+			v = t.coerceReturnOrArg(block, v, val, t.errHandlerMultiTypes[i])
 			// sret 缓冲由调用方持有：借用的字符串（尤其 `error`）必须 retain。
 			// `error.move()` 也按副本处理（多 retain 一次，清理块释放）。
 			if t.errHandlerMultiTypes[i] == "string" &&
@@ -1516,7 +1523,7 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 			if _, fixed := fixedArrayNIRLen(fn.MultiRetTypes[i]); fixed && !t.isFreshFixedArrayExpr(val) {
 				v = t.cloneFixedArrayValue(block, v, fn.MultiRetTypes[i])
 			} else {
-				v = t.coerceNumeric(block, v, t.inferTypeFromExprWithContext(val), fn.MultiRetTypes[i])
+				v = t.coerceReturnOrArg(block, v, val, fn.MultiRetTypes[i])
 			}
 			block.AddInst(&nir.TupleSetInst{
 				Buffer: retPtrVR,
@@ -1698,7 +1705,7 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 				Fields: make([]nir.Value, 2), FieldTypes: []string{valueSlotType, "i16"}})
 			// 错误元组的 value 槽：按声明的成功类型打包
 			// （指针 ptrtoint、f64 位模式保留、窄整数扩展、128 位原样），取回时对称还原。
-			val = t.coerceNumeric(block, val, t.inferTypeFromExprWithContext(stmt.Values[0]), valueTypeName)
+			val = t.coerceReturnOrArg(block, val, stmt.Values[0], valueTypeName)
 			valueField := t.packErrorTupleValue(block, val, valueTypeName)
 			block.AddInst(&nir.StructSetInst{Obj: tupleVR, ObjType: "__tuple_internal", Field: "value", Val: valueField,
 				FieldType: valueSlotType, FieldIndex: 0,
@@ -1746,7 +1753,7 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 	}
 	// 返回值按函数声明的返回类型对齐位宽（如 `: int8`、`: float32`）
 	if fn.ReturnType != "" {
-		val = t.coerceNumeric(block, val, t.inferTypeFromExprWithContext(stmt.Values[0]), fn.ReturnType)
+		val = t.coerceReturnOrArg(block, val, stmt.Values[0], fn.ReturnType)
 	}
 	t.setFnReturn(fn, block, &nir.ReturnInst{Val: val})
 }
@@ -1784,4 +1791,18 @@ func (t *Translator) emitStoreWideTaskResult(block *nir.BasicBlock, val nir.Valu
 	block.AddInst(&nir.CallInst{Func: "nsoar_task_store_result_hi",
 		Args: []nir.Value{taskVR, hi64}, RetType: "void"})
 	return lo
+}
+
+// coerceReturnOrArg 返回值/实参位置的数值对齐：常量已按 128 位目标
+// 强制计算时（constExprTyp），值就是目标类型，不能再按源码推断的 i64
+// 做二次 sext（会生成 `sext i128 to i128` 非法 IR）。
+func (t *Translator) coerceReturnOrArg(block *nir.BasicBlock, v nir.Value, expr parser.Expr, target string) nir.Value {
+	src := t.inferTypeFromExprWithContext(expr)
+	if forced := t.constExprTyp; forced != "" {
+		if forced == target {
+			src = target
+		}
+		t.constExprTyp = ""
+	}
+	return t.coerceNumeric(block, v, src, target)
 }

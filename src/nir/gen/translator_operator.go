@@ -70,6 +70,22 @@ func (t *Translator) translateInfix(fn *nir.Function, block *nir.BasicBlock, exp
 	leftType := t.inferTypeFromExprWithContext(expr.Left)
 	rightType := t.inferTypeFromExprWithContext(expr.Right)
 
+	// 128 位目标 + 纯常量整数表达式：按目标宽度计算。
+	// `val x i128 = maxi64 + 1` 若沿用操作数推断的 i64，会先回绕再符号
+	// 扩展成 -2^63；按 i128 计算得到正确的 2^63。无注解的普通表达式
+	// （含变量/调用）不受影响——只认字面量/前缀/常量二元组合。
+	// 注意只改**结果类型**，操作数仍按各自的推断类型 coerce（i64 → i128
+	// 需要真正的 sext；直接把操作数类型声称成 i128 会漏掉转换，生成
+	// `add i128` 带 i64 常量/值的非法 IR）。
+	constForceTyp := ""
+	if h := t.intExprHint; (h == "i128" || h == "u128") &&
+		isConstIntExpr(expr.Left) && isConstIntExpr(expr.Right) {
+		switch expr.Operator {
+		case "+", "-", "*", "/", "%", "&", "|", "^", "&^", "<<", ">>":
+			constForceTyp = h
+		}
+	}
+
 	// 确定操作类型
 	typ := leftType
 	if typ == "" {
@@ -96,10 +112,16 @@ func (t *Translator) translateInfix(fn *nir.Function, block *nir.BasicBlock, exp
 		switch expr.Operator {
 		case "+", "-", "*":
 			typ = t.commonIntNirType(leftType, rightType, expr.Left, expr.Right)
+			if constForceTyp != "" {
+				typ = constForceTyp
+			}
 			left = t.coerceNumeric(block, left, leftType, typ)
 			right = t.coerceNumeric(block, right, rightType, typ)
 		case "/", "%":
 			typ = t.commonIntNirType(leftType, rightType, expr.Left, expr.Right)
+			if constForceTyp != "" {
+				typ = constForceTyp
+			}
 			if n, ok := parseNirNumeric(typ); ok && n.bits < 64 {
 				// 运行时 nsoar_div_i64/mod_i64 按 i64 计算：先拓宽再截断
 				left = t.coerceNumeric(block, left, leftType, "i64")
@@ -117,6 +139,9 @@ func (t *Translator) translateInfix(fn *nir.Function, block *nir.BasicBlock, exp
 			right = t.coerceNumeric(block, right, rightType, typ)
 		case "&", "|", "^", "&^":
 			typ = t.commonIntNirType(leftType, rightType, expr.Left, expr.Right)
+			if constForceTyp != "" {
+				typ = constForceTyp
+			}
 			left = t.coerceNumeric(block, left, leftType, typ)
 			right = t.coerceNumeric(block, right, rightType, typ)
 		case "<<", ">>":
@@ -131,9 +156,17 @@ func (t *Translator) translateInfix(fn *nir.Function, block *nir.BasicBlock, exp
 			if leftType == "i128" || leftType == "u128" {
 				calc = leftType
 			}
+			// 128 位目标 + 常量：按目标宽度计算（`val x i128 = 1 << 64`）。
+			if constForceTyp != "" {
+				typ = constForceTyp
+				calc = constForceTyp
+			}
 			left = t.coerceNumeric(block, left, leftType, calc)
 			right = t.coerceNumeric(block, right, rightType, "i64")
 		}
+	}
+	if constForceTyp != "" {
+		t.constExprTyp = typ
 	}
 
 	switch expr.Operator {
@@ -382,6 +415,25 @@ func isIntLiteralExpr(e parser.Expr) bool {
 	case *parser.PrefixExpr:
 		if x.Operator == "-" || x.Operator == "+" {
 			return isIntLiteralExpr(x.Right)
+		}
+	}
+	return false
+}
+
+// isConstIntExpr 判断表达式是否纯由整数字面量/符号/整数二元运算组成
+// （可在 128 位目标下安全地按目标宽度求值）。
+func isConstIntExpr(e parser.Expr) bool {
+	switch x := e.(type) {
+	case *parser.IntLit:
+		return true
+	case *parser.PrefixExpr:
+		if x.Operator == "-" || x.Operator == "+" {
+			return isConstIntExpr(x.Right)
+		}
+	case *parser.InfixExpr:
+		switch x.Operator {
+		case "+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^", "&^":
+			return isConstIntExpr(x.Left) && isConstIntExpr(x.Right)
 		}
 	}
 	return false

@@ -923,6 +923,14 @@ func (a *Analyzer) checkInfixOperatorTypes(op string, leftType, rightType *core.
 				if width == 0 {
 					width = 64
 				}
+				// 显式 i128/u128 目标 + 常量左操作数：按 128 位宽度判界
+				// （`val x i128 = 1 << 64` 合法；未定型表达式仍按 i64 拒绝）。
+				if a.intExprTypeHint != nil &&
+					(a.intExprTypeHint.Kind == core.TypeI128 || a.intExprTypeHint.Kind == core.TypeU128) {
+					if _, isConstLeft := integerLiteralValue(leftExpr); isConstLeft {
+						width = 128
+					}
+				}
 				if n < 0 {
 					a.diags.Error(pos, "移位位数为负")
 				} else if n >= width {

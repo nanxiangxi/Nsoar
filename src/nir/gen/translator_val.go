@@ -177,6 +177,8 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 
 		var initVal nir.Value
 		if i < len(stmt.Values) && stmt.Values[i] != nil {
+			// 清掉上一条语句遗留的「常量已按 128 位强制计算」标记。
+			t.constExprTyp = ""
 			// 检查是否是闭包表达式
 			if closureExpr, isClosure := stmt.Values[i].(*parser.ClosureExpr); isClosure {
 				// 翻译闭包：生成独立函数并构造闭包对象 [fnptr, captures...]
@@ -279,9 +281,14 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 					savedMapHint := t.mapValueHint
 					savedMapKeyHint := t.mapKeyHint
 					savedEnumHint := t.enumInstanceHint
+					savedIntHint := t.intExprHint
 					t.arrayElemHint = declaredArrayElem
 					t.mapValueHint = declaredMapVal
 					t.mapKeyHint = declaredMapKey
+					// 128 位标量目标：常量算术按 i128/u128 计算（见 intExprHint）。
+					if typ == "i128" || typ == "u128" {
+						t.intExprHint = typ
+					}
 					// 泛型枚举实例注解：`val b Maybe<i64> = Maybe.None` 让 RHS
 					// 的 `Maybe.None`（无实参）推断出实例类型（D380）。
 					if strings.Contains(typ, "<") && t.genericEnums[func() string {
@@ -298,6 +305,7 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 					t.mapValueHint = savedMapHint
 					t.mapKeyHint = savedMapKeyHint
 					t.enumInstanceHint = savedEnumHint
+					t.intExprHint = savedIntHint
 				}
 
 				// 如果表达式设置了 switchMergeBlock（如错误处理），切换到新块
@@ -518,6 +526,14 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 			src := ""
 			if i < len(stmt.Values) && stmt.Values[i] != nil {
 				src = t.inferTypeFromExprWithContext(stmt.Values[i])
+			}
+			// 常量表达式已按 128 位目标强制计算：值就是目标类型，
+			// 不能再按源码推断的 i64 做二次转换（会生成 sext i128 to i128）。
+			if forced := t.constExprTyp; forced != "" {
+				if forced == typ {
+					src = typ
+				}
+				t.constExprTyp = ""
 			}
 			initVal = t.coerceNumeric(block, initVal, src, typ)
 		}

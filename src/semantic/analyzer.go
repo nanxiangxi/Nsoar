@@ -25,6 +25,13 @@ type Analyzer struct {
 	// TargetOS 目标平台 OS（windows/linux/macos/ios/android/harmonyos…）。
 	// 为空时按桌面语义处理（兼容直接调用语义分析器的测试/LSP）。
 	TargetOS string
+	// arrayElemTypeHint 显式数组注解（val xs []i128 = [...]）提供的元素类型。
+	// 分析初始化表达式时优先于首元素推断：否则 `[]i128 = [maxi64 + 1]` 会先
+	// 按推断的 i64 报「常量超出 i64」。
+	arrayElemTypeHint *core.Type
+	// intExprTypeHint 显式标量注解（val x i128 = ...）在分析初始化表达式时
+	// 提供的目标整数类型：常量移位 `1 << 64` 需要按 i128 目标位宽判界。
+	intExprTypeHint *core.Type
 	// MergedPackage 本次分析的 Program 是多源文件合并而成（标准库包 /
 	// 运行时内核）。此时「同包跨文件访问本文件私有符号」规则不适用——
 	// 合并本来就是当一个整体编译单元处理。

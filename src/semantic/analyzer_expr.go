@@ -403,9 +403,18 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {	if expr == nil {
 		}
 		// 检查数组元素类型一致性
 		if len(e.Elems) > 0 {
-			// 元素类型以首元素推断值为准：Big 字面量（2^127 等）推断为 i128，
-			// 逐元素按该类型校验，避免越过 i128 上限的值被 LLVM 截断。
-			if elemType := InferExprType(e.Elems[0], a.st); elemType != nil {
+			// 显式注解优先（val xs []i128 = [...]）：Big 常量按声明元素类型
+			// 校验，避免 `[]i128 = [maxi64 + 1]` 先按推断的 i64 报越界。
+			// 注意：一致性检查仍按元素自身推断类型进行——嵌套数组/结构体
+			// 字面量的推断类型本来就不等于声明元素类型（它们由名字/形状表示）。
+			elemHint := a.arrayElemTypeHint
+			if elemHint != nil {
+				for _, el := range e.Elems {
+					a.checkBigLiteralTarget(el, elemHint, el.GetPos())
+				}
+			} else if elemType := InferExprType(e.Elems[0], a.st); elemType != nil {
+				// 元素类型以首元素推断值为准：Big 字面量（2^127 等）推断为 i128，
+				// 逐元素按该类型校验，避免越过 i128 上限的值被 LLVM 截断。
 				for _, el := range e.Elems {
 					a.checkBigLiteralTarget(el, elemType, el.GetPos())
 				}
@@ -416,6 +425,13 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {	if expr == nil {
 			for i := 1; i < len(e.Elems); i++ {
 				elemType := InferExprType(e.Elems[i], a.st)
 				if firstType != nil && elemType != nil && !firstType.Equals(elemType) {
+					// 声明了元素类型时，两个元素都按声明类型可表示（字面量
+					// 窄化/拓宽）就不算不一致：`[]i128 = [1, maxi64 + 1]`。
+					if hint := a.arrayElemTypeHint; hint != nil && hint.IsInteger() &&
+						firstType.IsInteger() && elemType.IsInteger() &&
+						a.literalCompatHandled(e.Elems[i], hint, e.Elems[i].GetPos()) {
+						continue
+					}
 					// Option.None 的占位类型（Option_never）元素类型待定，可与任何
 					// Option<T> 共存（D381）：`[Option.Some(Box.Wrap(5)), Option.None]`。
 					if isOptionPlaceholderType(elemType) || isOptionPlaceholderType(firstType) {

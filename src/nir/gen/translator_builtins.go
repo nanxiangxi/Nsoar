@@ -720,6 +720,11 @@ func (t *Translator) translateArrayLit(fn *nir.Function, block *nir.BasicBlock, 
 		// `[]Option<Box<i64>>{..., Option.None}` 的 None 需要 elemHint。
 		savedElemOptHint := t.optionElemHint
 		savedElemOptSrcHint := t.optionElemSrcHint
+		// 128 位元素：常量算术按元素类型计算（`[]i128 = [maxi64 + 1]`）。
+		savedIntHint := t.intExprHint
+		if elemType == "i128" || elemType == "u128" {
+			t.intExprHint = elemType
+		}
 		if strings.HasPrefix(elemType, "Option_") {
 			t.optionElemHint = optionElemNIRType(elemType)
 			// elemType 是 NIR 名 `Option_Box<i64>`，元素源码名取 `Option_` 之后。
@@ -748,6 +753,7 @@ func (t *Translator) translateArrayLit(fn *nir.Function, block *nir.BasicBlock, 
 		t.enumInstanceHint = savedElemEnumHint
 		t.optionElemHint = savedElemOptHint
 		t.optionElemSrcHint = savedElemOptSrcHint
+		t.intExprHint = savedIntHint
 		// if/switch/match 表达式在合流块产值：元素写入必须发射到合流块
 		block = t.consumeMergeBlock(block)
 		// 借用视图作为数组元素：槽位持有独立所有权，必须先物化副本
@@ -775,6 +781,19 @@ func (t *Translator) translateArrayLit(fn *nir.Function, block *nir.BasicBlock, 
 		if n, ok := parseNirNumeric(elemType); ok && !n.isFloat && n.bits < 64 {
 			elemVal = t.coerceNumeric(block, elemVal,
 				t.inferTypeFromExprWithContext(elem), "i64")
+		}
+		// 128 位元素：窄值必须扩到 i128/u128（裸字面量 1 写入 i128 槽
+		// 若不扩展，高半字是未初始化内存）。常量算术已按元素类型计算时
+		// （constExprTyp）跳过二次转换。
+		if elemType == "i128" || elemType == "u128" {
+			srcT := t.inferTypeFromExprWithContext(elem)
+			if forced := t.constExprTyp; forced != "" {
+				if forced == elemType {
+					srcT = elemType
+				}
+				t.constExprTyp = ""
+			}
+			elemVal = t.coerceNumeric(block, elemVal, srcT, elemType)
 		}
 		idxVal := &nir.ConstInt{Val: int64(i)}
 		block.AddInst(&nir.ArrSetInst{Arr: vr, Index: idxVal, Val: elemVal, ElemType: elemType,
@@ -1087,9 +1106,15 @@ func (t *Translator) structLitSets(fn *nir.Function, block *nir.BasicBlock, expr
 		savedArrayHint := t.arrayElemHint
 		savedMapHint := t.mapValueHint
 		savedMapKeyHint := t.mapKeyHint
+		savedIntHint := t.intExprHint
 		t.arrayElemHint = ""
 		t.mapValueHint = ""
 		t.mapKeyHint = ""
+		// 128 位字段：常量值按字段类型计算（`S { v: maxi64 + 1 }`）。
+		if (fieldType == "i128" || fieldType == "u128") && isConstIntExpr(valExpr) {
+			t.intExprHint = fieldType
+		}
+		t.constExprTyp = ""
 		if isArrayNIRType(fieldType) {
 			t.arrayElemHint = arrayElemNIRType(fieldType)
 		} else if strings.HasPrefix(fieldType, "map[") {
@@ -1118,6 +1143,7 @@ func (t *Translator) structLitSets(fn *nir.Function, block *nir.BasicBlock, expr
 		t.mapValueHint = savedMapHint
 		t.mapKeyHint = savedMapKeyHint
 		t.enumInstanceHint = savedFieldHint
+		t.intExprHint = savedIntHint
 		// if/switch/match 表达式在合流块产值：字段写入必须发射到合流块
 		block = t.consumeMergeBlock(block)
 		// 线性核心：视图作为结构体字段值 → 物化独立副本。
@@ -1149,7 +1175,7 @@ func (t *Translator) structLitSets(fn *nir.Function, block *nir.BasicBlock, expr
 		}
 		// 未定型字面量按字段类型窄化（语义层已做可表示性检查）；
 		// 同时覆盖数值拓宽/浮点转换。
-		val = t.coerceNumeric(block, val, t.inferTypeFromExprWithContext(valExpr), fieldType)
+		val = t.coerceReturnOrArg(block, val, valExpr, fieldType)
 		// Option<T> 本体可能在调用帧里（D266 无分配）：装进容器字段必须深拷贝成
 		// 堆块，否则容器析构会在栈地址上 free，且帧被下次 recv 复用时字段被改写（D299）
 		val = t.cloneBoolBodyForContainer(block, val, fieldType, !t.isFreshStructExpr(valExpr))

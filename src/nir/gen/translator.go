@@ -264,6 +264,14 @@ type Translator struct {
 	// 已放弃发送端身份的通道变量（避免重复释放）。
 	// 数组字面量的目标元素类型（由 val 声明的 []T 注解提供）
 	arrayElemHint string
+	// intExprHint 显式 i128/u128 标量注解提供的目标类型：常量算术
+	// （maxi64 + 1 等）在 128 位目标下必须按 i128 计算，否则先按 i64
+	// 回绕再符号扩展 → 错误的 128 位值。
+	intExprHint string
+	// constExprTyp 最近一次按 128 位目标强制计算的常量表达式类型。
+	// translateVal 的后置数值转换据此跳过二次转换（值已经是目标类型，
+	// 按源码推断的 i64 再 sext 会生成 `sext i128 to i128` 非法 IR）。
+	constExprTyp string
 	// enumInstanceHint 泛型枚举变体值的上下文实例类型（D380）：声明
 	// `val b Maybe<i64> = Maybe.None` 时，RHS 的 `Maybe.None` 无类型实参，
 	// 靠本 hint 推断 T→归一化名 `Maybe<i64>`。

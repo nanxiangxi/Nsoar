@@ -1281,8 +1281,18 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 			m := t.translateRootForMutation(fn, block, infix.Left)
 			// 键：运行时 nsoar_map_set 内部拷贝 → 无需 retain
 			key := t.translateExpr(fn, block, expr.Args[0])
+			// Map 值类型 128 位时，常量值按目标宽度计算
+			// （`m.set("k", maxi64 + 1)` 之前按 i64 回绕）。
+			_, recvValT := splitMapNIRType(t.inferTypeFromExprWithContext(infix.Left))
+			savedIntHint := t.intExprHint
+			if (recvValT == "i128" || recvValT == "u128") && isConstIntExpr(expr.Args[1]) {
+				t.intExprHint = recvValT
+			}
+			t.constExprTyp = ""
 			// 值为字符串别名：retain（Map 持有独立引用，深释放时按引用计数平衡）
 			val := t.retainExprValue(fn, block, expr.Args[1])
+			t.intExprHint = savedIntHint
+			t.constExprTyp = ""
 			// arena 值入 Map：编译器自动晋升（深克隆到堆）
 			promotedVal, promoted := t.promoteArenaArg(fn, block, expr.Args[1], val, nir.PromoteStore)
 			if promoted {
@@ -1673,6 +1683,8 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 		savedArrayHint := t.arrayElemHint
 		savedMapValueHint := t.mapValueHint
 		savedMapKeyHint := t.mapKeyHint
+		savedIntHint := t.intExprHint
+		t.constExprTyp = ""
 		if targetFn != nil {
 			if sts := t.fnParamSrcTypes[targetFn.Name]; i < len(sts) {
 				if st := sts[i]; st != "" {
@@ -1696,6 +1708,9 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 			}
 			if srcType != "" {
 				pt := t.nirTypeOfSource(srcType)
+				if (pt == "i128" || pt == "u128") && isConstIntExpr(arg) {
+					t.intExprHint = pt
+				}
 				if _, isArr := arg.(*parser.ArrayLit); isArr && isArrayNIRType(pt) {
 					t.arrayElemHint = t.nirTypeOfSource(arrayElemNIRType(pt))
 				}
@@ -1773,13 +1788,21 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 		t.arrayElemHint = savedArrayHint
 		t.mapValueHint = savedMapValueHint
 		t.mapKeyHint = savedMapKeyHint
+		t.intExprHint = savedIntHint
 		block = t.consumeMergeBlock(block)
 		// 数值实参按形参声明类型做拓宽/收窄（规范：整数字面量与拓宽路径可隐式转换）。
 		// 语义层已校验兼容性；这里负责让 LLVM 调用签名与实参位宽一致。
 		if targetFn != nil && pi < len(targetFn.Params) &&
 			!strings.HasPrefix(targetFn.Params[pi].Type, "fn_") {
-			argVal = t.coerceNumeric(block, argVal,
-				t.inferTypeFromExprWithContext(arg), targetFn.Params[pi].Type)
+			srcT := t.inferTypeFromExprWithContext(arg)
+			// 常量已按 128 位形参类型强制计算：值就是形参类型，跳过二次转换。
+			if forced := t.constExprTyp; forced != "" {
+				if forced == targetFn.Params[pi].Type {
+					srcT = forced
+				}
+				t.constExprTyp = ""
+			}
+			argVal = t.coerceNumeric(block, argVal, srcT, targetFn.Params[pi].Type)
 		}
 		// arena 值（继承函数返回 / Ownership=OwnInCalleeRegion 变量）交给
 		// 可变参数：所有权转移给被调方，被调方收尾会深释放。arena 本体归
