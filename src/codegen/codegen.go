@@ -3590,11 +3590,11 @@ func (cg *Codegen) emitArrPush(inst *nir.ArrPushInst) {
 	cg.output.WriteString(fmt.Sprintf("  %s = mul i64 %s, %d\n", off, lenv, elemSize))
 	cg.output.WriteString(fmt.Sprintf("  %s = getelementptr i8, i8* %s, i64 %s\n", dst, arr, off))
 	if inlineElem {
-		// 内联值结构体元素：按本体大小整块字节复制（已在临时槽完成字段级
-		// 复制与 ARC retain，这里只搬运字节）。
-		cg.ensureRuntimeDecl("void", "nsoar_mem_copy", "i8*, i8*, i64")
-		cg.output.WriteString(fmt.Sprintf("  call void @nsoar_mem_copy(i8* %s, i8* %s, i64 %d)\n",
-			dst, ptrVar, elemSize))
+		// 内联值结构体元素：源临时槽已完成字段级复制（ARC retain），
+		// 快路径只需按字节搬进数组槽。emitSlotCopy 会把 ≤64 字节的
+		// 拷贝展开成 i64 搬运（trees 的 Node 24B 每节点省一次真实调用）。
+		cg.emitSlotCopy(dst, ptrVar, strconv.FormatInt(elemSize, 10),
+			fmt.Sprintf("%%apc.%d", n))
 	} else {
 		switch elemSize {
 		case 1, 2, 4, 8:
