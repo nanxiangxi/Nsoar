@@ -177,6 +177,12 @@ nsoar build path/to/project # 指定项目目录
 
 **当前实际可出产物的目标（D317 实测）**：
 
+> 注意：「可出产物」只表示交叉编译/链接成功，**不等于**该平台已跑过全量
+> conformance、std、泄漏套件与真实设备验证。当前只有 Windows
+> `windows-gnu-amd64` 与 Ubuntu 主机跑过完整门禁；Android/iOS/HarmonyOS/
+> macOS 仍属于「可构建、待系统性验证」阶段，详见
+> `docs/开发流程/平台支持验证矩阵.md`。
+
 | 目标 | 状态 | 说明 |
 |---|---|---|
 | `windows-gnu-amd64` | ✅ 完整可用 | 随附 llvm-mingw + mingw 系统根 + C 平台桩 |
