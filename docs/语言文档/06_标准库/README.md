@@ -623,7 +623,8 @@ if ok {
 | `compress.Compress(data) : string` | gzip 压缩（固定 Huffman + LZ77） |
 | `compress.Decompress(data, maxBytes) : string !GzipError` | 解压；超过 `maxBytes` 返回 `GzipError.TooLarge`，校验 CRC32/ISIZE；错误：`BadHeader`/`BadData`/`TooLarge`/`Checksum` |
 
-解压必须给输出上限（防压缩炸弹）。
+解压必须给输出上限（防压缩炸弹）。DEFLATE、CRC32、gzip 头尾与 zip
+中央目录都是纯 Nsoar 实现（运行时只提供内存原语）。
 
 ### zip（只读）
 

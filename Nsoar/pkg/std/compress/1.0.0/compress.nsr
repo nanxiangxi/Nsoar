@@ -1,64 +1,31 @@
 package compress
+
 impt "strlib"
 
 // ============================================================================
-// compress —— gzip（RFC 1952）压缩与解压
+// compress —— gzip 与 zip（纯 Nsoar 实现）
 //
-//   val packed := compress.Compress(text)
-//   val text2 := compress.Decompress(packed, 1_000_000) !> { ... }
-//
-// 解压必须传输出上限（字节）：超过即返回 GzipError::TooLarge，
-// 不会无限增长内存。校验 gzip 尾部的 CRC32 与 ISIZE。
-// 安全边界见 docs/开发流程/加密与压缩安全边界.md。
+// DEFLATE（RFC 1951）的 inflate/deflate、CRC32、gzip 头尾、zip 中央目录
+// 全部在本文件用 Nsoar 实现；运行时只提供 mem.alloc/realloc/free 等
+// 平台原语。安全边界见 docs/开发流程/加密与压缩安全边界.md。
 // ============================================================================
 
-intrinsic fn __gzip_compress_str(data string) : string
-intrinsic fn __gzip_decompress_str(data string, max i64) : string
-intrinsic fn __gzip_error() : i64
+val LenBase []i64 = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258]
+val LenExtra []i64 = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0]
+val DistBase []i64 = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577]
+val DistExtra []i64 = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13]
 
-// Compress 返回 gzip 压缩后的二进制串。
-fn Compress(data string) : string
+fn tGet(p ptr, i i64) : i64
 {
-    r> __gzip_compress_str(data)
+    r> p.offset(i * 8).cast<i64>().load()
 }
 
-// Decompress 解压 gzip；maxBytes 是允许的最大输出字节数。
-fn Decompress(data string, maxBytes i64) : string !GzipError
+fn tSet(p ptr, i i64, v i64)
 {
-    if data.len() == 0
-    {
-        r> GzipError::BadHeader
-    }
-    if maxBytes <= 0
-    {
-        r> GzipError::TooLarge
-    }
-    val out := __gzip_decompress_str(data, maxBytes)
-    if out.len() == 0
-    {
-        val e := __gzip_error()
-        if e == 0
-        {
-            r> ""
-        }
-        if e == 1
-        {
-            r> GzipError::BadHeader
-        }
-        if e == 3
-        {
-            r> GzipError::TooLarge
-        }
-        if e == 4
-        {
-            r> GzipError::Checksum
-        }
-        r> GzipError::BadData
-    }
-    r> out
+    p.offset(i * 8).cast<i64>().store(v)
 }
 
-// crc32 标准 CRC-32（IEEE 802.3，zip/gzip 共用）。
+// crc32 标准 CRC-32（IEEE 802.3）。
 fn crc32(data string) : i64
 {
     val mut crc := 0xffffffff
@@ -84,30 +51,842 @@ fn crc32(data string) : i64
     r> crc ^ 0xffffffff
 }
 
-// ============================================================================
-// zip（只读）—— 中央目录解析 + 条目解压
-//
-// 安全规则（docs/开发流程/加密与压缩安全边界.md）：
-//   - 条目数 <= 10000，条目名 <= 1024 字节；
-//   - 解压必须传输出上限，超过即 TooLarge；
-//   - 解包前用 ZipSafeName 拒绝 `..` 段、绝对路径、盘符、反斜杠；
-//   - 校验 CRC32 与声明的解压大小。
-// 不支持 Zip64（0xFFFFFFFF 尺寸/偏移）与加密条目。
-// ============================================================================
-
-intrinsic fn __inflate_raw_str(data string, max i64) : string
-
-fn zipU16(s string, off i64) : i64
+fn rdU16(s string, off i64) : i64
 {
     r> strlib.ByteAt(s, off) | (strlib.ByteAt(s, off + 1) << 8)
 }
 
-fn zipU32(s string, off i64) : i64
+fn rdU32(s string, off i64) : i64
 {
     r> strlib.ByteAt(s, off) | (strlib.ByteAt(s, off + 1) << 8) |
         (strlib.ByteAt(s, off + 2) << 16) | (strlib.ByteAt(s, off + 3) << 24)
 }
 
+// ============================================================================
+// inflate（RFC 1951）
+// ============================================================================
+
+struct Inflate
+{
+    data string
+    pos i64
+    buf i64
+    cnt i64
+    bad bool
+    out ptr
+    outLen i64
+    outSize i64
+    maxOut i64
+    err i64
+    litC ptr
+    litS ptr
+    distC ptr
+    distS ptr
+    lens ptr
+}
+
+impl Inflate
+{
+    fn New(data string, maxOut i64) : Inflate
+    {
+        val mut cap := 65536
+        if maxOut > 0 && maxOut < cap
+        {
+            cap = maxOut
+        }
+        if cap <= 0
+        {
+            cap = 1
+        }
+        r> Inflate {
+            data: data
+            pos: 0
+            buf: 0
+            cnt: 0
+            bad: false
+            out: mem.alloc(cap)
+            outLen: 0
+            outSize: cap
+            maxOut: maxOut
+            err: 0
+            litC: mem.alloc(16 * 8)
+            litS: mem.alloc(288 * 8)
+            distC: mem.alloc(16 * 8)
+            distS: mem.alloc(288 * 8)
+            lens: mem.alloc(400 * 8)
+        }
+    }
+
+    fn self mut Free()
+    {
+        mem.free(self.out)
+        mem.free(self.litC)
+        mem.free(self.litS)
+        mem.free(self.distC)
+        mem.free(self.distS)
+        mem.free(self.lens)
+    }
+
+    fn self mut Get(n i64) : i64
+    {
+        for self.cnt < n
+        {
+            if self.pos >= self.data.len()
+            {
+                self.bad = true
+                r> 0
+            }
+            self.buf = self.buf | (strlib.ByteAt(self.data, self.pos) << self.cnt)
+            self.pos = self.pos + 1
+            self.cnt = self.cnt + 8
+        }
+        val mask := (1 << n) - 1
+        val v := self.buf & mask
+        self.buf = self.buf >> n
+        self.cnt = self.cnt - n
+        r> v
+    }
+
+    fn self mut Put(b i64)
+    {
+        if self.maxOut > 0 && self.outLen >= self.maxOut
+        {
+            self.err = 3
+            r>
+        }
+        if self.outLen >= self.outSize
+        {
+            val mut ns := self.outSize * 2
+            if self.maxOut > 0 && ns > self.maxOut
+            {
+                ns = self.maxOut
+            }
+            val np := mem.realloc(self.out, ns)
+            if np.isNull()
+            {
+                self.err = 3
+                r>
+            }
+            self.out = np
+            self.outSize = ns
+        }
+        self.out.offset(self.outLen).cast<u8>().store(u8(b))
+        self.outLen = self.outLen + 1
+    }
+
+    // Build 从 self.lens[base..base+n) 构造规范 Huffman 表。
+    fn self mut Build(c ptr, s ptr, base i64, n i64) : bool
+    {
+        val mut len := 0
+        for len < 16
+        {
+            tSet(c, len, 0)
+            len = len + 1
+        }
+        val mut i := 0
+        for i < n
+        {
+            val l := tGet(self.lens, base + i)
+            tSet(c, l, tGet(c, l) + 1)
+            i = i + 1
+        }
+        if tGet(c, 0) == n
+        {
+            r> true
+        }
+        val mut left := 1
+        len = 1
+        for len < 16
+        {
+            left = left << 1
+            left = left - tGet(c, len)
+            if left < 0
+            {
+                r> false
+            }
+            len = len + 1
+        }
+        val offs := mem.alloc(16 * 8)
+        tSet(offs, 1, 0)
+        len = 1
+        for len < 15
+        {
+            tSet(offs, len + 1, tGet(offs, len) + tGet(c, len))
+            len = len + 1
+        }
+        i = 0
+        for i < n
+        {
+            val l := tGet(self.lens, base + i)
+            if l != 0
+            {
+                val o := tGet(offs, l)
+                tSet(s, o, i)
+                tSet(offs, l, o + 1)
+            }
+            i = i + 1
+        }
+        mem.free(offs)
+        r> true
+    }
+
+    fn self mut Decode(c ptr, s ptr) : i64
+    {
+        val mut code := 0
+        val mut first := 0
+        val mut index := 0
+        val mut len := 1
+        for len < 16
+        {
+            code = code | self.Get(1)
+            if self.bad
+            {
+                r> -1
+            }
+            val cnt := tGet(c, len)
+            if code - first < cnt
+            {
+                r> tGet(s, index + (code - first))
+            }
+            index = index + cnt
+            first = (first + cnt) << 1
+            code = code << 1
+            len = len + 1
+        }
+        r> -1
+    }
+
+    fn self mut FixedTables() : bool
+    {
+        val mut i := 0
+        for i < 144
+        {
+            tSet(self.lens, i, 8)
+            i = i + 1
+        }
+        for i < 256
+        {
+            tSet(self.lens, i, 9)
+            i = i + 1
+        }
+        for i < 280
+        {
+            tSet(self.lens, i, 7)
+            i = i + 1
+        }
+        for i < 288
+        {
+            tSet(self.lens, i, 8)
+            i = i + 1
+        }
+        if !self.Build(self.litC, self.litS, 0, 288)
+        {
+            r> false
+        }
+        i = 0
+        for i < 30
+        {
+            tSet(self.lens, i, 5)
+            i = i + 1
+        }
+        r> self.Build(self.distC, self.distS, 0, 30)
+    }
+
+    fn self mut Codes() : bool
+    {
+        val order := [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
+        val hlit := self.Get(5) + 257
+        val hdist := self.Get(5) + 1
+        val hclen := self.Get(4) + 4
+        if self.bad || hlit > 286 || hdist > 30
+        {
+            r> false
+        }
+        val mut i := 0
+        for i < 19
+        {
+            tSet(self.lens, 320 + i, 0)
+            i = i + 1
+        }
+        i = 0
+        for i < hclen
+        {
+            if i >= order.len()
+            {
+                r> false
+            }
+            tSet(self.lens, 320 + order[i], self.Get(3))
+            i = i + 1
+        }
+        if self.bad || !self.Build(self.distC, self.distS, 320, 19)
+        {
+            r> false
+        }
+        val total := hlit + hdist
+        val mut n := 0
+        for n < total
+        {
+            val c := self.Decode(self.distC, self.distS)
+            if c < 0
+            {
+                r> false
+            }
+            if c < 16
+            {
+                tSet(self.lens, n, c)
+                n = n + 1
+            }
+            else
+            {
+                val mut v0 := 0
+                val mut rep := 0
+                if c == 16
+                {
+                    if n == 0
+                    {
+                        r> false
+                    }
+                    v0 = tGet(self.lens, n - 1)
+                    rep = 3 + self.Get(2)
+                }
+                else if c == 17
+                {
+                    rep = 3 + self.Get(3)
+                }
+                else
+                {
+                    rep = 11 + self.Get(7)
+                }
+                if self.bad || n + rep > total
+                {
+                    r> false
+                }
+                for rep > 0
+                {
+                    tSet(self.lens, n, v0)
+                    n = n + 1
+                    rep = rep - 1
+                }
+            }
+        }
+        if !self.Build(self.litC, self.litS, 0, hlit)
+        {
+            r> false
+        }
+        r> self.Build(self.distC, self.distS, 286, hdist)
+    }
+
+    fn self mut CodesBlock() : bool
+    {
+        for self.err == 0
+        {
+            val sym := self.Decode(self.litC, self.litS)
+            if sym < 0 || self.bad
+            {
+                r> false
+            }
+            if sym < 256
+            {
+                self.Put(sym)
+                if self.err != 0
+                {
+                    r> false
+                }
+                continue
+            }
+            if sym == 256
+            {
+                r> true
+            }
+            val li := sym - 257
+            if li < 0 || li >= LenBase.len()
+            {
+                r> false
+            }
+            if li >= LenExtra.len()
+            {
+                r> false
+            }
+            val eb := LenExtra[li]
+            val mut l := LenBase[li]
+            if eb > 0
+            {
+                l = l + self.Get(eb)
+            }
+            val di := self.Decode(self.distC, self.distS)
+            if di < 0 || di >= DistBase.len()
+            {
+                r> false
+            }
+            if di >= DistExtra.len()
+            {
+                r> false
+            }
+            val db := DistExtra[di]
+            val mut d := DistBase[di]
+            if db > 0
+            {
+                d = d + self.Get(db)
+            }
+            if self.bad || d > self.outLen
+            {
+                r> false
+            }
+            for l > 0
+            {
+                self.Put(i64(self.out.offset(self.outLen - d).cast<u8>().load()))
+                if self.err != 0
+                {
+                    r> false
+                }
+                l = l - 1
+            }
+        }
+        r> false
+    }
+
+    fn self mut Run() : bool
+    {
+        if self.maxOut <= 0
+        {
+            self.maxOut = 64 * 1024 * 1024
+        }
+        for true
+        {
+            val hdr := self.Get(3)
+            if self.bad
+            {
+                r> false
+            }
+            val typ := (hdr >> 1) & 3
+            if typ == 0
+            {
+                self.buf = 0
+                self.cnt = 0
+                if self.pos + 4 > self.data.len()
+                {
+                    r> false
+                }
+                val ln := rdU16(self.data, self.pos)
+                val nl := rdU16(self.data, self.pos + 2)
+                self.pos = self.pos + 4
+                if (ln ^ 0xffff) != nl || self.pos + ln > self.data.len()
+                {
+                    r> false
+                }
+                val mut k := 0
+                for k < ln
+                {
+                    self.Put(strlib.ByteAt(self.data, self.pos))
+                    if self.err != 0
+                    {
+                        r> false
+                    }
+                    self.pos = self.pos + 1
+                    k = k + 1
+                }
+            }
+            else if typ == 1
+            {
+                if !self.FixedTables()
+                {
+                    r> false
+                }
+                if !self.CodesBlock()
+                {
+                    r> false
+                }
+            }
+            else if typ == 2
+            {
+                if !self.Codes()
+                {
+                    r> false
+                }
+                if !self.CodesBlock()
+                {
+                    r> false
+                }
+            }
+            else
+            {
+                r> false
+            }
+            if self.err != 0
+            {
+                r> false
+            }
+            if hdr & 1 != 0
+            {
+                r> true
+            }
+        }
+        r> false
+    }
+}
+
+// inflateRaw 解压原始 DEFLATE 流；返回 (结果, 错误码 0/2/3)。
+fn inflateRaw(data string, maxOut i64) : (string, i64)
+{
+    val mut inf := Inflate.New(data, maxOut)
+    val ok := inf.Run()
+    val mut code := inf.err
+    if !ok && code == 0
+    {
+        code = 2
+    }
+    val mut s := ""
+    if ok && code == 0
+    {
+        s = mem.stringFrom(inf.out, inf.outLen)
+    }
+    inf.Free()
+    r> s, code
+}
+
+// ============================================================================
+// deflate（固定 Huffman + 贪心 LZ77）
+// ============================================================================
+
+struct Deflate
+{
+    p ptr
+    n i64
+    size i64
+    bits i64
+    nbits i64
+    err i64
+}
+
+impl Deflate
+{
+    fn New() : Deflate
+    {
+        r> Deflate { p: mem.alloc(65536), n: 0, size: 65536, bits: 0, nbits: 0, err: 0 }
+    }
+
+    fn self mut Free()
+    {
+        mem.free(self.p)
+    }
+
+    fn self mut Byte(b i64)
+    {
+        if self.n >= self.size
+        {
+            val ns := self.size * 2
+            val np := mem.realloc(self.p, ns)
+            if np.isNull()
+            {
+                self.err = 1
+                r>
+            }
+            self.p = np
+            self.size = ns
+        }
+        self.p.offset(self.n).cast<u8>().store(u8(b))
+        self.n = self.n + 1
+    }
+
+    fn self mut Bit(v i64, n i64)
+    {
+        self.bits = self.bits | (v << self.nbits)
+        self.nbits = self.nbits + n
+        for self.nbits >= 8
+        {
+            self.Byte(self.bits & 0xff)
+            self.bits = self.bits >> 8
+            self.nbits = self.nbits - 8
+        }
+    }
+
+    fn self mut Flush()
+    {
+        if self.nbits > 0
+        {
+            self.Byte(self.bits & 0xff)
+        }
+        self.bits = 0
+        self.nbits = 0
+    }
+
+    // Huff 写固定 Huffman 符号（码按 MSB 优先进入 LSB 位流）。
+    fn self mut Huff(sym i64)
+    {
+        val mut code := 0
+        val mut l := 0
+        if sym < 144
+        {
+            code = 0x30 + sym
+            l = 8
+        }
+        else if sym < 256
+        {
+            code = 0x190 + (sym - 144)
+            l = 9
+        }
+        else if sym < 280
+        {
+            code = sym - 256
+            l = 7
+        }
+        else
+        {
+            code = 0xc0 + (sym - 280)
+            l = 8
+        }
+        val mut rev := 0
+        val mut i := 0
+        for i < l
+        {
+            rev = rev | (((code >> (l - 1 - i)) & 1) << i)
+            i = i + 1
+        }
+        self.Bit(rev, l)
+    }
+
+    fn self mut DistCode(dc i64)
+    {
+        val mut rev := 0
+        val mut k := 0
+        for k < 5
+        {
+            rev = rev | (((dc >> (4 - k)) & 1) << k)
+            k = k + 1
+        }
+        self.Bit(rev, 5)
+    }
+}
+
+fn lenCode(l i64) : (i64, i64, i64)
+{
+    val mut i := 0
+    for i < LenBase.len() && i < LenExtra.len()
+    {
+        val base := LenBase[i]
+        val ex := LenExtra[i]
+        if l >= base && l <= base + ((1 << ex) - 1)
+        {
+            r> 257 + i, ex, l - base
+        }
+        i = i + 1
+    }
+    r> -1, 0, 0
+}
+
+fn distCode(d i64) : (i64, i64, i64)
+{
+    val mut i := 0
+    for i < DistBase.len() && i < DistExtra.len()
+    {
+        val base := DistBase[i]
+        val ex := DistExtra[i]
+        if d >= base && d <= base + ((1 << ex) - 1)
+        {
+            r> i, ex, d - base
+        }
+        i = i + 1
+    }
+    r> -1, 0, 0
+}
+
+// deflateGzip 返回 gzip 压缩数据。
+fn deflateGzip(data string) : (string, i64)
+{
+    val mut d := Deflate.New()
+    d.Byte(0x1f)
+    d.Byte(0x8b)
+    d.Byte(8)
+    d.Byte(0)
+    val mut z := 0
+    for z < 4
+    {
+        d.Byte(0)
+        z = z + 1
+    }
+    d.Byte(0)
+    d.Byte(3)
+    d.Bit(1, 1)
+    d.Bit(1, 2)
+    val head := mem.alloc(65536 * 8)
+    val prev := mem.alloc(32768 * 8)
+    val mut i := 0
+    for i < 65536
+    {
+        tSet(head, i, -1)
+        i = i + 1
+    }
+    i = 0
+    for i < 32768
+    {
+        tSet(prev, i, -1)
+        i = i + 1
+    }
+    i = 0
+    for i < data.len() && d.err == 0
+    {
+        val mut bestLen := 0
+        val mut bestDist := 0
+        if i + 2 < data.len()
+        {
+            val b0 := strlib.ByteAt(data, i)
+            val b1 := strlib.ByteAt(data, i + 1)
+            val b2 := strlib.ByteAt(data, i + 2)
+            val h := ((b0 << 10) ^ (b1 << 5) ^ b2) & 0xffff
+            val mut cand := tGet(head, h)
+            val mut chain := 0
+            for cand >= 0 && chain < 32
+            {
+                val dis := i - cand
+                if dis <= 0 || dis > 32768
+                {
+                    cand = -1
+                    continue
+                }
+                val mut maxl := data.len() - i
+                if maxl > 258
+                {
+                    maxl = 258
+                }
+                val mut l := 0
+                for l < maxl && strlib.ByteAt(data, cand + l) == strlib.ByteAt(data, i + l)
+                {
+                    l = l + 1
+                }
+                if l > bestLen
+                {
+                    bestLen = l
+                    bestDist = dis
+                }
+                cand = tGet(prev, cand & 32767)
+                chain = chain + 1
+            }
+            tSet(prev, i & 32767, tGet(head, h))
+            tSet(head, h, i)
+        }
+        val mut used := false
+        if bestLen >= 3
+        {
+            val lc, eb, ev := lenCode(bestLen)
+            val dc, db, dv := distCode(bestDist)
+            if lc >= 0 && dc >= 0
+            {
+                d.Huff(lc)
+                d.Bit(ev, eb)
+                d.DistCode(dc)
+                d.Bit(dv, db)
+                i = i + bestLen
+                used = true
+            }
+        }
+        if !used
+        {
+            d.Huff(strlib.ByteAt(data, i))
+            i = i + 1
+        }
+    }
+    d.Huff(256)
+    d.Flush()
+    val crc := crc32(data)
+    d.Byte(crc & 0xff)
+    d.Byte((crc >> 8) & 0xff)
+    d.Byte((crc >> 16) & 0xff)
+    d.Byte((crc >> 24) & 0xff)
+    val n := data.len()
+    d.Byte(n & 0xff)
+    d.Byte((n >> 8) & 0xff)
+    d.Byte((n >> 16) & 0xff)
+    d.Byte((n >> 24) & 0xff)
+    mem.free(head)
+    mem.free(prev)
+    val mut s := ""
+    val mut code := d.err
+    if code == 0
+    {
+        s = mem.stringFrom(d.p, d.n)
+    }
+    d.Free()
+    r> s, code
+}
+
+// ============================================================================
+// gzip 公开 API
+// ============================================================================
+
+// Compress 返回 gzip 压缩后的二进制串。
+fn Compress(data string) : string
+{
+    val s, code := deflateGzip(data)
+    r> s
+}
+
+// Decompress 解压 gzip；maxBytes 是允许的最大输出字节数。
+fn Decompress(data string, maxBytes i64) : string !GzipError
+{
+    if data.len() < 18
+    {
+        r> GzipError::BadHeader
+    }
+    if strlib.ByteAt(data, 0) != 0x1f || strlib.ByteAt(data, 1) != 0x8b || strlib.ByteAt(data, 2) != 8
+    {
+        r> GzipError::BadHeader
+    }
+    if maxBytes <= 0
+    {
+        r> GzipError::TooLarge
+    }
+    val flg := strlib.ByteAt(data, 3)
+    val mut pos := 10
+    if flg & 4 != 0
+    {
+        if pos + 2 > data.len()
+        {
+            r> GzipError::BadHeader
+        }
+        pos = pos + 2 + rdU16(data, pos)
+    }
+    if flg & 8 != 0
+    {
+        for pos < data.len() && strlib.ByteAt(data, pos) != 0
+        {
+            pos = pos + 1
+        }
+        pos = pos + 1
+    }
+    if flg & 16 != 0
+    {
+        for pos < data.len() && strlib.ByteAt(data, pos) != 0
+        {
+            pos = pos + 1
+        }
+        pos = pos + 1
+    }
+    if flg & 2 != 0
+    {
+        pos = pos + 2
+    }
+    if pos > data.len() - 8
+    {
+        r> GzipError::BadHeader
+    }
+    val crcExpect := rdU32(data, data.len() - 8)
+    val isize := rdU32(data, data.len() - 4)
+    val payload := strlib.SubStr(data, pos, data.len() - 8 - pos)
+    val out, code := inflateRaw(payload, maxBytes)
+    if code == 3
+    {
+        r> GzipError::TooLarge
+    }
+    if code != 0
+    {
+        r> GzipError::BadData
+    }
+    if out.len() != isize || crc32(out) != crcExpect
+    {
+        r> GzipError::Checksum
+    }
+    r> out
+}
 // ZipSafeName 条目名是否可安全落盘：拒绝绝对路径、盘符、`..` 段与反斜杠。
 fn ZipSafeName(name string) : bool
 {
@@ -163,7 +942,7 @@ fn ZipCount(data string) : i64 !ZipError
     val mut i := data.len() - 22
     for i >= 0
     {
-        if zipU32(data, i) == 0x06054b50
+        if rdU32(data, i) == 0x06054b50
         {
             eocd = i
             i = -1
@@ -177,7 +956,7 @@ fn ZipCount(data string) : i64 !ZipError
     {
         r> ZipError::BadFormat
     }
-    val total := zipU16(data, eocd + 10)
+    val total := rdU16(data, eocd + 10)
     if total > 10000
     {
         r> ZipError::TooLarge
@@ -197,7 +976,7 @@ fn ZipNameAt(data string, index i64) : string !ZipError
     val mut i := data.len() - 22
     for i >= 0
     {
-        if zipU32(data, i) == 0x06054b50
+        if rdU32(data, i) == 0x06054b50
         {
             eocd = i
             i = -1
@@ -211,8 +990,8 @@ fn ZipNameAt(data string, index i64) : string !ZipError
     {
         r> ZipError::BadFormat
     }
-    val total := zipU16(data, eocd + 10)
-    val cdOff := zipU32(data, eocd + 16)
+    val total := rdU16(data, eocd + 10)
+    val cdOff := rdU32(data, eocd + 16)
     if total > 10000
     {
         r> ZipError::TooLarge
@@ -229,11 +1008,11 @@ fn ZipNameAt(data string, index i64) : string !ZipError
     val mut n := 0
     for n < total
     {
-        if p + 46 > data.len() || zipU32(data, p) != 0x02014b50
+        if p + 46 > data.len() || rdU32(data, p) != 0x02014b50
         {
             r> ZipError::BadFormat
         }
-        val nameLen := zipU16(data, p + 28)
+        val nameLen := rdU16(data, p + 28)
         if nameLen > 1024
         {
             r> ZipError::TooLarge
@@ -246,8 +1025,8 @@ fn ZipNameAt(data string, index i64) : string !ZipError
         {
             r> strlib.SubStr(data, p + 46, nameLen)
         }
-        val extraLen := zipU16(data, p + 30)
-        val commentLen := zipU16(data, p + 32)
+        val extraLen := rdU16(data, p + 30)
+        val commentLen := rdU16(data, p + 32)
         p = p + 46 + nameLen + extraLen + commentLen
         n = n + 1
     }
@@ -265,7 +1044,7 @@ fn zipFindEntry(data string, name string) : i64
     val mut i := data.len() - 22
     for i >= 0
     {
-        if zipU32(data, i) == 0x06054b50
+        if rdU32(data, i) == 0x06054b50
         {
             eocd = i
             i = -1
@@ -279,8 +1058,8 @@ fn zipFindEntry(data string, name string) : i64
     {
         r> -2
     }
-    val total := zipU16(data, eocd + 10)
-    val cdOff := zipU32(data, eocd + 16)
+    val total := rdU16(data, eocd + 10)
+    val cdOff := rdU32(data, eocd + 16)
     if total > 10000
     {
         r> -3
@@ -293,11 +1072,11 @@ fn zipFindEntry(data string, name string) : i64
     val mut n := 0
     for n < total
     {
-        if p + 46 > data.len() || zipU32(data, p) != 0x02014b50
+        if p + 46 > data.len() || rdU32(data, p) != 0x02014b50
         {
             r> -2
         }
-        val nameLen := zipU16(data, p + 28)
+        val nameLen := rdU16(data, p + 28)
         if nameLen > 1024
         {
             r> -3
@@ -310,8 +1089,8 @@ fn zipFindEntry(data string, name string) : i64
         {
             r> p
         }
-        val extraLen := zipU16(data, p + 30)
-        val commentLen := zipU16(data, p + 32)
+        val extraLen := rdU16(data, p + 30)
+        val commentLen := rdU16(data, p + 32)
         p = p + 46 + nameLen + extraLen + commentLen
         n = n + 1
     }
@@ -342,11 +1121,11 @@ fn ZipExtract(data string, name string, maxBytes i64) : string !ZipError
     {
         r> ZipError::NotFound
     }
-    val method := zipU16(data, cd + 10)
-    val crc := zipU32(data, cd + 16)
-    val compSize := zipU32(data, cd + 20)
-    val uncompSize := zipU32(data, cd + 24)
-    val localOff := zipU32(data, cd + 42)
+    val method := rdU16(data, cd + 10)
+    val crc := rdU32(data, cd + 16)
+    val compSize := rdU32(data, cd + 20)
+    val uncompSize := rdU32(data, cd + 24)
+    val localOff := rdU32(data, cd + 42)
     if compSize == 0x7fffffff || uncompSize == 0x7fffffff || localOff == 0x7fffffff
     {
         r> ZipError::Unsupported
@@ -356,12 +1135,12 @@ fn ZipExtract(data string, name string, maxBytes i64) : string !ZipError
         r> ZipError::TooLarge
     }
     val off := localOff
-    if off < 0 || off + 30 > data.len() || zipU32(data, off) != 0x04034b50
+    if off < 0 || off + 30 > data.len() || rdU32(data, off) != 0x04034b50
     {
         r> ZipError::BadFormat
     }
-    val nl := zipU16(data, off + 26)
-    val el := zipU16(data, off + 28)
+    val nl := rdU16(data, off + 26)
+    val el := rdU16(data, off + 28)
     val start := off + 30 + nl + el
     if start < 0 || start + compSize > data.len()
     {
@@ -375,13 +1154,14 @@ fn ZipExtract(data string, name string, maxBytes i64) : string !ZipError
     }
     else if method == 8
     {
-        out = __inflate_raw_str(comp, maxBytes)
-        if out.len() == 0 && __gzip_error() != 0
+        val res, code := inflateRaw(comp, maxBytes)
+        out = res
+        if code == 3
         {
-            if __gzip_error() == 3
-            {
-                r> ZipError::TooLarge
-            }
+            r> ZipError::TooLarge
+        }
+        if code != 0
+        {
             r> ZipError::BadData
         }
     }
