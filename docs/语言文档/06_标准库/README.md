@@ -635,6 +635,10 @@ if ok {
 | `compress.ZipSafeName(name) : bool` | 拒绝 `..` 段、绝对路径、盘符、反斜杠 |
 | `compress.ZipExtract(data, name, maxBytes) : string !ZipError` | 解压条目；名称不安全返回 `UnsafePath`，上限/CRC 校验 |
 
+**流式解压**：`GzipReader.New(maxTotal)` + `Feed(chunk)` + `Read(max)` + `Finish()`；
+内部是可恢复状态机，只保留 32KB 解压历史窗口与未消费输入。
+`Err()`：0 正常、2 数据错误、3 超上限、4 CRC/ISIZE 失败。
+
 不支持 Zip64 与加密条目。结构体数组（含堆字段）跨函数返回目前被 S8
 出口证明拒绝，因此列表 API 用 `ZipCount` + `ZipNameAt`。
 
@@ -794,5 +798,6 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `72_crypto_hmac` | RFC 4231 HMAC 向量、二进制安全 SHA-256、CSPRNG、常量时间比较 |
 | `73_gzip` | 跨实现 gzip 解码、往返、解压上限、CRC 错误、二进制安全 |
 | `74_zip` | 中央目录遍历、stored/deflate 条目、路径穿越拒绝、大小上限、CRC |
+| `75_gzip_stream` | GzipReader 分块 Feed/Read、超上限与 CRC 错误 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |
