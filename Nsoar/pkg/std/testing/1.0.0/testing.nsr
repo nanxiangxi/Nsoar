@@ -1,0 +1,108 @@
+package testing
+
+impt "fmt"
+impt "strlib"
+
+// ============================================================================
+// testing —— 用户项目单元测试（配合 `nsoar test --unit`）
+//
+//   fn TestAdd() : bool
+//   {
+//       r> testing.EqInt("1+2", add(1, 2), 3)
+//   }
+//
+// `nsoar test --unit <dir>` 自动发现 `*_test.nsr` 中的 `TestXxx() : bool`
+// 函数，生成入口并逐个运行；全部通过时退出码 0。
+//
+// 注意：测试文件与源码分属不同文件，只能调用**导出**（大写开头）的
+// 函数/类型；本文件私有的小写符号不可见（语言的文件私有规则）。
+// ============================================================================
+
+val mut failed i64 = 0
+
+fn Begin(name string)
+{
+    fmt.Println("=== RUN   " + name)
+}
+
+fn Pass(name string)
+{
+    fmt.Println("--- PASS: " + name)
+}
+
+fn Fail(name string)
+{
+    failed = failed + 1
+    fmt.Println("--- FAIL: " + name)
+}
+
+// Finish 打印汇总并返回进程退出码。
+fn Finish() : i64
+{
+    if failed == 0
+    {
+        fmt.Println("PASS")
+        r> 0
+    }
+    fmt.Println("FAIL")
+    r> 1
+}
+
+fn report(name string, ok bool, detail string) : bool
+{
+    if !ok
+    {
+        fmt.Println("    " + name + ": " + detail)
+    }
+    r> ok
+}
+
+// True 断言条件为真。
+fn True(name string, cond bool) : bool
+{
+    r> report(name, cond, "期望 true，得到 false")
+}
+
+// EqInt 断言两个整数相等。
+fn EqInt(name string, got i64, want i64) : bool
+{
+    val ok := got == want
+    if ok
+    {
+        r> true
+    }
+    r> report(name, false, "期望 " + fmt.ToString(want) + "，得到 " + fmt.ToString(got))
+}
+
+// EqStr 断言两个字符串相等。
+fn EqStr(name string, got string, want string) : bool
+{
+    val ok := strlib.Equal(got, want)
+    if ok
+    {
+        r> true
+    }
+    r> report(name, false, "期望 '" + want + "'，得到 '" + got + "'")
+}
+
+// NeInt 断言两个整数不等。
+fn NeInt(name string, got i64, notWant i64) : bool
+{
+    val ok := got != notWant
+    if ok
+    {
+        r> true
+    }
+    r> report(name, false, "不应等于 " + fmt.ToString(notWant))
+}
+
+// Contains 断言 haystack 包含 needle。
+fn Contains(name string, haystack string, needle string) : bool
+{
+    val ok := strlib.Index(haystack, needle) >= 0
+    if ok
+    {
+        r> true
+    }
+    r> report(name, false, "'" + haystack + "' 不包含 '" + needle + "'")
+}

@@ -23,7 +23,7 @@ nsoar version | help
 
 - `initialize` → 能力：`textDocumentSync: Full`（1）、UTF-16 位置、
   `definitionProvider`、`completionProvider`、`referencesProvider`、`renameProvider`、
-  `signatureHelpProvider`
+  `signatureHelpProvider`、`hoverProvider`、`documentSymbolProvider`
 - `textDocument/didOpen` / `didSave` → 词法/语法诊断 + **项目语义诊断**
   （调用 `build.DiagnoseProject`，不进入代码生成）
 - 诊断**异步 + 150ms 防抖**：序号过期结果丢弃，不阻塞编辑器
@@ -36,6 +36,9 @@ nsoar version | help
 - `textDocument/rename` → 返回 WorkspaceEdit；局部 `val`/参数/for/match 绑定
   按块作用域遮蔽，顶层/函数/类型名跨项目重命名
 - `textDocument/signatureHelp` → 项目/导入包函数的参数标签与活动参数
+- `textDocument/hover` → 光标下符号的声明行（优先当前未保存缓冲区；同包内解析，
+  裸名不会误落到其它包的同名符号）
+- `textDocument/documentSymbol` → 当前文件符号树（含函数、类型、变量）
 - `textDocument/didClose` → 清空诊断
 - `shutdown` / `exit`
 
@@ -380,6 +383,33 @@ ASan 错误非零退出，从而**把这类静默内存错误变成测试失败*
 - 编译期望失败的用例（`.expect_error`）不受影响：语义层报错不会走到运行。
 
 建议把它当作内存相关改动后的第二道回归（快于全量：全套约 3.5 分钟）。
+
+## 1.15 nsoar test --unit
+
+用户项目的单元测试。在任意目录写 `*_test.nsr`：
+
+```nsr
+package main
+
+impt "testing"
+
+fn TestAdd() : bool
+{
+    r> testing.EqInt("1+2", Add(1, 2), 3)
+}
+```
+
+`nsoar test --unit <目录>` 会：
+
+1. 递归发现所有 `*_test.nsr` 中返回 `bool` 的 `TestXxx()`；
+2. 在测试目录生成临时入口（测试结束删除）；
+3. 逐目录编译并运行，输出 `=== RUN` / `--- PASS|FAIL` 与汇总；
+4. 任一测试失败或编译失败 → 退出码 1。
+
+断言：`testing.True / EqInt / EqStr / NeInt / Contains`，失败会打印期望值与实际值。
+
+注意：测试文件与源码分属不同文件，只能调用**导出**（大写开头）的函数；
+小写函数受「主包文件私有」规则限制不可见。
 
 ## 5. nsoar std
 

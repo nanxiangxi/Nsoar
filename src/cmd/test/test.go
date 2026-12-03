@@ -55,6 +55,7 @@ type options struct {
 	keep    bool // 保留构建产物（exe/ll），默认清理
 	verbose bool // 输出每个用例的编译/运行证据
 	asan    bool // 启用地址消毒器（运行时与链接 -fsanitize=address），内存安全门禁
+	unit    bool // 用户项目单元测试模式（发现 *_test.nsr）
 }
 
 var testOpts = options{dir: "examples/test/conformance"}
@@ -114,10 +115,13 @@ func (c *Command) Run(args []string) error {
 			opts.verbose = true
 		case "--asan":
 			opts.asan = true
+		case "--unit":
+			opts.unit = true
 		case "--help", "-h":
-			fmt.Println("用法: nsoar test [--keep] [--verbose] [--asan] [目录]")
+			fmt.Println("用法: nsoar test [--keep] [--verbose] [--asan] [--unit] [目录]")
 			fmt.Println("  --keep     保留每个用例生成的 main.exe / main.ll，便于人工检查")
 			fmt.Println("  --verbose  输出每个用例的编译/运行证据（exe 路径、退出状态、输出行数）")
+			fmt.Println("  --unit     用户项目单元测试：发现 *_test.nsr 中的 TestXxx() : bool")
 			fmt.Println("  --asan     用地址消毒器构建（-fsanitize=address -g -O1），")
 			fmt.Println("             运行时发现悬垂/越界/双重释放即非零退出，属内存安全门禁")
 			return nil
@@ -140,6 +144,10 @@ func (c *Command) Run(args []string) error {
 		selfExe = exe
 	} else {
 		selfExe = "nsoar"
+	}
+
+	if opts.unit {
+		return runUnitTests(dir, opts)
 	}
 
 	tests, err := discoverTests(dir)
@@ -810,4 +818,141 @@ func cleanAllAsanRuntimes(tests []testCase) {
 			}
 		}
 	}
+}
+
+// ============================================================================
+// 单元测试模式（--unit）：发现 *_test.nsr 中的 TestXxx() : bool
+// ============================================================================
+
+// parseUnitTestFuncs 从源码中提取 `fn TestXxx(...) : bool` 的测试函数名。
+func parseUnitTestFuncs(src string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(src, "\n") {
+		t := strings.TrimSpace(line)
+		if !strings.HasPrefix(t, "fn ") {
+			continue
+		}
+		rest := strings.TrimPrefix(t, "fn ")
+		i := strings.Index(rest, "(")
+		if i <= 0 {
+			continue
+		}
+		name := rest[:i]
+		if !strings.HasPrefix(name, "Test") || !strings.Contains(t, ": bool") {
+			continue
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
+func discoverUnitTests(root string) (map[string][]string, error) {
+	dirs := map[string][]string{}
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() || !strings.HasSuffix(info.Name(), "_test.nsr") {
+			return nil
+		}
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		names := parseUnitTestFuncs(string(data))
+		if len(names) == 0 {
+			return nil
+		}
+		d := filepath.Dir(path)
+		dirs[d] = append(dirs[d], names...)
+		return nil
+	})
+	return dirs, err
+}
+
+func generateUnitTestMain(names []string) string {
+	var body strings.Builder
+	body.WriteString("// 由 `nsoar test --unit` 自动生成，测试结束即删除。\n")
+	body.WriteString("package main\n\nimpt \"testing\"\nimpt \"os\"\n\nfn main()\n{\n")
+	for _, n := range names {
+		body.WriteString("\ttesting.Begin(\"" + n + "\")\n")
+		body.WriteString("\tif " + n + "()\n\t{\n\t\ttesting.Pass(\"" + n + "\")\n\t}\n\telse\n\t{\n\t\ttesting.Fail(\"" + n + "\")\n\t}\n")
+	}
+	body.WriteString("\tos.Exit(testing.Finish())\n}\n")
+	return body.String()
+}
+
+func runUnitTests(root string, opts options) error {
+	groups, err := discoverUnitTests(root)
+	if err != nil {
+		return err
+	}
+	if len(groups) == 0 {
+		return fmt.Errorf("目录 %s 中未找到单元测试（*_test.nsr 且含 `fn TestXxx() : bool`）", root)
+	}
+	var dirs []string
+	for d := range groups {
+		dirs = append(dirs, d)
+	}
+	sort.Strings(dirs)
+	total, passed, failedDirs := 0, 0, 0
+	for _, dir := range dirs {
+		names := groups[dir]
+		sort.Strings(names)
+		uniq := names[:0]
+		for i, n := range names {
+			if i == 0 || n != names[i-1] {
+				uniq = append(uniq, n)
+			}
+		}
+		names = uniq
+		total += len(names)
+		genPath := filepath.Join(dir, "zz_nsoar_testmain.nsr")
+		if werr := os.WriteFile(genPath, []byte(generateUnitTestMain(names)), 0644); werr != nil {
+			return werr
+		}
+		dirAbs, _ := filepath.Abs(dir)
+		exePath := filepath.Join(os.TempDir(), fmt.Sprintf("nsoar-unit-%d-%s.exe", time.Now().UnixNano(), filepath.Base(dirAbs)))
+		args := []string{"build"}
+		if opts.asan {
+			args = append(args, "--asan")
+		}
+		args = append(args, dirAbs, "-o", exePath)
+		cc := exec.Command(selfExe, args...)
+		cout, cerr := cc.CombinedOutput()
+		os.Remove(genPath)
+		if cerr != nil {
+			failedDirs++
+			fmt.Printf("--- FAIL: %s（编译失败）\n%s\n", dir, indent(string(cout)))
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		rc := exec.CommandContext(ctx, exePath)
+		rout, rerr := rc.CombinedOutput()
+		cancel()
+		out := string(rout)
+		fmt.Print(out)
+		os.Remove(exePath)
+		for _, n := range names {
+			if strings.Contains(out, "--- PASS: "+n) {
+				passed++
+			}
+		}
+		if rerr != nil {
+			failedDirs++
+			if !strings.Contains(out, "--- FAIL:") {
+				fmt.Printf("--- FAIL: %s（测试进程退出异常: %v）\n", dir, rerr)
+			}
+		}
+	}
+	fmt.Printf("===== unit: %d/%d 通过, %d 个目录失败 =====\n", passed, total, failedDirs)
+	if passed != total || failedDirs > 0 {
+		return fmt.Errorf("单元测试失败")
+	}
+	return nil
 }

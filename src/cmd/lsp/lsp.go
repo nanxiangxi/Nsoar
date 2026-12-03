@@ -173,6 +173,8 @@ func (s *server) handle(req *rpcRequest) bool {
 				"textDocumentSync":   1, // 1 = Full
 				"positionEncoding":   "utf-16",
 				"definitionProvider": true,
+				"hoverProvider":      true,
+				"documentSymbolProvider": true,
 				"referencesProvider": true,
 				"renameProvider":     true,
 				"completionProvider": map[string]any{
@@ -382,6 +384,85 @@ func (s *server) handle(req *rpcRequest) bool {
 			text := s.documentText(p.TextDocument.URI, path)
 			edit := renameEdits(findProjectRoot(path), path, text, p.Position.Line, p.Position.Character, p.NewName)
 			s.reply(req.ID, edit)
+		}
+	case "textDocument/hover":
+		var p positionParams
+		if json.Unmarshal(req.Params, &p) == nil {
+			path := uriPath(p.TextDocument.URI)
+			text := s.documentText(p.TextDocument.URI, path)
+			word, _ := wordAt(text, p.Position.Line, p.Position.Character)
+			if word == "" {
+				s.reply(req.ID, nil)
+				break
+			}
+			root := findProjectRoot(path)
+			// 先用当前缓冲区（未保存的新文件也有符号），再退回磁盘索引。
+			tmpIdx := &projectIndex{Root: filepath.Dir(path)}
+			tmpIdx.addFile(path, text)
+			sym := tmpIdx.findDefinitionSamePkg(word, path, p.Position.Line+1)
+			if sym == nil {
+				sym = s.indexFor(path).findDefinitionSamePkg(word, path, p.Position.Line+1)
+			}
+			if qual, ok := qualifiedNameAt(text, p.Position.Line, p.Position.Character); ok {
+				if ip, found := importsOf(text, path)[qual]; found {
+					if dir := packageDir(root, ip); dir != "" {
+						if m := s.dirIndex(dir).findDefinition(word, path, p.Position.Line+1); m != nil {
+							sym = m
+						}
+					}
+				}
+			}
+			if sym == nil {
+				s.reply(req.ID, nil)
+				break
+			}
+			decl := ""
+			if samePath(sym.File, path) {
+				lines := strings.Split(text, "\n")
+				if sym.Line-1 >= 0 && sym.Line-1 < len(lines) {
+					decl = strings.TrimSpace(lines[sym.Line-1])
+				}
+			} else if data, err := os.ReadFile(sym.File); err == nil {
+				lines := strings.Split(string(data), "\n")
+				if sym.Line-1 >= 0 && sym.Line-1 < len(lines) {
+					decl = strings.TrimSpace(lines[sym.Line-1])
+				}
+			}
+			s.reply(req.ID, map[string]any{
+				"contents": map[string]any{"kind": "markdown", "value": "```nsr\n" + decl + "\n```"},
+				"range": map[string]any{
+					"start": map[string]any{"line": p.Position.Line, "character": p.Position.Character},
+					"end":   map[string]any{"line": p.Position.Line, "character": p.Position.Character + len(word)},
+				},
+			})
+		}
+	case "textDocument/documentSymbol":
+		var p struct {
+			TextDocument struct {
+				URI string `json:"uri"`
+			} `json:"textDocument"`
+		}
+		if json.Unmarshal(req.Params, &p) == nil {
+			path := uriPath(p.TextDocument.URI)
+			text := s.documentText(p.TextDocument.URI, path)
+			// 用缓冲区内容建索引：未保存的新文件也要有符号列表。
+			tmpIdx := &projectIndex{Root: filepath.Dir(path)}
+			tmpIdx.addFile(path, text)
+			idx := tmpIdx
+			out := make([]map[string]any, 0, len(idx.Symbols))
+			for i := range idx.Symbols {
+				sym := idx.Symbols[i]
+				if !samePath(sym.File, path) {
+					continue
+				}
+				pos := map[string]any{"line": sym.Line - 1, "character": sym.Col - 1}
+				end := map[string]any{"line": sym.Line - 1, "character": sym.Col - 1 + len(sym.Name)}
+				r := map[string]any{"start": pos, "end": end}
+				out = append(out, map[string]any{
+					"name": sym.Name, "kind": sym.Kind, "range": r, "selectionRange": r,
+				})
+			}
+			s.reply(req.ID, out)
 		}
 	case "textDocument/didClose":
 		var p struct {

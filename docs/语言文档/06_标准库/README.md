@@ -28,6 +28,7 @@ impt "strlib"
 | [`rand`](#rand) | 伪随机数（xorshift64*，实例与包级默认） |
 | [`flag`](#flag) | 命令行参数解析（--k=v / -k v / 布尔开关） |
 | [`sync`](#sync) | Mutex / Semaphore / Atomic / WaitGroup / Once |
+| [`testing`](#testing) | 用户项目单元测试（`nsoar test --unit`） |
 | [`net`](#net) | TCP 监听与连接 |
 | [`http`](#http) | HTTP/1.1 客户端（纯 Nsoar，基于 `net`） |
 | [`json`](#json) | JSON 解析与序列化（递归 `Value` 枚举） |
@@ -470,6 +471,23 @@ fmt.Println(collections.Reduce(doubled, fn(a i64, b i64) : i64 { r> a + b }, 0))
 传递需要 `.clone()`（详见 [../04_并发/README.md](../04_并发/README.md)）。
 
 ---
+
+---
+
+## testing
+
+用户项目单元测试（配合 `nsoar test --unit <目录>`）：
+
+| 函数 | 说明 |
+|---|---|
+| `testing.Begin(name)` / `Pass(name)` / `Fail(name)` | 由生成的入口调用，打印 `=== RUN` / `--- PASS|FAIL` |
+| `testing.Finish() : i64` | 汇总并返回退出码（0 全过 / 1 有失败） |
+| `testing.True(name, cond)` | 断言条件 |
+| `testing.EqInt(name, got, want)` / `EqStr` / `NeInt` | 比较断言（失败打印期望与实际） |
+| `testing.Contains(name, haystack, needle)` | 子串断言 |
+
+测试函数签名固定为 `fn TestXxx() : bool`，写在 `*_test.nsr` 中；详见
+`08_工具链/README.md §1.15`。测试文件只能调用导出（大写）符号。
 
 ## net
 

@@ -924,3 +924,29 @@ func referencesScoped(root, file, text string, line, char int) []map[string]any 
 	})
 	return out
 }
+
+// findDefinitionSamePkg 只在同文件或同目录（同一包）的声明中选择，
+// 避免裸标识符被解析到其它包的同名符号。
+func (idx *projectIndex) findDefinitionSamePkg(name, file string, line int) *Symbol {
+	dir := filepath.Dir(file)
+	var sameFile, sameDir *Symbol
+	for i := range idx.Symbols {
+		s := &idx.Symbols[i]
+		if s.Name != name {
+			continue
+		}
+		if samePath(s.File, file) {
+			if sameFile == nil || (s.Line <= line && s.Line > sameFile.Line) {
+				sameFile = s
+			}
+		} else if filepath.Dir(s.File) == dir {
+			if sameDir == nil {
+				sameDir = s
+			}
+		}
+	}
+	if sameFile != nil {
+		return sameFile
+	}
+	return sameDir
+}
