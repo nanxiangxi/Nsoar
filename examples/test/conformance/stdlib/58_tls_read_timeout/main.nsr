@@ -42,18 +42,22 @@ fn main()
     val l := net.Listen(0)
     val port := l.Port()
     l.Close()
-    // 不带 -www：完成握手后保持连接、不发送应用数据
-    val srv := os.StartProcessArgv("openssl", [
-        "s_server"
-        "-accept"
-        fmt.ToString(port)
-        "-cert"
-        certPath
-        "-key"
-        keyPath
-        "-www"
-        "-quiet"
-    ])
+    // Windows 的 openssl s_server 需要 -www 才完成握手；Linux 上 -www 会
+    // 立即发应用数据，导致读超时用例失效。按平台选择参数。
+    val mut sargs []string = []
+    sargs.push("s_server")
+    sargs.push("-accept")
+    sargs.push(fmt.ToString(port))
+    sargs.push("-cert")
+    sargs.push(certPath)
+    sargs.push("-key")
+    sargs.push(keyPath)
+    if os.IsWindows()
+    {
+        sargs.push("-www")
+    }
+    sargs.push("-quiet")
+    val srv := os.StartProcessArgv("openssl", sargs)
     if !srv.Valid()
     {
         fmt.Println("server=false")

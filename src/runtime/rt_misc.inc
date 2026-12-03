@@ -1184,7 +1184,7 @@ long long nsoar_os_proc_start_argv(const char* exe, const char* const* argv, lon
         close(in[0]); close(in[1]);
         close(out[0]); close(out[1]);
         close(err[0]); close(err[1]);
-        execv(exe, cargv);
+        execvp(exe, cargv);
         _exit(127);
     }
     free(cargv);

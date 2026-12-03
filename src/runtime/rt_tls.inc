@@ -725,13 +725,23 @@ static void nsoar_tls_read_job(void* p) {
     a->out = nsoar_string_new(t->dec + t->dec_pos, n);
     t->dec_pos += n;
 #else
+    int saved_flags = -1;
+    if (t->read_timeout_ms > 0) {
+        saved_flags = fcntl(t->sock, F_GETFL, 0);
+        if (saved_flags >= 0) fcntl(t->sock, F_SETFL, saved_flags | O_NONBLOCK);
+    }
     char* buf = (char*)malloc((size_t)cap);
-    if (!buf) return;
+    if (!buf) {
+        if (saved_flags >= 0) fcntl(t->sock, F_SETFL, saved_flags);
+        return;
+    }
     int n = g_ossl.SSL_read(t->ssl, buf, (int)cap);
+    if (saved_flags >= 0) fcntl(t->sock, F_SETFL, saved_flags);
     if (n > 0) a->out = nsoar_string_new(buf, n);
     else if (g_ossl.SSL_get_error) {
         int e = g_ossl.SSL_get_error(t->ssl, n);
-        if (e != 6 /* SSL_ERROR_ZERO_RETURN */) tls_posix_err(t, "TLS 读取失败");
+        if (e == 2 /* SSL_ERROR_WANT_READ */) t->last_timed_out = 1;
+        else if (e != 6 /* SSL_ERROR_ZERO_RETURN */) tls_posix_err(t, "TLS 读取失败");
     }
     free(buf);
 #endif
