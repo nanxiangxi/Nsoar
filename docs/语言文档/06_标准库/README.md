@@ -642,9 +642,12 @@ if ok {
 | `crypto.ChaCha20Poly1305Encrypt(key, nonce, aad, pt) : string !AesError` | RFC 8439；key 32、nonce 12；返回 ct || tag(16) |
 | `crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, blob) : string !AesError` | 校验 tag |
 | `crypto.ChaCha20Poly1305Available() : bool` | ChaCha20-Poly1305 后端是否可用 |
+| `crypto.RsaPssSign(privPem, msg) : string !AesError` | RSA-PSS-SHA256（salt=32）；PEM 支持 PKCS#1 `RSA PRIVATE KEY` 与 PKCS#8 `PRIVATE KEY` |
+| `crypto.RsaPssVerify(pubPem, msg, sig) : bool !AesError` | 公钥支持 SPKI `PUBLIC KEY`；`AesError.BadKey` 表示密钥非法 |
+| `crypto.RsaPssAvailable() : bool` | 平台后端（BCrypt / OpenSSL）是否可用 |
 
-`crypto` 不提供 AES/非对称/TLS；这些必须走平台后端。`std/rand` 是非安全 PRNG，
-不能用于密钥、nonce、令牌。
+DER 解析在 Nsoar 完成，平台后端只接收大端原始分量。ECDSA/Ed25519 尚未提供。
+`std/rand` 是非安全 PRNG，不能用于密钥、nonce、令牌；TLS 仍由 `std/tls` 提供。
 
 ## compress
 
@@ -845,5 +848,6 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `80_gzip_writer` | GzipWriter 分块 Write/Finish、往返 |
 | `81_timezone_tzif` | TZif v1 解析、偏移区间、格式化、TZDIR + LoadZone |
 | `82_zip64` | Zip64 EOCD、扩展字段、条目元数据与解压 |
+| `83_rsa_pss` | RSA-PSS 固定向量、PKCS#8/PKCS#1 私钥、SPKI 公钥、往返/篡改/非法密钥 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

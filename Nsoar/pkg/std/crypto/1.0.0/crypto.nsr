@@ -1,6 +1,7 @@
 package crypto
 
 impt "strlib"
+impt "base64"
 impt "hex"
 
 // ============================================================================
@@ -194,4 +195,316 @@ fn ChaCha20Poly1305Decrypt(key string, nonce string, aad string, blob string) : 
         r> AesError::AuthFailed
     }
     r> strlib.SubStr(resp, 0, resp.len() - 1)
+}
+
+// ============================================================================
+// RSA-PSS（SHA-256，salt=32）
+//
+// 密钥：PEM，支持 PKCS#1（RSA PRIVATE/PUBLIC KEY）与 PKCS#8/SPKI
+// （PRIVATE KEY / PUBLIC KEY）。DER 解析在 Nsoar 完成，平台后端只接收
+// 大端原始分量（Windows BCrypt / POSIX OpenSSL）。
+// ============================================================================
+
+intrinsic fn __rsa_pss_sign_str(n string, e string, d string, p string, q string, dp string, dq string, qi string, msg string) : string
+intrinsic fn __rsa_pss_verify_str(n string, e string, msg string, sig string) : i64
+intrinsic fn __rsa_pss_available() : i64
+
+fn RsaPssAvailable() : bool
+{
+    r> __rsa_pss_available() != 0
+}
+
+// derElem 读取一个 DER 元素：tag, 内容起点, 内容长度, 下一个位置。
+fn derElem(s string, pos i64) : (i64, i64, i64, i64, bool)
+{
+    if pos < 0 || pos + 2 > s.len()
+    {
+        r> 0, 0, 0, pos, false
+    }
+    val tag := strlib.ByteAt(s, pos)
+    val l0 := strlib.ByteAt(s, pos + 1)
+    val mut p := pos + 2
+    val mut ln := l0
+    if l0 >= 128
+    {
+        val nb := l0 & 0x7f
+        if nb <= 0 || nb > 4 || p + nb > s.len()
+        {
+            r> 0, 0, 0, pos, false
+        }
+        ln = 0
+        val mut i := 0
+        for i < nb
+        {
+            ln = (ln << 8) | strlib.ByteAt(s, p)
+            p = p + 1
+            i = i + 1
+        }
+    }
+    if ln < 0 || p + ln > s.len()
+    {
+        r> 0, 0, 0, pos, false
+    }
+    r> tag, p, ln, p + ln, true
+}
+
+fn derSkip(s string, pos i64) : (i64, bool)
+{
+    val tag, cs, ln, nx, ok := derElem(s, pos)
+    if !ok || tag == 0
+    {
+        r> pos, false
+    }
+    r> nx, true
+}
+
+// derInt 读取 INTEGER，去掉前导零。
+fn derInt(s string, pos i64) : (string, i64, bool)
+{
+    val tag, cs, ln, nx, ok := derElem(s, pos)
+    if !ok || tag != 0x02
+    {
+        r> "", pos, false
+    }
+    val mut st := cs
+    val mut n := ln
+    val end := cs + ln
+    for end > st && n > 1 && strlib.ByteAt(s, st) == 0
+    {
+        st = st + 1
+        n = n - 1
+    }
+    r> strlib.SubStr(s, st, n), nx, true
+}
+
+fn derReadInts(s string, pos i64, count i64) : ([]string, bool)
+{
+    val mut out []string = []
+    val mut p := pos
+    val mut i := 0
+    for i < count
+    {
+        val v, nx, ok := derInt(s, p)
+        if !ok
+        {
+            r> out, false
+        }
+        out.push(v)
+        p = nx
+        i = i + 1
+    }
+    r> out, true
+}
+
+// pemDecode 返回 (DER 字节, 标签)。
+fn pemDecode(pem string) : (string, string)
+{
+    val mut tag := ""
+    val mut b64 := ""
+    val lines := strlib.Split(pem, "\n")
+    val mut i := 0
+    for i < lines.len()
+    {
+        val line := strlib.Trim(lines[i])
+        if strlib.Index(line, "-----BEGIN ") == 0
+        {
+            val mut t := strlib.SubStr(line, 11, line.len() - 11)
+            val dash := strlib.Index(t, "-----")
+            if dash >= 0
+            {
+                t = strlib.SubStr(t, 0, dash)
+            }
+            tag = t
+        }
+        else if strlib.Index(line, "-----") == 0
+        {
+            // END 行
+        }
+        else if strlib.Index(line, ":") >= 0
+        {
+            // PEM 头（Proc-Type/DEK-Info）
+        }
+        else
+        {
+            b64 = b64 + line
+        }
+        i = i + 1
+    }
+    if b64.len() == 0
+    {
+        r> "", tag
+    }
+    val der, ok := base64.Decode(b64)
+    if ok
+    {
+        r> der, tag
+    }
+    val raw, ok2 := base64.DecodeRaw(b64)
+    r> raw, tag
+}
+
+// pkcs8Inner 从 PKCS#8 PrivateKeyInfo 取 PKCS#1 OCTET STRING。
+fn pkcs8Inner(der string) : (string, bool)
+{
+    val tag, cs, ln, nx, ok := derElem(der, 0)
+    if !ok || tag != 0x30
+    {
+        r> "", false
+    }
+    val mut p := cs
+    val iv0, p1, ok1 := derInt(der, p)
+    if !ok1
+    {
+        r> "", false
+    }
+    p = p1
+    val p2, ok2 := derSkip(der, p)
+    if !ok2
+    {
+        r> "", false
+    }
+    p = p2
+    val tag3, cs3, ln3, nx3, ok3 := derElem(der, p)
+    if !ok3 || tag3 != 0x04
+    {
+        r> "", false
+    }
+    r> strlib.SubStr(der, cs3, ln3), true
+}
+
+// spkiInner 从 SubjectPublicKeyInfo 取 PKCS#1 RSAPublicKey。
+fn spkiInner(der string) : (string, bool)
+{
+    val tag, cs, ln, nx, ok := derElem(der, 0)
+    if !ok || tag != 0x30
+    {
+        r> "", false
+    }
+    val mut p := cs
+    val p1, ok1 := derSkip(der, p)
+    if !ok1
+    {
+        r> "", false
+    }
+    p = p1
+    val tag2, cs2, ln2, nx2, ok2 := derElem(der, p)
+    if !ok2 || tag2 != 0x03 || ln2 < 1
+    {
+        r> "", false
+    }
+    r> strlib.SubStr(der, cs2 + 1, ln2 - 1), true
+}
+
+// parseRsaPrivate 返回 PKCS#1 的八个整数分量。
+fn parseRsaPrivate(pem string) : ([]string, bool)
+{
+    val der, tag := pemDecode(pem)
+    if der.len() == 0
+    {
+        r> [], false
+    }
+    val mut body := der
+    val outerTag, outerCs, outerLen, outerNext, outerOk := derElem(der, 0)
+    val mut afterVersion := outerCs
+    if outerOk && outerTag == 0x30
+    {
+        // PKCS#8: version, AlgorithmIdentifier(SEQUENCE), OCTET STRING
+        // PKCS#1: version, modulus(INTEGER), ...
+        val verVal, p1, verOk := derInt(der, outerCs)
+        if verOk
+        {
+            afterVersion = p1
+        }
+        val childTag, childCs2, childLen2, childNext2, childOk := derElem(der, afterVersion)
+        if childOk && childTag == 0x30
+        {
+            val inner, ok := pkcs8Inner(der)
+            if !ok
+            {
+                r> [], false
+            }
+            body = inner
+        }
+    }
+    val tag0, cs, ln, nx, ok0 := derElem(body, 0)
+    if !ok0 || tag0 != 0x30
+    {
+        r> [], false
+    }
+    val mut p := cs
+    val p1, ok1 := derSkip(body, p)
+    if !ok1
+    {
+        r> [], false
+    }
+    val ints, okr := derReadInts(body, p1, 8)
+    r> ints, okr
+}
+
+fn parseRsaPublic(pem string) : ([]string, bool)
+{
+    val der, tag := pemDecode(pem)
+    if der.len() == 0
+    {
+        r> [], false
+    }
+    val mut body := der
+    val outerTag, outerCs, outerLen, outerNext, outerOk := derElem(der, 0)
+    if outerOk && outerTag == 0x30
+    {
+        // SPKI 的第一个子元素是 AlgorithmIdentifier(SEQUENCE)；
+        // PKCS#1 RSAPublicKey 的第一个子元素是 modulus(INTEGER)。
+        val childTag, childCs, childLen, childNext, childOk := derElem(der, outerCs)
+        if childOk && childTag == 0x30
+        {
+            val inner, ok := spkiInner(der)
+            if !ok
+            {
+                r> [], false
+            }
+            body = inner
+        }
+    }
+    val tag0, cs, ln, nx, ok0 := derElem(body, 0)
+    if !ok0 || tag0 != 0x30
+    {
+        r> [], false
+    }
+    val ints, okr := derReadInts(body, cs, 2)
+    r> ints, okr
+}
+
+// RsaPssSign 用 PEM 私钥对 message 做 RSA-PSS-SHA256 签名。
+fn RsaPssSign(privateKeyPem string, message string) : string !AesError
+{
+    val ints, ok := parseRsaPrivate(privateKeyPem)
+    if !ok || ints.len() < 8
+    {
+        r> AesError::BadKey
+    }
+    if ints.len() < 8
+    {
+        r> AesError::BadKey
+    }
+    val sig := __rsa_pss_sign_str(ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7], message)
+    if sig.len() == 0
+    {
+        r> AesError::Unavailable
+    }
+    r> sig
+}
+
+// RsaPssVerify 用 PEM 公钥校验签名；密钥非法返回 BadKey。
+fn RsaPssVerify(publicKeyPem string, message string, signature string) : bool !AesError
+{
+    val ints, ok := parseRsaPublic(publicKeyPem)
+    if !ok || ints.len() < 2
+    {
+        r> AesError::BadKey
+    }
+    if ints.len() < 2
+    {
+        r> AesError::BadKey
+    }
+    r> __rsa_pss_verify_str(ints[0], ints[1], message, signature) != 0
 }
