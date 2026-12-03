@@ -1,0 +1,31 @@
+// ECDSA P-256：固定 OpenSSL 签名（P1363）、SEC1/PKCS#8 私钥、SPKI 公钥、
+// 往返签名、篡改消息/签名、非法密钥与短签名。
+package main
+impt "crypto"
+impt "fmt"
+impt "hex"
+impt "base64"
+impt "strlib"
+fn main()
+{
+    fmt.Println(fmt.ToString(crypto.EcdsaP256Available()))
+    val e1, a := hex.Decode("30770201010420e597deda2f40955b85bc1fb885b7a896a6599d9473e03de8995185d69f25064ca00a06082a8648ce3d030107a144034200049778d0cf94d57faee03825e8241b0ba0eacbe296adbd9e966d67305da80242f266c94478512972b8a6e9e680ddc663a1ead90d9691445df310d670b720d9e2a6")
+    val e8, b := hex.Decode("308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420e597deda2f40955b85bc1fb885b7a896a6599d9473e03de8995185d69f25064ca144034200049778d0cf94d57faee03825e8241b0ba0eacbe296adbd9e966d67305da80242f266c94478512972b8a6e9e680ddc663a1ead90d9691445df310d670b720d9e2a6")
+    val ep, c := hex.Decode("3059301306072a8648ce3d020106082a8648ce3d030107034200049778d0cf94d57faee03825e8241b0ba0eacbe296adbd9e966d67305da80242f266c94478512972b8a6e9e680ddc663a1ead90d9691445df310d670b720d9e2a6")
+    val sig, d := hex.Decode("901cfaf9d49aaf711e4a36983cbd4b3d31b2db1f949ab71f94869d39358c2a4669edc752b9dfe0c4d876a026203cdeb5c4e0b4f095609299f0e3fccd908dc23d")
+    val priv1 := "-----BEGIN EC PRIVATE KEY-----\n" + base64.Encode(e1) + "\n-----END EC PRIVATE KEY-----\n"
+    val priv8 := "-----BEGIN PRIVATE KEY-----\n" + base64.Encode(e8) + "\n-----END PRIVATE KEY-----\n"
+    val pub := "-----BEGIN PUBLIC KEY-----\n" + base64.Encode(ep) + "\n-----END PUBLIC KEY-----\n"
+    fmt.Println(fmt.ToString(crypto.EcdsaP256Verify(pub, "nsoar ecdsa p256 test", sig) !> { r> false }))
+    fmt.Println(fmt.ToString(crypto.EcdsaP256Verify(pub, "wrong", sig) !> { r> true }))
+    val bad := strlib.SubStr(sig, 0, sig.len() - 1) + strlib.FromRune(0)
+    fmt.Println(fmt.ToString(crypto.EcdsaP256Verify(pub, "nsoar ecdsa p256 test", bad) !> { r> true }))
+    val s1 := crypto.EcdsaP256Sign(priv1, "dynamic1") !> { r> "E:" + error }
+    fmt.Println(fmt.ToString(s1.len()))
+    fmt.Println(fmt.ToString(crypto.EcdsaP256Verify(pub, "dynamic1", s1) !> { r> false }))
+    val s8 := crypto.EcdsaP256Sign(priv8, "dynamic8") !> { r> "E:" + error }
+    fmt.Println(fmt.ToString(s8.len()))
+    fmt.Println(fmt.ToString(crypto.EcdsaP256Verify(pub, "dynamic8", s8) !> { r> false }))
+    fmt.Println(crypto.EcdsaP256Sign("", "x") !> { r> "E:" + error })
+    fmt.Println(crypto.EcdsaP256Verify(pub, "x", "short") !> { r> true })
+}

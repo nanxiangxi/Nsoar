@@ -508,3 +508,209 @@ fn RsaPssVerify(publicKeyPem string, message string, signature string) : bool !A
     }
     r> __rsa_pss_verify_str(ints[0], ints[1], message, signature) != 0
 }
+
+// ============================================================================
+// ECDSA P-256（SHA-256；签名固定 64 字节 P1363 r||s）
+//
+// 私钥：SEC1 `EC PRIVATE KEY` 或 PKCS#8 `PRIVATE KEY`；
+// 公钥：SPKI `PUBLIC KEY`。DER 解析在 Nsoar 完成。
+// ============================================================================
+
+intrinsic fn __ecdsa_p256_sign_str(privDer string, x string, y string, d string, msg string) : string
+intrinsic fn __ecdsa_p256_verify_str(pubDer string, x string, y string, msg string, sig string) : i64
+intrinsic fn __ecdsa_p256_available() : i64
+
+fn EcdsaP256Available() : bool
+{
+    r> __ecdsa_p256_available() != 0
+}
+
+// pad32 把大端字节串左补零到 32 字节。
+fn pad32(s string) : string
+{
+    val p := mem.alloc(32)
+    val mut i := 0
+    for i < 32
+    {
+        p.offset(i).cast<u8>().store(u8(0))
+        i = i + 1
+    }
+    val mut n := s.len()
+    if n > 32
+    {
+        n = 32
+    }
+    val mut src0 := s.len() - n
+    val mut dst0 := 32 - n
+    i = 0
+    for i < n
+    {
+        p.offset(dst0 + i).cast<u8>().store(u8(strlib.ByteAt(s, src0 + i)))
+        i = i + 1
+    }
+    val out := mem.stringFrom(p, 32)
+    mem.free(p)
+    r> out
+}
+
+// parseEcPrivate 返回 (原始 DER, X, Y, d, ok)。
+fn parseEcPrivate(pem string) : (string, string, string, string, bool)
+{
+    val der, tag := pemDecode(pem)
+    if der.len() == 0
+    {
+        r> "", "", "", "", false
+    }
+    val outerTag, cs, ln, nx, ok := derElem(der, 0)
+    if !ok || outerTag != 0x30
+    {
+        r> "", "", "", "", false
+    }
+    val mut body := der
+    val verVal, p1, okv := derInt(der, cs)
+    if okv
+    {
+        val childTag, childCs, childLen, childNext, childOk := derElem(der, p1)
+        if childOk && childTag == 0x30
+        {
+            // PKCS#8：version + AlgorithmIdentifier + OCTET STRING
+            val inner, iok := pkcs8Inner(der)
+            if !iok
+            {
+                r> "", "", "", "", false
+            }
+            body = inner
+        }
+    }
+    val btag, bcs, bln, bnx, bok := derElem(body, 0)
+    if !bok || btag != 0x30
+    {
+        r> "", "", "", "", false
+    }
+    val v2, p2, okv2 := derInt(body, bcs)
+    if !okv2
+    {
+        r> "", "", "", "", false
+    }
+    val dtag, dcs, dln, dnx, dok := derElem(body, p2)
+    if !dok || dtag != 0x04
+    {
+        r> "", "", "", "", false
+    }
+    val d := pad32(strlib.SubStr(body, dcs, dln))
+    val mut x := ""
+    val mut y := ""
+    val mut q := dnx
+    for q < bnx
+    {
+        val t, c, l, n, o := derElem(body, q)
+        if !o
+        {
+            q = bnx
+        }
+        else
+        {
+            if t == 0x03 && l >= 66
+            {
+                val point := strlib.SubStr(body, c + 1, l - 1)
+                if strlib.ByteAt(point, 0) == 4
+                {
+                    x = pad32(strlib.SubStr(point, 1, 32))
+                    y = pad32(strlib.SubStr(point, 33, 32))
+                }
+            }
+            if t == 0xA1
+            {
+                // SEC1 的公钥点在 [1] 构造标签内嵌的 BIT STRING 里。
+                val endA1 := c + l
+                val mut r := c
+                for r < endA1
+                {
+                    val t2, c2, l2, n2, o2 := derElem(body, r)
+                    if !o2
+                    {
+                        r = endA1
+                    }
+                    else
+                    {
+                        if t2 == 0x03 && l2 >= 66
+                        {
+                            val point := strlib.SubStr(body, c2 + 1, l2 - 1)
+                            if strlib.ByteAt(point, 0) == 4
+                            {
+                                x = pad32(strlib.SubStr(point, 1, 32))
+                                y = pad32(strlib.SubStr(point, 33, 32))
+                            }
+                        }
+                        r = n2
+                    }
+                }
+            }
+            q = n
+        }
+    }
+    val mut okFinal := false
+    if x.len() == 32
+    {
+        if y.len() == 32
+        {
+            if d.len() == 32
+            {
+                okFinal = true
+            }
+        }
+    }
+    r> der, x, y, d, okFinal
+}
+
+// parseEcPublic 返回 (原始 SPKI DER, X, Y, ok)。
+fn parseEcPublic(pem string) : (string, string, string, bool)
+{
+    val der, tag := pemDecode(pem)
+    if der.len() == 0
+    {
+        r> "", "", "", false
+    }
+    val outerTag, cs, ln, nx, ok := derElem(der, 0)
+    if !ok || outerTag != 0x30
+    {
+        r> "", "", "", false
+    }
+    val inner, iok := spkiInner(der)
+    if !iok || inner.len() != 65 || strlib.ByteAt(inner, 0) != 4
+    {
+        r> "", "", "", false
+    }
+    r> der, pad32(strlib.SubStr(inner, 1, 32)), pad32(strlib.SubStr(inner, 33, 32)), true
+}
+
+// EcdsaP256Sign 返回 64 字节 P1363 签名（r||s）。
+fn EcdsaP256Sign(privateKeyPem string, message string) : string !AesError
+{
+    val privDer, x, y, d, ok := parseEcPrivate(privateKeyPem)
+    if !ok
+    {
+        r> AesError::BadKey
+    }
+    val sig := __ecdsa_p256_sign_str(privDer, x, y, d, message)
+    if sig.len() != 64
+    {
+        r> AesError::Unavailable
+    }
+    r> sig
+}
+
+// EcdsaP256Verify 用 SPKI 公钥校验 64 字节 r||s 签名。
+fn EcdsaP256Verify(publicKeyPem string, message string, signature string) : bool !AesError
+{
+    if signature.len() != 64
+    {
+        r> AesError::BadCiphertext
+    }
+    val pubDer, x, y, ok := parseEcPublic(publicKeyPem)
+    if !ok
+    {
+        r> AesError::BadKey
+    }
+    r> __ecdsa_p256_verify_str(pubDer, x, y, message, signature) != 0
+}

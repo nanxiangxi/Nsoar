@@ -272,5 +272,6 @@ void nsoar_panic(const char* msg);
 #include "rt_misc.inc"
 #include "rt_crypto.inc"
 #include "rt_rsa.inc"
+#include "rt_ecdsa.inc"
 #include "rt_unsafe.inc"
 #include "rt_os_path.inc"
