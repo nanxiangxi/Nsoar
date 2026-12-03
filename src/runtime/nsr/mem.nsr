@@ -445,6 +445,7 @@ extern fn fopen(path ptr, mode ptr) : ptr
 extern fn fread(buf ptr, size i64, n i64, f ptr) : i64
 extern fn fwrite(buf ptr, size i64, n i64, f ptr) : i64
 extern fn fclose(f ptr) : i64
+extern fn nsoar_plat_path_exists(path ptr) : i64
 extern fn ferror(f ptr) : i64
 extern fn fseek(f ptr, off i64, whence i64) : i64
 extern fn ftell(f ptr) : i64
@@ -726,7 +727,8 @@ fn osAppendFile(path ptr, content ptr) : i64
     r> 0
 }
 
-// osFileExists 文件是否存在（能打开即存在）。
+// osFileExists 路径是否存在（文件或目录都算；用 stat，不用 fopen——
+// Windows 的 fopen 打不开目录，会把存在的目录误报成不存在）。
 linkname("nsoar_os_file_exists")
 fn osFileExists(path ptr) : i64
 {
@@ -734,13 +736,7 @@ fn osFileExists(path ptr) : i64
     {
         r> 0
     }
-    val f := fopen(path, mem.dataOf("rb"))
-    if f.isNull()
-    {
-        r> 0
-    }
-    fclose(f)
-    r> 1
+    r> nsoar_plat_path_exists(path)
 }
 
 // osRemoveFile 删除文件，成功返回 1。

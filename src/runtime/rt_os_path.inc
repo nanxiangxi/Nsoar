@@ -22,6 +22,19 @@
  * 把布局知识塞进 Nsoar 只会让它跟着平台漂移，所以留在这里。
  * ============================================================================ */
 
+/* 路径是否存在（文件或目录都算）。跨平台统一用 stat，避免 Windows 的
+ * fopen 打不开目录导致 os.FileExists(dir) 误报 false。 */
+long long nsoar_plat_path_exists(const char* path) {
+    if (!path || !*path) return 0;
+#ifdef _WIN32
+    struct _stat64 st;
+    return _stat64(path, &st) == 0;
+#else
+    struct stat st;
+    return stat(path, &st) == 0;
+#endif
+}
+
 /* 路径是否为目录（stat 的 S_IFDIR 判定）。 */
 long long nsoar_plat_is_dir(const char* path) {
     if (!path || !*path) return 0;
