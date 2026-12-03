@@ -1,0 +1,24 @@
+// TZif 解析（v1/v2）、偏移区间、格式化，以及 TZDIR + LoadZone。
+package main
+impt "fmt"
+impt "time"
+impt "hex"
+impt "os"
+fn main()
+{
+    val data, ok := hex.Decode("545a69660000000000000000000000000000000000000000000000000000000000000001000000020000000800000e100100000000000000000e1000045554430043455400")
+    val z, zok := time.ParseZone(data)
+    fmt.Println(fmt.ToString(zok))
+    fmt.Println(fmt.ToString(z.OffsetAt(0)))
+    fmt.Println(fmt.ToString(z.OffsetAt(3600 * 1000)))
+    fmt.Println(time.FormatZone(0, z))
+    fmt.Println(time.FormatZone(3600 * 1000, z))
+    os.MkdirAll("__tzdata/Test")
+    os.WriteFile("__tzdata/Test/Zone", data)
+    val lz, lok := time.LoadZone("Test/Zone")
+    fmt.Println(fmt.ToString(lok))
+    fmt.Println(fmt.ToString(lz.OffsetAt(3600 * 1000)))
+    val bad, bok := time.ParseZone("not a tzif file")
+    fmt.Println(fmt.ToString(bok))
+    os.RemoveAll("__tzdata")
+}

@@ -62,6 +62,80 @@ fn rdU32(s string, off i64) : i64
         (strlib.ByteAt(s, off + 2) << 16) | (strlib.ByteAt(s, off + 3) << 24)
 }
 
+// rdU64 小端 64 位（zip64）。
+fn rdU64(s string, off i64) : i64
+{
+    r> (rdU32(s, off + 4) << 32) | rdU32(s, off)
+}
+
+// zipEocd 返回 (条目总数, 中央目录偏移)，必要时改读 Zip64 EOCD。
+fn zipEocd(data string, eocd i64) : (i64, i64)
+{
+    val mut total := rdU16(data, eocd + 10)
+    val mut cdOff := rdU32(data, eocd + 16)
+    if total == 0xffff || cdOff == 0xffffffff
+    {
+        if eocd >= 20 && rdU32(data, eocd - 20) == 0x07064b50
+        {
+            val z := rdU64(data, eocd - 12)
+            if z >= 0 && z + 56 <= data.len() && rdU32(data, z) == 0x06064b50
+            {
+                total = rdU64(data, z + 32)
+                cdOff = rdU64(data, z + 48)
+            }
+        }
+    }
+    r> total, cdOff
+}
+
+// zipFields 读取中央目录条目；0xFFFFFFFF 的尺寸/偏移从 Zip64 扩展字段补齐。
+fn zipFields(data string, p i64) : (i64, i64, i64, i64, i64, i64, bool)
+{
+    val method := rdU16(data, p + 10)
+    val crc := rdU32(data, p + 16)
+    val mut comp := rdU32(data, p + 20)
+    val mut uncomp := rdU32(data, p + 24)
+    val nameLen := rdU16(data, p + 28)
+    val extraLen := rdU16(data, p + 30)
+    val mut localOff := rdU32(data, p + 42)
+    if comp == 0xffffffff || uncomp == 0xffffffff || localOff == 0xffffffff
+    {
+        val ex := p + 46 + nameLen
+        val ee := ex + extraLen
+        if ee > data.len()
+        {
+            r> method, crc, comp, uncomp, localOff, nameLen, false
+        }
+        val mut q := ex
+        for q + 4 <= ee
+        {
+            val tag := rdU16(data, q)
+            val sz := rdU16(data, q + 2)
+            if tag == 1
+            {
+                val mut b := q + 4
+                if uncomp == 0xffffffff && b + 8 <= ee
+                {
+                    uncomp = rdU64(data, b)
+                    b = b + 8
+                }
+                if comp == 0xffffffff && b + 8 <= ee
+                {
+                    comp = rdU64(data, b)
+                    b = b + 8
+                }
+                if localOff == 0xffffffff && b + 8 <= ee
+                {
+                    localOff = rdU64(data, b)
+                    b = b + 8
+                }
+            }
+            q = q + 4 + sz
+        }
+    }
+    r> method, crc, comp, uncomp, localOff, nameLen, true
+}
+
 // ============================================================================
 // inflate（RFC 1951）
 // ============================================================================
@@ -1058,7 +1132,7 @@ fn ZipCount(data string) : i64 !ZipError
     {
         r> ZipError::BadFormat
     }
-    val total := rdU16(data, eocd + 10)
+    val total, _ := zipEocd(data, eocd)
     if total > 10000
     {
         r> ZipError::TooLarge
@@ -1092,8 +1166,7 @@ fn ZipNameAt(data string, index i64) : string !ZipError
     {
         r> ZipError::BadFormat
     }
-    val total := rdU16(data, eocd + 10)
-    val cdOff := rdU32(data, eocd + 16)
+    val total, cdOff := zipEocd(data, eocd)
     if total > 10000
     {
         r> ZipError::TooLarge
@@ -1160,8 +1233,7 @@ fn zipFindEntry(data string, name string) : i64
     {
         r> -2
     }
-    val total := rdU16(data, eocd + 10)
-    val cdOff := rdU32(data, eocd + 16)
+    val total, cdOff := zipEocd(data, eocd)
     if total > 10000
     {
         r> -3
@@ -1223,14 +1295,10 @@ fn ZipExtract(data string, name string, maxBytes i64) : string !ZipError
     {
         r> ZipError::NotFound
     }
-    val method := rdU16(data, cd + 10)
-    val crc := rdU32(data, cd + 16)
-    val compSize := rdU32(data, cd + 20)
-    val uncompSize := rdU32(data, cd + 24)
-    val localOff := rdU32(data, cd + 42)
-    if compSize == 0x7fffffff || uncompSize == 0x7fffffff || localOff == 0x7fffffff
+    val method, crc, compSize, uncompSize, localOff, _, fok := zipFields(data, cd)
+    if !fok
     {
-        r> ZipError::Unsupported
+        r> ZipError::BadFormat
     }
     if uncompSize > maxBytes
     {
@@ -2295,8 +2363,7 @@ fn ZipEntries(data string) : []ZipEntry !ZipError
     {
         r> ZipError::BadFormat
     }
-    val total := rdU16(data, eocd + 10)
-    val cdOff := rdU32(data, eocd + 16)
+    val total, cdOff := zipEocd(data, eocd)
     if total > 10000
     {
         r> ZipError::TooLarge
@@ -2314,7 +2381,11 @@ fn ZipEntries(data string) : []ZipEntry !ZipError
         {
             r> ZipError::BadFormat
         }
-        val nameLen := rdU16(data, p + 28)
+        val method, crc, compS, uncompS, localO, nameLen, fok := zipFields(data, p)
+        if !fok
+        {
+            r> ZipError::BadFormat
+        }
         if nameLen > 1024
         {
             r> ZipError::TooLarge
@@ -2325,11 +2396,11 @@ fn ZipEntries(data string) : []ZipEntry !ZipError
         }
         out.push(ZipEntry {
             name: strlib.SubStr(data, p + 46, nameLen)
-            method: rdU16(data, p + 10)
-            crc: rdU32(data, p + 16)
-            compSize: rdU32(data, p + 20)
-            uncompSize: rdU32(data, p + 24)
-            localOffset: rdU32(data, p + 42)
+            method: method
+            crc: crc
+            compSize: compS
+            uncompSize: uncompS
+            localOffset: localO
         })
         p = p + 46 + nameLen + rdU16(data, p + 30) + rdU16(data, p + 32)
         n = n + 1

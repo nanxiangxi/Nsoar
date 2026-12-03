@@ -2,25 +2,25 @@
 lock_version = 1
 
 [[packages]]
+name = "compress"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:e9157d79354a9c7fe2fce1a62d13ad44c51ce5ae24f4aa3d9945542810bd9e3f"
+
+[[packages]]
 name = "fmt"
 version = "1.0.0"
 source = "stdlib"
 checksum = "sha256:560a3fc04a7eca2a67ef0f59f43873222aa3c72fb8cdd99b42b652fce2a8efcb"
 
 [[packages]]
-name = "os"
+name = "hex"
 version = "1.0.0"
 source = "stdlib"
-checksum = "sha256:0b94691dae11c690e144e50be4820527470e28d113977dee4e78d5084a2f71ec"
+checksum = "sha256:fc141624f29057c1ec066bf77441e95db083b272da7f8c210b184f2ab19accaa"
 
 [[packages]]
 name = "strlib"
 version = "1.0.0"
 source = "stdlib"
 checksum = "sha256:c4d26a44e8430602877ae2e8fe7d62623fa2e32eb32e9b4485c455908473511e"
-
-[[packages]]
-name = "testing"
-version = "1.0.0"
-source = "stdlib"
-checksum = "sha256:2a2f6192f1529039c9d828eddb5768c9a63aa2053cb3b93dfe947f9ffa63292d"

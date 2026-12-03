@@ -419,6 +419,12 @@ fmt.Println(collections.Reduce(doubled, fn(a i64, b i64) : i64 { r> a + b }, 0))
 `time.UnixMs()` 再交给 `Civil`/`Format`/`FormatInZone`。`LocalOffsetMinutes()` 东为正
 （UTC+8 返回 `480`），取不到时返回 0。
 
+**IANA 时区**：`LoadZone("Asia/Shanghai")` 读取系统 zoneinfo（TZif v1/v2/v3/v4），
+`ParseZone(data)` 直接解析字节；`z.OffsetAt(ms)` 返回该时刻偏移（分钟），
+`FormatZone(ms, z)` / `FormatRFC3339Zone(ms, z)` 格式化。Windows 不自带 zoneinfo，
+需设置 `NSOAR_TZDIR`/`TZDIR` 指向 zoneinfo 目录；偏移精确到分钟。
+
+
 ---
 
 ## log
@@ -672,7 +678,8 @@ sizes/localOffset）；含堆字段的结构体数组已由 S8 唯一所有者�
 **流式压缩**：`GzipWriter.New()` + `Write(chunk)` + `Finish() : string`，
 每次 Write 产出非最终块，仅保留 32KB 历史窗口。
 
-不支持 Zip64 与加密条目。
+支持 Zip64（读取：EOCD locator、Zip64 EOCD、扩展字段）；
+不支持加密条目。写入仍按 32 位尺寸（>4GB 需后续扩展）。
 
 ---
 
@@ -836,5 +843,7 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `78_zip_entries` | ZipEntries 结构体数组、元数据、S8 出口释放证明 |
 | `79_zip_write` | ZipCreate：local header、中央目录、EOCD、回读 |
 | `80_gzip_writer` | GzipWriter 分块 Write/Finish、往返 |
+| `81_timezone_tzif` | TZif v1 解析、偏移区间、格式化、TZDIR + LoadZone |
+| `82_zip64` | Zip64 EOCD、扩展字段、条目元数据与解压 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |

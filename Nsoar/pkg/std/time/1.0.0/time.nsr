@@ -1,5 +1,6 @@
 package time
 impt "fmt"
+impt "os"
 impt "strlib"
 
 // ============================================================================
@@ -315,4 +316,262 @@ fn FormatRFC3339InZone(ms i64, offsetMinutes i64) : string
 {
     val s := FormatInZone(ms, offsetMinutes)
     r> strlib.SubStr(s, 0, 10) + "T" + strlib.SubStr(s, 11, s.len() - 11)
+}
+
+// ============================================================================
+// IANA 时区（TZif，RFC 8536）
+//
+// time.LoadZone("Asia/Shanghai") 读取系统 zoneinfo；time.ParseZone(data)
+// 直接解析字节（便于跨平台/测试）。时区规则按**墙钟毫秒**所在区间取偏移。
+// Windows 不自带 zoneinfo：需设置 NSOAR_TZDIR/TZDIR 指向 zoneinfo 目录。
+// ============================================================================
+
+struct Zone
+{
+    transitions []i64
+    offsets []i64
+}
+
+fn zoneU32BE(s string, off i64) : i64
+{
+    r> (strlib.ByteAt(s, off) << 24) | (strlib.ByteAt(s, off + 1) << 16) |
+        (strlib.ByteAt(s, off + 2) << 8) | strlib.ByteAt(s, off + 3)
+}
+
+fn zoneI32BE(s string, off i64) : i64
+{
+    val v := zoneU32BE(s, off)
+    if v >= 0x80000000
+    {
+        r> v - 0x100000000
+    }
+    r> v
+}
+
+fn zoneI64BE(s string, off i64) : i64
+{
+    val hi := zoneU32BE(s, off)
+    val lo := zoneU32BE(s, off + 4)
+    r> (hi << 32) | lo
+}
+
+// zoneCounts 读 TZif 头的六个计数（base+20..base+40）。
+fn zoneCounts(s string, base i64) : []i64
+{
+    val mut c []i64 = []
+    c.push(zoneU32BE(s, base + 20))
+    c.push(zoneU32BE(s, base + 24))
+    c.push(zoneU32BE(s, base + 28))
+    c.push(zoneU32BE(s, base + 32))
+    c.push(zoneU32BE(s, base + 36))
+    c.push(zoneU32BE(s, base + 40))
+    r> c
+}
+
+fn emptyZone() : Zone
+{
+    r> Zone { transitions: [], offsets: [] }
+}
+
+// ParseZone 解析 TZif（v1/v2/v3/v4）。偏移统一换算为「分钟」。
+fn ParseZone(data string) : (Zone, bool)
+{
+    if data.len() < 44 || strlib.ByteAt(data, 0) != 84 || strlib.ByteAt(data, 1) != 90 ||
+        strlib.ByteAt(data, 2) != 105 || strlib.ByteAt(data, 3) != 102
+    {
+        r> emptyZone(), false
+    }
+    val ver := strlib.ByteAt(data, 4)
+    val mut pos := 0
+    val mut wide := false
+    if ver >= 50
+    {
+        val c1 := zoneCounts(data, 0)
+        if c1.len() < 6
+        {
+            r> emptyZone(), false
+        }
+        val mut size1 := 44 + c1[3] * 5 + c1[4] * 6 + c1[5] + c1[2] * 8 + c1[1] + c1[0]
+        if size1 + 44 > data.len()
+        {
+            r> emptyZone(), false
+        }
+        pos = size1
+        wide = true
+    }
+    val c := zoneCounts(data, pos)
+    if c.len() < 6
+    {
+        r> emptyZone(), false
+    }
+    val isutcnt := c[0]
+    val isstdcnt := c[1]
+    val leapcnt := c[2]
+    val timecnt := c[3]
+    val typecnt := c[4]
+    val charcnt := c[5]
+    if typecnt <= 0 || timecnt < 0 || timecnt > 200000 || typecnt > 256
+    {
+        r> emptyZone(), false
+    }
+    val mut eb := 4
+    if wide
+    {
+        eb = 8
+    }
+    val mut p := pos + 44
+    val need := timecnt * (eb + 1) + typecnt * 6 + charcnt + leapcnt * (eb + 4) + isstdcnt + isutcnt
+    if p + need > data.len()
+    {
+        r> emptyZone(), false
+    }
+    val mut trans []i64 = []
+    val mut i := 0
+    for i < timecnt
+    {
+        if wide
+        {
+            trans.push(zoneI64BE(data, p))
+            p = p + 8
+        }
+        else
+        {
+            trans.push(zoneI32BE(data, p))
+            p = p + 4
+        }
+        i = i + 1
+    }
+    val mut idx []i64 = []
+    i = 0
+    for i < timecnt
+    {
+        idx.push(strlib.ByteAt(data, p))
+        p = p + 1
+        i = i + 1
+    }
+    val mut typeOff []i64 = []
+    val mut typeDst []bool = []
+    i = 0
+    for i < typecnt
+    {
+        typeOff.push(zoneI32BE(data, p))
+        typeDst.push(strlib.ByteAt(data, p + 4) != 0)
+        p = p + 6
+        i = i + 1
+    }
+    // 初始区间：第一个非夏令时类型；没有则类型 0。
+    val mut initial := 0
+    i = 0
+    for i < typecnt
+    {
+        if !typeDst[i]
+        {
+            initial = i
+            i = typecnt
+        }
+        else
+        {
+            i = i + 1
+        }
+    }
+    val mut initOff := 0
+    if initial >= 0 && initial < typeOff.len()
+    {
+        initOff = typeOff[initial]
+    }
+    val mut offs []i64 = []
+    offs.push(initOff / 60)
+    i = 0
+    for i < idx.len()
+    {
+        val t := idx[i]
+        val mut o := 0
+        if t >= 0 && t < typeOff.len()
+        {
+            o = typeOff[t]
+        }
+        offs.push(o / 60)
+        i = i + 1
+    }
+    r> Zone { transitions: trans, offsets: offs }, true
+}
+
+// LoadZone 从系统 zoneinfo 目录加载（NSOAR_TZDIR、TZDIR、常见路径）。
+fn LoadZone(name string) : (Zone, bool)
+{
+    val mut dirs []string = []
+    val e1 := os.Getenv("NSOAR_TZDIR")
+    if e1 != ""
+    {
+        dirs.push(e1)
+    }
+    val e2 := os.Getenv("TZDIR")
+    if e2 != ""
+    {
+        dirs.push(e2)
+    }
+    dirs.push("/usr/share/zoneinfo")
+    dirs.push("/usr/lib/zoneinfo")
+    dirs.push("/usr/share/lib/zoneinfo")
+    val mut i := 0
+    for i < dirs.len()
+    {
+        val data := os.ReadFile(os.PathJoin(dirs[i], name))
+        if data.len() >= 44
+        {
+            val z, ok := ParseZone(data)
+            if ok
+            {
+                r> z, true
+            }
+        }
+        i = i + 1
+    }
+    r> emptyZone(), false
+}
+
+impl Zone
+{
+    // OffsetAt 返回该时刻的 UTC 偏移（分钟）。
+    fn self OffsetAt(ms i64) : i64
+    {
+        val t := ms / 1000
+        val mut lo := 0
+        val mut hi := self.transitions.len()
+        for lo < hi
+        {
+            val mid := (lo + hi) / 2
+            if self.transitions[mid] <= t
+            {
+                lo = mid + 1
+            }
+            else
+            {
+                hi = mid
+            }
+        }
+        val mut idx := lo
+        if idx < 0
+        {
+            idx = 0
+        }
+        val mut o := 0
+        if idx >= 0 && idx < self.offsets.len()
+        {
+            o = self.offsets[idx]
+        }
+        r> o
+    }
+}
+
+// FormatZone 用 IANA 时区格式化本地墙钟时间（偏移精确到分钟）。
+fn FormatZone(ms i64, z Zone) : string
+{
+    r> FormatInZone(ms, z.OffsetAt(ms))
+}
+
+// FormatRFC3339Zone 用 IANA 时区格式化为 RFC3339。
+fn FormatRFC3339Zone(ms i64, z Zone) : string
+{
+    r> FormatRFC3339InZone(ms, z.OffsetAt(ms))
 }
