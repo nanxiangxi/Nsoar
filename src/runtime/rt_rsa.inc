@@ -185,7 +185,7 @@ typedef int (*r_fn_set0_factors)(nsoar_rsa, nsoar_bn, nsoar_bn);
 typedef int (*r_fn_set0_crt)(nsoar_rsa, nsoar_bn, nsoar_bn, nsoar_bn);
 typedef void* (*r_fn_pkey_new)(void);
 typedef void (*r_fn_pkey_free)(void*);
-typedef int (*r_fn_pkey_assign_rsa)(void*, nsoar_rsa);
+typedef int (*r_fn_pkey_assign)(void*, int, void*);
 typedef const void* (*r_fn_sha256)(void);
 typedef void* (*r_fn_md_ctx_new)(void);
 typedef void (*r_fn_md_ctx_free)(void*);
@@ -204,7 +204,7 @@ static r_fn_bn_bin2bn gp_bn_bin2bn; static r_fn_bn_free gp_bn_free;
 static r_fn_set0_key gp_set0_key; static r_fn_set0_factors gp_set0_factors;
 static r_fn_set0_crt gp_set0_crt;
 static r_fn_pkey_new gp_pkey_new; static r_fn_pkey_free gp_pkey_free;
-static r_fn_pkey_assign_rsa gp_assign_rsa;
+static r_fn_pkey_assign gp_assign;
 static r_fn_sha256 gp_sha256;
 static r_fn_md_ctx_new gp_md_new; static r_fn_md_ctx_free gp_md_free;
 static r_fn_digest_sign_init gp_sign_init; static r_fn_digest_verify_init gp_verify_init;
@@ -225,7 +225,7 @@ static int nsoar_rsa_load_posix(void) {
     NS_RSYM(gp_set0_crt, "RSA_set0_crt_params");
     NS_RSYM(gp_pkey_new, "EVP_PKEY_new");
     NS_RSYM(gp_pkey_free, "EVP_PKEY_free");
-    NS_RSYM(gp_assign_rsa, "EVP_PKEY_assign_RSA");
+    NS_RSYM(gp_assign, "EVP_PKEY_assign");
     NS_RSYM(gp_sha256, "EVP_sha256");
     NS_RSYM(gp_md_new, "EVP_MD_CTX_new");
     NS_RSYM(gp_md_free, "EVP_MD_CTX_free");
@@ -238,7 +238,7 @@ static int nsoar_rsa_load_posix(void) {
 #undef NS_RSYM
     if (!gp_rsa_new || !gp_rsa_free || !gp_bn_bin2bn || !gp_bn_free || !gp_set0_key ||
         !gp_set0_factors || !gp_set0_crt || !gp_pkey_new || !gp_pkey_free ||
-        !gp_assign_rsa || !gp_sha256 || !gp_md_new || !gp_md_free || !gp_sign_init ||
+        !gp_assign || !gp_sha256 || !gp_md_new || !gp_md_free || !gp_sign_init ||
         !gp_verify_init || !gp_sign || !gp_verify || !gp_pad || !gp_salt) return 0;
     g_rsa_ready = 1;
     return 1;
@@ -306,7 +306,7 @@ static int nsoar_rsa_pss_sign_posix(const unsigned char* n, long long nlen,
     if (!rsa) return 0;
     pkey = gp_pkey_new();
     if (!pkey) { gp_rsa_free(rsa); return 0; }
-    if (!gp_assign_rsa(pkey, rsa)) { gp_pkey_free(pkey); gp_rsa_free(rsa); return 0; }
+    if (!gp_assign(pkey, 6, rsa)) { gp_pkey_free(pkey); gp_rsa_free(rsa); return 0; }
     mctx = gp_md_new();
     if (!mctx) { gp_pkey_free(pkey); return 0; }
     if (!gp_sign_init(mctx, &pctx, gp_sha256(), NULL, pkey)) goto fail;
@@ -341,7 +341,7 @@ static int nsoar_rsa_pss_verify_posix(const unsigned char* n, long long nlen,
     if (!rsa) return 0;
     pkey = gp_pkey_new();
     if (!pkey) { gp_rsa_free(rsa); return 0; }
-    if (!gp_assign_rsa(pkey, rsa)) { gp_pkey_free(pkey); gp_rsa_free(rsa); return 0; }
+    if (!gp_assign(pkey, 6, rsa)) { gp_pkey_free(pkey); gp_rsa_free(rsa); return 0; }
     mctx = gp_md_new();
     if (!mctx) { gp_pkey_free(pkey); return 0; }
     ok = 0;

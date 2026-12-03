@@ -125,6 +125,9 @@ static int g_ec_ready = 0;
 static int nsoar_ecdsa_load_posix(void) {
     if (g_ec_ready) return 1;
     if (!nsoar_evp_load()) return 0;
+    /* 签名/校验所需的 gp_md_new/gp_sign_init/gp_sha256 等在 rt_rsa.inc
+     * 的 POSIX 分支里加载；ECDSA 必须与 RSA 共用这张符号表。 */
+    if (!nsoar_rsa_load_posix()) return 0;
     g_d2i_priv = (__typeof__(g_d2i_priv))dlsym(g_evp.lib, "d2i_AutoPrivateKey");
     g_d2i_pub = (__typeof__(g_d2i_pub))dlsym(g_evp.lib, "d2i_PUBKEY");
     g_pkey_free = (__typeof__(g_pkey_free))dlsym(g_evp.lib, "EVP_PKEY_free");
@@ -193,24 +196,24 @@ static int nsoar_ecdsa_sign_posix(const unsigned char* privDer, long long privLe
     if (!nsoar_ecdsa_load_posix()) return 0;
     pkey = g_d2i_priv(NULL, &p, (long)privLen);
     if (!pkey) return 0;
-    mctx = e_new();
+    mctx = gp_md_new();
     if (!mctx) { g_pkey_free(pkey); return 0; }
-    if (!e_sign_init(mctx, &pctx, e_sha256(), NULL, pkey)) goto fail;
-    if (!e_sign(mctx, NULL, &slen, NULL, 0)) goto fail;
+    if (!gp_sign_init(mctx, &pctx, gp_sha256(), NULL, pkey)) goto fail;
+    if (!gp_sign(mctx, NULL, &slen, NULL, 0)) goto fail;
     der = (unsigned char*)malloc(slen);
     if (!der) goto fail;
-    if (!e_sign(mctx, der, &slen, msg, (size_t)msglen)) { free(der); goto fail; }
+    if (!gp_sign(mctx, der, &slen, msg, (size_t)msglen)) { free(der); goto fail; }
     raw = (unsigned char*)malloc(64);
     if (!raw) { free(der); goto fail; }
     if (!nsoar_der_sig_to_raw(der, (unsigned long)slen, raw)) { free(der); free(raw); goto fail; }
     free(der);
-    e_free(mctx);
+    gp_md_free(mctx);
     g_pkey_free(pkey);
     *outSig = raw;
     *outLen = 64;
     return 1;
 fail:
-    e_free(mctx);
+    gp_md_free(mctx);
     g_pkey_free(pkey);
     return 0;
 }
@@ -230,13 +233,13 @@ static int nsoar_ecdsa_verify_posix(const unsigned char* pubDer, long long pubLe
     pkey = g_d2i_pub(NULL, &p, (long)pubLen);
     if (!pkey) return 0;
     dlen = nsoar_raw_sig_to_der(sig, der);
-    mctx = e_new();
+    mctx = gp_md_new();
     if (!mctx) { g_pkey_free(pkey); return 0; }
-    if (e_verify_init(mctx, &pctx, e_sha256(), NULL, pkey) &&
-        e_verify(mctx, der, (size_t)dlen, msg, (size_t)msglen) == 1) {
+    if (gp_verify_init(mctx, &pctx, gp_sha256(), NULL, pkey) &&
+        gp_verify(mctx, der, (size_t)dlen, msg, (size_t)msglen) == 1) {
         ok = 1;
     }
-    e_free(mctx);
+    gp_md_free(mctx);
     g_pkey_free(pkey);
     return ok;
 }

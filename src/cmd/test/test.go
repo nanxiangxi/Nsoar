@@ -429,6 +429,17 @@ func normalizeNL(s string) string {
 // runTest 运行单个测试（.backend 可列多个后端，逐个编译+运行验证）
 func runTest(t testCase) (bool, string, []runInfo) {
 	backends := t.backends
+	// fibers 后端依赖 Windows Fiber API；POSIX 平台桩只提供无栈状态机后端。
+	// 非 Windows 上跳过该后端，避免把「平台不支持」误报成挂死/超时。
+	if runtime.GOOS != "windows" {
+		filtered := backends[:0]
+		for _, b := range backends {
+			if b != "fibers" {
+				filtered = append(filtered, b)
+			}
+		}
+		backends = filtered
+	}
 	if len(backends) == 0 {
 		backends = []string{""}
 	}

@@ -2114,6 +2114,15 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 			clangArgs = append(clangArgs, "-Wl,--thinlto-cache-dir="+dir)
 		}
 	}
+	// 系统 clang 在 Linux 上默认调用 GNU ld，它不认识 LTO 缓存/对齐用的
+	// `-Wl,-mllvm,...`（会报 "unrecognised emulation mode: llvm"）。
+	// 只要系统里有 ld.lld 就显式切过去；随附工具链本身已默认用 lld，
+	// 重复传这个开关也是无害的。
+	if (platform.OS == "linux" || platform.OS == "freebsd" || platform.OS == "netbsd") {
+		if _, err := exec.LookPath("ld.lld"); err == nil {
+			clangArgs = append(clangArgs, "-fuse-ld=lld")
+		}
+	}
 	clangArgs = append(clangArgs, platform.GetLinkerFlags()...)
 	// extern fn 的外部符号：--link-lib <name> → -l<name>（文档 20_extern.md §4）
 	for _, lib := range cfg.linkLibs {
