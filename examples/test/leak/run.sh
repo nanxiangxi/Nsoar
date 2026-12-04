@@ -20,6 +20,10 @@ set -u
 cd "$(dirname "$0")/../../.."
 
 NSOAR=${NSOAR:-./Nsoar/bin/nsoar.exe}
+# POSIX 安装里编译器没有 .exe 后缀（CI 直接 `go build -o ../Nsoar/bin/nsoar`）。
+if [ ! -x "$NSOAR" ] && [ -x "${NSOAR%.exe}" ]; then
+	NSOAR="${NSOAR%.exe}"
+fi
 GUARD=${NSOAR_MGUARD:-mguard}
 MB=${NSOAR_LEAK_MB:-8}
 TMP=$(mktemp -d)

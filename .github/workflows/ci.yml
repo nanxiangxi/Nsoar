@@ -218,6 +218,17 @@ jobs:
         with:
           go-version-file: src/go.mod
 
+      # 用 Homebrew 的现代 LLVM（≥17）：原生支持 opaque pointer，
+      # 自带 ASan 运行库与 ld64 full LTO。Apple CLT 14 解析不了生成的 IR。
+      - name: Install LLVM toolchain
+        run: |
+          brew install llvm
+          LLVM_PREFIX="$(brew --prefix llvm)"
+          bash toolchain/macos/setup.sh "$LLVM_PREFIX"
+          echo "NSOAR_TOOLCHAIN=$GITHUB_WORKSPACE/toolchain/macos" >> "$GITHUB_ENV"
+          echo "NSOAR_MACOS_CLANG=$LLVM_PREFIX/bin/clang" >> "$GITHUB_ENV"
+          "$LLVM_PREFIX/bin/clang" --version | head -1
+
       - name: Build compiler
         working-directory: src
         run: |
