@@ -28,6 +28,10 @@ static NsoarMutex g_io_lock;
 static NsoarCond g_io_cv;
 static int g_io_ready = 0;
 static volatile int g_io_shutdown = 0;
+static volatile int g_io_threads = 0; /* 当前存活 I/O 线程数 */
+static volatile int g_io_busy = 0;    /* 正在执行阻塞作业的线程数 */
+static volatile int g_io_qlen = 0;    /* 队列中尚未被取走的作业数 */
+static int g_io_max = 512;            /* 按需扩容上限 */
 
 void nsoar_io_worker_loop(void); /* 定义在 sched.nsr（D248） */
 
@@ -38,6 +42,56 @@ static NSOAR_THREAD_RET NSOAR_THREAD_CALL nsoar_io_entry(void* arg) {
     nsoar_io_worker_loop();
     return 0;
 }
+
+/* 起一个 I/O 线程（小栈：作业只做一次阻塞系统调用）。 */
+static int nsoar_io_spawn_one(void) {
+#ifdef _WIN32
+    HANDLE th = CreateThread(NULL, 512 * 1024, nsoar_io_entry, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (th) { CloseHandle(th); return 1; }
+#else
+    pthread_t th;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 512 * 1024);
+    if (pthread_create(&th, &at, nsoar_io_entry, NULL) == 0) {
+        pthread_detach(th);
+        pthread_attr_destroy(&at);
+        return 1;
+    }
+    pthread_attr_destroy(&at);
+#endif
+    return 0;
+}
+
+/* 作业都在执行时按需扩容：POSIX 的阻塞 socket 读会占住线程，
+ * 固定小池在 200 并发下会被读作业耗尽（accept 排队 → 自锁）。 */
+void nsoar_io_pool_maybe_grow(void) {
+    int b, q;
+    if (!g_io_ready) return;
+    b = __atomic_load_n(&g_io_busy, __ATOMIC_SEQ_CST);
+    q = __atomic_load_n(&g_io_qlen, __ATOMIC_SEQ_CST);
+    /* 目标：即使所有在执行的作业都阻塞，队列里的作业也能各自拿到线程。
+     * POSIX 的阻塞读会一直占住线程；只按 busy 判断会漏掉「全阻塞 +
+     * 队列里还有 accept/write」的情况。 */
+    while (__atomic_load_n(&g_io_threads, __ATOMIC_SEQ_CST) < b + q) {
+        int grew = 0;
+        nsoar_mutex_lock(&g_boot_lock);
+        if (g_io_threads < g_io_max && nsoar_io_spawn_one()) {
+            g_io_threads++;
+            grew = 1;
+        }
+        nsoar_mutex_unlock(&g_boot_lock);
+        if (!grew) break;
+    }
+}
+
+void nsoar_io_busy_inc(void) { __atomic_add_fetch(&g_io_busy, 1, __ATOMIC_SEQ_CST); }
+void nsoar_io_busy_dec(void) { __atomic_sub_fetch(&g_io_busy, 1, __ATOMIC_SEQ_CST); }
+void nsoar_io_qlen_inc(void) { __atomic_add_fetch(&g_io_qlen, 1, __ATOMIC_SEQ_CST); }
+void nsoar_io_qlen_dec(void) { __atomic_sub_fetch(&g_io_qlen, 1, __ATOMIC_SEQ_CST); }
+long long nsoar_io_pool_threads(void) { return g_io_threads; }
+long long nsoar_io_pool_busy(void) { return g_io_busy; }
+long long nsoar_io_pool_qlen(void) { return g_io_qlen; }
 
 
 /* ---- I/O 队列的布局与状态（供 Nsoar 侧实现卸载协议，D248） ---- */
@@ -78,16 +132,15 @@ void nsoar_io_pool_start(void) {
         const char* env = getenv("NSOAR_IO_THREADS");
         if (env && *env) {
             long long v = atoll(env);
-            if (v >= 1 && v <= 64) n = (int)v;
+            if (v >= 1 && v <= 1024) n = (int)v;
+        }
+        const char* envMax = getenv("NSOAR_IO_MAX_THREADS");
+        if (envMax && *envMax) {
+            long long v = atoll(envMax);
+            if (v >= n && v <= 4096) g_io_max = (int)v;
         }
         for (int i = 0; i < n; i++) {
-#ifdef _WIN32
-            HANDLE th = CreateThread(NULL, 0, nsoar_io_entry, NULL, 0, NULL);
-            if (th) CloseHandle(th);
-#else
-            pthread_t th;
-            if (pthread_create(&th, NULL, nsoar_io_entry, NULL) == 0) pthread_detach(th);
-#endif
+            if (nsoar_io_spawn_one()) g_io_threads++;
         }
         g_io_ready = 1;
     }
@@ -180,4 +233,3 @@ void nsoar_runtime_shutdown(void) {
     g_blocked_workers = 0;
     g_shutdown = 0;
 }
-

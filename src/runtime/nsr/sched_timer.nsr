@@ -301,6 +301,11 @@ intrinsic fn __io_ready_ptr() : i64
 
 extern fn nsoar_io_pool_start()
 extern fn nsoar_io_worker_loop()
+extern fn nsoar_io_pool_maybe_grow()
+extern fn nsoar_io_busy_inc()
+extern fn nsoar_io_busy_dec()
+extern fn nsoar_io_qlen_inc()
+extern fn nsoar_io_qlen_dec()
 intrinsic fn __io_shutdown_ptr() : i64
 
 // ioQueue 返回**队列里第一个作业**（不是存放队列头的那个全局变量的地址）。
@@ -445,8 +450,11 @@ fn ioPushJob(j ptr)
     __lock_lock(ioLock())
     setJobNext(j, ioQueue())
     setIoQueue(j)
+    nsoar_io_qlen_inc()
     nsoar_cond_signal(ioCV())
     __lock_unlock(ioLock())
+    // 池线程都在阻塞作业里时按需扩容（POSIX 读会占住线程）。
+    nsoar_io_pool_maybe_grow()
 }
 
 // ioOffloadST 无栈后端的 I/O 卸载。
@@ -490,10 +498,14 @@ fn ioWorkerLoop()
         setIoQueue(jobNext(j))
         setJobNext(j, nilPtrValue())
         __lock_unlock(ioLock())
+        nsoar_io_qlen_dec()
+        nsoar_io_pool_maybe_grow()
         // 执行作业：fn(arg)。fn 是裸代码地址（作业由运行时自己登记）。
         val fnp := mem.loadPtr(j.offset(__iojob_off_fn()))
         val arg := mem.loadPtr(j.offset(__iojob_off_arg()))
+        nsoar_io_busy_inc()
         mem.call<void>(mem.ptrToInt(fnp), arg)
+        nsoar_io_busy_dec()
         ioCompleteWake(jobTask(j))
     }
 }

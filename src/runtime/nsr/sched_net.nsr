@@ -41,6 +41,7 @@ intrinsic fn __net_magic_val() : i64
 extern fn nsoar_plat_sock_close(s i64) : i64
 extern fn nsoar_plat_sock_shutdown(s i64, how i64) : i64
 extern fn nsoar_accept_pool_close(p ptr)
+extern fn nsoar_net_ready_cleanup(h i64)
 
 val NetInvalidSock i64 = 0 - 1
 
@@ -161,6 +162,7 @@ fn netClose(h i64)
     setChanField(p, __neth_off_magic(), 0)
     if chanI32(p, __neth_off_is_listener()) != 0
     {
+        nsoar_net_ready_cleanup(h)
         val pool := mem.loadPtr(p.offset(__neth_off_pool()))
         if !pool.isNull()
         {

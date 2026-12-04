@@ -10,6 +10,10 @@
  *   - C1 的 wait 是阻塞等待（主线程/测试用）；C2 接入状态机后改为挂起。
  * ============================================================================ */
 
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
+
 /* ---------------------------------------------------------------------------
  * 互斥锁与条件变量（D239 S1.5：实现已迁到 Nsoar）
  *
@@ -902,6 +906,22 @@ static void* nsoar_worker_entry(void* arg) {
 
 void nsoar_runtime_ensure(void) {
     if (g_worker_count > 0) return;
+#ifndef _WIN32
+    /* 对端已复位时 send 必须返回 EPIPE，而不是让 SIGPIPE 杀掉整个进程。
+     * 网络运行时统一忽略 SIGPIPE（Windows 用返回码，无此问题）。 */
+    signal(SIGPIPE, SIG_IGN);
+    /* macOS 默认 RLIMIT_NOFILE=256：200 条并发连接（客户端 + accept 各一个
+     * fd）会 EMFILE。启动时把软限制抬到硬限制（封顶 64K）。 */
+    {
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < rl.rlim_max) {
+            rlim_t want = rl.rlim_max;
+            if (want > 65536) want = 65536;
+            rl.rlim_cur = want;
+            setrlimit(RLIMIT_NOFILE, &rl);
+        }
+    }
+#endif
     /* 计时精度不再在启动时做进程级 timeBeginPeriod：Windows 平台桩的
      * nsoar_plat_sleep 优先用高精度可等待定时器；只有系统不支持该定时器
      * 时才在睡眠路径上退回 timeBeginPeriod(1)。 */

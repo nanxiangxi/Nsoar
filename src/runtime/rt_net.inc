@@ -107,6 +107,18 @@ typedef struct NsoarNetHandle {
     int is_udp;                  /* 1 = UDP 数据报句柄 */
     unsigned int last_peer_addr; /* UDP 最近对端 IPv4（主机序点分数值，如 0x7F000001） */
     int last_peer_port;          /* UDP 最近对端端口（主机序） */
+#ifndef _WIN32
+    /* POSIX 监听句柄的「预接收」队列：accept 作业一次把内核后备队列里的
+     * 连接全部搬进来，避免 macOS 仅 128 的 backlog 在 200 并发突发时溢出
+     * （溢出后内核会复位部分已建连的 socket）。 */
+    NsoarMutex ready_mx;
+    NsoarCond ready_cv;
+    int ready_n;
+    NsoarSock ready[1024];
+    pthread_t acceptor;
+    volatile int acceptor_started;
+    volatile int acceptor_stop;
+#endif
 } NsoarNetHandle;
 
 /* ---- NsoarNetHandle 布局（供 Nsoar 侧实现句柄生命周期，D248） ----
@@ -735,6 +747,45 @@ void nsoar_accept_pool_close(NsoarAcceptPool* p) {
 }
 #endif /* _WIN32 */
 
+#ifndef _WIN32
+/* 后台接收线程：从 listen 起就持续把内核后备队列搬进 ready 队列。
+ * macOS 的 backlog 上限只有 128，200 并发突发时如果等任务调度到 Accept
+ * 再收，内核会复位放不下的连接（客户端读到 RST）。 */
+static void nsoar_net_accept_enqueue(NsoarNetHandle* h, NsoarSock fd) {
+    int full = 0;
+    nsoar_mutex_lock(&h->ready_mx);
+    if (h->ready_n < (int)(sizeof(h->ready) / sizeof(h->ready[0]))) {
+        h->ready[h->ready_n++] = fd;
+        nsoar_cond_signal(&h->ready_cv);
+    } else {
+        full = 1;
+    }
+    nsoar_mutex_unlock(&h->ready_mx);
+    if (full) close(fd);
+}
+
+static void* nsoar_net_acceptor_entry(void* p) {
+    NsoarNetHandle* h = (NsoarNetHandle*)p;
+    while (!h->acceptor_stop) {
+        fd_set rd;
+        struct timeval tv;
+        NsoarSock fd;
+        FD_ZERO(&rd);
+        FD_SET(h->fd, &rd);
+        tv.tv_sec = 0;
+        tv.tv_usec = 100000;
+        if (select(h->fd + 1, &rd, NULL, NULL, &tv) <= 0) continue;
+        fd = accept(h->fd, NULL, NULL);
+        if (fd == NSOAR_SOCK_INVALID) {
+            if (h->acceptor_stop) break;
+            continue;
+        }
+        nsoar_net_accept_enqueue(h, fd);
+    }
+    return NULL;
+}
+#endif
+
 /* 监听：port 为 0 时由内核分配（便于测试）。失败 panic（端口占用/权限不足等）。 */
 long long nsoar_net_listen(long long port) {
     nsoar_net_ensure();
@@ -761,7 +812,13 @@ long long nsoar_net_listen(long long port) {
      * 无论 200 还是 400 并发，**都只有约 142 条连接被服务**（128 + 少量余量），
      * 其余客户端读到 RST，而服务端自己毫无错误记录（那些连接根本没到达它）。
      * Go 的 net.Listen 用 SOMAXCONN，所以同样压测 0 失败。 */
+#ifdef _WIN32
     if (listen(fd, SOMAXCONN) != 0) {
+#else
+    /* macOS 的 SOMAXCONN 只有 128：200 并发建连会溢出后备队列并复位。
+     * 显式请求大 backlog（内核按 kern.ipc.somaxconn 截断）。 */
+    if (listen(fd, 4096) != 0) {
+#endif
 #ifdef _WIN32
         closesocket(fd);
 #else
@@ -775,6 +832,16 @@ long long nsoar_net_listen(long long port) {
     h->fd = fd;
     h->is_listener = 1;
     h->refcount = 1;
+#ifndef _WIN32
+    nsoar_mutex_init(&h->ready_mx);
+    nsoar_cond_init(&h->ready_cv);
+    h->ready_n = 0;
+    h->acceptor_stop = 0;
+    h->acceptor_started = 0;
+    if (pthread_create(&h->acceptor, NULL, nsoar_net_acceptor_entry, h) == 0) {
+        h->acceptor_started = 1;
+    }
+#endif
 #ifdef _WIN32
     /* 监听 socket 本身必须关联完成端口：AcceptEx 的完成包投递到「监听的
      * socket 所属的端口」。漏了这一步的表现是：AcceptEx 投递成功、连接也
@@ -791,7 +858,59 @@ typedef struct {
     NsoarSock fd;
     NsoarSock out_fd;
     int out_closed;
+    long long handle; /* 监听句柄（POSIX 预接收队列） */
 } NsoarNetAcceptArgs;
+
+#ifndef _WIN32
+static NsoarSock nsoar_net_accept_pop(NsoarNetHandle* h) {
+    NsoarSock fd = NSOAR_SOCK_INVALID;
+    nsoar_mutex_lock(&h->ready_mx);
+    if (h->ready_n > 0) fd = h->ready[--h->ready_n];
+    nsoar_mutex_unlock(&h->ready_mx);
+    return fd;
+}
+
+/* 一次 accept 之后，把内核后备队列里已建连的连接全部搬到 ready 队列。 */
+static void nsoar_net_accept_drain(NsoarNetHandle* h) {
+    int saved = fcntl(h->fd, F_GETFL, 0);
+    int n = 0;
+    if (saved < 0) return;
+    fcntl(h->fd, F_SETFL, saved | O_NONBLOCK);
+    for (;;) {
+        NsoarSock fd = accept(h->fd, NULL, NULL);
+        int full = 0;
+        if (fd == NSOAR_SOCK_INVALID) break;
+        nsoar_mutex_lock(&h->ready_mx);
+        if (h->ready_n < (int)(sizeof(h->ready) / sizeof(h->ready[0]))) {
+            h->ready[h->ready_n++] = fd;
+        } else {
+            full = 1;
+        }
+        nsoar_mutex_unlock(&h->ready_mx);
+        if (full) close(fd);
+        if (++n >= (int)(sizeof(h->ready) / sizeof(h->ready[0]))) break;
+    }
+    fcntl(h->fd, F_SETFL, saved);
+}
+
+/* 关闭监听时丢弃预接收队列里的 fd。 */
+void nsoar_net_ready_cleanup(long long handle) {
+    NsoarNetHandle* h = (NsoarNetHandle*)(intptr_t)handle;
+    int i;
+    if (!h) return;
+    if (h->acceptor_started) {
+        h->acceptor_stop = 1;
+        pthread_join(h->acceptor, NULL);
+        h->acceptor_started = 0;
+    }
+    nsoar_mutex_lock(&h->ready_mx);
+    for (i = 0; i < h->ready_n; i++) close(h->ready[i]);
+    h->ready_n = 0;
+    nsoar_mutex_unlock(&h->ready_mx);
+}
+#else
+void nsoar_net_ready_cleanup(long long handle) { (void)handle; }
+#endif
 
 static void nsoar_net_accept_job(void* p) {
     NsoarNetAcceptArgs* a = (NsoarNetAcceptArgs*)p;
@@ -803,8 +922,30 @@ static void nsoar_net_accept_job(void* p) {
         if (getenv("NSOAR_NET_DEBUG")) {
             fprintf(stderr, "[net] accept 失败 errno=%lld\n", nsoar_net_errno());
         }
+    } else {
+#ifndef _WIN32
+        if (a->handle) nsoar_net_accept_drain((NsoarNetHandle*)(intptr_t)a->handle);
+#endif
     }
 }
+
+#ifndef _WIN32
+/* 有后台接收线程时：不直接 accept（会和接收线程抢），而是在 ready 队列上等待。 */
+static void nsoar_net_accept_wait_job(void* p) {
+    NsoarNetAcceptArgs* a = (NsoarNetAcceptArgs*)p;
+    NsoarNetHandle* h = (NsoarNetHandle*)(intptr_t)a->handle;
+    a->out_fd = NSOAR_SOCK_INVALID;
+    a->out_closed = 0;
+    if (!h) { a->out_closed = 1; return; }
+    nsoar_mutex_lock(&h->ready_mx);
+    while (h->ready_n == 0 && !h->closed && !h->acceptor_stop) {
+        nsoar_cond_timedwait(&h->ready_cv, &h->ready_mx, 50);
+    }
+    if (h->ready_n > 0) a->out_fd = h->ready[--h->ready_n];
+    else a->out_closed = 1;
+    nsoar_mutex_unlock(&h->ready_mx);
+}
+#endif
 
 /* ---- socket 系统调用垫片（D248）----
  * 只封装**需要平台结构体布局**的调用（sockaddr_in / setsockopt 的选项值），
@@ -842,6 +983,13 @@ long long nsoar_net_wrap_conn(long long fd);
 long long nsoar_net_accept(long long handle) {
     NsoarNetHandle* h = nsoar_net_check(handle, "net.Accept: 无效监听句柄");
     if (h->closed) return 0;
+#ifndef _WIN32
+    /* 预接收队列优先：accept 作业已经把内核后备队列搬进来了。 */
+    {
+        NsoarSock rfd = nsoar_net_accept_pop(h);
+        if (rfd != NSOAR_SOCK_INVALID) return nsoar_net_wrap_conn(rfd);
+    }
+#endif
 #ifdef _WIN32
     /* 接收池路径：从 ready 取；空则登记等待（完成方唤醒）。
      * **同一 listener 上不能再调用普通 accept()** —— 与在飞的 AcceptEx 混用会永久阻塞。 */
@@ -921,7 +1069,11 @@ long long nsoar_net_accept(long long handle) {
         ap->fd = h->fd;
         ap->out_fd = NSOAR_SOCK_INVALID;
         ap->out_closed = 0;
+        ap->handle = (long long)(intptr_t)h;
         job->fn = nsoar_net_accept_job;
+#ifndef _WIN32
+        if (h->acceptor_started) job->fn = nsoar_net_accept_wait_job;
+#endif
         job->arg = ap;
         job->task = self;
         nsoar_io_offload_st(self, job, ap);
@@ -931,7 +1083,14 @@ long long nsoar_net_accept(long long handle) {
     a.fd = h->fd;
     a.out_fd = NSOAR_SOCK_INVALID;
     a.out_closed = 0;
-    nsoar_io_offload(nsoar_net_accept_job, &a);
+    a.handle = (long long)(intptr_t)h;
+    {
+        void (*jfn)(void*) = nsoar_net_accept_job;
+#ifndef _WIN32
+        if (h->acceptor_started) jfn = nsoar_net_accept_wait_job;
+#endif
+        nsoar_io_offload(jfn, &a);
+    }
     /* 关闭监听时 socket 被 close → accept 返回错误 → 视为「监听结束」 */
     if (h->closed || a.out_closed || a.out_fd == NSOAR_SOCK_INVALID) return 0;
     return nsoar_net_wrap_conn(a.out_fd);
