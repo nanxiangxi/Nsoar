@@ -18,6 +18,10 @@
 #include <wchar.h>
 #else
 #include <dlfcn.h>
+#if defined(__APPLE__)
+#include <Security/SecureTransport.h>
+#include <Security/Security.h>
+#endif
 #endif
 
 #define NSOAR_TLS_MAGIC 0x4E53544C53ULL /* "NSTLS" */
@@ -418,7 +422,7 @@ static long long tls_win_write(NsoarTls* t, const char* data, long long len) {
     return total;
 }
 
-#else /* POSIX：dlopen OpenSSL */
+#elif !defined(__APPLE__) /* POSIX：dlopen OpenSSL */
 
 typedef void* (*fn_tls_method)(void);
 typedef void* (*fn_ctx_new)(const void*);
@@ -584,6 +588,207 @@ static int tls_posix_handshake(NsoarTls* t, const char* host, long long verify) 
 
 #endif
 
+#if defined(__APPLE__)
+/* ============================================================================
+ * macOS：SecureTransport（Security.framework）后端。
+ * 无 libssl/libcrypto dlopen —— Apple 的 LibreSSL 会直接 abort。
+ * 密钥/证书用 SecItemImport 导入内存，私钥 + 证书经 SecIdentityCreate
+ * （Security.framework 的私有符号，dlsym 解析）组装成 SecIdentity。
+ * ========================================================================== */
+static OSStatus tls_apple_read_cb(SSLConnectionRef conn, void* data, size_t* len) {
+    int fd = (int)(intptr_t)conn;
+    ssize_t n = recv(fd, data, *len, 0);
+    if (n > 0) { *len = (size_t)n; return noErr; }
+    *len = 0;
+    if (n == 0) return errSSLClosedGraceful;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return errSSLWouldBlock;
+    return errSSLClosedAbort;
+}
+
+static OSStatus tls_apple_write_cb(SSLConnectionRef conn, const void* data, size_t* len) {
+    int fd = (int)(intptr_t)conn;
+    ssize_t n = send(fd, data, *len, 0);
+    if (n >= 0) {
+        *len = (size_t)n;
+        return n == 0 ? errSSLWouldBlock : noErr;
+    }
+    *len = 0;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return errSSLWouldBlock;
+    return errSSLClosedAbort;
+}
+
+static void tls_posix_err(NsoarTls* t, const char* prefix) {
+    snprintf(t->err, sizeof(t->err), "%s", prefix ? prefix : "");
+}
+
+static int tls_posix_load(void) { return 1; }
+
+static int tls_tcp_connect(const char* host, long long port, int* out_fd) {
+    char portstr[16];
+    struct addrinfo hints;
+    struct addrinfo* res = NULL;
+    int ok = -1;
+    snprintf(portstr, sizeof(portstr), "%lld", port);
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, portstr, &hints, &res) != 0 || !res) return -1;
+    for (struct addrinfo* it = res; it; it = it->ai_next) {
+        int fd = socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, it->ai_addr, (int)it->ai_addrlen) == 0) {
+            *out_fd = fd;
+            ok = 0;
+            break;
+        }
+        close(fd);
+    }
+    freeaddrinfo(res);
+    return ok;
+}
+
+static int tls_apple_handshake_loop(SSLContextRef ctx) {
+    OSStatus st;
+    int guard = 0;
+    for (;;) {
+        st = SSLHandshake(ctx);
+        if (st == errSSLWouldBlock && guard++ < 100000) continue;
+        break;
+    }
+    return (int)st;
+}
+
+static int tls_posix_handshake(NsoarTls* t, const char* host, long long verify) {
+    SSLContextRef ctx = SSLCreateContext(NULL, kSSLClientSide, kSSLStreamType);
+    OSStatus st;
+    if (!ctx) {
+        snprintf(t->err, sizeof(t->err), "SSLCreateContext 失败");
+        return -1;
+    }
+    SSLSetIOFuncs(ctx, tls_apple_read_cb, tls_apple_write_cb);
+    SSLSetConnection(ctx, (SSLConnectionRef)(intptr_t)t->sock);
+    if (host && *host) SSLSetPeerDomainName(ctx, host, strlen(host));
+    if (!verify) SSLSetSessionOption(ctx, kSSLSessionOptionBreakOnServerAuth, true);
+    st = SSLHandshake(ctx);
+    if (!verify && st == errSSLServerAuthCompleted) {
+        /* 用户显式要求不校验证书：跳过信任评估后继续握手。 */
+        st = (OSStatus)tls_apple_handshake_loop(ctx);
+    } else if (st == errSSLWouldBlock) {
+        st = (OSStatus)tls_apple_handshake_loop(ctx);
+    }
+    if (st != noErr) {
+        snprintf(t->err, sizeof(t->err), "TLS 握手失败 (%d)", (int)st);
+        CFRelease(ctx);
+        return -1;
+    }
+    t->ssl = ctx;
+    return 0;
+}
+
+/* 读取 PEM 文件中的第一个安全对象并 retain。 */
+static CFTypeRef tls_apple_pem_item(const char* path) {
+    FILE* f;
+    long n;
+    char* buf;
+    CFDataRef data;
+    CFArrayRef items = NULL;
+    SecExternalFormat fmt = kSecFormatUnknown;
+    SecExternalItemType it = kSecItemTypeUnknown;
+    SecItemImportExportKeyParameters kp;
+    CFTypeRef out = NULL;
+    if (!path || !*path) return NULL;
+    f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) { fclose(f); return NULL; }
+    buf = (char*)malloc((size_t)n);
+    if (!buf) { fclose(f); return NULL; }
+    if (fread(buf, 1, (size_t)n, f) != (size_t)n) { free(buf); fclose(f); return NULL; }
+    fclose(f);
+    data = CFDataCreate(NULL, (const UInt8*)buf, (CFIndex)n);
+    free(buf);
+    if (!data) return NULL;
+    memset(&kp, 0, sizeof(kp));
+    kp.version = SEC_KEY_IMPORT_EXPORT_PARAMS_VERSION;
+    if (SecItemImport(data, NULL, &fmt, &it, 0, &kp, NULL, &items) == noErr && items) {
+        if (CFArrayGetCount(items) > 0) {
+            out = CFArrayGetValueAtIndex(items, 0);
+            CFRetain(out);
+        }
+        CFRelease(items);
+    }
+    CFRelease(data);
+    return out;
+}
+
+static SecIdentityRef tls_apple_identity(SecCertificateRef cert, SecKeyRef key) {
+    typedef SecIdentityRef (*fn_create)(CFAllocatorRef, SecCertificateRef, SecKeyRef);
+    static fn_create create;
+    if (!create) create = (fn_create)dlsym(RTLD_DEFAULT, "SecIdentityCreate");
+    if (!create) return NULL;
+    return create(NULL, cert, key);
+}
+
+
+
+/* 返回 1 = 读到数据（*out 已设置），0 = EOF/超时/错误。 */
+static int tls_apple_read(NsoarTls* t, long long max, char** out) {
+    long long cap = max;
+    char* buf;
+    size_t got = 0;
+    OSStatus st;
+    if (cap <= 0) cap = 65536;
+    if (cap > (1 << 20)) cap = 1 << 20;
+    buf = (char*)malloc((size_t)cap);
+    if (!buf) return 0;
+    st = SSLRead(t->ssl, buf, (size_t)cap, &got);
+    if (got > 0) {
+        *out = nsoar_string_new(buf, (long long)got);
+        free(buf);
+        return 1;
+    }
+    free(buf);
+    if (st == errSSLWouldBlock) {
+        t->last_timed_out = 1;
+        return 0;
+    }
+    if (st == errSSLClosedGraceful || st == errSSLClosedNoNotify) return 0;
+    if (st != noErr) snprintf(t->err, sizeof(t->err), "TLS 读取失败 (%d)", (int)st);
+    return 0;
+}
+
+static long long tls_apple_write(NsoarTls* t, const char* data, long long len) {
+    long long total = 0;
+    while (total < len) {
+        size_t n = (size_t)(len - total);
+        if (n > (1 << 20)) n = 1 << 20;
+        size_t wrote = 0;
+        OSStatus st = SSLWrite(t->ssl, data + total, n, &wrote);
+        total += (long long)wrote;
+        if (st == errSSLWouldBlock) continue;
+        if (st != noErr) {
+            snprintf(t->err, sizeof(t->err), "TLS 写入失败 (%d)", (int)st);
+            return total > 0 ? total : -1;
+        }
+    }
+    return total;
+}
+
+static void tls_apple_close(NsoarTls* t) {
+    if (t->ssl) {
+        SSLClose((SSLContextRef)t->ssl);
+        CFRelease((SSLContextRef)t->ssl);
+        t->ssl = NULL;
+    }
+    if (t->sock >= 0) {
+        shutdown(t->sock, SHUT_RDWR);
+        close(t->sock);
+        t->sock = -1;
+    }
+}
+#endif /* __APPLE__ */
 /* ---- 连接作业（两平台共用外壳） ---- */
 static void tls_free_handle(NsoarTls* t);
 static NsoarTls* tls_connect_blocking(const char* host, long long port, long long verify) {
@@ -640,6 +845,12 @@ static void tls_free_handle(NsoarTls* t) {
     if (t->sock != INVALID_SOCKET) closesocket(t->sock);
     free(t->enc);
     free(t->dec);
+#elif defined(__APPLE__)
+    if (t->ssl) {
+        SSLClose((SSLContextRef)t->ssl);
+        CFRelease((SSLContextRef)t->ssl);
+    }
+    if (t->sock >= 0) close(t->sock);
 #else
     if (t->ssl && g_ossl.SSL_free) g_ossl.SSL_free(t->ssl);
     if (t->ctx && g_ossl.SSL_CTX_free) g_ossl.SSL_CTX_free(t->ctx);
@@ -724,6 +935,18 @@ static void nsoar_tls_read_job(void* p) {
     long long n = have < cap ? have : cap;
     a->out = nsoar_string_new(t->dec + t->dec_pos, n);
     t->dec_pos += n;
+#elif defined(__APPLE__)
+    {
+        int saved_flags = -1;
+        char* out = NULL;
+        if (t->read_timeout_ms > 0) {
+            saved_flags = fcntl(t->sock, F_GETFL, 0);
+            if (saved_flags >= 0) fcntl(t->sock, F_SETFL, saved_flags | O_NONBLOCK);
+        }
+        if (tls_apple_read(t, cap, &out)) a->out = out;
+        else if (out) a->out = out;
+        if (saved_flags >= 0) fcntl(t->sock, F_SETFL, saved_flags);
+    }
 #else
     int saved_flags = -1;
     if (t->read_timeout_ms > 0) {
@@ -797,6 +1020,8 @@ static void nsoar_tls_write_job(void* p) {
     if (!t || t->closed) return;
 #ifdef _WIN32
     a->out = tls_win_write(t, a->data, a->len);
+#elif defined(__APPLE__)
+    a->out = tls_apple_write(t, a->data, a->len);
 #else
     long long total = 0;
     while (total < a->len) {
@@ -885,6 +1110,8 @@ static void tls_teardown(NsoarTls* t) {
         shutdown(t->sock, SD_BOTH);
         closesocket(t->sock);
     }
+#elif defined(__APPLE__)
+    tls_apple_close(t);
 #else
     if (t->ssl) {
         if (g_ossl.SSL_shutdown) g_ossl.SSL_shutdown(t->ssl);
@@ -1200,6 +1427,62 @@ static int tls_win_server_handshake(NsoarTls* t, NsoarTlsListener* l) {
     t->dec_pos = 0;
     return 0;
 }
+#elif defined(__APPLE__)
+static int tls_posix_listen(NsoarTlsListener* l, const char* certPath, const char* keyPath) {
+    SecCertificateRef cert = (SecCertificateRef)tls_apple_pem_item(certPath);
+    SecKeyRef key = (SecKeyRef)tls_apple_pem_item(keyPath);
+    SecIdentityRef id;
+    CFMutableArrayRef arr;
+    if (!cert || CFGetTypeID(cert) != SecCertificateGetTypeID()) {
+        snprintf(l->err, sizeof(l->err), "加载证书失败");
+        if (cert) CFRelease(cert);
+        if (key) CFRelease(key);
+        return -1;
+    }
+    if (!key || CFGetTypeID(key) != SecKeyGetTypeID()) {
+        snprintf(l->err, sizeof(l->err), "加载私钥失败");
+        CFRelease(cert);
+        if (key) CFRelease(key);
+        return -1;
+    }
+    id = tls_apple_identity(cert, key);
+    if (!id) {
+        snprintf(l->err, sizeof(l->err), "无法组装 TLS 身份（SecIdentityCreate 不可用）");
+        CFRelease(cert);
+        CFRelease(key);
+        return -1;
+    }
+    arr = CFArrayCreateMutable(NULL, 2, &kCFTypeArrayCallBacks);
+    CFArrayAppendValue(arr, id);
+    CFArrayAppendValue(arr, cert);
+    CFRelease(id);
+    CFRelease(cert);
+    CFRelease(key);
+    l->ctx = (void*)arr;
+    return 0;
+}
+
+static int tls_apple_server_handshake(NsoarTls* t, NsoarTlsListener* l) {
+    SSLContextRef ctx = SSLCreateContext(NULL, kSSLServerSide, kSSLStreamType);
+    OSStatus st;
+    if (!ctx) {
+        snprintf(t->err, sizeof(t->err), "SSLCreateContext(server) 失败");
+        return -1;
+    }
+    SSLSetIOFuncs(ctx, tls_apple_read_cb, tls_apple_write_cb);
+    SSLSetConnection(ctx, (SSLConnectionRef)(intptr_t)t->sock);
+    if (l->ctx) SSLSetCertificate(ctx, (CFArrayRef)l->ctx);
+    st = SSLHandshake(ctx);
+    if (st == errSSLWouldBlock) st = (OSStatus)tls_apple_handshake_loop(ctx);
+    if (st != noErr) {
+        snprintf(t->err, sizeof(t->err), "TLS 服务端握手失败 (%d)", (int)st);
+        CFRelease(ctx);
+        return -1;
+    }
+    t->ssl = ctx;
+    return 0;
+}
+
 #else
 static int tls_posix_listen(NsoarTlsListener* l, const char* certPath, const char* keyPath) {
     if (!tls_posix_load()) {
@@ -1253,6 +1536,8 @@ long long nsoar_tls_listen(long long port, const char* certPath, const char* key
         if (l->cred_ok) FreeCredentialsHandle(&l->cred);
         if (l->cert) CertFreeCertificateContext(l->cert);
         if (l->store) CertCloseStore(l->store, 0);
+#elif defined(__APPLE__)
+        if (l->ctx) CFRelease((CFArrayRef)l->ctx);
 #else
         if (l->ctx && g_ossl.SSL_CTX_free) g_ossl.SSL_CTX_free(l->ctx);
 #endif
@@ -1308,6 +1593,16 @@ static void nsoar_tls_accept_job(void* p) {
         closesocket(fd);
         free(t->enc);
         free(t->dec);
+        t->magic = 0;
+        free(t);
+        return;
+    }
+#elif defined(__APPLE__)
+    t->ctx = l->ctx;
+    t->owns_ctx = 0;
+    if (tls_apple_server_handshake(t, l) != 0) {
+        nsoar_tls_set_global_error(t->err);
+        close(fd);
         t->magic = 0;
         free(t);
         return;
@@ -1372,6 +1667,12 @@ void nsoar_tls_listen_close(long long handle) {
     if (l->cred_ok) FreeCredentialsHandle(&l->cred);
     if (l->cert) CertFreeCertificateContext(l->cert);
     if (l->store) CertCloseStore(l->store, 0);
+#elif defined(__APPLE__)
+    if (l->sock >= 0) {
+        shutdown(l->sock, SHUT_RDWR);
+        close(l->sock);
+    }
+    if (l->ctx) CFRelease((CFArrayRef)l->ctx);
 #else
     if (l->sock >= 0) {
         shutdown(l->sock, SHUT_RDWR);
