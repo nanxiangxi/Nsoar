@@ -941,14 +941,27 @@ typedef struct {
     NsoarSock fd;
     long long max;
     char* out;      /* 读到的字符串（nsoar_string_new 分配；NULL = 失败/关闭） */
+    long long timeout_ms; /* 作业内先 select（无栈任务不能占住 worker） */
+    int timed_out;
+    long long handle;     /* NsoarNetHandle*，恢复时写 last_timed_out */
 } NsoarNetReadArgs;
+
+static int nsoar_net_wait_readable(NsoarSock fd, long long ms);
 
 static void nsoar_net_read_job(void* p) {
     NsoarNetReadArgs* a = (NsoarNetReadArgs*)p;
     a->out = NULL;
+    a->timed_out = 0;
     long long max = a->max;
     if (max <= 0) max = 65536;
     if (max > 1 << 20) max = 1 << 20;
+    if (a->timeout_ms > 0) {
+        int wr = nsoar_net_wait_readable(a->fd, a->timeout_ms);
+        if (wr <= 0) {
+            a->timed_out = 1;
+            return;
+        }
+    }
     char* buf = (char*)malloc((size_t)max);
     if (!buf) return;
     int n = recv(a->fd, buf, (int)max, 0);
@@ -1027,28 +1040,48 @@ static int nsoar_net_wait_readable(NsoarSock fd, long long ms);
 char* nsoar_net_read(long long handle, long long max) {
     NsoarNetHandle* h = nsoar_net_check(handle, "net.Read: 无效连接句柄");
     if (h->closed) return nsoar_string_new("", 0);
-    /* 读超时：先 select 等待可读；0 = 超时（空串 + TimedOut）。 */
-    if (h->read_timeout_ms > 0) {
-        int wr = nsoar_net_wait_readable(h->fd, h->read_timeout_ms);
-        if (wr == 0) {
-            h->last_timed_out = 1;
-            return nsoar_string_new("", 0);
-        }
-        if (wr < 0) {
-            if (nsoar_net_errno_is_timeout(nsoar_net_errno())) h->last_timed_out = 1;
-            return nsoar_string_new("", 0);
-        }
-    }
     h->last_timed_out = 0;
 #ifdef _WIN32
     /* 任务上下文走 IOCP；非任务上下文（main 协调线程）同步阻塞，语义不变 */
     if (t_cur_task && t_worker) return nsoar_net_read_iocp(h, max);
 #endif
+    NsoarTask* self = t_cur_task;
+    if (self && self->stateless) {
+        if (self->io_job) {
+            NsoarNetReadArgs* ap = (NsoarNetReadArgs*)self->io_arg;
+            char* out = ap->out;
+            int timed_out = ap->timed_out;
+            free(ap);
+            free(self->io_job);
+            self->io_job = NULL;
+            self->io_arg = NULL;
+            if (timed_out) h->last_timed_out = 1;
+            if (h->closed || !out) return nsoar_string_new("", 0);
+            return out;
+        }
+        NsoarNetReadArgs* ap = (NsoarNetReadArgs*)calloc(1, sizeof(*ap));
+        NsoarIoJob* job = (NsoarIoJob*)calloc(1, sizeof(*job));
+        if (!ap || !job) nsoar_panic("net.Read: 参数分配失败");
+        ap->fd = h->fd;
+        ap->max = max;
+        ap->out = NULL;
+        ap->timeout_ms = h->read_timeout_ms;
+        ap->handle = handle;
+        job->fn = nsoar_net_read_job;
+        job->arg = ap;
+        job->task = self;
+        nsoar_io_offload_st(self, job, ap);
+        return nsoar_string_new("", 0); /* 挂起；恢复后重进入取结果 */
+    }
     NsoarNetReadArgs a;
     a.fd = h->fd;
     a.max = max;
     a.out = NULL;
+    a.timeout_ms = h->read_timeout_ms;
+    a.timed_out = 0;
+    a.handle = handle;
     nsoar_io_offload(nsoar_net_read_job, &a);
+    if (a.timed_out) h->last_timed_out = 1;
     if (h->closed || !a.out) return nsoar_string_new("", 0); /* EOF/出错：空串 */
     return a.out;
 }
@@ -1120,6 +1153,31 @@ long long nsoar_net_write(long long handle, const char* data) {
 #ifdef _WIN32
     if (t_cur_task && t_worker) return nsoar_net_write_iocp(h, data, len);
 #endif
+    NsoarTask* self = t_cur_task;
+    if (self && self->stateless) {
+        if (self->io_job) {
+            NsoarNetWriteArgs* ap = (NsoarNetWriteArgs*)self->io_arg;
+            long long out = ap->out;
+            free(ap);
+            free(self->io_job);
+            self->io_job = NULL;
+            self->io_arg = NULL;
+            if (out < 0) return 0;
+            return out;
+        }
+        NsoarNetWriteArgs* ap = (NsoarNetWriteArgs*)calloc(1, sizeof(*ap));
+        NsoarIoJob* job = (NsoarIoJob*)calloc(1, sizeof(*job));
+        if (!ap || !job) nsoar_panic("net.Write: 参数分配失败");
+        ap->fd = h->fd;
+        ap->data = data;
+        ap->len = len;
+        ap->out = 0;
+        job->fn = nsoar_net_write_job;
+        job->arg = ap;
+        job->task = self;
+        nsoar_io_offload_st(self, job, ap);
+        return 0; /* 挂起；恢复后重进入取结果 */
+    }
     NsoarNetWriteArgs a;
     a.fd = h->fd;
     a.data = data;
