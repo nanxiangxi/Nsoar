@@ -1,0 +1,75 @@
+#!/bin/bash
+# macOS 上的 clang 包装器：让 Nsoar 生成的 LLVM IR 能被较老的 LLVM 工具链
+# 消费，并补上 darwin 特有的链接差异。
+#
+# 用途：把本脚本作为 NSOAR_TOOLCHAIN 的 bin/clang（见同目录 setup.sh）。
+#
+# 处理的差异：
+#   1. IR 使用 opaque pointer 语义（`load i64, i8*`）。LLVM 15/16 需要
+#      `-mllvm -opaque-pointers`；LLVM 17+ 默认开启，不加。
+#   2. LLVM 16+ 的 `memory(...)` 函数属性在 LLVM 15 上不可解析，翻译成
+#      等价的 readnone/readonly（保留优化意图）。
+#   3. darwin 的 ld64 不支持 ThinLTO，`-flto=thin` 映射为 `-flto`（full LTO）。
+#   4. 构建器为 GNU ld 准备的开关（--gc-sections / --undefined /
+#      --thinlto-cache-dir）在 ld64 上不存在，丢弃。
+#   5. 未显式给 -F 时补上 SDK 的 Frameworks 搜索路径。
+#
+# 选择 clang 的顺序：NSOAR_MACOS_CLANG > llvm-config --bindir > Homebrew > xcrun。
+set -u
+
+CLANG=${NSOAR_MACOS_CLANG:-}
+if [ -z "$CLANG" ]; then
+    if command -v llvm-config >/dev/null 2>&1; then
+        CLANG=$(llvm-config --bindir)/clang
+    elif [ -x /usr/local/opt/llvm/bin/clang ]; then
+        CLANG=/usr/local/opt/llvm/bin/clang
+    elif [ -x /opt/homebrew/opt/llvm/bin/clang ]; then
+        CLANG=/opt/homebrew/opt/llvm/bin/clang
+    else
+        CLANG=$(xcrun -f clang 2>/dev/null || echo /usr/bin/clang)
+    fi
+fi
+
+MAJOR=$("$CLANG" --version 2>/dev/null | head -1 | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p')
+[ -z "$MAJOR" ] && MAJOR=99
+
+compile=0
+sawll=0
+for a in "$@"; do
+    [ "$a" = "-c" ] && compile=1
+    case "$a" in *.ll) sawll=1 ;; esac
+done
+
+out=()
+for a in "$@"; do
+    case "$a" in
+        -flto=thin) out+=("-flto"); continue ;;
+        -Wl,--gc-sections|-Wl,-mllvm*|-Wl,--undefined=*|-Wl,--thinlto-cache-dir=*) continue ;;
+    esac
+    case "$a" in
+        *.ll)
+            if [ "$MAJOR" -le 16 ]; then
+                tmp="${a}.nsoar.ll"
+                sed -e 's/ memory(argmem: read)/ readonly/' \
+                    -e 's/ memory(none)/ readnone/' \
+                    -e 's/ memory(read)/ readonly/' \
+                    "$a" > "$tmp"
+                out+=("$tmp")
+            else
+                out+=("$a")
+            fi
+            continue ;;
+    esac
+    out+=("$a")
+done
+
+if [ "$MAJOR" -le 16 ] && { [ $compile -eq 1 ] || [ $sawll -eq 1 ]; }; then
+    out=(-mllvm -opaque-pointers "${out[@]}")
+fi
+
+if [ "$(uname -s)" = "Darwin" ]; then
+    SDK=$(xcrun --show-sdk-path 2>/dev/null)
+    [ -n "$SDK" ] && out+=("-F$SDK/System/Library/Frameworks")
+fi
+
+exec "$CLANG" "${out[@]}"

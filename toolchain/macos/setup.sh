@@ -1,0 +1,21 @@
+#!/bin/bash
+# 为 macOS 准备 NSOAR_TOOLCHAIN 目录：
+#
+#   ./toolchain/macos/setup.sh /path/to/llvm-prefix
+#   NSOAR_TOOLCHAIN=$PWD/toolchain/macos NSOAR_MACOS_CLANG=... nsoar build ...
+#
+# <llvm-prefix> 是含 bin/clang 的 LLVM 安装前缀（实测 LLVM 15.0.7 x86_64
+# 可用：它同时提供 ASan 运行库、libLTO 与 ld64 兼容的 full LTO）。Apple
+# CLT 14 不能解析 opaque-pointer IR，不适用。
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+prefix=${1:?用法: $0 <llvm-prefix>}
+[ -x "$prefix/bin/clang" ] || { echo "找不到 $prefix/bin/clang" >&2; exit 1; }
+mkdir -p "$here/bin"
+cat > "$here/bin/clang" <<EOF
+#!/bin/bash
+NSOAR_MACOS_CLANG="$prefix/bin/clang" exec "$here/clang" "\$@"
+EOF
+chmod +x "$here/bin/clang"
+ln -sf "$prefix/bin/llvm-ar" "$here/bin/llvm-ar"
+echo "已准备 NSOAR_TOOLCHAIN=$here（clang -> $prefix/bin/clang）"
