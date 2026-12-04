@@ -14,7 +14,7 @@ prefix=${1:?用法: $0 <llvm-prefix>}
 mkdir -p "$here/bin"
 cat > "$here/bin/clang" <<EOF
 #!/bin/bash
-NSOAR_MACOS_CLANG="$prefix/bin/clang" exec "$here/clang" "\$@"
+NSOAR_MACOS_CLANG="$prefix/bin/clang" exec bash "$here/clang" "\$@"
 EOF
 chmod +x "$here/bin/clang"
 ln -sf "$prefix/bin/llvm-ar" "$here/bin/llvm-ar"

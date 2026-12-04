@@ -205,12 +205,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-13 = Intel, macos-14 = Apple Silicon
-        os: [macos-13, macos-14]
+        # GitHub 已下线 Intel 的 macos-13 runner，这里只跑 Apple Silicon。
+        # Intel macOS 由本地 VM 验证（见平台矩阵）。
+        os: [macos-14, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       NSOAR_NATIVE: "0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@v4
 
