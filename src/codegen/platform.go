@@ -357,7 +357,7 @@ func (p *TargetPlatform) GetLinkerFlags() []string {
 	case "aix":
 		return []string{"-lc", "-lm", "-lpthread"}
 	case "darwin":
-		return []string{"-lc", "-lm", "-lSystem"}
+		return []string{"-lc", "-lm", "-lSystem", "-framework", "Security", "-framework", "CoreFoundation"}
 	case "android":
 		return []string{"-lc", "-lm", "-landroid"}
 	case "ios":

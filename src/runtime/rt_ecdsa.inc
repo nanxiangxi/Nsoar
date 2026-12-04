@@ -245,10 +245,25 @@ static int nsoar_ecdsa_verify_posix(const unsigned char* pubDer, long long pubLe
 }
 #endif
 
+#ifdef __APPLE__
+static int nsoar_apple_ecdsa_sign(const unsigned char* derKey, long long derLen,
+                                  const unsigned char* d, long long dlen,
+                                  const unsigned char* x, const unsigned char* y,
+                                  long long klen,
+                                  const unsigned char* msg, long long msglen,
+                                  unsigned char** outSig, long long* outLen);
+static int nsoar_apple_ecdsa_verify(const unsigned char* x, const unsigned char* y,
+                                    long long klen,
+                                    const unsigned char* msg, long long msglen,
+                                    const unsigned char* sig, long long siglen);
+#endif
+
 int nsoar_ecdsa_p256_available(void);
 int nsoar_ecdsa_p256_available(void) {
 #ifdef _WIN32
     return nsoar_rsa_load();
+#elif defined(__APPLE__)
+    return 1;
 #else
     return nsoar_ecdsa_load_posix();
 #endif
@@ -267,6 +282,11 @@ char* nsoar_ecdsa_p256_sign_str(const char* privDer, const char* x, const char* 
     ok = nsoar_ecdsa_sign_win((const unsigned char*)x, (const unsigned char*)y,
                               (const unsigned char*)d, kl,
                               (const unsigned char*)msg, nsoar_cstr_len(msg), &sig, &n);
+#elif defined(__APPLE__)
+    ok = nsoar_apple_ecdsa_sign((const unsigned char*)privDer, nsoar_cstr_len(privDer),
+                                (const unsigned char*)d, nsoar_cstr_len(d),
+                                (const unsigned char*)x, (const unsigned char*)y, kl,
+                                (const unsigned char*)msg, nsoar_cstr_len(msg), &sig, &n);
 #else
     (void)x; (void)y; (void)d;
     ok = nsoar_ecdsa_sign_posix((const unsigned char*)privDer, nsoar_cstr_len(privDer),
@@ -290,6 +310,10 @@ long long nsoar_ecdsa_p256_verify_str(const char* pubDer, const char* x, const c
     return nsoar_ecdsa_verify_win((const unsigned char*)x, (const unsigned char*)y, kl,
                                   (const unsigned char*)msg, nsoar_cstr_len(msg),
                                   (const unsigned char*)sig, nsoar_cstr_len(sig));
+#elif defined(__APPLE__)
+    return nsoar_apple_ecdsa_verify((const unsigned char*)x, (const unsigned char*)y, kl,
+                                    (const unsigned char*)msg, nsoar_cstr_len(msg),
+                                    (const unsigned char*)sig, nsoar_cstr_len(sig));
 #else
     (void)x; (void)y;
     return nsoar_ecdsa_verify_posix((const unsigned char*)pubDer, nsoar_cstr_len(pubDer),
@@ -297,3 +321,232 @@ long long nsoar_ecdsa_p256_verify_str(const char* pubDer, const char* x, const c
                                     (const unsigned char*)sig, nsoar_cstr_len(sig));
 #endif
 }
+
+#ifdef __APPLE__
+/* ============================================================================
+ * macOS：Security.framework（SecKey）ECDSA P-256 后端。
+ * 私钥优先用 Nsoar 侧解析出的 SEC1/PKCS#8 DER；公钥用 x9.63（04||X||Y）。
+ * 签名格式在 DER 与 P1363（r||s）之间转换。
+ * ========================================================================== */
+#include <Security/Security.h>
+
+static int nsoar_apple_ec_der_to_raw(const unsigned char* der, unsigned long n,
+                                     unsigned char* raw) {
+    unsigned long p, rl, sl, dst;
+    const unsigned char* r;
+    const unsigned char* s;
+    if (n < 8 || der[0] != 0x30 || der[1] != (unsigned char)(n - 2)) return 0;
+    p = 2;
+    if (der[p] != 0x02) return 0;
+    rl = der[p + 1];
+    if (rl < 1 || p + 2 + rl > n) return 0;
+    r = der + p + 2;
+    p = p + 2 + rl;
+    if (der[p] != 0x02) return 0;
+    sl = der[p + 1];
+    if (sl < 1 || p + 2 + sl > n) return 0;
+    s = der + p + 2;
+    while (rl > 0 && *r == 0) { r++; rl--; }
+    while (sl > 0 && *s == 0) { s++; sl--; }
+    if (rl > 32 || sl > 32) return 0;
+    memset(raw, 0, 64);
+    dst = 32 - rl;
+    memcpy(raw + dst, r, rl);
+    dst = 64 - sl;
+    memcpy(raw + dst, s, sl);
+    return 1;
+}
+
+static unsigned long nsoar_apple_ec_raw_to_der(const unsigned char* raw, unsigned char* out) {
+    const unsigned char* r = raw;
+    const unsigned char* s = raw + 32;
+    unsigned long rl = 32, sl = 32, p = 0;
+    while (rl > 1 && *r == 0) { r++; rl--; }
+    while (sl > 1 && *s == 0) { s++; sl--; }
+    out[p++] = 0x30;
+    out[p++] = (unsigned char)(4 + rl + sl + ((r[0] & 0x80) ? 1 : 0) + ((s[0] & 0x80) ? 1 : 0));
+    out[p++] = 0x02;
+    out[p++] = (unsigned char)(rl + ((r[0] & 0x80) ? 1 : 0));
+    if (r[0] & 0x80) { out[p++] = 0; }
+    memcpy(out + p, r, rl); p += rl;
+    out[p++] = 0x02;
+    out[p++] = (unsigned char)(sl + ((s[0] & 0x80) ? 1 : 0));
+    if (s[0] & 0x80) { out[p++] = 0; }
+    memcpy(out + p, s, sl); p += sl;
+    return p;
+}
+
+/* 从 d/X/Y 构造 SEC1 ECPrivateKey DER（导入失败时的兜底）。 */
+static unsigned char* nsoar_apple_ec_sec1(const unsigned char* x, const unsigned char* y,
+                                          const unsigned char* d, long long klen,
+                                          long long* outLen) {
+    unsigned char* out;
+    unsigned long p = 0, bodyLen;
+    if (klen != 32) return NULL;
+    out = (unsigned char*)malloc(128);
+    if (!out) return NULL;
+    /* SEQUENCE 长度 = 3(ver) + 34(d) + 12(params) + 70(pub) = 119 */
+    bodyLen = 3 + (2 + 32) + 12 + 70;
+    out[p++] = 0x30;
+    out[p++] = 0x81;
+    out[p++] = (unsigned char)bodyLen;
+    out[p++] = 0x02; out[p++] = 0x01; out[p++] = 0x01;
+    out[p++] = 0x04; out[p++] = 0x20;
+    memcpy(out + p, d, 32); p += 32;
+    out[p++] = 0xA0; out[p++] = 0x0A;
+    out[p++] = 0x06; out[p++] = 0x08;
+    out[p++] = 0x2A; out[p++] = 0x86; out[p++] = 0x48;
+    out[p++] = 0xCE; out[p++] = 0x3D; out[p++] = 0x03;
+    out[p++] = 0x01; out[p++] = 0x07;
+    out[p++] = 0xA1; out[p++] = 0x44;
+    out[p++] = 0x03; out[p++] = 0x42; out[p++] = 0x00;
+    out[p++] = 0x04;
+    memcpy(out + p, x, 32); p += 32;
+    memcpy(out + p, y, 32); p += 32;
+    *outLen = (long long)p;
+    return out;
+}
+
+static SecKeyRef nsoar_apple_ec_key(int priv,
+                                    const unsigned char* der, long long derLen,
+                                    const unsigned char* d, long long dlen,
+                                    const unsigned char* x, const unsigned char* y,
+                                    long long klen) {
+    CFDataRef data;
+    CFMutableDictionaryRef attrs;
+    CFNumberRef bits;
+    CFErrorRef err = NULL;
+    SecKeyRef key;
+    int bitlen = 256;
+    unsigned char pub[65];
+    unsigned char* sec1 = NULL;
+    long long sec1Len = 0;
+    if (!priv) {
+        if (klen != 32 || !x || !y) return NULL;
+        pub[0] = 0x04;
+        memcpy(pub + 1, x, 32);
+        memcpy(pub + 33, y, 32);
+        data = CFDataCreate(NULL, pub, 65);
+    } else {
+        /* Apple 的 EC 私钥导入格式是 x9.63：04||X||Y||D（97 字节）。 */
+        if (klen == 32 && x && y && d) {
+            unsigned char p97[97];
+            p97[0] = 0x04;
+            memcpy(p97 + 1, x, 32);
+            memcpy(p97 + 33, y, 32);
+            memcpy(p97 + 65, d, 32);
+            data = CFDataCreate(NULL, p97, 97);
+        } else {
+            data = CFDataCreate(NULL, der, (CFIndex)derLen);
+        }
+    }
+    if (!data) return NULL;
+    attrs = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+                                      &kCFTypeDictionaryValueCallBacks);
+    bits = CFNumberCreate(NULL, kCFNumberIntType, &bitlen);
+    if (!attrs || !bits) {
+        if (attrs) CFRelease(attrs);
+        if (bits) CFRelease(bits);
+        CFRelease(data);
+        return NULL;
+    }
+    CFDictionaryAddValue(attrs, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom);
+    CFDictionaryAddValue(attrs, kSecAttrKeyClass,
+                         priv ? kSecAttrKeyClassPrivate : kSecAttrKeyClassPublic);
+    CFDictionaryAddValue(attrs, kSecAttrKeySizeInBits, bits);
+    key = SecKeyCreateWithData(data, attrs, &err);
+    if (!key && getenv("NSOAR_ECC_DEBUG")) { fprintf(stderr, "[ecc] import failed: "); if (err) CFShow(err); fprintf(stderr, "\n"); }
+    CFRelease(bits);
+    CFRelease(attrs);
+    CFRelease(data);
+    if (err) CFRelease(err);
+    if (!key && priv && x && y) {
+        sec1 = nsoar_apple_ec_sec1(x, y, d, dlen, &sec1Len);
+        if (sec1) {
+            CFDataRef d2 = CFDataCreate(NULL, sec1, (CFIndex)sec1Len);
+            free(sec1);
+            if (d2) {
+                attrs = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+                                                  &kCFTypeDictionaryValueCallBacks);
+                bits = CFNumberCreate(NULL, kCFNumberIntType, &bitlen);
+                if (attrs && bits) {
+                    CFDictionaryAddValue(attrs, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom);
+                    CFDictionaryAddValue(attrs, kSecAttrKeyClass, kSecAttrKeyClassPrivate);
+                    CFDictionaryAddValue(attrs, kSecAttrKeySizeInBits, bits);
+                    err = NULL;
+                    key = SecKeyCreateWithData(d2, attrs, &err);
+                    if (err) CFRelease(err);
+                }
+                if (bits) CFRelease(bits);
+                if (attrs) CFRelease(attrs);
+                CFRelease(d2);
+            }
+        }
+    }
+    return key;
+}
+
+static int nsoar_apple_ecdsa_sign(const unsigned char* derKey, long long derLen,
+                                  const unsigned char* d, long long dlen,
+                                  const unsigned char* x, const unsigned char* y,
+                                  long long klen,
+                                  const unsigned char* msg, long long msglen,
+                                  unsigned char** outSig, long long* outLen) {
+    SecKeyRef key = nsoar_apple_ec_key(1, derKey, derLen, d, dlen, x, y, klen);
+    CFDataRef m, sig;
+    CFErrorRef err = NULL;
+    const UInt8* bp;
+    CFIndex ln;
+    unsigned char* raw;
+    if (!key) return 0;
+    m = CFDataCreate(NULL, msg, (CFIndex)msglen);
+    if (!m) { CFRelease(key); return 0; }
+    sig = SecKeyCreateSignature(key, kSecKeyAlgorithmECDSASignatureMessageX962SHA256, m, &err);
+    CFRelease(m);
+    CFRelease(key);
+    if (err) CFRelease(err);
+    if (!sig) return 0;
+    bp = CFDataGetBytePtr(sig);
+    ln = CFDataGetLength(sig);
+    raw = (unsigned char*)malloc(64);
+    if (raw) {
+        if (nsoar_apple_ec_der_to_raw(bp, (unsigned long)ln, raw)) {
+            *outSig = raw;
+            *outLen = 64;
+        } else {
+            free(raw);
+            raw = NULL;
+        }
+    }
+    CFRelease(sig);
+    return raw != NULL;
+}
+
+static int nsoar_apple_ecdsa_verify(const unsigned char* x, const unsigned char* y,
+                                    long long klen,
+                                    const unsigned char* msg, long long msglen,
+                                    const unsigned char* sig, long long siglen) {
+    SecKeyRef key = nsoar_apple_ec_key(0, NULL, 0, NULL, 0, x, y, klen);
+    CFDataRef m, s;
+    unsigned char der[80];
+    unsigned long derLen;
+    Boolean ok;
+    CFErrorRef err = NULL;
+    if (!key || siglen != 64) { if (key) CFRelease(key); return 0; }
+    m = CFDataCreate(NULL, msg, (CFIndex)msglen);
+    derLen = nsoar_apple_ec_raw_to_der(sig, der);
+    s = CFDataCreate(NULL, der, (CFIndex)derLen);
+    if (!m || !s) {
+        if (m) CFRelease(m);
+        if (s) CFRelease(s);
+        CFRelease(key);
+        return 0;
+    }
+    ok = SecKeyVerifySignature(key, kSecKeyAlgorithmECDSASignatureMessageX962SHA256, m, s, &err);
+    CFRelease(m);
+    CFRelease(s);
+    CFRelease(key);
+    if (err) CFRelease(err);
+    return ok ? 1 : 0;
+}
+#endif /* __APPLE__ */

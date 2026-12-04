@@ -357,6 +357,23 @@ static int nsoar_rsa_pss_verify_posix(const unsigned char* n, long long nlen,
 }
 #endif
 
+#ifdef __APPLE__
+static int nsoar_apple_rsa_sign(const unsigned char* n, long long nlen,
+                                const unsigned char* e, long long elen,
+                                const unsigned char* d, long long dlen,
+                                const unsigned char* p, long long plen,
+                                const unsigned char* q, long long qlen,
+                                const unsigned char* dp, long long dplen,
+                                const unsigned char* dq, long long dqlen,
+                                const unsigned char* qi, long long qilen,
+                                const unsigned char* msg, long long msglen,
+                                unsigned char** outSig, long long* outLen);
+static int nsoar_apple_rsa_verify(const unsigned char* n, long long nlen,
+                                  const unsigned char* e, long long elen,
+                                  const unsigned char* msg, long long msglen,
+                                  const unsigned char* sig, long long siglen);
+#endif
+
 /* Nsoar 字符串包装。 */
 
 char* nsoar_rsa_pss_sign_str(const char* n, const char* e, const char* d,
@@ -379,6 +396,16 @@ char* nsoar_rsa_pss_sign_str(const char* n, const char* e, const char* d,
                             (const unsigned char*)dq, nsoar_cstr_len(dq),
                             (const unsigned char*)qi, nsoar_cstr_len(qi),
                             (const unsigned char*)msg, nsoar_cstr_len(msg), &sig, &sigLen);
+#elif defined(__APPLE__)
+    ok = nsoar_apple_rsa_sign((const unsigned char*)n, nsoar_cstr_len(n),
+                              (const unsigned char*)e, nsoar_cstr_len(e),
+                              (const unsigned char*)d, nsoar_cstr_len(d),
+                              (const unsigned char*)p, nsoar_cstr_len(p),
+                              (const unsigned char*)q, nsoar_cstr_len(q),
+                              (const unsigned char*)dp, nsoar_cstr_len(dp),
+                              (const unsigned char*)dq, nsoar_cstr_len(dq),
+                              (const unsigned char*)qi, nsoar_cstr_len(qi),
+                              (const unsigned char*)msg, nsoar_cstr_len(msg), &sig, &sigLen);
 #else
     ok = nsoar_rsa_pss_sign_posix((const unsigned char*)n, nsoar_cstr_len(n),
                                   (const unsigned char*)e, nsoar_cstr_len(e),
@@ -406,6 +433,11 @@ long long nsoar_rsa_pss_verify_str(const char* n, const char* e, const char* msg
                                 (const unsigned char*)e, nsoar_cstr_len(e),
                                 (const unsigned char*)msg, nsoar_cstr_len(msg),
                                 (const unsigned char*)sig, nsoar_cstr_len(sig));
+#elif defined(__APPLE__)
+    return nsoar_apple_rsa_verify((const unsigned char*)n, nsoar_cstr_len(n),
+                                  (const unsigned char*)e, nsoar_cstr_len(e),
+                                  (const unsigned char*)msg, nsoar_cstr_len(msg),
+                                  (const unsigned char*)sig, nsoar_cstr_len(sig));
 #else
     return nsoar_rsa_pss_verify_posix((const unsigned char*)n, nsoar_cstr_len(n),
                                       (const unsigned char*)e, nsoar_cstr_len(e),
@@ -418,7 +450,211 @@ int nsoar_rsa_pss_available(void);
 int nsoar_rsa_pss_available(void) {
 #ifdef _WIN32
     return nsoar_rsa_load();
+#elif defined(__APPLE__)
+    return 1;
 #else
     return nsoar_rsa_load_posix();
 #endif
 }
+
+#ifdef __APPLE__
+/* ============================================================================
+ * macOS：Security.framework（SecKey）后端。
+ * 系统 libcrypto 禁止 dlopen；这里把 PKCS#1 原始分量重编码成 DER 后
+ * 用 SecKeyCreateWithData 导入，再用 SecKeyCreateSignature 签名。
+ * ========================================================================== */
+#include <Security/Security.h>
+
+typedef struct {
+    unsigned char* p;
+    size_t n;
+    size_t cap;
+} nsoar_derbuf;
+
+static void db_put(nsoar_derbuf* b, const unsigned char* d, size_t n) {
+    if (b->n + n > b->cap) {
+        size_t nc = (b->cap ? b->cap * 2 : 256);
+        unsigned char* np;
+        while (nc < b->n + n) nc *= 2;
+        np = (unsigned char*)realloc(b->p, nc);
+        if (!np) return;
+        b->p = np;
+        b->cap = nc;
+    }
+    memcpy(b->p + b->n, d, n);
+    b->n += n;
+}
+
+static void db_len(nsoar_derbuf* b, size_t n) {
+    unsigned char tmp[5];
+    if (n < 0x80) {
+        tmp[0] = (unsigned char)n;
+        db_put(b, tmp, 1);
+    } else if (n <= 0xff) {
+        tmp[0] = 0x81; tmp[1] = (unsigned char)n;
+        db_put(b, tmp, 2);
+    } else if (n <= 0xffff) {
+        tmp[0] = 0x82; tmp[1] = (unsigned char)(n >> 8); tmp[2] = (unsigned char)n;
+        db_put(b, tmp, 3);
+    } else {
+        tmp[0] = 0x83; tmp[1] = (unsigned char)(n >> 16);
+        tmp[2] = (unsigned char)(n >> 8); tmp[3] = (unsigned char)n;
+        db_put(b, tmp, 4);
+    }
+}
+
+/* 追加一个 INTEGER（去前导零，必要时补 0x00）。 */
+static void db_int(nsoar_derbuf* b, const unsigned char* d, long long n) {
+    size_t skip = 0;
+    unsigned char zero = 0;
+    unsigned char tag = 0x02;
+    while (skip + 1 < (size_t)n && d[skip] == 0) skip++;
+    n -= (long long)skip;
+    db_put(b, &tag, 1);
+    db_len(b, (size_t)n + (n > 0 && (d[skip] & 0x80) ? 1 : 0));
+    if (n > 0 && (d[skip] & 0x80)) db_put(b, &zero, 1);
+    if (n > 0) db_put(b, d + skip, (size_t)n);
+}
+
+static unsigned char* nsoar_apple_rsa_der(int priv,
+                                          const unsigned char* n, long long nlen,
+                                          const unsigned char* e, long long elen,
+                                          const unsigned char* d, long long dlen,
+                                          const unsigned char* p, long long plen,
+                                          const unsigned char* q, long long qlen,
+                                          const unsigned char* dp, long long dplen,
+                                          const unsigned char* dq, long long dqlen,
+                                          const unsigned char* qi, long long qilen,
+                                          long long* outLen) {
+    nsoar_derbuf body;
+    nsoar_derbuf out;
+    unsigned char seq = 0x30;
+    memset(&body, 0, sizeof(body));
+    memset(&out, 0, sizeof(out));
+    if (priv) {
+        unsigned char ver[3];
+        ver[0] = 0x02; ver[1] = 0x01; ver[2] = 0x00;
+        db_put(&body, ver, 3);
+        db_int(&body, n, nlen); db_int(&body, e, elen); db_int(&body, d, dlen);
+        db_int(&body, p, plen); db_int(&body, q, qlen);
+        db_int(&body, dp, dplen); db_int(&body, dq, dqlen); db_int(&body, qi, qilen);
+    } else {
+        db_int(&body, n, nlen); db_int(&body, e, elen);
+    }
+    db_put(&out, &seq, 1);
+    db_len(&out, body.n);
+    db_put(&out, body.p, body.n);
+    free(body.p);
+    *outLen = (long long)out.n;
+    return out.p;
+}
+
+static SecKeyRef nsoar_apple_rsa_key(int priv,
+                                     const unsigned char* n, long long nlen,
+                                     const unsigned char* e, long long elen,
+                                     const unsigned char* d, long long dlen,
+                                     const unsigned char* p, long long plen,
+                                     const unsigned char* q, long long qlen,
+                                     const unsigned char* dp, long long dplen,
+                                     const unsigned char* dq, long long dqlen,
+                                     const unsigned char* qi, long long qilen) {
+    long long derLen = 0;
+    unsigned char* der;
+    CFDataRef data;
+    CFMutableDictionaryRef attrs;
+    CFNumberRef bits;
+    CFStringRef cls = priv ? kSecAttrKeyClassPrivate : kSecAttrKeyClassPublic;
+    CFErrorRef err = NULL;
+    SecKeyRef key;
+    int bitlen = (int)(nlen * 8);
+    if (nlen > 0 && n[0] == 0) bitlen -= 8;
+    der = nsoar_apple_rsa_der(priv, n, nlen, e, elen, d, dlen, p, plen,
+                              q, qlen, dp, dplen, dq, dqlen, qi, qilen, &derLen);
+    if (!der) return NULL;
+    data = CFDataCreate(NULL, der, (CFIndex)derLen);
+    free(der);
+    if (!data) return NULL;
+    attrs = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+                                      &kCFTypeDictionaryValueCallBacks);
+    bits = CFNumberCreate(NULL, kCFNumberIntType, &bitlen);
+    if (!attrs || !bits) {
+        if (attrs) CFRelease(attrs);
+        if (bits) CFRelease(bits);
+        CFRelease(data);
+        return NULL;
+    }
+    CFDictionaryAddValue(attrs, kSecAttrKeyType, kSecAttrKeyTypeRSA);
+    CFDictionaryAddValue(attrs, kSecAttrKeyClass, cls);
+    CFDictionaryAddValue(attrs, kSecAttrKeySizeInBits, bits);
+    key = SecKeyCreateWithData(data, attrs, &err);
+    CFRelease(bits);
+    CFRelease(attrs);
+    CFRelease(data);
+    if (err) CFRelease(err);
+    return key;
+}
+
+static int nsoar_apple_rsa_sign(const unsigned char* n, long long nlen,
+                                const unsigned char* e, long long elen,
+                                const unsigned char* d, long long dlen,
+                                const unsigned char* p, long long plen,
+                                const unsigned char* q, long long qlen,
+                                const unsigned char* dp, long long dplen,
+                                const unsigned char* dq, long long dqlen,
+                                const unsigned char* qi, long long qilen,
+                                const unsigned char* msg, long long msglen,
+                                unsigned char** outSig, long long* outLen) {
+    SecKeyRef key = nsoar_apple_rsa_key(1, n, nlen, e, elen, d, dlen, p, plen,
+                                        q, qlen, dp, dplen, dq, dqlen, qi, qilen);
+    CFDataRef m;
+    CFDataRef sig;
+    CFErrorRef err = NULL;
+    const UInt8* bp;
+    CFIndex ln;
+    unsigned char* out;
+    if (!key) return 0;
+    m = CFDataCreate(NULL, msg, (CFIndex)msglen);
+    if (!m) { CFRelease(key); return 0; }
+    sig = SecKeyCreateSignature(key, kSecKeyAlgorithmRSASignatureMessagePSSSHA256, m, &err);
+    CFRelease(m);
+    CFRelease(key);
+    if (err) CFRelease(err);
+    if (!sig) return 0;
+    bp = CFDataGetBytePtr(sig);
+    ln = CFDataGetLength(sig);
+    out = (unsigned char*)malloc((size_t)ln);
+    if (out) {
+        memcpy(out, bp, (size_t)ln);
+        *outSig = out;
+        *outLen = (long long)ln;
+    }
+    CFRelease(sig);
+    return out != NULL;
+}
+
+static int nsoar_apple_rsa_verify(const unsigned char* n, long long nlen,
+                                  const unsigned char* e, long long elen,
+                                  const unsigned char* msg, long long msglen,
+                                  const unsigned char* sig, long long siglen) {
+    SecKeyRef key = nsoar_apple_rsa_key(0, n, nlen, e, elen, NULL, 0, NULL, 0,
+                                        NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+    CFDataRef m, s;
+    Boolean ok;
+    CFErrorRef err = NULL;
+    if (!key) return 0;
+    m = CFDataCreate(NULL, msg, (CFIndex)msglen);
+    s = CFDataCreate(NULL, sig, (CFIndex)siglen);
+    if (!m || !s) {
+        if (m) CFRelease(m);
+        if (s) CFRelease(s);
+        CFRelease(key);
+        return 0;
+    }
+    ok = SecKeyVerifySignature(key, kSecKeyAlgorithmRSASignatureMessagePSSSHA256, m, s, &err);
+    CFRelease(m);
+    CFRelease(s);
+    CFRelease(key);
+    if (err) CFRelease(err);
+    return ok ? 1 : 0;
+}
+#endif /* __APPLE__ */
