@@ -41,8 +41,9 @@ guard_run() {
 		local rc=$?
 		local rss
 		rss=$(awk '/maximum resident set size/{print $1}' "$tf" 2>/dev/null)
-		if [ -n "$rss" ] && [ "$rss" -gt "$((mb * 1024))" ]; then
-			echo "mguard: 峰值 ${rss}KB 超过上限 ${mb}MB" >&2
+		# macOS 的 time -l 报的是**字节**（Linux time -v 是 KB）。
+		if [ -n "$rss" ] && [ "$rss" -gt "$((mb * 1024 * 1024))" ]; then
+			echo "mguard: 峰值 $((rss / 1024))KB 超过上限 ${mb}MB" >&2
 			return 99
 		fi
 		return $rc
