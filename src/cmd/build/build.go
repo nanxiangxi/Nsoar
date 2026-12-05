@@ -2114,6 +2114,12 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 			clangArgs = append(clangArgs, "-Wl,--thinlto-cache-dir="+dir)
 		}
 	}
+	// 可复现构建（2026-12-05）：lld-link 默认把链接时间写进 PE 头，
+	// 并由其派生 PDB GUID/调试目录签名——同一源码两次构建字节不同
+	// （实测仅 2 字节差，.text 相同）。/Brepro 让这些字段取确定性值。
+	if platform.IsWindows {
+		clangArgs = append(clangArgs, "-Wl,/Brepro")
+	}
 	// 系统 clang 在 Linux 上默认调用 GNU ld，它不认识 LTO 缓存/对齐用的
 	// `-Wl,-mllvm,...`（会报 "unrecognised emulation mode: llvm"）。
 	// 只要系统里有 ld.lld 就显式切过去；随附工具链本身已默认用 lld，

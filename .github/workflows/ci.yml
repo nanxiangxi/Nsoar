@@ -101,6 +101,27 @@ jobs:
             ../Nsoar/bin/nsoar std
           fi
 
+      - name: Reproducible build
+        run: |
+          # 同一命令/同一输出路径两次构建必须字节相同：
+          # Windows 用 lld-link /Brepro 固定时间戳与 PDB GUID；
+          # ELF 链接本身无时间戳，build-id 是内容哈希。
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            BIN=../Nsoar/bin/nsoar.exe
+            OUT="$(mktemp -d)/repro.exe"
+          else
+            BIN=../Nsoar/bin/nsoar
+            OUT="$(mktemp -d)/repro"
+          fi
+          SRC=../examples/test/conformance/stdlib/85_http_client_keepalive/main.nsr
+          hash() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
+          "$BIN" build "$SRC" -o "$OUT"
+          H1=$(hash "$OUT")
+          "$BIN" build "$SRC" -o "$OUT"
+          H2=$(hash "$OUT")
+          echo "first=$H1 second=$H2"
+          test "$H1" = "$H2"
+
       - name: Conformance
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
