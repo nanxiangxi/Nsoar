@@ -52,7 +52,25 @@ guard_run() {
 		fi
 		return $rc
 	fi
-	echo "找不到内存守卫 $GUARD（macOS 之外需要 mguard）" >&2
+	# Linux/其他 POSIX 没有 mguard 时用 GNU time -v 的峰值 RSS（KB）。
+	if /usr/bin/time -v true >/dev/null 2>&1; then
+		local tf="$TMP/time.$$.txt"
+		local rc
+		if command -v timeout >/dev/null 2>&1; then
+			timeout "$sec" /usr/bin/time -v -o "$tf" "$@"
+		else
+			/usr/bin/time -v -o "$tf" "$@"
+		fi
+		rc=$?
+		local rss
+		rss=$(awk '/Maximum resident set size/{print $NF}' "$tf" 2>/dev/null)
+		if [ -n "$rss" ] && [ "$rss" -gt "$((mb * 1024))" ]; then
+			echo "mguard: 峰值 ${rss}KB 超过上限 ${mb}MB" >&2
+			return 99
+		fi
+		return $rc
+	fi
+	echo "找不到内存守卫 $GUARD（需要 mguard 或 GNU time）" >&2
 	return 127
 }
 

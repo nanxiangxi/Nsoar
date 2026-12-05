@@ -218,10 +218,12 @@ func (c *Command) Run(args []string) error {
 	}
 
 	type testResult struct {
-		ok    bool
-		msg   string
-		infos []runInfo
+		ok      bool
+		skipped bool
+		msg     string
+		infos   []runInfo
 	}
+	skipList := splitSkip(os.Getenv("NSOAR_TEST_SKIP"))
 	results := make([]testResult, len(tests))
 	jobs := make(chan int, len(tests))
 	for i := range tests {
@@ -236,6 +238,13 @@ func (c *Command) Run(args []string) error {
 			defer wg.Done()
 			for i := range jobs {
 				t := tests[i]
+				if skipMatch(t.name, skipList) {
+					results[i] = testResult{ok: true, skipped: true}
+					mu.Lock()
+					fmt.Printf("SKIP %-22s (NSOAR_TEST_SKIP)\n", t.name)
+					mu.Unlock()
+					continue
+				}
 				t0 := time.Now()
 				ok, msg, infos := runTest(t)
 				results[i] = testResult{ok: ok, msg: msg, infos: infos}
@@ -252,8 +261,13 @@ func (c *Command) Run(args []string) error {
 	wg.Wait()
 
 	// 汇总（失败详情在全部进度行之后统一打印，避免与并发输出交错）
+	skipped := 0
 	for i := range results {
 		r := results[i]
+		if r.skipped {
+			skipped++
+			continue
+		}
 		if r.ok {
 			passed++
 			if opts.verbose {
@@ -273,7 +287,11 @@ func (c *Command) Run(args []string) error {
 			fmt.Printf("\n=== FAIL: %s ===\n%s\n", tests[i].name, r.msg)
 		}
 	}
-	fmt.Printf("---\n%d/%d 通过, %d 失败 (%.1fs)\n", passed, passed+failed, failed, time.Since(start).Seconds())
+	if skipped > 0 {
+		fmt.Printf("---\n%d/%d 通过, %d 跳过, %d 失败 (%.1fs)\n", passed, passed+failed, skipped, failed, time.Since(start).Seconds())
+	} else {
+		fmt.Printf("---\n%d/%d 通过, %d 失败 (%.1fs)\n", passed, passed+failed, failed, time.Since(start).Seconds())
+	}
 
 	// --keep 时要保留可执行文件，其 ASan 运行库 DLL 必须一起保留，
 	// 否则保留下来的 exe 无法运行（0xc0000135）。
@@ -1007,4 +1025,25 @@ func runUnitTests(root string, opts options) error {
 		return fmt.Errorf("单元测试失败")
 	}
 	return nil
+}
+
+// splitSkip 解析 NSOAR_TEST_SKIP（逗号分隔的用例名子串）。
+func splitSkip(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// skipMatch 判断用例名是否命中跳过列表（子串匹配，便于按目录跳过）。
+func skipMatch(name string, patterns []string) bool {
+	for _, p := range patterns {
+		if strings.Contains(name, p) {
+			return true
+		}
+	}
+	return false
 }

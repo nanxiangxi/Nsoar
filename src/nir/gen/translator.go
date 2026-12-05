@@ -716,7 +716,11 @@ func (t *Translator) multiRetBufferSize(types []string) int64 {
 	for _, typ := range types {
 		off += t.multiRetSlotSize(typ)
 	}
-	return off
+	// 多留一个机器字：task.wait() 的多返回值解包会把任务结果的 err 字
+	// （`__TaskResult_*` 的最后一个字段）也写进 sret 缓冲。缓冲按返回
+	// 值个数分配时会少这一格，越界 8 字节——ARM64 上实测覆盖 main 保存的
+	// x30，函数返回时跳到 0。多出的字对普通多返回值函数无害（只写不读）。
+	return off + 8
 }
 
 // inlineFieldSize 字段在**内联布局**中的宽度。// 标量一律按机器字槽（8；i128 16）；嵌套值结构体递归；其余不支持本层内联。

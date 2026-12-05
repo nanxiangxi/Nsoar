@@ -263,3 +263,52 @@ jobs:
 
       - name: Performance gate
         run: go run examples/bench/ci_bench.go -rounds 3
+
+  # aarch64 功能/ASan 门禁：qemu 模拟执行（不是性能/泄漏门禁——模拟环境
+  # 的计时与 RSS 不能代表真机；真机结果由设备/arm64 runner 补）。
+  nsoar-arm64:
+    name: nsoar-arm64-qemu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      NSOAR_NATIVE: "0"
+      NSOAR_CFLAGS: "--rtlib=libgcc --unwindlib=libgcc"
+      NSOAR_TEST_EXEC_PREFIX: "qemu-aarch64-static -L /tmp/armroot"
+      NSOAR_TEST_TIMEOUT: "240"
+      # 纯计时断言在 qemu 下不具代表性（取消延迟被模拟放大）。
+      NSOAR_TEST_SKIP: "esc/90_cancel_in_cpu_loop"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+
+      - name: Install qemu and cross tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm qemu-user-static time openssl
+
+      - name: Build aarch64 glibc rootfs
+        run: |
+          OUT=$(bash examples/test/arm64_rootfs.sh /tmp/armroot --asan)
+          echo "$OUT"
+          RT=$(echo "$OUT" | sed -n 's/^RESOURCE_DIR=//p' | tail -1)
+          if [ -n "$RT" ]; then
+            echo "NSOAR_CFLAGS_ASAN=--rtlib=libgcc --unwindlib=libgcc -resource-dir=$RT" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build compiler and stdlib
+        run: |
+          mkdir -p Nsoar/bin
+          (cd src && go build -o ../Nsoar/bin/nsoar .)
+          Nsoar/bin/nsoar std
+
+      - name: Conformance (arm64, qemu)
+        run: Nsoar/bin/nsoar test --target linux-arm64 --sysroot /tmp/armroot examples/test/conformance
+
+      - name: Conformance ASan (arm64, qemu)
+        if: env.NSOAR_CFLAGS_ASAN != ''
+        env:
+          NSOAR_CFLAGS: ${{ env.NSOAR_CFLAGS_ASAN }}
+        run: Nsoar/bin/nsoar test --asan --target linux-arm64 --sysroot /tmp/armroot examples/test/conformance
