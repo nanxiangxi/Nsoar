@@ -6,7 +6,8 @@ on:
   # 私有仓库的 Actions 分钟有限（macOS ×10）：按需分组手动触发。
   #   core=true   Linux/Windows 核心门禁（默认）
   #   bench=true  性能门禁
-  #   full=true   macOS / arm64 qemu 全量
+  #   macos=true  macOS 14/15 全量
+  #   arm64=true  Linux arm64 qemu 全量
   workflow_dispatch:
     inputs:
       core:
@@ -17,8 +18,12 @@ on:
         description: "运行性能门禁（bench-linux / bench-windows）"
         type: boolean
         default: false
-      full:
-        description: "运行 macOS / arm64 qemu 全量验证"
+      macos:
+        description: "运行 macOS 14/15 全量验证"
+        type: boolean
+        default: false
+      arm64:
+        description: "运行 Linux arm64 qemu 验证"
         type: boolean
         default: false
 
@@ -270,7 +275,7 @@ jobs:
         # Intel macOS 由本地 VM 验证（见平台矩阵）。
         os: [macos-14, macos-15]
     runs-on: ${{ matrix.os }}
-    if: github.event_name == 'workflow_dispatch' && inputs.full
+    if: github.event_name == 'workflow_dispatch' && inputs.macos
     timeout-minutes: 90
     env:
       NSOAR_NATIVE: "0"
@@ -358,7 +363,7 @@ jobs:
   nsoar-arm64:
     name: nsoar-arm64-qemu
     runs-on: ubuntu-24.04
-    if: github.event_name == 'workflow_dispatch' && inputs.full
+    if: github.event_name == 'workflow_dispatch' && inputs.arm64
     timeout-minutes: 120
     env:
       NSOAR_NATIVE: "0"
