@@ -94,7 +94,7 @@ case "$cmd" in
       elif [ "$sh" = "有" ]; then sonly=$((sonly+1)); echo "SELF_ONLY(Go无NIR) $base"
       else neither=$((neither+1)); fi
     done < <(find "$out" -name '*.st' | LC_ALL=C sort)
-    echo "==== 汇总：两边都有=$both（一致=$same 差异=$diffn） 只Go有=$gonly 只自举有=$sonly 双失败=$neither"
+    echo "==== 汇总：两边都有=${both}（一致=$same 差异=${diffn}） 只Go有=$gonly 只自举有=$sonly 双失败=$neither"
     ;;
 
   *) echo "用法: $0 run <输出目录> [起始行] [结束行]"; exit 2 ;;

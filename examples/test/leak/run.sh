@@ -70,7 +70,7 @@ guard_run() {
 		fi
 		return $rc
 	fi
-	echo "找不到内存守卫 $GUARD（需要 mguard 或 GNU time）" >&2
+	echo "找不到内存守卫 ${GUARD}（需要 mguard 或 GNU time）" >&2
 	return 127
 }
 

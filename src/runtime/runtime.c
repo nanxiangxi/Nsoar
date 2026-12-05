@@ -157,7 +157,13 @@ long long nsoar_time_ms(void) {
     return (long long)GetTickCount64();
 #else
     struct timespec ts;
+#ifdef __ANDROID__
+    /* bionic 的 timespec_get 直到 API 29 才声明；triple 的最低 API 可能是
+     * 24（NDK r28 拒绝无版本 triple）。clock_gettime 在 API 21+ 可用。 */
+    clock_gettime(CLOCK_REALTIME, &ts);
+#else
     timespec_get(&ts, TIME_UTC);
+#endif
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 #endif
 }

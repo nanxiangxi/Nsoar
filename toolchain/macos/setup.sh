@@ -18,4 +18,4 @@ NSOAR_MACOS_CLANG="$prefix/bin/clang" exec bash "$here/clang" "\$@"
 EOF
 chmod +x "$here/bin/clang"
 ln -sf "$prefix/bin/llvm-ar" "$here/bin/llvm-ar"
-echo "已准备 NSOAR_TOOLCHAIN=$here（clang -> $prefix/bin/clang）"
+echo "已准备 NSOAR_TOOLCHAIN=${here}（clang -> $prefix/bin/clang）"

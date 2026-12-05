@@ -33,7 +33,7 @@ trap 'rm -rf "$OUT"' EXIT
 if [ -x "$MGUARD" ]; then
   timeout 600 "$MGUARD" 1200 300 "$EXE" build src-nsoar/main.nsr -o "$OUT/self2.exe" >/dev/null 2>&1
 else
-  echo "[警告] 未找到 $MGUARD，裸跑有内存暴涨风险"
+  echo "[警告] 未找到 ${MGUARD}，裸跑有内存暴涨风险"
   timeout 600 "$EXE" build src-nsoar/main.nsr -o "$OUT/self2.exe" >/dev/null 2>&1
 fi
 rc=$?
