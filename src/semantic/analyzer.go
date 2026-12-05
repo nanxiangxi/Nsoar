@@ -191,6 +191,12 @@ type Analyzer struct {
 	templatePkg string
 	// 已做过泛型实参检查的调用节点（避免重复分析时重复报错）
 	genericCallChecked map[core.NodeID]bool
+	// 函数级变量名唯一化：同一函数内不同词法作用域的同名声明必须得到
+	// 不同的内部名。codegen 按名去重 alloca、drop 类型也按名查找——两块
+	// 不同作用域、不同类型的同名变量（内层 string、外层 map）会共用同一
+	// 栈槽，清理时把 Map 句柄当字符串释放（Windows release 实测段错误）。
+	fnDeclaredNames map[string]bool
+	fnSeenDeclIDs   map[parser.NodeID]bool
 	// 全局值（顶层 val / val mut）
 	globalList   []*GlobalInfo
 	mainGlobals  []*GlobalInfo

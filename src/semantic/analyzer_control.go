@@ -361,7 +361,7 @@ func (a *Analyzer) analyzeFor(stmt *parser.ForStmt) {
 		// 字符串：索引是字节下标（int），与数组一致
 		srcName := stmt.IndexVar.Value
 		a.renameShadowed(stmt.IndexVar)
-		a.st.DefineAs(srcName, &Symbol{
+		a.defineVarSymbol(srcName, &Symbol{
 			Name:      stmt.IndexVar.Value,
 			Kind:      SymVariable,
 			Type:      idxType,
@@ -400,7 +400,7 @@ func (a *Analyzer) analyzeFor(stmt *parser.ForStmt) {
 
 		iterSrcName := stmt.IterVar.Value
 		a.renameShadowed(stmt.IterVar)
-		a.st.DefineAs(iterSrcName, &Symbol{
+		a.defineVarSymbol(iterSrcName, &Symbol{
 			Name:      stmt.IterVar.Value,
 			Kind:      SymVariable,
 			Type:      varType,
@@ -1034,7 +1034,7 @@ func (a *Analyzer) analyzeSelect(stmt *parser.SelectStmt) {
 						ExportLevel: getExportLevel(armCopy.Var.Value),
 						Pos:         armCopy.Var.GetPos(),
 					}
-					if !a.st.DefineAs(sourceName, sym) {
+					if !a.defineVarSymbol(sourceName, sym) {
 						a.diags.Error(armCopy.Var.GetPos(), "变量 '%s' 已在当前作用域中定义", sourceName)
 					}
 					// 与普通 val 声明走同一入口（decl.go）：所有权 + 标记一致

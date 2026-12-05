@@ -710,7 +710,7 @@ func (a *Analyzer) bindValName(stmt *parser.ValStmt, name *parser.Identifier, ki
 	}
 
 	// `_` 是忽略占位符，可以在同一解包中重复出现（规范 §4）
-	if !a.st.DefineAs(sourceName, sym) && sourceName != "_" {
+	if !a.defineVarSymbol(sourceName, sym) && sourceName != "_" {
 		a.diags.Error(name.GetPos(), "变量 '%s' 已在当前作用域中定义", sourceName)
 	}
 
@@ -741,6 +741,17 @@ func (a *Analyzer) sourceIsCalleeRegion(expr parser.Expr) bool {
 	return m != nil && m.InCalleeRegion()
 }
 
+// defineVarSymbol 以**源码名**注册变量符号。声明若被改名为唯一内部名
+// （shadow / reused），再把内部名也注册为可解析的键：引用在解析时会被
+// 改写成 Symbol.Name，之后的方法接收者/类型推断会按新名字再次查找。
+func (a *Analyzer) defineVarSymbol(srcName string, sym *Symbol) bool {
+	ok := a.st.DefineAs(srcName, sym)
+	if srcName != "_" && sym.Name != "" && sym.Name != srcName {
+		a.st.DefineAs(sym.Name, sym)
+	}
+	return ok
+}
+
 // renameShadowed 处理变量遮蔽：外层是变量/常量时，把内层声明的
 // Identifier.Value 改写为唯一内部名（调用方用源码名作为符号表键）。
 // 遮蔽函数/类型/包名仍然报错（会破坏调用/类型解析）。
@@ -749,9 +760,30 @@ func (a *Analyzer) renameShadowed(name *parser.Identifier) {
 	if name == nil {
 		return
 	}
+	// `_` 是忽略占位符：不是真实绑定，不参与唯一化（重复出现合法，
+	// 且其中间值由翻译器按丢弃处理）。
+	if name.Value == "_" {
+		return
+	}
+	// 同作用域重名：交给 DefineAs 报「重复定义」，这里不改名。
 	if a.st.ResolveInCurrent(name.Value) != nil {
 		return
 	}
+	// 同一函数内**先出现的内层变量已退出作用域**、随后又声明同名变量时，
+	// 可见作用域里没有同名符号，旧逻辑不会改名；但翻译器/代码生成按名
+	// 组织栈槽与析构类型，两块不同类型的同名变量会共用一处存储。
+	// 因此按「本函数是否已用过该名字」唯一化（引用侧在符号解析时改写成
+	// Symbol.Name，见 analyzer_expr.go）。
+	id := name.GetID()
+	if a.fnSeenDeclIDs[id] {
+		return // 同一声明节点被重复分析
+	}
+	a.fnSeenDeclIDs[id] = true
+	if a.fnDeclaredNames[name.Value] {
+		name.Value = fmt.Sprintf("%s__reused_%d", name.Value, id)
+		return
+	}
+	a.fnDeclaredNames[name.Value] = true
 	outer := a.st.Resolve(name.Value)
 	if outer == nil {
 		return
@@ -794,6 +826,11 @@ func (a *Analyzer) analyzeFn(stmt *parser.FnStmt) {
 	savedFuncName := a.currentFunc
 	a.currentFunc = funcName
 	defer func() { a.currentFunc = savedFuncName }()
+	// 每个函数（含单态化后的重新分析）独立的「已声明变量名」集合：
+	// 同函数内不同作用域的同名变量在翻译前统一改名，避免共享 NIR 局部名。
+	savedDeclNames, savedSeenDecls := a.fnDeclaredNames, a.fnSeenDeclIDs
+	a.fnDeclaredNames, a.fnSeenDeclIDs = make(map[string]bool), make(map[parser.NodeID]bool)
+	defer func() { a.fnDeclaredNames, a.fnSeenDeclIDs = savedDeclNames, savedSeenDecls }()
 	savedFnStmt := a.currentFnStmt
 	a.currentFnStmt = stmt
 	defer func() { a.currentFnStmt = savedFnStmt }()
