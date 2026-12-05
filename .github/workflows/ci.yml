@@ -3,6 +3,9 @@ name: CI
 on:
   push:
   pull_request:
+  # 私有仓库的 macOS/bench/arm64 任务消耗大量 Actions 分钟（macOS ×10），
+  # 默认只在手动触发时执行；push/PR 只跑核心 Linux/Windows/mobile-android。
+  workflow_dispatch:
 
 jobs:
   go:
@@ -145,6 +148,7 @@ jobs:
   bench-linux:
     name: bench-linux
     runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 30
     env:
       # 与 Go/Rust 对照时关掉 -march=native，减少 runner 之间/轮次之间漂移。
@@ -179,6 +183,7 @@ jobs:
   bench-windows:
     name: bench-windows
     runs-on: windows-2022
+    if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 45
     env:
       NSOAR_NATIVE: "0"
@@ -230,6 +235,7 @@ jobs:
         # Intel macOS 由本地 VM 验证（见平台矩阵）。
         os: [macos-14, macos-15]
     runs-on: ${{ matrix.os }}
+    if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 90
     env:
       NSOAR_NATIVE: "0"
@@ -284,6 +290,13 @@ jobs:
         working-directory: src
         run: ../Nsoar/bin/nsoar test --asan ../examples/test/conformance
 
+      - name: iOS build smoke
+        if: matrix.os == 'macos-14'
+        run: |
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "iOS SDK: $IOS_SDK"
+          NSOAR_IOS_SDK="$IOS_SDK" MOBILE_TARGETS=ios-arm64 bash examples/test/mobile_smoke.sh
+
       - name: Leak suite
         working-directory: src
         run: ../examples/test/leak/run.sh
@@ -304,6 +317,7 @@ jobs:
   nsoar-arm64:
     name: nsoar-arm64-qemu
     runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 120
     env:
       NSOAR_NATIVE: "0"
@@ -349,3 +363,84 @@ jobs:
           # 纯计时断言在 qemu+ASan 下不具代表性。
           NSOAR_TEST_SKIP: "esc/90_cancel_in_cpu_loop,stdlib/11_fmt_sprintf_nsoar,stdlib/13_map_scaling"
         run: Nsoar/bin/nsoar test --asan --target linux-arm64 --sysroot /tmp/armroot examples/test/conformance
+
+  # 移动端构建 smoke：GitHub 托管 runner 没有真机/模拟器运行环境，
+  # 这里验证「交叉构建产物 + 平台能力门禁（tls/进程 API 编译期拒绝）」。
+  mobile-android:
+    name: mobile-android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NSOAR_NATIVE: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm unzip
+      - name: Build compiler and stdlib
+        run: |
+          (cd src && mkdir -p ../Nsoar/bin && go build -o ../Nsoar/bin/nsoar .)
+          Nsoar/bin/nsoar std
+      - name: Locate Android NDK
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK/ndk" ] && [ -n "$(ls -A "$SDK/ndk" 2>/dev/null)" ]; then
+            NDK="$(ls -d "$SDK"/ndk/* | sort -V | tail -1)"
+          else
+            SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            [ -x "$SM" ] || SM="$(command -v sdkmanager)"
+            yes | "$SM" --install "ndk;27.0.12077973" >/dev/null 2>&1 || true
+            NDK="$SDK/ndk/27.0.12077973"
+          fi
+          test -d "$NDK/toolchains/llvm/prebuilt" || { echo "未找到 NDK: $NDK" >&2; exit 1; }
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "NDK=$NDK"
+      - name: Android build smoke
+        run: MOBILE_TARGETS=android-arm64 bash examples/test/mobile_smoke.sh
+
+  # HarmonyOS SDK 受许可限制，runner 不自带；配置仓库 Secret `OHOS_SDK_URL`
+  # （zip/tar 可下载地址）后自动执行，否则显式跳过（job 保持绿色）。
+  mobile-harmonyos:
+    name: mobile-harmonyos (optional)
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 30
+    env:
+      NSOAR_NATIVE: "0"
+      OHOS_SDK_URL: ${{ secrets.OHOS_SDK_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+      - name: Check SDK secret
+        id: sdk
+        run: |
+          if [ -z "${OHOS_SDK_URL:-}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "SKIP: OHOS_SDK_URL secret is not configured"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install SDK and toolchain
+        if: steps.sdk.outputs.ready == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm unzip
+          mkdir -p "$RUNNER_TEMP/ohos"
+          curl -fsSL "$OHOS_SDK_URL" -o "$RUNNER_TEMP/ohos/sdk.zip"
+          unzip -q "$RUNNER_TEMP/ohos/sdk.zip" -d "$RUNNER_TEMP/ohos/sdk"
+          echo "NSOAR_OHOS_SDK=$RUNNER_TEMP/ohos/sdk" >> "$GITHUB_ENV"
+      - name: Build compiler and stdlib
+        if: steps.sdk.outputs.ready == 'true'
+        run: |
+          (cd src && mkdir -p ../Nsoar/bin && go build -o ../Nsoar/bin/nsoar .)
+          Nsoar/bin/nsoar std
+      - name: HarmonyOS build smoke
+        if: steps.sdk.outputs.ready == 'true'
+        run: MOBILE_TARGETS=harmonyos-arm64 bash examples/test/mobile_smoke.sh
