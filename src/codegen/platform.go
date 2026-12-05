@@ -254,8 +254,11 @@ var Platforms = map[string]*TargetPlatform{
 	},
 
 	// === 移动端 ===
+	// Android 的目标三元组必须带 API level（如 -android24）：NDK r28+ 的
+	// sys/cdefs.h 对无版本三元组直接 #error（"Unversioned target triples
+	// are not supported"）。24 = Android 7.0，覆盖现代设备。
 	"android-arm64": {
-		Triple:     "aarch64-linux-android",
+		Triple:     "aarch64-linux-android24",
 		DataLayout: "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
 		OS:         "android", Arch: "arm64", IsMobile: true,
 		SDKSysrootEnv:  "NSOAR_NDK",
@@ -264,7 +267,7 @@ var Platforms = map[string]*TargetPlatform{
 	"android-arm": {
 		// 必须用 armv7a + thumb2：裸 "arm" 会让 clang 按最古老的 armv4t
 		// 编译，8 字节原子操作无法内联展开 → 链接期缺 __sync_*（D318 实测）。
-		Triple:     "armv7a-linux-androideabi",
+		Triple:     "armv7a-linux-androideabi24",
 		DataLayout: "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
 		OS:         "android", Arch: "arm", IsMobile: true,
 		SDKSysrootEnv:  "NSOAR_NDK",
