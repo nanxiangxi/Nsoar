@@ -1,0 +1,25 @@
+// 判定点：单返回值方法名与同名包级多返回值函数（http.Get）冲突时，
+// 调用 obj.Get() 不能被误判为「多返回值函数必须解包」。
+package main
+impt "fmt"
+impt "http"
+
+struct Box
+{
+    v i64
+}
+
+impl Box
+{
+    fn self Get() : i64
+    {
+        r> self.v
+    }
+}
+
+fn main()
+{
+    val b := Box { v: 7 }
+    val x := b.Get()
+    fmt.Println(fmt.ToString(x))
+}

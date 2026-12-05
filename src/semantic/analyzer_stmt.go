@@ -449,6 +449,7 @@ func (a *Analyzer) multiReturnTypes(call *parser.CallExpr) ([]*core.Type, []stri
 		// 符号表/多返回表里登记的是「类型名.方法名」→ 按方法名后缀匹配。
 		suffix := name
 		pkgQualified := false
+		recvName := ""
 		if infix, isInfix := call.Func.(*parser.InfixExpr); isInfix &&
 			infix.Operator == "." {
 			if right, isID := infix.Right.(*parser.Identifier); isID {
@@ -463,16 +464,29 @@ func (a *Analyzer) multiReturnTypes(call *parser.CallExpr) ([]*core.Type, []stri
 					pkgQualified = true
 				}
 			}
+			// 方法调用：把接收者静态类型也纳入匹配，避免把 `obj.Get()`
+			// 误配到同名包级多返回值函数（`http.Get`）——否则单返回值
+			// 方法会被误报「多返回值函数必须解包」。
+			if !pkgQualified {
+				if rt := InferExprType(infix.Left, a.st); rt != nil && rt.Name != "" {
+					recvName = rt.Name
+					if i := strings.LastIndexByte(recvName, '.'); i >= 0 {
+						recvName = recvName[i+1:]
+					}
+				}
+			}
 		}
 		for n, ts := range a.multiReturns {
+			matched := false
 			if pkgQualified {
-				if n != name {
-					continue
-				}
-				types, entry, ok = ts, a.fnAsts[n], true
-				break
+				matched = n == name
+			} else if recvName != "" {
+				matched = n == recvName+"."+suffix ||
+					strings.HasSuffix(n, "."+recvName+"."+suffix)
+			} else {
+				matched = strings.HasSuffix(n, "."+suffix)
 			}
-			if strings.HasSuffix(n, "."+suffix) {
+			if matched {
 				types, entry, ok = ts, a.fnAsts[n], true
 				break
 			}

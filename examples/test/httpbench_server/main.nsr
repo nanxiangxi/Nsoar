@@ -1,0 +1,36 @@
+// httpbench 冒烟用最小 keep-alive HTTP 服务器：每个连接循环回同一响应。
+package main
+
+impt "flag"
+impt "net"
+impt "os"
+
+fn handle(c net.Conn)
+{
+    for true
+    {
+        val req := c.Read(65536)!
+        if req.len() == 0
+        {
+            c.Close()
+            r>
+        }
+        c.Write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")!
+    }
+}
+
+fn main()
+{
+    val a := flag.Parse(os.Argv())
+    val port := a.Int("port", 18471)
+    val l := net.Listen(port)
+    for true
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            r>
+        }
+        spawn handle(c.clone())
+    }
+}

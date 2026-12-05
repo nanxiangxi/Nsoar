@@ -1,0 +1,116 @@
+package main
+
+impt "fmt"
+impt "http"
+impt "time"
+
+// Config 一次压测的静态配置（每个 worker 拿到独立副本）。
+struct Config
+{
+    base string
+    url string
+    proxy string
+    insecure bool
+    timeoutMs i64
+}
+
+// Result 一个 worker 的统计结果；经 Channel 交回主任务聚合。
+struct Result
+{
+    ok i64
+    failed i64
+    lat []i64
+    statuses map[string]i64
+    err string
+}
+
+// DialConfig 按是否配置代理建立 keep-alive 连接。
+fn DialConfig(cfg Config) : (i64, string)
+{
+    if cfg.proxy.len() > 0
+    {
+        val id, e := http.DialKeepAliveVia(cfg.base, cfg.proxy, cfg.insecure)!
+        r> id, e
+    }
+    val id, e := http.DialKeepAlive(cfg.base, cfg.insecure)!
+    r> id, e
+}
+
+// Fetch 在已有连接上发一个 GET。
+fn Fetch(id i64, cfg Config) : (http.Response, string)
+{
+    if cfg.proxy.len() > 0
+    {
+        val resp, e := http.KeepAliveGetVia(id, cfg.base, cfg.proxy, cfg.url)!
+        r> resp, e
+    }
+    val resp, e := http.KeepAliveGet(id, cfg.base, cfg.url)!
+    r> resp, e
+}
+
+// Worker 顺序执行 count 个请求，使用单条 keep-alive 连接；
+// 连接失效时重连一次，重连失败则把剩余请求计为失败。
+fn Worker(cfg Config, count i64, out Chan<Result>)
+{
+    val mut res := Result { ok: 0, failed: 0, lat: [], statuses: {}, err: "" }
+    if count <= 0
+    {
+        out.send(res)!
+        r>
+    }
+    val id0, ce := DialConfig(cfg)!
+    if ce.len() > 0
+    {
+        res.failed = count
+        res.err = ce
+        out.send(res)!
+        r>
+    }
+    val mut id := id0
+    http.KeepAliveSetTimeout(id, cfg.timeoutMs)
+    val mut i := i64(0)
+    for i < count
+    {
+        val t0 := time.NowUs()
+        val resp, e := Fetch(id, cfg)!
+        val dt := time.NowUs() - t0
+        if e.len() > 0
+        {
+            res.failed = res.failed + 1
+            if res.err.len() == 0
+            {
+                res.err = e
+            }
+            http.KeepAliveClose(id)
+            val nid, ne := DialConfig(cfg)!
+            if ne.len() > 0
+            {
+                res.failed = res.failed + (count - i - 1)
+                i = count
+            }
+            else
+            {
+                id = nid
+                http.KeepAliveSetTimeout(id, cfg.timeoutMs)
+                i = i + 1
+            }
+        }
+        else
+        {
+            res.ok = res.ok + 1
+            res.lat.push(dt)
+            val key := fmt.ToString(resp.Status())
+            if res.statuses.has(key)
+            {
+                res.statuses.set(key, res.statuses[key] + 1)
+            }
+            else
+            {
+                res.statuses.set(key, 1)
+            }
+            i = i + 1
+        }
+    }
+    http.KeepAliveClose(id)
+    out.send(res)!
+}

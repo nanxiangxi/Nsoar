@@ -3124,6 +3124,10 @@ var ltoFlag = "-flto=thin" // thin LTO：比 full LTO 快得多，收益几乎�
 // 三条互斥理由：调试/ASan 构建需要逐语句对应；跨架构目标的 LTO 后端
 // 跑在宿主上（见 hostplat.SupportsLTO）。
 func canLTO(p *codegen.TargetPlatform, debugInfo bool, sanitize string) bool {
+	if os.Getenv("NSOAR_NO_LTO") != "" {
+		// 关闭 LTO（CI 一致性/快速门禁、排障）。语义不变，仅链接期优化。
+		return false
+	}
 	if debugInfo || sanitize != "" {
 		return false
 	}

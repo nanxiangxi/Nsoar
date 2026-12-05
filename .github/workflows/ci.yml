@@ -55,6 +55,9 @@ jobs:
     env:
       # CI 不针对 runner CPU 做 -march=native，保持可复现。
       NSOAR_NATIVE: "0"
+      # 核心门禁关闭 LTO：Windows MSVC 下每个用例链接都跑 ThinLTO，
+      # 1550 个用例会超过 job 超时；LTO 代码生成与性能由 bench-* 任务覆盖。
+      NSOAR_NO_LTO: "1"
     defaults:
       run:
         working-directory: src
@@ -161,6 +164,9 @@ jobs:
           bash ../examples/test/webapp_smoke.sh
           bash ../examples/test/unit_demo.sh
           bash ../examples/test/demo_smoke.sh
+
+      - name: httpbench smoke
+        run: bash ../examples/tools/httpbench/smoke.sh
 
   bench-linux:
     name: bench-linux
@@ -334,6 +340,9 @@ jobs:
           bash examples/test/webapp_smoke.sh
           bash examples/test/unit_demo.sh
           bash examples/test/demo_smoke.sh
+
+      - name: httpbench smoke
+        run: bash examples/tools/httpbench/smoke.sh
 
       - name: Performance gate
         run: go run examples/bench/ci_bench.go -rounds 3

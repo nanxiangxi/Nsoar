@@ -1,0 +1,68 @@
+# nsoar.lock - 自动生成，请勿手动编辑
+lock_version = 1
+
+[[packages]]
+name = "flag"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:db130bfe2396af8799db461da4607a6ada7f4f27c27ffbb1830eedd9082709ea"
+
+[[packages]]
+name = "fmt"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:560a3fc04a7eca2a67ef0f59f43873222aa3c72fb8cdd99b42b652fce2a8efcb"
+
+[[packages]]
+name = "http"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:2eddc86189c26ffc80840651e48af3dede8f7a990e393152a5f76e77070754a5"
+
+[[packages]]
+name = "json"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:88f8601f0eaf32cfcb052b41be458f8c0ae952e90392cadd9a50c331ba19bb5a"
+
+[[packages]]
+name = "mime"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:f20857697965ed201f01404d201de6096b2c3fa0e36e2a36f6831e2e6122b7b0"
+
+[[packages]]
+name = "net"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:a09ab0c6a2ffb615aa3b6011ca2258d7b77224718275ea1ef4cfb7789a6c7a06"
+
+[[packages]]
+name = "os"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:0b94691dae11c690e144e50be4820527470e28d113977dee4e78d5084a2f71ec"
+
+[[packages]]
+name = "sort"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:5b1306510880a792d51938d2678a5f8d68bd4915fcfeefb0e9609489c7dc05a2"
+
+[[packages]]
+name = "strlib"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:c4d26a44e8430602877ae2e8fe7d62623fa2e32eb32e9b4485c455908473511e"
+
+[[packages]]
+name = "time"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:1e054e0cb636de49257194f608a8b2d407bef1d31140cd458278a33b82e7f430"
+
+[[packages]]
+name = "tls"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:13fc8c381ff4331246106bda6b3b1bb950ccb6ad2a160144f91efe09b141674c"
