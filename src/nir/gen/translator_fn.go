@@ -598,7 +598,12 @@ func (t *Translator) translateFunction(stmt *parser.FnStmt) {
 		// 同名时，残留的枚举名会让 `x int` 被当成枚举 → 方法解析成
 		// `Node.toString`（IR 引用未定义符号）。
 		if !isEnumParam {
-			delete(t.varEnumNames, p.Name.Value)
+			if en := t.enumNameFromNIRType(paramType); en != "" {
+				t.varEnumNames[p.Name.Value] = en
+				isEnumParam = true
+			} else {
+				delete(t.varEnumNames, p.Name.Value)
+			}
 		}
 		t.varTypes[p.Name.Value] = paramType
 		// 形参的声明 marker（拥有型/析构/视图状态）登记到按名映射。
@@ -2028,6 +2033,18 @@ func (t *Translator) useResolvedFunc(resolved, varType string) bool {
 	}
 	if resolvedReceiverMatches(resolved, varType) {
 		return true
+	}
+	// 带载荷枚举的 NIR 类型是 `Xxx_tagged`（跨包时可能是裸短名，如
+	// `Value_tagged`），与语义层解析出的 `pkg.Xxx` 对不上。去掉后缀再比。
+	if strings.HasSuffix(varType, "_tagged") {
+		stripped := strings.TrimSuffix(varType, "_tagged")
+		if resolvedReceiverMatches(resolved, stripped) {
+			return true
+		}
+		i := strings.LastIndexByte(resolved, '.')
+		if i > 0 && t.isEnumOwnerName(resolved[:i]) {
+			return true
+		}
 	}
 	// 枚举的 NIR 类型会退化成 i64（标签编码）：接收者类型串与
 	// owner 短名对不上，但 ResolvedFunc 来自语义层的精确解析。

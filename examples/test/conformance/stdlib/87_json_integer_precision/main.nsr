@@ -4,6 +4,16 @@ package main
 impt "fmt"
 impt "json"
 
+fn statusOf(v json.Value) : i64
+{
+    val n, ok := v.AsInt()
+    if ok
+    {
+        r> n
+    }
+    r> 0 - 1
+}
+
 fn main()
 {
     val doc := "{\"a\":9007199254740993,\"b\":18446744073709551615,\"c\":-9223372036854775808,\"d\":1.5}"
@@ -14,27 +24,29 @@ fn main()
         json.Value.Obj(fields) =>
         {
             val a json.Value = fields.get("a")
-            val ai, aok := json.AsInt(a)
+            val ai, aok := a.AsInt()
             fmt.Println(fmt.ToString(ai))
             fmt.Println(fmt.ToString(aok))
             fmt.Println(json.Stringify(a))
 
             val b json.Value = fields.get("b")
             fmt.Println(json.Stringify(b))
-            val bi, bok := json.AsInt(b)
+            val bi, bok := b.AsInt()
             fmt.Println(fmt.ToString(bi))
             fmt.Println(fmt.ToString(bok))
 
             val c json.Value = fields.get("c")
-            val ci, cok := json.AsInt(c)
+            val ci, cok := c.AsInt()
             fmt.Println(fmt.ToString(ci))
             fmt.Println(fmt.ToString(cok))
 
             val d json.Value = fields.get("d")
-            val df, dok := json.AsFloat(d)
+            val df, dok := d.AsFloat()
             fmt.Println(fmt.ToString(df))
             fmt.Println(fmt.ToString(dok))
             fmt.Println(json.Stringify(d))
+            fmt.Println(fmt.ToString(statusOf(a)))
+            fmt.Println(fmt.ToString(statusOf(b)))
         }
         _ =>
         {

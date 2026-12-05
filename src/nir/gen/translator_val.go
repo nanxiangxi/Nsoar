@@ -362,6 +362,14 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 				t.varEnumNames[name.Value] = en
 			}
 		}
+		// 显式注解 / 推断出的带载荷枚举 NIR 类型（Xxx_tagged / pkg.Xxx_tagged）
+		// 也要还原成源码枚举名：否则 `val a pkg.E = ...; a.Method()` 生成
+		// `pkg_E_tagged_Method` 未定义符号。
+		if _, has := t.varEnumNames[name.Value]; !has {
+			if en := t.enumNameFromNIRType(typ); en != "" {
+				t.varEnumNames[name.Value] = en
+			}
+		}
 
 		// 如果是函数类型，记录函数指针返回类型
 		if strings.HasPrefix(typ, "fn_") {

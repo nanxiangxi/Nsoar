@@ -596,7 +596,9 @@ enum Value {
 |---|---|
 | `json.Parse(text) : (Value, bool)` | 解析；失败返回 `(Value.Null, false)` |
 | `json.Stringify(v) : string` | 紧凑 JSON（对象键顺序不保证） |
-| `json.AsInt(v) : (i64, bool)` | 取整数值（Int/Uint 在 i64 内；Num 须为整数值） |
+| `Value.AsInt() : (i64, bool)` | 取整数值（Int/Uint 在 i64 内；Num 须为整数值） |
+| `Value.AsFloat() : (f64, bool)` / `Value.IsNumber() : bool` | 取浮点值 / 是否数字 |
+| `json.AsInt(v)` / `AsFloat(v)` / `IsNumber(v)` | 包级别名，等价于上述方法 |
 | `json.AsFloat(v) : (f64, bool)` | 取浮点值 |
 | `json.IsNumber(v) : bool` | 是否 Num/Int/Uint |
 

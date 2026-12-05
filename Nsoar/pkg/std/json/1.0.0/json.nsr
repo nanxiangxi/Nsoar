@@ -8,7 +8,8 @@ package json
 //
 // Value 是递归枚举；对象用 map[string]Value，数组用 []Value。
 // 数字：整数按 Int(i64)/Uint(u64) 精确保留（>2^53 不丢精度），小数/指数
-// 为 Num(f64)；超出 u64 范围的整数退回 f64。用 json.AsInt/AsFloat 读取。
+// 为 Num(f64)；超出 u64 范围的整数退回 f64。读取用 Value.AsInt()/AsFloat()，
+// 包级别名 json.AsInt(v) 等保持可用。
 // ============================================================================
 impt "fmt"
 impt "strlib"
@@ -25,74 +26,97 @@ enum Value
     Obj(fields map[string]Value)
 }
 
+impl Value
+{
+    // AsInt 取精确整数（Int/Uint 需在 i64 范围内；Num 须是整数值）。
+    fn self AsInt() : (i64, bool)
+    {
+        val mut out := i64(0)
+        val mut ok := false
+        match self
+        {
+            Value.Int(i) =>
+            {
+                out = i
+                ok = true
+            }
+            Value.Uint(u) =>
+            {
+                if u <= 9223372036854775807
+                {
+                    out = i64(u)
+                    ok = true
+                }
+            }
+            Value.Num(n) =>
+            {
+                val f := f64(i64(n))
+                if n == f
+                {
+                    out = i64(n)
+                    ok = true
+                }
+            }
+            _ => {}
+        }
+        r> out, ok
+    }
+
+    // AsFloat 取浮点值。
+    fn self AsFloat() : (f64, bool)
+    {
+        val mut out := 0.0
+        val mut ok := false
+        match self
+        {
+            Value.Num(n) =>
+            {
+                out = n
+                ok = true
+            }
+            Value.Int(i) =>
+            {
+                out = f64(i)
+                ok = true
+            }
+            Value.Uint(u) =>
+            {
+                out = f64(u)
+                ok = true
+            }
+            _ => {}
+        }
+        r> out, ok
+    }
+
+    // IsNumber 是否为数字（Num/Int/Uint）。
+    fn self IsNumber() : bool
+    {
+        r> match self
+        {
+            Value.Num(_) => { y> true }
+            Value.Int(_) => { y> true }
+            Value.Uint(_) => { y> true }
+            _ => { y> false }
+        }
+    }
+}
+
 fn AsInt(v Value) : (i64, bool)
 {
-    val mut out := i64(0)
-    val mut ok := false
-    match v
-    {
-        Value.Int(i) =>
-        {
-            out = i
-            ok = true
-        }
-        Value.Uint(u) =>
-        {
-            if u <= 9223372036854775807
-            {
-                out = i64(u)
-                ok = true
-            }
-        }
-        Value.Num(n) =>
-        {
-            val f := f64(i64(n))
-            if n == f
-            {
-                out = i64(n)
-                ok = true
-            }
-        }
-        _ => {}
-    }
-    r> out, ok
+    val a, b := v.AsInt()
+    r> a, b
 }
 
 fn AsFloat(v Value) : (f64, bool)
 {
-    val mut out := 0.0
-    val mut ok := false
-    match v
-    {
-        Value.Num(n) =>
-        {
-            out = n
-            ok = true
-        }
-        Value.Int(i) =>
-        {
-            out = f64(i)
-            ok = true
-        }
-        Value.Uint(u) =>
-        {
-            out = f64(u)
-            ok = true
-        }
-        _ => {}
-    }
-    r> out, ok
+    val a, b := v.AsFloat()
+    r> a, b
 }
 
 fn IsNumber(v Value) : bool
 {
-    r> match v
-    {
-        Value.Num(_) => { y> true }
-        Value.Int(_) => { y> true }
-        Value.Uint(_) => { y> true }
-        _ => { y> false }
-    }
+    r> v.IsNumber()
 }
 
 // parseIntegerText 严格解析 JSON 整数文本。
