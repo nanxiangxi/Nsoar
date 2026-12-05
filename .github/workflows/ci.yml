@@ -241,7 +241,16 @@ jobs:
         run: ../Nsoar/bin/nsoar.exe std
 
       - name: Performance gate
-        run: go run examples/bench/ci_bench.go -rounds 3
+        run: |
+          # Git for Windows 的 usr/bin 里有一个 coreutils 的 link.exe，
+          # 若排在 MSVC 前面，rustc 会误用它（"extra operand" 链接失败）。
+          MSVC_BIN="$(ls -d "/c/Program Files/Microsoft Visual Studio/2022"/*/VC/Tools/MSVC/*/bin/Hostx64/x64 2>/dev/null | sort -V | tail -1)"
+          if [ -n "$MSVC_BIN" ]; then
+            export PATH="$MSVC_BIN:$PATH"
+            echo "MSVC linker dir: $MSVC_BIN"
+          fi
+          command -v link.exe || true
+          go run examples/bench/ci_bench.go -rounds 3
 
   nsoar-macos:
     name: nsoar-${{ matrix.os }}
