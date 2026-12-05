@@ -3,13 +3,29 @@ name: CI
 on:
   push:
   pull_request:
-  # 私有仓库的 macOS/bench/arm64 任务消耗大量 Actions 分钟（macOS ×10），
-  # 默认只在手动触发时执行；push/PR 只跑核心 Linux/Windows/mobile-android。
+  # 私有仓库的 Actions 分钟有限（macOS ×10）：按需分组手动触发。
+  #   core=true   Linux/Windows 核心门禁（默认）
+  #   bench=true  性能门禁
+  #   full=true   macOS / arm64 qemu 全量
   workflow_dispatch:
+    inputs:
+      core:
+        description: "运行 Linux/Windows 核心门禁"
+        type: boolean
+        default: true
+      bench:
+        description: "运行性能门禁（bench-linux / bench-windows）"
+        type: boolean
+        default: false
+      full:
+        description: "运行 macOS / arm64 qemu 全量验证"
+        type: boolean
+        default: false
 
 jobs:
   go:
     name: go-${{ matrix.os }}
+    if: github.event_name != 'workflow_dispatch' || inputs.core
     strategy:
       fail-fast: false
       matrix:
@@ -29,6 +45,7 @@ jobs:
 
   nsoar-platform:
     name: nsoar-${{ matrix.os }}
+    if: github.event_name != 'workflow_dispatch' || inputs.core
     strategy:
       fail-fast: false
       matrix:
@@ -148,7 +165,7 @@ jobs:
   bench-linux:
     name: bench-linux
     runs-on: ubuntu-24.04
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.bench
     timeout-minutes: 30
     env:
       # 与 Go/Rust 对照时关掉 -march=native，减少 runner 之间/轮次之间漂移。
@@ -183,7 +200,7 @@ jobs:
   bench-windows:
     name: bench-windows
     runs-on: windows-2022
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.bench
     timeout-minutes: 45
     env:
       NSOAR_NATIVE: "0"
@@ -235,7 +252,7 @@ jobs:
         # Intel macOS 由本地 VM 验证（见平台矩阵）。
         os: [macos-14, macos-15]
     runs-on: ${{ matrix.os }}
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.full
     timeout-minutes: 90
     env:
       NSOAR_NATIVE: "0"
@@ -317,7 +334,7 @@ jobs:
   nsoar-arm64:
     name: nsoar-arm64-qemu
     runs-on: ubuntu-24.04
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.full
     timeout-minutes: 120
     env:
       NSOAR_NATIVE: "0"
@@ -369,6 +386,7 @@ jobs:
   mobile-android:
     name: mobile-android
     runs-on: ubuntu-24.04
+    if: github.event_name != 'workflow_dispatch' || inputs.core
     timeout-minutes: 30
     env:
       NSOAR_NATIVE: "0"

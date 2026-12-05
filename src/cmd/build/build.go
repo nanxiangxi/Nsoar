@@ -2129,6 +2129,13 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 			clangArgs = append(clangArgs, "-fuse-ld=lld")
 		}
 	}
+	// Windows MSVC ABI：同上。link.exe 无法消费 ThinLTO 位码对象，改用
+	// lld-link（CI 的 LLVM 发行包自带）。找不到时 canLTO 已返回 false。
+	if platform.IsWindows && strings.Contains(platform.Triple, "msvc") {
+		if _, err := exec.LookPath("lld-link"); err == nil {
+			clangArgs = append(clangArgs, "-fuse-ld=lld")
+		}
+	}
 	clangArgs = append(clangArgs, platform.GetLinkerFlags()...)
 	// extern fn 的外部符号：--link-lib <name> → -l<name>（文档 20_extern.md §4）
 	for _, lib := range cfg.linkLibs {
@@ -3119,6 +3126,14 @@ var ltoFlag = "-flto=thin" // thin LTO：比 full LTO 快得多，收益几乎�
 func canLTO(p *codegen.TargetPlatform, debugInfo bool, sanitize string) bool {
 	if debugInfo || sanitize != "" {
 		return false
+	}
+	// Windows MSVC ABI：系统 clang 默认调用 link.exe，它读不了 ThinLTO
+	// 位码对象（LNK1107）。只有存在 lld-link 时才启用 LTO（调用点同时
+	// 会加 -fuse-ld=lld）。
+	if p.IsWindows && strings.Contains(p.Triple, "msvc") {
+		if _, err := exec.LookPath("lld-link"); err != nil {
+			return false
+		}
 	}
 	return hostplat.SupportsLTO(p)
 }
