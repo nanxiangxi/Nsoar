@@ -244,13 +244,27 @@ jobs:
       # 用 Homebrew 的现代 LLVM（≥17）：原生支持 opaque pointer，
       # 自带 ASan 运行库与 ld64 full LTO。Apple CLT 14 解析不了生成的 IR。
       - name: Install LLVM toolchain
+        env:
+          # macos-15 镜像的本地 tap 可能落后于系统版本：先更新再安装。
+          HOMEBREW_NO_AUTO_UPDATE: "0"
         run: |
-          brew install llvm
-          LLVM_PREFIX="$(brew --prefix llvm)"
+          set -eu
+          sw_vers
+          brew --version
+          brew update
+          if ! brew install llvm; then
+            # 最新版没有对应 bottle 时退回固定版本。
+            brew install llvm@18
+            LLVM_PREFIX="$(brew --prefix llvm@18)"
+          else
+            LLVM_PREFIX="$(brew --prefix llvm)"
+          fi
+          echo "LLVM_PREFIX=$LLVM_PREFIX"
+          test -x "$LLVM_PREFIX/bin/clang"
           bash toolchain/macos/setup.sh "$LLVM_PREFIX"
           echo "NSOAR_TOOLCHAIN=$GITHUB_WORKSPACE/toolchain/macos" >> "$GITHUB_ENV"
           echo "NSOAR_MACOS_CLANG=$LLVM_PREFIX/bin/clang" >> "$GITHUB_ENV"
-          "$LLVM_PREFIX/bin/clang" --version | head -1
+          "$LLVM_PREFIX/bin/clang" --version
 
       - name: Build compiler
         working-directory: src
