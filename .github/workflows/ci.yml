@@ -168,6 +168,9 @@ jobs:
       - name: httpbench smoke
         run: bash ../examples/tools/httpbench/smoke.sh
 
+      - name: logstat smoke
+        run: bash ../examples/tools/logstat/smoke.sh
+
   bench-linux:
     name: bench-linux
     runs-on: ubuntu-24.04
@@ -343,6 +346,9 @@ jobs:
 
       - name: httpbench smoke
         run: bash examples/tools/httpbench/smoke.sh
+
+      - name: logstat smoke
+        run: bash examples/tools/logstat/smoke.sh
 
       - name: Performance gate
         run: go run examples/bench/ci_bench.go -rounds 3
