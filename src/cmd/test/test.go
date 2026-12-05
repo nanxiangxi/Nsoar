@@ -56,6 +56,8 @@ type options struct {
 	verbose bool // 输出每个用例的编译/运行证据
 	asan    bool // 启用地址消毒器（运行时与链接 -fsanitize=address），内存安全门禁
 	unit    bool // 用户项目单元测试模式（发现 *_test.nsr）
+	target  string // --target：交叉构建目标（如 linux-musl-arm64）
+	sysroot string // --sysroot：交叉构建的系统根
 }
 
 var testOpts = options{dir: "examples/test/conformance"}
@@ -107,27 +109,51 @@ type testCase struct {
 
 func (c *Command) Run(args []string) error {
 	opts := options{dir: "examples/test/conformance"}
-	for _, arg := range args {
-		switch arg {
-		case "--keep", "-k":
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--keep" || arg == "-k":
 			opts.keep = true
-		case "--verbose", "-v":
+		case arg == "--verbose" || arg == "-v":
 			opts.verbose = true
-		case "--asan":
+		case arg == "--asan":
 			opts.asan = true
-		case "--unit":
+		case arg == "--unit":
 			opts.unit = true
-		case "--help", "-h":
-			fmt.Println("用法: nsoar test [--keep] [--verbose] [--asan] [--unit] [目录]")
+		case arg == "--target" || strings.HasPrefix(arg, "--target="):
+			v := strings.TrimPrefix(arg, "--target=")
+			if v == "--target" {
+				if i+1 >= len(args) {
+					return fmt.Errorf("--target 需要一个平台名")
+				}
+				i++
+				v = args[i]
+			}
+			opts.target = v
+		case arg == "--sysroot" || strings.HasPrefix(arg, "--sysroot="):
+			v := strings.TrimPrefix(arg, "--sysroot=")
+			if v == "--sysroot" {
+				if i+1 >= len(args) {
+					return fmt.Errorf("--sysroot 需要一个目录")
+				}
+				i++
+				v = args[i]
+			}
+			opts.sysroot = v
+		case arg == "--help" || arg == "-h":
+			fmt.Println("用法: nsoar test [--keep] [--verbose] [--asan] [--unit] [--target 平台] [--sysroot 目录] [目录]")
 			fmt.Println("  --keep     保留每个用例生成的 main.exe / main.ll，便于人工检查")
 			fmt.Println("  --verbose  输出每个用例的编译/运行证据（exe 路径、退出状态、输出行数）")
 			fmt.Println("  --unit     用户项目单元测试：发现 *_test.nsr 中的 TestXxx() : bool")
 			fmt.Println("  --asan     用地址消毒器构建（-fsanitize=address -g -O1），")
 			fmt.Println("             运行时发现悬垂/越界/双重释放即非零退出，属内存安全门禁")
+			fmt.Println("  --target   交叉构建目标平台（如 linux-musl-arm64）；运行需配")
+			fmt.Println("             NSOAR_TEST_EXEC_PREFIX（如 qemu-aarch64-static）")
+			fmt.Println("  --sysroot  交叉构建的目标系统根")
 			return nil
 		default:
 			if strings.HasPrefix(arg, "-") {
-				return fmt.Errorf("未知的 test 参数 '%s'（支持 --keep、--verbose、--asan）", arg)
+				return fmt.Errorf("未知的 test 参数 '%s'（支持 --keep、--verbose、--asan、--unit、--target、--sysroot）", arg)
 			}
 			opts.dir = arg
 		}
@@ -505,6 +531,12 @@ func runTestBackend(t testCase, backend string) (bool, string, runInfo) {
 	var compErr error
 	var result *build.CompileResult
 	buildArgs := []string{"build"}
+	if testOpts.target != "" {
+		buildArgs = append(buildArgs, "--target", testOpts.target)
+	}
+	if testOpts.sysroot != "" {
+		buildArgs = append(buildArgs, "--sysroot", testOpts.sysroot)
+	}
 	if logStages != "" {
 		buildArgs = append(buildArgs, "--log", logStages)
 	}
@@ -685,7 +717,16 @@ func runProgram(t testCase, result *build.CompileResult) ([]byte, string, error)
 	if abs, err := filepath.Abs(exePath); err == nil {
 		exePath = abs
 	}
-	cmd := exec.CommandContext(ctx, exePath, t.args...)
+	// 交叉目标（如 linux-musl-arm64）不能直接执行：用
+	// NSOAR_TEST_EXEC_PREFIX 指定运行器（如 qemu-aarch64-static）。
+	var cmd *exec.Cmd
+	if prefix := strings.Fields(os.Getenv("NSOAR_TEST_EXEC_PREFIX")); len(prefix) > 0 {
+		args := append(append([]string{}, prefix[1:]...), exePath)
+		args = append(args, t.args...)
+		cmd = exec.CommandContext(ctx, prefix[0], args...)
+	} else {
+		cmd = exec.CommandContext(ctx, exePath, t.args...)
+	}
 	// 注意：cmd.Env 一旦非 nil 就是「完整环境变量」，不会再继承 os.Environ()。
 	// 所以任何注入都必须以 os.Environ() 为底，否则 Windows 会丢掉 SystemRoot/PATH，
 	// 加载 DLL 失败（0xc0000135 DLL_NOT_FOUND，ASan 运行库正是靠它找的）。

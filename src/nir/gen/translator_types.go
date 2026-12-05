@@ -958,6 +958,12 @@ func (t *Translator) emitMapSetDesc(block *nir.BasicBlock, m, key, val nir.Value
 	case "i1", "i8", "i16", "i32":
 		storeTyp = "i64"
 	}
+	// 大整数字面量（BigVal）在 codegen 里被标成 i128；若值类型只占一字
+	// （u64 等），必须按 i64 落槽，否则 `store i128` 会越界写相邻栈槽
+	// （arm64 实测覆盖保存的 x30，main 返回跳到 0）。
+	if ci, ok := val.(*nir.ConstInt); ok && ci.BigVal != "" && slotBytes == 8 {
+		storeTyp = "i64"
+	}
 	valPtr := &nir.VirtualRegister{ID: t.builder.NewVR()}
 	block.AddInst(&nir.AllocaInst{Result: valPtr, Typ: slotIntTypeNIR(slotBytes)})
 	block.AddInst(&nir.StoreInst{Val: val, Ptr: valPtr, Typ: storeTyp})

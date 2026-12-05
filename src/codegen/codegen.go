@@ -1598,6 +1598,34 @@ func (cg *Codegen) emitStore(inst *nir.StoreInst) {
 	cg.output.WriteString(fmt.Sprintf("  store %s %s, %s* %s\n", valType, val, valType, cg.resolve(inst.Ptr)))
 }
 
+// isIntLLVMType 判断 LLVM 类型串是否为定宽整数。
+func isIntLLVMType(t string) bool {
+	switch t {
+	case "i1", "i8", "i16", "i32", "i64", "i128":
+		return true
+	}
+	return false
+}
+
+// llvmIntBits 返回定宽整数的位宽；非整数类型返回 0。
+func llvmIntBits(t string) int {
+	switch t {
+	case "i1":
+		return 1
+	case "i8":
+		return 8
+	case "i16":
+		return 16
+	case "i32":
+		return 32
+	case "i64":
+		return 64
+	case "i128":
+		return 128
+	}
+	return 0
+}
+
 // coerceToWidth 把整数值从 from 类型收窄/扩宽到 to 类型（指针写入用）。
 // 只处理整数宽度；其它组合原样返回（调用方已保证类型匹配）。
 func (cg *Codegen) coerceToWidth(val, from, to string) string {
@@ -1613,6 +1641,8 @@ func (cg *Codegen) coerceToWidth(val, from, to string) string {
 			return 32
 		case "i64":
 			return 64
+		case "i128":
+			return 128
 		}
 		return 0
 	}
@@ -3520,13 +3550,26 @@ func (cg *Codegen) emitArrPush(inst *nir.ArrPushInst) {
 		}
 		tmpTyped := fmt.Sprintf("%%apt.%d", cg.tmpCount)
 		cg.tmpCount++
+		storeType := valType
+		storeVal := cg.resolve(inst.Val)
+		// 槽宽由元素类型决定（u64 槽 8 字节），而大整数字面量被
+		// resolveType 标成 i128。直接 store i128 会写出槽外（arm64 上
+		// 覆盖相邻栈槽）。按槽宽截断：u64 元素能容纳 i128 常量，前端
+		// 已做范围校验。
+		if isIntLLVMType(valType) && llvmIntBits(valType) > int(slotBytes)*8 {
+			tr := fmt.Sprintf("%%atr.%d", cg.tmpCount)
+			cg.tmpCount++
+			storeType = bitcastIntOf(slotBytes)
+			cg.output.WriteString(fmt.Sprintf("  %s = trunc %s %s to %s\n", tr, valType, storeVal, storeType))
+			storeVal = tr
+		}
 		if ptrElem {
 			// 槽本身就是 i64 宽，i8* 与 i64 同宽：直接 bitcast 指针槽类型。
 			cg.output.WriteString(fmt.Sprintf("  %s = bitcast %s* %s to i8**\n", tmpTyped, bitcastIntOf(slotBytes), tmpVar))
 		} else {
-			cg.output.WriteString(fmt.Sprintf("  %s = bitcast %s* %s to %s*\n", tmpTyped, bitcastIntOf(slotBytes), tmpVar, valType))
+			cg.output.WriteString(fmt.Sprintf("  %s = bitcast %s* %s to %s*\n", tmpTyped, bitcastIntOf(slotBytes), tmpVar, storeType))
 		}
-		cg.output.WriteString(fmt.Sprintf("  store %s %s, %s* %s\n", valType, cg.resolve(inst.Val), valType, tmpTyped))
+		cg.output.WriteString(fmt.Sprintf("  store %s %s, %s* %s\n", storeType, storeVal, storeType, tmpTyped))
 		// 指向元素槽首的 i8*（供运行时 memcpy / 内联多字拷贝使用）
 		ptrVar = fmt.Sprintf("%%app.%d", cg.tmpCount)
 		cg.tmpCount++

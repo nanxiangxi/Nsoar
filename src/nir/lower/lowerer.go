@@ -646,6 +646,11 @@ func (l *lowerer) lowerMapSet(inst *nir.MapSetInst) []nir.Instruction {
 	case "i1", "i8", "i16", "i32":
 		storeTyp = "i64"
 	}
+	// 大整数字面量（BigVal）是 i128 常量；单字槽必须按 i64 落槽，
+	// 否则 store i128 越界写相邻栈槽（arm64 上覆盖保存的 x30）。
+	if ci, ok := inst.Val.(*nir.ConstInt); ok && ci.BigVal != "" && slotBytes == 8 {
+		storeTyp = "i64"
+	}
 	return []nir.Instruction{
 		&nir.AllocaInst{Result: valPtr, Typ: slotIntType(slotBytes)},
 		&nir.StoreInst{Val: inst.Val, Ptr: valPtr, Typ: storeTyp},
