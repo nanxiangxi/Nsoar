@@ -1,0 +1,88 @@
+package main
+impt "fmt"
+impt "strlib"
+
+fn Inline(s string) : string
+{
+    val mut out := strlib.NewBuilder()
+    val mut i := i64(0)
+    for i < s.len()
+    {
+        val ch := strlib.At(s, i)
+        out.Push(ch)
+        i = i + ch.len()
+    }
+    r> out.Build()
+}
+
+fn Render(md string) : string
+{
+    val lines := strlib.Split(md, "\n")
+    val mut out := strlib.NewBuilder()
+    val mut para := strlib.NewBuilder()
+    val mut paraHas := false
+    val mut inList := false
+    val mut i := i64(0)
+    for i < lines.len()
+    {
+        if i >= 0
+        {
+            if i < lines.len()
+            {
+                val line := strlib.TrimSpace(lines[i])
+                if line.len() == 0
+                {
+                    if paraHas
+                    {
+                        out.Push("<p>" + Inline(para.Build()) + "</p>\n")
+                        para = strlib.NewBuilder()
+                        paraHas = false
+                    }
+                    if inList
+                    {
+                        out.Push("</ul>\n")
+                        inList = false
+                    }
+                }
+                else if strlib.StartsWith(line, "- ")
+                {
+                    if !inList
+                    {
+                        out.Push("<ul>\n")
+                        inList = true
+                    }
+                    out.Push("<li>" + Inline(strlib.SubStr(line, 2, line.len() - 2)) + "</li>\n")
+                }
+                else
+                {
+                    para.Push(line)
+                    paraHas = true
+                }
+                i = i + 1
+            }
+        }
+    }
+    if paraHas
+    {
+        out.Push("<p>" + Inline(para.Build()) + "</p>\n")
+    }
+    if inList
+    {
+        out.Push("</ul>\n")
+    }
+    r> out.Build()
+}
+
+fn main()
+{
+    val a := Render("Welcome.\n\n- one\n- two\n")
+    val b := Render("Welcome.\n\n- one\n- two\n")
+    if a == b && a.len() > 0
+    {
+        fmt.Println("ok")
+    }
+    else
+    {
+        fmt.Println("bad")
+    }
+}

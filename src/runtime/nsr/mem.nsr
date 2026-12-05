@@ -453,6 +453,7 @@ extern fn remove(path ptr) : i64
 extern fn rename(from ptr, to ptr) : i64
 extern fn nsoar_plat_mkdir(path ptr) : i64
 extern fn nsoar_plat_rmdir(path ptr) : i64
+extern fn nsoar_plat_rename(from ptr, to ptr) : i64
 extern fn nsoar_plat_getcwd(buf ptr, size i64) : i64
 
 extern fn nsoar_array_new(elemSize i64, count i64) : ptr
@@ -582,7 +583,7 @@ fn osRenameFile(from ptr, to ptr) : i64
     {
         r> 0
     }
-    if rename(from, to) == 0
+    if nsoar_plat_rename(from, to) != 0
     {
         r> 1
     }

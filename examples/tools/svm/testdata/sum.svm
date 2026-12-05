@@ -1,0 +1,23 @@
+# 1 + 2 + ... + 10
+push 0
+store 0
+push 1
+store 1
+loop:
+load 1
+push 10
+gt
+jnz done
+load 0
+load 1
+add
+store 0
+load 1
+push 1
+add
+store 1
+jmp loop
+done:
+load 0
+print
+halt

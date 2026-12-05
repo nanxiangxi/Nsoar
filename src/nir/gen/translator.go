@@ -163,6 +163,15 @@ type Translator struct {
 	inExplicitClone bool
 	// 本作用域栈上声明的 arena 数组变量（push 需用 arena 扩容路径）
 	varRegion map[string]bool
+	// arena 数组变量名 → 其**声明作用域**的 region 编号。push/reserve 必须
+	// 把新存储分配在数组自己的 region 里：若用当前（内层）作用域 region，
+	// 内层块退出时存储被回收，外层变量留下悬垂句柄（循环内 push 后返回
+	// 数组时实测读到全 0/上一轮的值）。
+	varRegionIDs map[string]int
+	// freshEnumRegion >=0：下一次「新建枚举本体」强制分配到该 region
+	// （0 = 堆）。容器 push 用它把实参本体放到与容器同寿命的 region；
+	// -1 = 未指定（沿用旧规则：区域继承函数用当前作用域 region）。
+	freshEnumRegion int
 	// 当前函数的 `mut` 数组形参名。
 	//
 	// 与 varRegion 的区别：mut 形参也进 varRegion（让函数体内 push 走
@@ -821,6 +830,8 @@ func Translate(program *parser.Program, sourceFile string,
 		isMutParam:            isMutParam,
 		markers:               markers,
 		varRegion:             make(map[string]bool),
+		varRegionIDs:          make(map[string]int),
+		freshEnumRegion:       -1,
 		clonedChans:           make(map[string]bool),
 		releasedChans:         make(map[string]bool),
 		mutParamNames:         make(map[string]bool),

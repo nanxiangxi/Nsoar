@@ -557,8 +557,16 @@ func (t *Translator) buildEnumVariantValue(fn *nir.Function, block *nir.BasicBlo
 	// 一致）：否则递归构造 `Tree.Node(name, build(...), build(...))` 的载荷
 	// 落静态 region，而递归返回的是 arena 值 → 每处都要自动晋升克隆，
 	// strict 持久化门禁把合法程序拒绝掉（memory/89）。
+	//
+	// freshEnumRegion：push 实参等「本体要随容器存活」的场合强制指定
+	// region（0 = 堆），避免本体落进当前内层作用域 arena，块退出后
+	// 容器里的句柄悬垂（循环内 push 枚举实测读回上一轮的值）。
+	enumRegion := t.arenaRegionID(t.curFnInherited)
+	if t.freshEnumRegion >= 0 {
+		enumRegion = t.freshEnumRegion
+	}
 	block.AddInst(&nir.StructNewInst{Result: vr, Name: taggedName, Fields: nilFields,
-		RegionID: t.arenaRegionID(t.curFnInherited)})
+		RegionID: enumRegion})
 	block.AddInst(&nir.StructSetInst{
 		Obj: vr, ObjType: "__enum_tagged", Field: "tag", Val: &nir.ConstInt{Val: int64(tagIdx)},
 		FieldType: "i64", FieldIndex: indices["tag"],

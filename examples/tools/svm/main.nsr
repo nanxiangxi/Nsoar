@@ -1,0 +1,534 @@
+// svm —— 小型栈式虚拟机：把文本字节码编译为指令数组后执行。
+//
+// 指令（每行一条，可写 name: 标签）：
+//   push N, pop, dup, swap, neg
+//   add, sub, mul, div, mod, eq, lt, gt
+//   load I, store I        ; 局部槽（按需自动扩展）
+//   jmp L, jz L, jnz L     ; 弹栈条件跳转（0 为假）
+//   print, halt
+// 注释以 # 开头。数字必须严格是十进制整数。
+package main
+
+impt "flag"
+impt "fmt"
+impt "io"
+impt "os"
+impt "strlib"
+
+enum Inst
+{
+    Push(v i64)
+    Pop
+    Dup
+    Swap
+    Neg
+    Add
+    Sub
+    Mul
+    Div
+    Mod
+    Eq
+    Lt
+    Gt
+    Load(s i64)
+    Store(s i64)
+    Jump(target i64)
+    Jz(target i64)
+    Jnz(target i64)
+    Print
+    Halt
+}
+
+fn IsIntText(s string) : bool
+{
+    if s.len() == 0
+    {
+        r> false
+    }
+    val mut i := i64(0)
+    val c0 := strlib.ByteAt(s, 0)
+    if c0 == 45 || c0 == 43
+    {
+        i = 1
+    }
+    if i >= s.len()
+    {
+        r> false
+    }
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if c < 48 || c > 57
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+fn StripComment(line string) : string
+{
+    val p := strlib.Index(line, "#")
+    if p < 0
+    {
+        r> line
+    }
+    r> strlib.SubStr(line, 0, p)
+}
+
+fn CollectLabels(lines []string) : map[string]i64
+{
+    val mut labels map[string]i64 = {}
+    val mut pc := i64(0)
+    for raw in lines
+    {
+        val line := strlib.TrimSpace(StripComment(raw))
+        if line.len() == 0
+        {
+            continue
+        }
+        if strlib.EndsWith(line, ":")
+        {
+            val name := strlib.TrimSpace(strlib.SubStr(line, 0, line.len() - 1))
+            if name.len() == 0
+            {
+                continue
+            }
+            labels.set(name, pc)
+            continue
+        }
+        pc = pc + 1
+    }
+    r> labels
+}
+
+// Parse 返回 (指令, 空) 或 (空, 错误信息)。
+fn Parse(text string) : ([]Inst, string)
+{
+    val lines := strlib.Split(text, "\n")
+    val labels := CollectLabels(lines)
+    val mut prog []Inst = []
+    val mut lineno := i64(0)
+    for raw in lines
+    {
+        lineno = lineno + 1
+        val line := strlib.TrimSpace(StripComment(raw))
+        if line.len() == 0 || strlib.EndsWith(line, ":")
+        {
+            continue
+        }
+        val parts := strlib.Split(line, " ")
+        val mut toks []string = []
+        for p in parts
+        {
+            if p.len() > 0
+            {
+                toks.push(p)
+            }
+        }
+        if toks.len() < 1
+        {
+            continue
+        }
+        // 用正向守卫取值：BCE 只在 then 作用域内证明 len>=1（continue
+        // 早退形式不在守卫事实里）。
+        val mut op := ""
+        if toks.len() >= 1
+        {
+            op = toks[0]
+        }
+        if op.len() == 0
+        {
+            continue
+        }
+        if op == "push" || op == "load" || op == "store"
+        {
+            if toks.len() < 2
+            {
+                r> []Inst{}, "第 " + fmt.ToString(lineno) + " 行: " + op + " 需要整数操作数"
+            }
+            if toks.len() >= 2
+            {
+                if !IsIntText(toks[1])
+                {
+                    r> []Inst{}, "第 " + fmt.ToString(lineno) + " 行: " + op + " 需要整数操作数"
+                }
+                val n := strlib.ToInt(toks[1])
+                if op == "push"
+                {
+                    prog.push(Inst.Push(n))
+                }
+                else if op == "load"
+                {
+                    prog.push(Inst.Load(n))
+                }
+                else
+                {
+                    prog.push(Inst.Store(n))
+                }
+            }
+            continue
+        }
+        if op == "jmp" || op == "jz" || op == "jnz"
+        {
+            if toks.len() < 2
+            {
+                r> []Inst{}, "第 " + fmt.ToString(lineno) + " 行: " + op + " 需要标签"
+            }
+            if toks.len() > 2
+            {
+                r> []Inst{}, "第 " + fmt.ToString(lineno) + " 行: " + op + " 需要标签"
+            }
+            if toks.len() >= 2
+            {
+                val name := toks[1].clone()
+                if !labels.has(name)
+                {
+                    r> []Inst{}, "第 " + fmt.ToString(lineno) + " 行: 未知标签 " + name
+                }
+                val t := labels[name]
+                if op == "jmp"
+                {
+                    prog.push(Inst.Jump(t))
+                }
+                else if op == "jz"
+                {
+                    prog.push(Inst.Jz(t))
+                }
+                else
+                {
+                    prog.push(Inst.Jnz(t))
+                }
+            }
+            continue
+        }
+        if toks.len() != 1
+        {
+            r> []Inst{}, "第 " + fmt.ToString(lineno) + " 行: " + op + " 不接受操作数"
+        }
+        if op == "pop"
+        {
+            prog.push(Inst.Pop)
+        }
+        else if op == "dup"
+        {
+            prog.push(Inst.Dup)
+        }
+        else if op == "swap"
+        {
+            prog.push(Inst.Swap)
+        }
+        else if op == "neg"
+        {
+            prog.push(Inst.Neg)
+        }
+        else if op == "add"
+        {
+            prog.push(Inst.Add)
+        }
+        else if op == "sub"
+        {
+            prog.push(Inst.Sub)
+        }
+        else if op == "mul"
+        {
+            prog.push(Inst.Mul)
+        }
+        else if op == "div"
+        {
+            prog.push(Inst.Div)
+        }
+        else if op == "mod"
+        {
+            prog.push(Inst.Mod)
+        }
+        else if op == "eq"
+        {
+            prog.push(Inst.Eq)
+        }
+        else if op == "lt"
+        {
+            prog.push(Inst.Lt)
+        }
+        else if op == "gt"
+        {
+            prog.push(Inst.Gt)
+        }
+        else if op == "print"
+        {
+            prog.push(Inst.Print)
+        }
+        else if op == "halt"
+        {
+            prog.push(Inst.Halt)
+        }
+        else
+        {
+            r> []Inst{}, "第 " + fmt.ToString(lineno) + " 行: 未知指令 " + op
+        }
+    }
+    r> prog, ""
+}
+
+fn Pop(mut st []i64) : (i64, bool)
+{
+    val last := st.len() - 1
+    if last >= 0
+    {
+        if last < st.len()
+        {
+            val v := st[last]
+            st.remove(last)
+            r> v, true
+        }
+    }
+    r> 0, false
+}
+
+fn Run(prog []Inst) : string
+{
+    val mut st []i64 = []
+    val mut slots []i64 = []
+    val mut pc := i64(0)
+    for pc < prog.len()
+    {
+        // 循环条件已保证 0 <= pc < len；pc 在循环内会被改写，守卫事实
+        // 对非稳定变量只在同块有效，这里用编译期契约显式移交证明义务。
+        assume(pc >= 0)
+        assume(pc < prog.len())
+        val inst := prog[pc]
+        val here := pc
+        pc = pc + 1
+        match inst
+        {
+            Inst.Push(v) => { st.push(v) }
+            Inst.Pop => {
+                val v, ok := Pop(st)
+                if !ok
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+            }
+            Inst.Dup => {
+                val v, ok := Pop(st)
+                if !ok
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                st.push(v)
+                st.push(v)
+            }
+            Inst.Swap => {
+                val b, ok1 := Pop(st)
+                val a, ok2 := Pop(st)
+                if !ok1 || !ok2
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                st.push(b)
+                st.push(a)
+            }
+            Inst.Neg => {
+                val v, ok := Pop(st)
+                if !ok
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                st.push(0 - v)
+            }
+            Inst.Add => {
+                val b, ok1 := Pop(st)
+                val a, ok2 := Pop(st)
+                if !ok1 || !ok2
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                st.push(a + b)
+            }
+            Inst.Sub => {
+                val b, ok1 := Pop(st)
+                val a, ok2 := Pop(st)
+                if !ok1 || !ok2
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                st.push(a - b)
+            }
+            Inst.Mul => {
+                val b, ok1 := Pop(st)
+                val a, ok2 := Pop(st)
+                if !ok1 || !ok2
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                st.push(a * b)
+            }
+            Inst.Div => {
+                val b, ok1 := Pop(st)
+                val a, ok2 := Pop(st)
+                if !ok1 || !ok2
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                if b == 0
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 除零"
+                }
+                st.push(a / b)
+            }
+            Inst.Mod => {
+                val b, ok1 := Pop(st)
+                val a, ok2 := Pop(st)
+                if !ok1 || !ok2
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                if b == 0
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 除零"
+                }
+                st.push(a % b)
+            }
+            Inst.Eq => {
+                val b, ok1 := Pop(st)
+                val a, ok2 := Pop(st)
+                if !ok1 || !ok2
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                if a == b
+                {
+                    st.push(1)
+                }
+                else
+                {
+                    st.push(0)
+                }
+            }
+            Inst.Lt => {
+                val b, ok1 := Pop(st)
+                val a, ok2 := Pop(st)
+                if !ok1 || !ok2
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                if a < b
+                {
+                    st.push(1)
+                }
+                else
+                {
+                    st.push(0)
+                }
+            }
+            Inst.Gt => {
+                val b, ok1 := Pop(st)
+                val a, ok2 := Pop(st)
+                if !ok1 || !ok2
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                if a > b
+                {
+                    st.push(1)
+                }
+                else
+                {
+                    st.push(0)
+                }
+            }
+            Inst.Load(s) => {
+                if s < 0 || s >= slots.len()
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 槽越界 " + fmt.ToString(s)
+                }
+                st.push(slots[s])
+            }
+            Inst.Store(s) => {
+                if s < 0
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 槽越界 " + fmt.ToString(s)
+                }
+                val v, ok := Pop(st)
+                if !ok
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                for slots.len() <= s
+                {
+                    slots.push(0)
+                }
+                if s >= 0
+                {
+                    if s < slots.len()
+                    {
+                        slots[s] = v
+                    }
+                }
+            }
+            Inst.Jump(t) => { pc = t }
+            Inst.Jz(t) => {
+                val v, ok := Pop(st)
+                if !ok
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                if v == 0
+                {
+                    pc = t
+                }
+            }
+            Inst.Jnz(t) => {
+                val v, ok := Pop(st)
+                if !ok
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                if v != 0
+                {
+                    pc = t
+                }
+            }
+            Inst.Print => {
+                val v, ok := Pop(st)
+                if !ok
+                {
+                    r> "pc=" + fmt.ToString(here) + ": 栈下溢"
+                }
+                fmt.Println(fmt.ToString(v))
+            }
+            Inst.Halt => { pc = prog.len() }
+        }
+    }
+    r> ""
+}
+
+fn main()
+{
+    val a := flag.Parse(os.Argv())
+    val path := a.Pos(0)
+    if path.len() == 0
+    {
+        io.Eprintln("用法: svm <program.svm>")
+        os.Exit(2)
+    }
+    val text := os.ReadFile(path)
+    if text.len() == 0 && !os.FileExists(path)
+    {
+        io.Eprintln("读不到程序: " + path)
+        os.Exit(2)
+    }
+    val prog, err := Parse(text)
+    if err.len() > 0
+    {
+        io.Eprintln(err)
+        os.Exit(1)
+    }
+    val runErr := Run(prog)
+    if runErr.len() > 0
+    {
+        io.Eprintln(runErr)
+        os.Exit(1)
+    }
+}

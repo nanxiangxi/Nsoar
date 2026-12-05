@@ -951,7 +951,7 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 						arena = true
 					}
 				}
-				block.AddInst(&nir.ArrReserveInst{Result: vr, Arr: arr, N: nVal, ElemType: reserveElem, RegionID: t.arenaRegionID(arena)})
+				block.AddInst(&nir.ArrReserveInst{Result: vr, Arr: arr, N: nVal, ElemType: reserveElem, RegionID: t.arenaRegionForVar(lv.Value, arena)})
 				block.AddInst(&nir.WriteInst{Name: t.resolveVarName(lv.Value), Val: vr})
 				return vr
 			}
@@ -970,6 +970,7 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 			//   后续字段访问悬垂；2026-10-22 修复）
 			var arr nir.Value
 			var pushArena bool
+			var pushVarName string
 			var wbIdent *parser.Identifier
 			var wbBase, wbIndex nir.Value
 			var wbField, wbFieldType string
@@ -988,6 +989,7 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 				} else {
 					arr = t.translateExpr(fn, block, lv)
 					pushArena = t.varRegion[lv.Value]
+					pushVarName = lv.Value
 					wbIdent = &parser.Identifier{Value: t.resolveVarName(lv.Value)}
 				}
 			case *parser.IndexExpr:
@@ -1099,6 +1101,16 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 					val = t.translateStructLitStack(fn, block, sl)
 				}
 			}
+			// 实参里的新建枚举本体必须与容器同寿命：arena 数组用数组
+			// 声明作用域的 region（0 = 堆数组强制堆分配）。否则本体落进
+			// 当前内层作用域 arena，块退出后被回收，容器里的句柄指向
+			// 复用内存（循环内 push 后每个元素都读成最后一轮的值）。
+			savedFreshEnumRegion := t.freshEnumRegion
+			if pushArena {
+				t.freshEnumRegion = t.arenaRegionForVar(pushVarName, pushArena)
+			} else {
+				t.freshEnumRegion = 0
+			}
 			if val != nil {
 				// 栈本体字面量：push 按内联宽度整块复制，所有权转移进数组。
 			} else if arenaElem {
@@ -1117,6 +1129,7 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 					promoted = true
 				}
 			}
+			t.freshEnumRegion = savedFreshEnumRegion
 			// 定长数组元素值语义：数组槽持有独立副本
 			if !promoted {
 				if recvType := t.inferTypeFromExprWithContext(infix.Left); isArrayNIRType(recvType) {
@@ -1220,8 +1233,10 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 					}
 				}
 			}
-			// arena 数组的 push 用 bump 扩容路径（realloc 不能用于 arena 内存）
-			block.AddInst(&nir.ArrPushInst{Result: pushVR, Arr: arr, Val: val, ElemType: pushElemType, RegionID: t.arenaRegionID(pushArena), MoveInline: pushMoveInline, Cell: pushCell})
+			// arena 数组的 push 用 bump 扩容路径（realloc 不能用于 arena 内存）。
+			// 新存储必须落在数组**声明作用域**的 region：用当前内层 region 时，
+			// 内层块退出即回收，外层变量悬垂（循环内 push 后返回读全 0）。
+			block.AddInst(&nir.ArrPushInst{Result: pushVR, Arr: arr, Val: val, ElemType: pushElemType, RegionID: t.arenaRegionForVar(pushVarName, pushArena), MoveInline: pushMoveInline, Cell: pushCell})
 			// 新指针写回原位置（有 Cell 的形态由 push 慢路径写回）
 			switch wbKind {
 			case 0:

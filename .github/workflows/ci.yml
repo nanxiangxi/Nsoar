@@ -3,11 +3,12 @@ name: CI
 on:
   push:
   pull_request:
-  # 私有仓库的 Actions 分钟有限（macOS ×10）：按需分组手动触发。
-  #   core=true   Linux/Windows 核心门禁（默认）
-  #   bench=true  性能门禁
-  #   macos=true  macOS 14/15 全量
-  #   arm64=true  Linux arm64 qemu 全量
+  # 按需分组手动触发（公开仓库的托管 runner 免费；macOS ×10 仍需限量）。
+  #   core=true        Linux/Windows 核心门禁（默认）
+  #   bench=true       性能门禁
+  #   macos=true       macOS 14/15 全量
+  #   arm64=true       Linux arm64 qemu 全量
+  #   arm64native=true Linux arm64 原生 runner 全量
   workflow_dispatch:
     inputs:
       core:
@@ -24,6 +25,10 @@ on:
         default: false
       arm64:
         description: "运行 Linux arm64 qemu 验证"
+        type: boolean
+        default: false
+      arm64native:
+        description: "运行 Linux arm64 原生 runner 验证"
         type: boolean
         default: false
 
@@ -175,6 +180,18 @@ jobs:
 
       - name: logstat smoke
         run: bash ../examples/tools/logstat/smoke.sh
+
+      - name: ssg smoke
+        run: bash ../examples/tools/ssg/smoke.sh
+
+      - name: kvstore smoke
+        run: bash ../examples/tools/kvstore/smoke.sh
+
+      - name: svm smoke
+        run: bash ../examples/tools/svm/smoke.sh
+
+      - name: manifest smoke
+        run: bash ../examples/tools/manifest/smoke.sh
 
   bench-linux:
     name: bench-linux
@@ -355,6 +372,18 @@ jobs:
       - name: logstat smoke
         run: bash examples/tools/logstat/smoke.sh
 
+      - name: ssg smoke
+        run: bash examples/tools/ssg/smoke.sh
+
+      - name: kvstore smoke
+        run: bash examples/tools/kvstore/smoke.sh
+
+      - name: svm smoke
+        run: bash examples/tools/svm/smoke.sh
+
+      - name: manifest smoke
+        run: bash examples/tools/manifest/smoke.sh
+
       - name: Performance gate
         run: go run examples/bench/ci_bench.go -rounds 3
 
@@ -407,8 +436,39 @@ jobs:
         env:
           NSOAR_CFLAGS: ${{ env.NSOAR_CFLAGS_ASAN }}
           # 纯计时断言在 qemu+ASan 下不具代表性。
-          NSOAR_TEST_SKIP: "esc/90_cancel_in_cpu_loop,stdlib/11_fmt_sprintf_nsoar,stdlib/13_map_scaling"
+          NSOAR_TEST_SKIP: "esc/90_cancel_in_cpu_loop,stdlib/11_fmt_sprintf_nsoar,stdlib/13_map_scaling,stdlib/45_http_timeout"
         run: Nsoar/bin/nsoar test --asan --target linux-arm64 --sysroot /tmp/armroot examples/test/conformance
+
+  # aarch64 真机（公开仓库可用的托管 arm64 runner）：本机构建、本机执行，
+  # 覆盖 qemu 无法代表的计时/性能相关断言。
+  nsoar-arm64-native:
+    name: nsoar-arm64-native
+    runs-on: ubuntu-24.04-arm
+    if: github.event_name == 'workflow_dispatch' && inputs.arm64native
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm time openssl
+
+      - name: Build compiler and stdlib
+        run: |
+          mkdir -p Nsoar/bin
+          (cd src && go build -o ../Nsoar/bin/nsoar .)
+          Nsoar/bin/nsoar std
+
+      - name: Conformance (native arm64)
+        run: Nsoar/bin/nsoar test examples/test/conformance
+
+      - name: Conformance ASan (native arm64)
+        run: Nsoar/bin/nsoar test --asan examples/test/conformance
 
   # 移动端构建 smoke：GitHub 托管 runner 没有真机/模拟器运行环境，
   # 这里验证「交叉构建产物 + 平台能力门禁（tls/进程 API 编译期拒绝）」。

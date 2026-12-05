@@ -1,0 +1,55 @@
+// 判定点: 循环内 push 新建枚举值，枚举本体必须与容器同寿命。
+// 旧实现把本体分配进当前（循环体）arena region，每轮块退出即回收；
+// 数组元素句柄指向复用内存，读回全是最后一轮的值（push 20/halt 全丢）。
+package main
+
+impt "fmt"
+impt "strlib"
+
+enum I
+{
+    Push(v i64)
+    Halt
+}
+
+fn Build() : ([]I, string)
+{
+    val mut a []I = []
+    val mut i := i64(0)
+    for i < 3
+    {
+        val parts := strlib.Split("x y", " ")
+        if parts.len() > 100
+        {
+            continue
+        }
+        if i == 1
+        {
+            a.push(I.Halt)
+        }
+        else
+        {
+            a.push(I.Push(i * 10))
+        }
+        i = i + 1
+    }
+    r> a, ""
+}
+
+fn main()
+{
+    val a, err := Build()
+    fmt.Println(fmt.ToString(a.len()) + err)
+    val mut i := i64(0)
+    for i < a.len()
+    {
+        assume(i >= 0)
+        assume(i < a.len())
+        match a[i]
+        {
+            I.Push(v) => { fmt.Println("push " + fmt.ToString(v)) }
+            I.Halt => { fmt.Println("halt") }
+        }
+        i = i + 1
+    }
+}

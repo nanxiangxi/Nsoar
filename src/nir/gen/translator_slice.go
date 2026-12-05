@@ -300,6 +300,25 @@ func (t *Translator) translateAssignExpr(fn *nir.Function, block *nir.BasicBlock
 	if !stackLit {
 		rightVal = t.translateExpr(fn, block, expr.Right)
 	}
+	// 赋值点的区域逃逸：块内新建的 arena 值（如 Builder 句柄）写回外层
+	// 变量时，块作用域 arena 释放后该值即悬垂。这里做**普通值语义深拷贝**
+	// （不带 Promote 标记）：源是调用结果临时值，副本归外层变量，源随块
+	// region 回收；与容器存 arena 值同构，但严格持久化不接受 Promote。
+	if !stackLit {
+		if call, ok := expr.Right.(*parser.CallExpr); ok {
+			if m := t.markers.Get(call.GetID()); m != nil && m.InCalleeRegion() &&
+				m.DropType != nil && !m.DropType.Pooled && !descIsLazy(m.DropType) {
+				typ := t.inferTypeFromExprWithContext(expr.Right)
+				if typ != "string" && !isNumericNIRType(typ) && !isFnNIRType(typ) {
+					rightVal = t.emitArenaClone(block, rightVal, arenaDesc{
+						Type:      m.DropType,
+						Pos:       expr.GetPos(),
+						SrcRegion: t.topScopeRegionID(),
+					})
+				}
+			}
+		}
+	}
 	t.enumInstanceHint = savedAssignHint
 	// if/switch 表达式在合流块中给出值：后续写入必须在合流块发射
 	block = t.consumeMergeBlock(block)

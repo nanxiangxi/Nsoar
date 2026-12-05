@@ -1,0 +1,51 @@
+// 判定点: 内层 for-in 之后的 continue 必须跳回**外层**循环的递增块，
+// 而不是内层循环（旧实现漏弹 loopContinueStack，NIR 生成
+// `continue → 内层 for.inc`，MAL §9.5 尾段证明拒绝编译）。
+package main
+
+impt "fmt"
+
+fn Run() : (i64, string)
+{
+    val lines := []string{"1", "skip", "bad"}
+    val mut acc []string = []
+    val mut i := i64(0)
+    for i < lines.len()
+    {
+        assume(i >= 0)
+        assume(i < lines.len())
+        val raw := lines[i]
+        val parts := []string{raw}
+        val mut toks []string = []
+        for p in parts
+        {
+            if p.len() > 0
+            {
+                toks.push(p)
+            }
+        }
+        if toks.len() < 1
+        {
+            continue
+        }
+        if raw == "skip"
+        {
+            i = i + 1
+            continue
+        }
+        if raw == "bad"
+        {
+            r> i64(acc.len()), "bad " + raw
+        }
+        acc.push(raw)
+        i = i + 1
+    }
+    r> i64(acc.len()), ""
+}
+
+fn main()
+{
+    val n, err := Run()
+    fmt.Println(fmt.ToString(n))
+    fmt.Println(err)
+}

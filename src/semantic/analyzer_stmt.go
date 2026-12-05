@@ -409,6 +409,18 @@ func (a *Analyzer) multiReturnTypes(call *parser.CallExpr) ([]*core.Type, []stri
 		return ft.MultiReturns, srcs, true
 	}
 	name := a.extractFuncName(call)
+	suffixOnly := false
+	if name == "" {
+		// 接收者不是点号标识符链（`m[k].Method()`、`f().Method()`）：
+		// extractFuncName 取不到名字。取右端方法名，只走下面的方法后缀
+		// 匹配，避免把方法名误配到同名包级多返回值函数。
+		if infix, isInfix := call.Func.(*parser.InfixExpr); isInfix && infix.Operator == "." {
+			if right, isID := infix.Right.(*parser.Identifier); isID {
+				name = right.Value
+				suffixOnly = true
+			}
+		}
+	}
 	if name == "" {
 		return nil, nil, false
 	}
@@ -434,13 +446,18 @@ func (a *Analyzer) multiReturnTypes(call *parser.CallExpr) ([]*core.Type, []stri
 		}
 		return types, a.fnAsts[n], true
 	}
-	types, entry, ok := lookup(name)
-	if !ok {
-		// 包内函数在 multiReturns 里按限定名 `pkg.Name` 登记，而函数体内的
-		// 调用写的是短名 → 先按当前包拼限定名回查（D213）。
-		if pkg := a.st.ActivePackage(); pkg != "" {
-			if qualified, e, found := lookup(pkg + "." + name); found {
-				types, entry, ok = qualified, e, true
+	var types []*core.Type
+	var entry *fnEntry
+	ok := false
+	if !suffixOnly {
+		types, entry, ok = lookup(name)
+		if !ok {
+			// 包内函数在 multiReturns 里按限定名 `pkg.Name` 登记，而函数体内的
+			// 调用写的是短名 → 先按当前包拼限定名回查（D213）。
+			if pkg := a.st.ActivePackage(); pkg != "" {
+				if qualified, e, found := lookup(pkg + "." + name); found {
+					types, entry, ok = qualified, e, true
+				}
 			}
 		}
 	}

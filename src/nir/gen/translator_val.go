@@ -210,10 +210,12 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 						// transfer 移交调用方（调用方作用域回收）。
 						t.pendingArena = true
 						t.varRegion[name.Value] = true
+						t.varRegionIDs[name.Value] = t.topScopeRegionID()
 						t.markTopScopeArena()
 					} else if m := t.markers.Get(name.GetID()); m != nil && m.InLocalRegion() {
 						t.pendingArena = true
 						t.varRegion[name.Value] = true
+						t.varRegionIDs[name.Value] = t.topScopeRegionID()
 						t.markTopScopeArena() // SADA：本作用域含 arena 数组
 					}
 				}
@@ -744,6 +746,39 @@ func (t *Translator) arenaRegionID(arena bool) int {
 		return 0
 	}
 	return t.declScopes[len(t.declScopes)-1].regionID
+}
+
+// arenaRegionForVar 返回给**已声明变量**扩容时应使用的 region：
+// 数组的存储必须与变量同寿命，使用声明作用域的 region；查不到声明
+// 记录（形参等）时回退当前作用域。
+//
+// 注意运行时的 arena 分配只认**栈顶（ambient）region**（RegionID 只选择
+// 分配原语，不携带目标 id）。因此目标 region 与当前作用域 region 不一致
+// 时不能用 arena 路径——否则本体实际分配进内层 region，块退出即回收，
+// 外层变量的句柄悬垂。此时退回堆（0）。
+func (t *Translator) arenaRegionForVar(name string, arena bool) int {
+	if !arena {
+		return 0
+	}
+	target := 0
+	if id, ok := t.varRegionIDs[name]; ok && id > 0 {
+		target = id
+	} else {
+		target = t.arenaRegionID(true)
+	}
+	return t.ambientArenaRegion(target)
+}
+
+// ambientArenaRegion 只有在目标 region 就是当前栈顶 region 时才允许
+// 走 arena 分配（运行时分配落在栈顶 region）；否则返回 0（堆）。
+func (t *Translator) ambientArenaRegion(target int) int {
+	if target <= 0 {
+		return 0
+	}
+	if t.topScopeRegionID() == target {
+		return target
+	}
+	return 0
 }
 
 // topScopeRegionID 返回栈顶作用域的 region 编译期编号（必须在 pop 前读取）。

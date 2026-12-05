@@ -844,6 +844,13 @@ func (t *Translator) translateForIn(fn *nir.Function, block *nir.BasicBlock, stm
 		t.breakDeferFloorStack = t.breakDeferFloorStack[:len(t.breakDeferFloorStack)-1]
 	}
 	t.loopCondStack = t.loopCondStack[:len(t.loopCondStack)-1]
+	// 与三段式 for 一致：continue 目标随循环退出一起弹出。漏弹会让
+	// 内层 for-in 之后的 continue（仍在外层循环体内）错误跳回**内层**
+	// 的递增块（实测 NIR 生成 `continue → 内层 for.inc`，MAL §9.5
+	// 尾段 mark 栈在汇合点不一致而拒绝编译）。
+	if len(t.loopContinueStack) > 0 {
+		t.loopContinueStack = t.loopContinueStack[:len(t.loopContinueStack)-1]
+	}
 
 	// 标记 exitBlock 为后续代码的插入点
 	t.forExitBlock = exitBlock

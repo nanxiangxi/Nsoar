@@ -151,6 +151,18 @@ long long nsoar_plat_rmdir(const char* path) {
 #endif
 }
 
+/* 重命名/移动文件，目标已存在时覆盖（与 POSIX rename 语义一致）。
+ * Windows 的 rename() 在目标存在时失败，必须用 MoveFileExA +
+ * MOVEFILE_REPLACE_EXISTING。 */
+long long nsoar_plat_rename(const char* from, const char* to) {
+    if (!from || !*from || !to || !*to) return 0;
+#ifdef _WIN32
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) ? 1 : 0;
+#else
+    return rename(from, to) == 0 ? 1 : 0;
+#endif
+}
+
 /* ---- socket 关闭（D316）----
  * Windows 的 socket 关闭是 closesocket()（Winsock），POSIX 是 close()。
  * Nsoar 侧只认统一名字 nsoar_plat_sock_close / _shutdown。 */

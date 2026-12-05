@@ -1,0 +1,253 @@
+// ssg 的 Markdown 子集渲染器：标题/段落/无序列表/围栏代码块，
+// 行内 **粗体**、`代码`、[链接](url)；所有文本做 HTML 转义。
+package main
+
+impt "fmt"
+impt "strlib"
+
+fn EscapeHTML(s string) : string
+{
+    val mut t := strlib.Replace(s, "&", "&amp;")
+    t = strlib.Replace(t, "<", "&lt;")
+    t = strlib.Replace(t, ">", "&gt;")
+    t = strlib.Replace(t, "\"", "&quot;")
+    r> t
+}
+
+// HeadingLevel 返回标题级别（1..6）；不是 ATX 标题返回 0。
+fn HeadingLevel(line string) : i64
+{
+    val mut n := i64(0)
+    for n < line.len() && n < 6
+    {
+        if strlib.ByteAt(line, n) != 35
+        {
+            break
+        }
+        n = n + 1
+    }
+    if n == 0
+    {
+        r> 0
+    }
+    if n < line.len()
+    {
+        if strlib.ByteAt(line, n) == 32
+        {
+            r> n
+        }
+    }
+    r> 0
+}
+
+// Inline 处理行内标记；输入是原始文本（未转义）。
+fn Inline(s string) : string
+{
+    val mut out := strlib.NewBuilder()
+    val mut i := i64(0)
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if c == 42 && i + 1 < s.len() && strlib.ByteAt(s, i + 1) == 42
+        {
+            val rest := strlib.SubStr(s, i + 2, s.len() - i - 2)
+            val j := strlib.Index(rest, "**")
+            if j >= 0
+            {
+                out.Push("<strong>" + EscapeHTML(strlib.SubStr(rest, 0, j)) + "</strong>")
+                i = i + 2 + j + 2
+            }
+            else
+            {
+                out.Push("**")
+                i = i + 2
+            }
+        }
+        else if c == 96
+        {
+            val rest := strlib.SubStr(s, i + 1, s.len() - i - 1)
+            val j := strlib.Index(rest, "`")
+            if j >= 0
+            {
+                out.Push("<code>" + EscapeHTML(strlib.SubStr(rest, 0, j)) + "</code>")
+                i = i + 1 + j + 1
+            }
+            else
+            {
+                out.Push("`")
+                i = i + 1
+            }
+        }
+        else if c == 91
+        {
+            val rest := strlib.SubStr(s, i + 1, s.len() - i - 1)
+            val j := strlib.Index(rest, "](")
+            if j >= 0
+            {
+                val after := strlib.SubStr(rest, j + 2, rest.len() - j - 2)
+                val k := strlib.Index(after, ")")
+                if k >= 0
+                {
+                    out.Push("<a href=\"" + EscapeHTML(strlib.SubStr(after, 0, k)) + "\">" +
+                        EscapeHTML(strlib.SubStr(rest, 0, j)) + "</a>")
+                    i = i + 1 + j + 2 + k + 1
+                }
+                else
+                {
+                    out.Push("[")
+                    i = i + 1
+                }
+            }
+            else
+            {
+                out.Push("[")
+                i = i + 1
+            }
+        }
+        else
+        {
+            val ch := strlib.At(s, i)
+            out.Push(ch)
+            i = i + ch.len()
+        }
+    }
+    r> out.Build()
+}
+
+fn Para(text string) : string
+{
+    r> "<p>" + Inline(text) + "</p>\n"
+}
+
+// Render 把 Markdown 子集渲染为 HTML 片段。
+fn Render(md string) : string
+{
+    val lines := strlib.Split(md, "\n")
+    val mut out := strlib.NewBuilder()
+    val mut para := strlib.NewBuilder()
+    val mut paraHas := false
+    val mut inList := false
+    val mut inCode := false
+    val mut i := i64(0)
+    for i < lines.len()
+    {
+        if i >= 0
+        {
+            if i < lines.len()
+            {
+                val raw := lines[i]
+                val line := strlib.TrimSpace(raw)
+                if inCode
+                {
+                    if strlib.StartsWith(line, "```")
+                    {
+                        out.Push("</code></pre>\n")
+                        inCode = false
+                    }
+                    else
+                    {
+                        out.Push(EscapeHTML(raw) + "\n")
+                    }
+                    i = i + 1
+                    continue
+                }
+                if strlib.StartsWith(line, "```")
+                {
+                    if paraHas
+                    {
+                        out.Push(Para(para.Build()))
+                        para = strlib.NewBuilder()
+                        paraHas = false
+                    }
+                    if inList
+                    {
+                        out.Push("</ul>\n")
+                        inList = false
+                    }
+                    out.Push("<pre><code>\n")
+                    inCode = true
+                    i = i + 1
+                    continue
+                }
+                if line.len() == 0
+                {
+                    if paraHas
+                    {
+                        out.Push(Para(para.Build()))
+                        para = strlib.NewBuilder()
+                        paraHas = false
+                    }
+                    if inList
+                    {
+                        out.Push("</ul>\n")
+                        inList = false
+                    }
+                    i = i + 1
+                    continue
+                }
+                val h := HeadingLevel(line)
+                if h > 0
+                {
+                    if paraHas
+                    {
+                        out.Push(Para(para.Build()))
+                        para = strlib.NewBuilder()
+                        paraHas = false
+                    }
+                    if inList
+                    {
+                        out.Push("</ul>\n")
+                        inList = false
+                    }
+                    out.Push("<h" + fmt.ToString(h) + ">" +
+                        Inline(strlib.SubStr(line, h + 1, line.len() - h - 1)) +
+                        "</h" + fmt.ToString(h) + ">\n")
+                    i = i + 1
+                    continue
+                }
+                if strlib.StartsWith(line, "- ")
+                {
+                    if paraHas
+                    {
+                        out.Push(Para(para.Build()))
+                        para = strlib.NewBuilder()
+                        paraHas = false
+                    }
+                    if !inList
+                    {
+                        out.Push("<ul>\n")
+                        inList = true
+                    }
+                    out.Push("<li>" + Inline(strlib.SubStr(line, 2, line.len() - 2)) + "</li>\n")
+                    i = i + 1
+                    continue
+                }
+                if inList
+                {
+                    out.Push("</ul>\n")
+                    inList = false
+                }
+                if paraHas
+                {
+                    para.Push(" ")
+                }
+                para.Push(line)
+                paraHas = true
+                i = i + 1
+            }
+        }
+    }
+    if inCode
+    {
+        out.Push("</code></pre>\n")
+    }
+    if paraHas
+    {
+        out.Push(Para(para.Build()))
+    }
+    if inList
+    {
+        out.Push("</ul>\n")
+    }
+    r> out.Build()
+}

@@ -1,0 +1,227 @@
+// kvstore —— 基于追加日志的持久键值存储 CLI。
+//
+// 日志格式（每行一条，键值均 base64，避免换行/制表符/二进制破坏行边界）：
+//   S <base64(key)> <base64(value)>
+//   D <base64(key)>
+// 启动时重放日志；compact 把存活键重写成新日志并原子替换。
+//
+// 用法:
+//   kvstore -file data.log set k v
+//   kvstore -file data.log get k
+//   kvstore -file data.log del k
+//   kvstore -file data.log list [-json]
+//   kvstore -file data.log stats [-json]
+//   kvstore -file data.log compact
+package main
+
+impt "base64"
+impt "flag"
+impt "fmt"
+impt "io"
+impt "json"
+impt "os"
+impt "sort"
+impt "strlib"
+
+// ApplyLine 重放一行日志；格式非法或 base64 损坏的行被忽略（崩溃恢复）。
+fn ApplyLine(mut kv map[string]string, line string)
+{
+    if line.len() < 3
+    {
+        r>
+    }
+    val op := strlib.SubStr(line, 0, 1)
+    val rest := strlib.SubStr(line, 2, line.len() - 2)
+    if op == "D"
+    {
+        val k, ok := base64.Decode(rest)
+        if ok
+        {
+            kv.del(k)
+        }
+        r>
+    }
+    if op != "S"
+    {
+        r>
+    }
+    val parts := strlib.Split(rest, " ")
+    if parts.len() != 2
+    {
+        r>
+    }
+    val k, ok1 := base64.Decode(parts[0])
+    val v, ok2 := base64.Decode(parts[1])
+    if ok1 && ok2
+    {
+        kv.set(k, v)
+    }
+}
+
+fn Load(path string) : map[string]string
+{
+    val mut kv map[string]string = {}
+    if !os.FileExists(path)
+    {
+        r> kv
+    }
+    val text := os.ReadFile(path)
+    val lines := strlib.Split(text, "\n")
+    for line in lines
+    {
+        ApplyLine(kv, line)
+    }
+    r> kv
+}
+
+fn EncSet(k string, v string) : string
+{
+    r> "S " + base64.Encode(k) + " " + base64.Encode(v) + "\n"
+}
+
+fn EncDel(k string) : string
+{
+    r> "D " + base64.Encode(k) + "\n"
+}
+
+fn AppendLog(path string, rec string) : bool
+{
+    r> os.AppendFile(path, rec)
+}
+
+fn SortedKeys(m map[string]string) : []string
+{
+    val mut keys []string = []
+    for k, v in m
+    {
+        keys.push(k)
+    }
+    r> sort.Strings(keys)
+}
+
+fn PrintUsage()
+{
+    fmt.Println("用法: kvstore -file <log> set|get|del|list|stats|compact ...")
+}
+
+fn PrintList(m map[string]string, asJSON bool)
+{
+    val keys := SortedKeys(m)
+    if asJSON
+    {
+        val mut obj map[string]json.Value = {}
+        for k in keys
+        {
+            obj.set(k, json.Value.Str(m[k]))
+        }
+        fmt.Println(json.Stringify(json.Value.Obj(obj)))
+        r>
+    }
+    for k in keys
+    {
+        fmt.Println(k + "=" + m[k])
+    }
+}
+
+fn main()
+{
+    val a := flag.Parse(os.Argv())
+    val file := a.Get("file")
+    val cmd := a.Pos(0)
+    if file.len() == 0 || cmd.len() == 0
+    {
+        PrintUsage()
+        os.Exit(2)
+    }
+    val kv := Load(file)
+    if cmd == "set"
+    {
+        if a.PosCount() < 3
+        {
+            io.Eprintln("set 需要 key 和 value")
+            os.Exit(2)
+        }
+        val k := a.Pos(1)
+        val v := a.Pos(2)
+        if !AppendLog(file, EncSet(k, v))
+        {
+            io.Eprintln("写日志失败: " + file)
+            os.Exit(1)
+        }
+        r>
+    }
+    if cmd == "del"
+    {
+        if a.PosCount() < 2
+        {
+            io.Eprintln("del 需要 key")
+            os.Exit(2)
+        }
+        if !AppendLog(file, EncDel(a.Pos(1)))
+        {
+            io.Eprintln("写日志失败: " + file)
+            os.Exit(1)
+        }
+        r>
+    }
+    if cmd == "get"
+    {
+        if a.PosCount() < 2
+        {
+            io.Eprintln("get 需要 key")
+            os.Exit(2)
+        }
+        val k := a.Pos(1)
+        if !kv.has(k)
+        {
+            os.Exit(1)
+        }
+        fmt.Print(kv[k])
+        r>
+    }
+    if cmd == "list"
+    {
+        PrintList(kv, a.Has("json"))
+        r>
+    }
+    if cmd == "stats"
+    {
+        if a.Has("json")
+        {
+            val mut obj map[string]json.Value = {}
+            obj.set("keys", json.Value.Int(kv.len()))
+            obj.set("logBytes", json.Value.Int(os.FileSize(file)))
+            fmt.Println(json.Stringify(json.Value.Obj(obj)))
+        }
+        else
+        {
+            fmt.Println("keys: " + fmt.ToString(kv.len()))
+            fmt.Println("logBytes: " + fmt.ToString(os.FileSize(file)))
+        }
+        r>
+    }
+    if cmd == "compact"
+    {
+        val keys := SortedKeys(kv)
+        val mut out := ""
+        for k in keys
+        {
+            out = out + EncSet(k, kv[k])
+        }
+        val tmp := file + ".tmp"
+        if !os.WriteFile(tmp, out)
+        {
+            io.Eprintln("写临时文件失败: " + tmp)
+            os.Exit(1)
+        }
+        if !os.RenameFile(tmp, file)
+        {
+            io.Eprintln("替换日志失败: " + file)
+            os.Exit(1)
+        }
+        fmt.Println("compacted " + fmt.ToString(keys.len()) + " keys")
+        r>
+    }
+    PrintUsage()
+    os.Exit(2)
+}

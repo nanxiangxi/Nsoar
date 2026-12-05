@@ -100,6 +100,16 @@ impl Value
             _ => { y> false }
         }
     }
+
+    // AsStr 取字符串值；非字符串返回 ("", false)。
+    fn self AsStr() : (string, bool)
+    {
+        match self
+        {
+            Value.Str(s) => { r> s, true }
+            _ => { r> "", false }
+        }
+    }
 }
 
 fn AsInt(v Value) : (i64, bool)
@@ -117,6 +127,12 @@ fn AsFloat(v Value) : (f64, bool)
 fn IsNumber(v Value) : bool
 {
     r> v.IsNumber()
+}
+
+fn AsStr(v Value) : (string, bool)
+{
+    val a, b := v.AsStr()
+    r> a, b
 }
 
 // parseIntegerText 严格解析 JSON 整数文本。
