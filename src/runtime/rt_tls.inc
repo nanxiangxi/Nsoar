@@ -1136,13 +1136,16 @@ void nsoar_tls_close(long long handle) {
     tls_teardown(t);
 }
 
-/* 释放一份引用；最后一个引用负责 free（drop 用） */
+/* 释放一份引用；最后一个引用负责 teardown + free（drop 用）。
+ * 必须先减引用再决定是否 teardown：clone() 出的副本与原句柄共享同一个
+ * NsoarTls；提前 teardown 会把仍存活的会话（TLS 握手状态/socket）销毁，
+ * 典型表现是跨任务 clone 后 Read 直接返回空串。 */
 void nsoar_tls_free(long long handle) {
     NsoarTls* t = nsoar_tls_of(handle);
     if (!t) return;
-    tls_teardown(t);
     long long rc = __atomic_sub_fetch(&t->refcount, 1, __ATOMIC_SEQ_CST);
     if (rc > 0) return; /* 仍有其他引用 */
+    tls_teardown(t);
     t->magic = 0;
     free(t);
 }

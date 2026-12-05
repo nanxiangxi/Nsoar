@@ -1,0 +1,99 @@
+// httpbench 冒烟用最小 HTTP 代理：只接受 absolute-form，转发到目标后
+// 把上游 Connection: close 改写成 keep-alive，保持客户端连接复用。
+package main
+
+impt "flag"
+impt "net"
+impt "os"
+impt "strlib"
+
+fn handle(c net.Conn)
+{
+    for true
+    {
+        val mut buf := ""
+        for strlib.Index(buf, "\r\n\r\n") < 0
+        {
+            val ch := c.Read(65536)!
+            if ch.len() == 0
+            {
+                c.Close()
+                r>
+            }
+            buf = buf + ch
+        }
+        val sep := strlib.Index(buf, "\r\n\r\n")
+        val head := strlib.SubStr(buf, 0, sep)
+        val lines := strlib.Split(head, "\r\n")
+        val mut firstLine := ""
+        if lines.len() > 0
+        {
+            firstLine = lines[0]
+        }
+        val parts := strlib.SplitN(firstLine, " ", 3)
+        val mut targetURL := ""
+        if parts.len() >= 2
+        {
+            targetURL = parts[1]
+        }
+        val scheme := strlib.Index(targetURL, "://")
+        if scheme < 0
+        {
+            c.Close()
+            r>
+        }
+        val rest := strlib.SubStr(targetURL, scheme + 3, strlib.Len(targetURL) - scheme - 3)
+        val slash := strlib.IndexByte(rest, 47)
+        val mut hostport := rest
+        val mut path := "/"
+        if slash >= 0
+        {
+            hostport = strlib.SubStr(rest, 0, slash)
+            path = strlib.SubStr(rest, slash, strlib.Len(rest) - slash)
+        }
+        val colon := strlib.LastIndexByte(hostport, 58)
+        val mut thost := hostport
+        val mut tport := i64(80)
+        if colon >= 0
+        {
+            thost = strlib.SubStr(hostport, 0, colon)
+            tport = strlib.ToInt(strlib.SubStr(hostport, colon + 1, strlib.Len(hostport) - colon - 1))
+        }
+        val up := net.Connect(thost, tport)!
+        if !up.Valid()
+        {
+            c.Close()
+            r>
+        }
+        up.Write("GET " + path + " HTTP/1.1\r\nHost: " + hostport + "\r\nConnection: close\r\n\r\n")!
+        val mut resp := ""
+        for true
+        {
+            val ch := up.Read(65536)!
+            if ch.len() == 0
+            {
+                break
+            }
+            resp = resp + ch
+        }
+        up.Close()
+        resp = strlib.Replace(resp, "Connection: close", "Connection: keep-alive")
+        c.Write(resp)!
+    }
+}
+
+fn main()
+{
+    val a := flag.Parse(os.Argv())
+    val port := a.Int("port", 18473)
+    val l := net.Listen(port)
+    for true
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            r>
+        }
+        spawn handle(c.clone())
+    }
+}

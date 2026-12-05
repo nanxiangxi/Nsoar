@@ -1,0 +1,92 @@
+// 判定点：多个 worker 并发使用各自的 keep-alive 连接；连接是否可复用
+// 必须按调用返回，不能由全局状态在 worker 间互相覆盖（否则会关闭仍在使用
+// 的连接，后续写触发 net.Write 无效句柄）。
+package main
+impt "fmt"
+impt "http"
+impt "net"
+
+fn serveConn(c net.Conn)
+{
+    for true
+    {
+        val req := c.Read(4096)!
+        if req.len() == 0
+        {
+            c.Close()
+            r>
+        }
+        c.Write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")!
+    }
+}
+
+fn serve(l net.Listener)
+{
+    for true
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            r>
+        }
+        spawn serveConn(c.clone())
+    }
+}
+
+fn worker(base string, n i64) : i64
+{
+    val id, e := http.DialKeepAlive(base, false)!
+    if e.len() > 0
+    {
+        r> i64(0)
+    }
+    val mut ok := i64(0)
+    val mut i := i64(0)
+    for i < n
+    {
+        val resp, ge := http.KeepAliveGet(id, base, base + "/x")!
+        if ge.len() == 0
+        {
+            if resp.Status() == 200
+            {
+                ok = ok + 1
+            }
+        }
+        i = i + 1
+    }
+    http.KeepAliveClose(id)
+    r> ok
+}
+
+fn workerSend(base string, n i64, ch Chan<i64>)
+{
+    val ok := worker(base, n)!
+    ch.send(ok)!
+}
+
+fn main()
+{
+    val l := net.Listen(0)
+    val base := "http://127.0.0.1:" + fmt.ToString(l.Port())
+    val ch Chan<i64> = chan.new(4)
+    scope
+    {
+        spawn serve(l.clone())
+        val mut w := i64(0)
+        for w < 4
+        {
+            spawn workerSend(base.clone(), 50, ch.clone())
+            w = w + 1
+        }
+        val mut total := i64(0)
+        val mut got := i64(0)
+        for got < 4
+        {
+            val r := ch.recv()!
+            total = total + r.value
+            got = got + 1
+        }
+        fmt.Println(fmt.ToString(total))
+        l.Close()
+    }
+}

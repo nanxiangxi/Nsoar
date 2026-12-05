@@ -1,9 +1,10 @@
-// httpbench 冒烟用最小 keep-alive HTTP 服务器：每个连接循环回同一响应。
+// httpbench 冒烟用最小 HTTP 服务器：keep-alive 循环；收到 Connection: close 时回完即关。
 package main
 
 impt "flag"
 impt "net"
 impt "os"
+impt "strlib"
 
 fn handle(c net.Conn)
 {
@@ -12,6 +13,12 @@ fn handle(c net.Conn)
         val req := c.Read(65536)!
         if req.len() == 0
         {
+            c.Close()
+            r>
+        }
+        if strlib.Contains(strlib.ToLower(req), "connection: close")
+        {
+            c.Write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")!
             c.Close()
             r>
         }

@@ -23,4 +23,5 @@ nsoar build examples/tools/httpbench -o httpbench
 
 文本输出包含 ok/failed、耗时、RPS 与延迟分位数（min/avg/p50/p95/p99/max），JSON 输出字段一致。
 
-`smoke.sh` 会启动 `examples/test/httpbench_server` 跑两种输出并断言计数，已接入 CI 核心门禁。
+`smoke.sh` 会启动本地 HTTP / HTTPS（自签 + `-insecure`）/ HTTP 代理三种
+测试服务器，分别跑文本与 JSON 输出并断言计数；已接入 CI 核心门禁。

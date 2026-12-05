@@ -1668,7 +1668,6 @@ fn headHeader(head string, name string) : string
 // 非并发安全：一个 id 同一时刻只应被一个任务使用。
 // ---------------------------------------------------------------------------
 
-val mut gLastReusable bool = false
 
 fn proxyFor(secure bool, host string) : string
 {
@@ -1843,13 +1842,13 @@ fn KeepAliveRoundTripVia(id i64, baseURL string, proxyURL string, method string,
         clientConnClose(kind, h)
         r> emptyResponse(), "请求写入不完整"
     }
-    val resp, rerr := readResponse(kind, h, method)!
+    val resp, rerr, reusable := readResponse(kind, h, method)!
     if rerr.len() > 0
     {
         clientConnClose(kind, h)
         r> resp, rerr
     }
-    if !keepAlive || !gLastReusable
+    if !keepAlive || !reusable
     {
         clientConnClose(kind, h)
     }
@@ -1889,12 +1888,11 @@ fn KeepAliveClose(id i64)
     clientConnClose(keepKind(id), h)
 }
 
-// readResponse 读取一条响应；是否能复用连接写入 gLastReusable。
-fn readResponse(kind i64, h i64, method string) : (Response, string)
+// readResponse 读取一条响应；第三个返回值表示连接是否还能复用。
+fn readResponse(kind i64, h i64, method string) : (Response, string, bool)
 {
     val mut buf := ""
     val mut eof := false
-    gLastReusable = false
     for strlib.Index(buf, "\r\n\r\n") < 0 && !eof
     {
         val mut chunk := ""
@@ -1910,7 +1908,7 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
         {
             if clientConnTimedOut(kind, h)
             {
-                r> emptyResponse(), "读超时"
+                r> emptyResponse(), "读超时", false
             }
             eof = true
         }
@@ -1919,21 +1917,21 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
             buf = buf + chunk
             if strlib.Len(buf) > 67108864
             {
-                r> emptyResponse(), "响应超过 64MB 上限"
+                r> emptyResponse(), "响应超过 64MB 上限", false
             }
         }
     }
     val sep := strlib.Index(buf, "\r\n\r\n")
     if sep < 0
     {
-        r> emptyResponse(), "响应头不完整"
+        r> emptyResponse(), "响应头不完整", false
     }
     val head := strlib.SubStr(buf, 0, sep)
     val mut rawBody := strlib.SubStr(buf, sep + 4, strlib.Len(buf) - sep - 4)
     val status := headStatus(head)
     if status == 0
     {
-        r> emptyResponse(), "状态行非法"
+        r> emptyResponse(), "状态行非法", false
     }
     val version := headVersion(head)
     val te := strlib.ToLower(headHeader(head, "transfer-encoding"))
@@ -1957,7 +1955,7 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
             }
             if eof
             {
-                r> emptyResponse(), "chunked 正文非法"
+                r> emptyResponse(), "chunked 正文非法", false
             }
             val mut chunk := ""
             if kind == 1
@@ -1972,7 +1970,7 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
             {
                 if clientConnTimedOut(kind, h)
                 {
-                    r> emptyResponse(), "读超时"
+                    r> emptyResponse(), "读超时", false
                 }
                 eof = true
             }
@@ -1981,7 +1979,7 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
                 rawBody = rawBody + chunk
                 if strlib.Len(rawBody) > 67108864
                 {
-                    r> emptyResponse(), "响应超过 64MB 上限"
+                    r> emptyResponse(), "响应超过 64MB 上限", false
                 }
             }
         }
@@ -1991,11 +1989,11 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
         val n := parseDecimal(clText)
         if n < 0
         {
-            r> emptyResponse(), "Content-Length 非法"
+            r> emptyResponse(), "Content-Length 非法", false
         }
         if n > 67108864
         {
-            r> emptyResponse(), "响应超过 64MB 上限"
+            r> emptyResponse(), "响应超过 64MB 上限", false
         }
         for strlib.Len(rawBody) < n && !eof
         {
@@ -2012,7 +2010,7 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
             {
                 if clientConnTimedOut(kind, h)
                 {
-                    r> emptyResponse(), "读超时"
+                    r> emptyResponse(), "读超时", false
                 }
                 eof = true
             }
@@ -2023,7 +2021,7 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
         }
         if strlib.Len(rawBody) < n
         {
-            r> emptyResponse(), "响应正文不完整"
+            r> emptyResponse(), "响应正文不完整", false
         }
         val leftover := strlib.SubStr(rawBody, n, strlib.Len(rawBody) - n)
         rawBody = strlib.SubStr(rawBody, 0, n)
@@ -2046,7 +2044,7 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
             {
                 if clientConnTimedOut(kind, h)
                 {
-                    r> emptyResponse(), "读超时"
+                    r> emptyResponse(), "读超时", false
                 }
                 eof = true
             }
@@ -2055,7 +2053,7 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
                 rawBody = rawBody + chunk
                 if strlib.Len(rawBody) > 67108864
                 {
-                    r> emptyResponse(), "响应超过 64MB 上限"
+                    r> emptyResponse(), "响应超过 64MB 上限", false
                 }
             }
         }
@@ -2069,8 +2067,7 @@ fn readResponse(kind i64, h i64, method string) : (Response, string)
     val resp, perr := parseResponse(head + "\r\n\r\n" + rawBody)
     if perr.len() > 0
     {
-        r> resp, perr
+        r> resp, perr, false
     }
-    gLastReusable = reusable
-    r> resp, ""
+    r> resp, "", reusable
 }
