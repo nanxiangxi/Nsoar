@@ -508,6 +508,8 @@ fmt.Println(collections.Reduce(doubled, fn(a i64, b i64) : i64 { r> a + b }, 0))
 | `Conn.SetReadTimeout(ms)` / `SetWriteTimeout(ms)` / `TimedOut()` | 超时 |
 | `Conn.Valid() : bool` / `Close()` | 状态 / 关闭 |
 | `net.ListenUDP(port) : Udp` | 绑定 UDP 端口（0 = 内核分配） |
+| `net.ListenUDPOn(host, port) : Udp` | 绑定指定 IPv4 本地地址 |
+| `Udp.SetBroadcast(on) : bool` | 开启/关闭 SO_BROADCAST |
 | `Udp.SendTo(host, port, data) : i64` | 发送数据报（挂起；返回字节数，<0 失败） |
 | `Udp.ReadFrom(max) : (string, bool)` | 接收数据报；`ok=false` 为超时/错误 |
 | `Udp.PeerAddr()` / `PeerPort()` | 最近数据报对端 IPv4 / 端口 |
@@ -515,9 +517,9 @@ fmt.Println(collections.Reduce(doubled, fn(a i64, b i64) : i64 { r> a + b }, 0))
 
 `Conn` / `Listener` / `Udp` 是带析构的句柄：作用域结束自动关闭；跨任务传递需 `.clone()`。
 
-协议边界：`net` 提供 TCP 与 **UDP 原型**（IPv4；`recvfrom` 在 I/O 线程池阻塞，
-带超时用 `select`）；无 TLS、无 IPv6 UDP、无 `recvfrom` 零长度数据报区分。
-TLS 需要独立 TLS 库或外部进程桥接。
+协议边界：`net` 提供 TCP 与 UDP（IPv4；`recvfrom` 在 I/O 线程池阻塞，
+带超时用 `select`；支持指定本地地址绑定与 SO_BROADCAST）；无 IPv6 UDP、
+无 `recvfrom` 零长度数据报区分。TLS 见 `tls` 包。
 
 ---
 
@@ -565,7 +567,11 @@ Content-Length 与 `Transfer-Encoding: chunked`、64MB 响应上限、`Connectio
 单次 `ReadRequest` 支持 Content-Length 请求体。
 支持 `http://` 与 `https://`（平台 TLS，`Get` 验证证书；自签用 `*Insecure` 变体）。
 自动跟随最多 5 次重定向（301/302 + POST 与 303 改为 GET；307/308 保持方法与正文）。
-不支持（能力边界）：代理、连接复用、HTTP/2；跨域重定向会保留调用方首部（无凭据管理）。
+连接复用：`http.DialKeepAlive(base, insecure)` 返回连接 id，
+`http.KeepAliveGet/KeepAliveRoundTrip` 在同一 TCP/TLS 连接上串行复用；
+`http.KeepAliveClose` 关闭。代理：`http://` 支持 absolute-form（环境变量
+`HTTP_PROXY` 或 `DialKeepAliveVia` 显式传入）；HTTPS 代理需要 CONNECT（暂不支持）。
+仍不支持：HTTP/2、代理认证、连接池/并发复用；跨域重定向会保留调用方首部。
 
 ---
 
@@ -578,6 +584,8 @@ enum Value {
     Null
     Bool(b bool)
     Num(n f64)
+    Int(i i64)
+    Uint(u u64)
     Str(s string)
     Arr(items []Value)
     Obj(fields map[string]Value)
@@ -588,9 +596,14 @@ enum Value {
 |---|---|
 | `json.Parse(text) : (Value, bool)` | 解析；失败返回 `(Value.Null, false)` |
 | `json.Stringify(v) : string` | 紧凑 JSON（对象键顺序不保证） |
+| `json.AsInt(v) : (i64, bool)` | 取整数值（Int/Uint 在 i64 内；Num 须为整数值） |
+| `json.AsFloat(v) : (f64, bool)` | 取浮点值 |
+| `json.IsNumber(v) : bool` | 是否 Num/Int/Uint |
 
 支持对象/数组/字符串转义/`\uXXXX`（含 UTF-16 代理对→UTF-8）/数字/布尔/null；
-拒绝尾随垃圾与畸形输入；对象重复键以后出现者为准。嵌套深度上限：解析 512 层、序列化 1024 层（超过解析返回 `false`，序列化输出 `null`）。数字统一为 `f64`；安全整数范围（±2^53）内按整数精确输出；其余按**最短往返**（1–17 位有效数字逐步尝试，`fmt.ToStringPrec`）；NaN/Inf 输出 `null`。超出 `f64` 精度的整数应存为字符串。
+拒绝尾随垃圾与畸形输入；对象重复键以后出现者为准。嵌套深度上限：解析 512 层、序列化 1024 层（超过解析返回 `false`，序列化输出 `null`）。整数按 `Int(i64)`/`Uint(u64)` 精确保留（>2^53 不丢精度）；
+小数/指数为 `Num(f64)`，按最短往返输出；超出 u64 的整数退回 `f64`（任意精度请用字符串）。
+NaN/Inf 输出 `null`。
 
 ```nsr
 val v, ok := json.Parse("{\"n\": 42, \"xs\": [1, 2]}")

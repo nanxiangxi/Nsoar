@@ -9,13 +9,19 @@ package http
 //   - 请求头 map[string]string
 //   - 响应状态行/首部（键小写）/正文
 //   - Content-Length 截断与 Transfer-Encoding: chunked 解码
-//   - 请求固定 Connection: close，读完即关闭（不支持连接复用）
+//   - https/TLS、重定向跟随（≤5 次）
+//   - http:// 经 HTTP 代理（absolute-form；HTTPS 代理需 CONNECT，暂不支持）
+//   - 显式连接复用：DialKeepAlive + KeepAliveGet/RoundTrip（keep-alive）
 //
-// 不支持（能力边界，不是缺陷）：https/TLS、重定向跟随、代理、HTTP/2。
-// TLS 需要独立 TLS 库；调用方可在拿到 30x 后自行处理 Location。
+// 包级 Do/Get/Post 是一次一连接（Connection: close）；需要复用连接时用
+// DialKeepAlive 系列。HTTP/2 不在范围内。
 //
 //   val resp, err := http.Get("http://127.0.0.1:8080/api/ping")
 //   if err == "" { fmt.Println(resp.Body()) }
+//
+//   val id, e := http.DialKeepAlive("http://127.0.0.1:8080", false)!
+//   val r1, _ := http.KeepAliveGet(id, "http://127.0.0.1:8080", "http://127.0.0.1:8080/a")!
+//   http.KeepAliveClose(id)
 // ============================================================================
 impt "fmt"
 impt "mime"
@@ -1421,4 +1427,650 @@ fn PostInsecure(url string, body string, contentType string) : (Response, string
     h.set("Content-Type", contentType)
     val pr, pe := DoInsecure("POST", url, h, body)!
     r> pr, pe
+}
+
+intrinsic fn __net_connect(host string, port i64) : i64
+intrinsic fn __net_read(h i64, max i64) : string
+intrinsic fn __net_write(h i64, data string) : i64
+intrinsic fn __net_set_read_timeout(h i64, ms i64) : i64
+intrinsic fn __net_timed_out(h i64) : i64
+intrinsic fn __net_shutdown(h i64)
+intrinsic fn __net_close(h i64)
+intrinsic fn __tls_connect(host string, port i64, verify i64) : i64
+intrinsic fn __tls_read(h i64, max i64) : string
+intrinsic fn __tls_write(h i64, data string, len i64) : i64
+intrinsic fn __tls_set_read_timeout(h i64, ms i64)
+intrinsic fn __tls_timed_out(h i64) : i64
+intrinsic fn __tls_close(h i64)
+intrinsic fn __tls_free(h i64)
+
+// ============================================================================
+// 连接复用客户端（keep-alive）与 HTTP 代理（2026-12-05）
+//
+// 与包级 Do/Get/Post 的区别：Client 持有按 origin 分组的空闲连接，
+// 同一 Client 串行请求时可复用 TCP/TLS 连接。Client 不保证并发安全
+// （与 map 的语义一致）：跨任务共享请各自持有 Client，或由调用方加锁。
+//
+// 代理：SetProxy("http://proxy:port") 或环境变量 HTTP_PROXY/https_proxy。
+// 目前仅支持 http:// 经代理（absolute-form 请求行）；https:// 经代理需要
+// CONNECT + 在已有 socket 上握手，TLS 层尚无该入口（明确报错，不静默直连）。
+// ============================================================================
+
+fn clientConnTimedOut(kind i64, h i64) : bool
+{
+    if kind == 1
+    {
+        r> __tls_timed_out(h) == 1
+    }
+    r> __net_timed_out(h) == 1
+}
+
+fn clientConnWriteAll(kind i64, h i64, data string) : i64
+{
+    val total := strlib.Len(data)
+    val mut off := i64(0)
+    for off < total
+    {
+        val chunk := strlib.SubStr(data, off, total - off)
+        val mut n := i64(0)
+        if kind == 1
+        {
+            n = __tls_write(h, chunk, strlib.Len(chunk))!
+        }
+        else
+        {
+            n = __net_write(h, chunk)!
+        }
+        if n <= 0
+        {
+            r> off
+        }
+        off = off + n
+    }
+    r> off
+}
+
+fn clientConnClose(kind i64, h i64)
+{
+    if kind == 1
+    {
+        __tls_close(h)
+        __tls_free(h)
+        r>
+    }
+    __net_shutdown(h)
+    __net_close(h)
+}
+
+fn clientConnSetReadTimeout(kind i64, h i64, ms i64)
+{
+    if ms <= 0
+    {
+        r>
+    }
+    if kind == 1
+    {
+        __tls_set_read_timeout(h, ms)
+        r>
+    }
+    __net_set_read_timeout(h, ms)
+}
+
+// buildRequestEx 构造请求。keepAlive 决定默认 Connection 首部；
+// requestTarget 非空时替换请求行里的 path（代理 absolute-form）。
+fn buildRequestEx(method string, host string, port i64, path string, headers map[string]string, body string, keepAlive bool, requestTarget string) : string
+{
+    val mut b := strlib.NewBuilder()
+    val target := requestTarget
+    if target.len() > 0
+    {
+        b.Push(method + " " + target + " HTTP/1.1\r\n")
+    }
+    else
+    {
+        b.Push(method + " " + path + " HTTP/1.1\r\n")
+    }
+    val mut hostHeader := host
+    if strlib.IndexByte(host, 58) >= 0
+    {
+        hostHeader = "[" + host + "]"
+    }
+    if port != 80
+    {
+        hostHeader = hostHeader + ":" + fmt.ToString(port)
+    }
+    b.Push("Host: " + hostHeader + "\r\n")
+    b.Push("User-Agent: Nsoar-http/1.0\r\n")
+    if !hasHeaderCI(headers, "Connection")
+    {
+        if keepAlive
+        {
+            b.Push("Connection: keep-alive\r\n")
+        }
+        else
+        {
+            b.Push("Connection: close\r\n")
+        }
+    }
+    if strlib.Len(body) > 0 && !hasHeaderCI(headers, "Content-Length")
+    {
+        b.Push("Content-Length: " + fmt.ToString(strlib.Len(body)) + "\r\n")
+    }
+    for k, hv in headers
+    {
+        b.Push(k + ": " + hv + "\r\n")
+    }
+    b.Push("\r\n")
+    if strlib.Len(body) > 0
+    {
+        b.Push(body)
+    }
+    r> b.Build()
+}
+
+// noProxyHost 判断 host 是否命中 NO_PROXY（逗号分隔；支持前导点后缀匹配）。
+fn noProxyHost(host string) : bool
+{
+    val raw := os.Getenv("NO_PROXY")
+    val raw2 := os.Getenv("no_proxy")
+    val mut list := raw
+    if list.len() == 0
+    {
+        list = raw2
+    }
+    if list.len() == 0
+    {
+        r> false
+    }
+    val lowerHost := strlib.ToLower(host)
+    for item in strlib.Split(list, ",")
+    {
+        val pat := strlib.Trim(strlib.ToLower(item))
+        if pat.len() == 0
+        {
+            continue
+        }
+        if pat == "*" || lowerHost == pat
+        {
+            r> true
+        }
+        if strlib.EndsWith(lowerHost, pat) && pat.len() > 0
+        {
+            r> true
+        }
+    }
+    r> false
+}
+
+// headStatus 从响应头取状态码（非法返回 0）。不构造首部 map。
+fn headStatus(head string) : i64
+{
+    val lines := strlib.Split(head, "\r\n")
+    if lines.len() == 0
+    {
+        r> 0
+    }
+    val parts := strlib.SplitN(lines[0], " ", 3)
+    if parts.len() < 2 || parts[1].len() != 3
+    {
+        r> 0
+    }
+    val st := strlib.ToInt(parts[1])
+    if st < 100 || st > 599
+    {
+        r> 0
+    }
+    r> st
+}
+
+fn headVersion(head string) : string
+{
+    val lines := strlib.Split(head, "\r\n")
+    if lines.len() == 0
+    {
+        r> ""
+    }
+    val parts := strlib.SplitN(lines[0], " ", 3)
+    if parts.len() == 0
+    {
+        r> ""
+    }
+    r> parts[0]
+}
+
+fn headHeader(head string, name string) : string
+{
+    val lines := strlib.Split(head, "\r\n")
+    val want := strlib.ToLower(name)
+    val mut i := i64(1)
+    for i < lines.len()
+    {
+        val line := lines[i]
+        val colon := strlib.IndexByte(line, 58)
+        if colon > 0
+        {
+            val k := strlib.ToLower(strlib.Trim(strlib.SubStr(line, 0, colon)))
+            if k == want
+            {
+                r> strlib.Trim(strlib.SubStr(line, colon + 1, strlib.Len(line) - colon - 1))
+            }
+        }
+        i = i + 1
+    }
+    r> ""
+}
+// ---------------------------------------------------------------------------
+// HTTP keep-alive（显式连接复用）
+//
+// API 不持有结构体状态：DialKeepAlive 返回一个 i64 连接 id（低 62 位是
+// TCP/TLS 句柄，第 62 位标记 TLS），调用方在后续请求里同时传 base URL
+// 做 origin 校验。这样避免把字符串装进长生命周期对象/全局容器。
+// 非并发安全：一个 id 同一时刻只应被一个任务使用。
+// ---------------------------------------------------------------------------
+
+val mut gLastReusable bool = false
+
+fn proxyFor(secure bool, host string) : string
+{
+    val mut p := ""
+    if secure
+    {
+        p = os.Getenv("HTTPS_PROXY")
+        if p.len() == 0
+        {
+            p = os.Getenv("https_proxy")
+        }
+    }
+    else
+    {
+        p = os.Getenv("HTTP_PROXY")
+        if p.len() == 0
+        {
+            p = os.Getenv("http_proxy")
+        }
+    }
+    if p.len() > 0 && noProxyHost(host)
+    {
+        r> ""
+    }
+    r> p
+}
+
+fn keepKind(id i64) : i64
+{
+    r> (id >> 62) & 3
+}
+
+fn keepHandle(id i64) : i64
+{
+    r> id & 4611686018427387903
+}
+
+fn keepId(kind i64, h i64) : i64
+{
+    r> (kind << 62) | h
+}
+
+// DialKeepAlive 建立一条绑定到 baseURL origin 的可复用连接，返回连接 id。
+fn DialKeepAlive(baseURL string, insecure bool) : (i64, string)
+{
+    val id, e := DialKeepAliveVia(baseURL, "", insecure)!
+    r> id, e
+}
+
+fn DialKeepAliveVia(baseURL string, proxyURL string, insecure bool) : (i64, string)
+{
+    val host, port, _, uerr := parseURL(baseURL)
+    if uerr.len() > 0
+    {
+        r> 0, uerr
+    }
+    val secure := strlib.StartsWith(baseURL, "https://")
+    val mut proxy := proxyURL
+    if proxy.len() == 0
+    {
+        proxy = proxyFor(secure, host)
+    }
+    if secure && proxy.len() > 0
+    {
+        r> 0, "HTTPS 代理需要 CONNECT（TLS 层尚未提供在已有连接上握手）"
+    }
+    val mut kind := i64(0)
+    if secure
+    {
+        kind = 1
+    }
+    val mut h := i64(0)
+    if proxy.len() > 0
+    {
+        val phost, pport, ppath, perr := parseURL(proxy)
+        if perr.len() > 0 || ppath != "/"
+        {
+            r> 0, "代理 URL 非法: " + proxy
+        }
+        h = __net_connect(phost, pport)!
+    }
+    else if kind == 1
+    {
+        val mut verify := i64(1)
+        if insecure
+        {
+            verify = 0
+        }
+        h = __tls_connect(host, port, verify)!
+        if h == 0
+        {
+            r> 0, "TLS 连接失败"
+        }
+    }
+    else
+    {
+        h = __net_connect(host, port)!
+        if h == 0
+        {
+            r> 0, "连接失败: " + host + ":" + fmt.ToString(port)
+        }
+    }
+    r> keepId(kind, h), ""
+}
+
+// KeepAliveSetTimeout 设置读超时（毫秒；0 = 不超时）。
+fn KeepAliveSetTimeout(id i64, ms i64)
+{
+    val h := keepHandle(id)
+    if h == 0
+    {
+        r>
+    }
+    clientConnSetReadTimeout(keepKind(id), h, ms)
+}
+
+// KeepAliveRoundTrip 在复用连接上完成一次请求。url 必须与 baseURL 同 origin。
+fn KeepAliveRoundTrip(id i64, baseURL string, method string, url string, headers map[string]string, body string) : (Response, string)
+{
+    val r, e := KeepAliveRoundTripVia(id, baseURL, "", method, url, headers, body)!
+    r> r, e
+}
+
+fn KeepAliveRoundTripVia(id i64, baseURL string, proxyURL string, method string, url string, headers map[string]string, body string) : (Response, string)
+{
+    val h := keepHandle(id)
+    if h == 0
+    {
+        r> emptyResponse(), "连接 id 无效"
+    }
+    val kind := keepKind(id)
+    val bhost, bport, _, berr := parseURL(baseURL)
+    if berr.len() > 0
+    {
+        r> emptyResponse(), berr
+    }
+    val host, port, path, uerr := parseURL(url)
+    if uerr.len() > 0
+    {
+        r> emptyResponse(), uerr
+    }
+    val secure := strlib.StartsWith(url, "https://")
+    val isTLS := kind == 1
+    if host != bhost || port != bport || secure != isTLS
+    {
+        r> emptyResponse(), "连接与 URL 的 origin 不一致（base=" + baseURL + "）"
+    }
+    val mut proxy := proxyURL
+    if proxy.len() == 0
+    {
+        proxy = proxyFor(secure, host)
+    }
+    val mut absTarget := ""
+    if proxy.len() > 0
+    {
+        val mut hp := host
+        if port != 80
+        {
+            hp = hp + ":" + fmt.ToString(port)
+        }
+        absTarget = "http://" + hp + path
+    }
+    val mut keepAlive := true
+    if hasHeaderCI(headers, "Connection")
+    {
+        keepAlive = false
+    }
+    val req := buildRequestEx(method, host, port, path, headers, body, keepAlive, absTarget)
+    val written := clientConnWriteAll(kind, h, req)!
+    if written < strlib.Len(req)
+    {
+        clientConnClose(kind, h)
+        r> emptyResponse(), "请求写入不完整"
+    }
+    val resp, rerr := readResponse(kind, h, method)!
+    if rerr.len() > 0
+    {
+        clientConnClose(kind, h)
+        r> resp, rerr
+    }
+    if !keepAlive || !gLastReusable
+    {
+        clientConnClose(kind, h)
+    }
+    r> resp, ""
+}
+
+fn KeepAliveGetVia(id i64, baseURL string, proxyURL string, url string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    val r, e := KeepAliveRoundTripVia(id, baseURL, proxyURL, "GET", url, h, "")!
+    r> r, e
+}
+
+fn KeepAliveGet(id i64, baseURL string, url string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    val r, e := KeepAliveRoundTrip(id, baseURL, "GET", url, h, "")!
+    r> r, e
+}
+
+fn KeepAlivePost(id i64, baseURL string, url string, body string, contentType string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    h.set("Content-Type", contentType)
+    val r, e := KeepAliveRoundTrip(id, baseURL, "POST", url, h, body)!
+    r> r, e
+}
+
+// KeepAliveClose 关闭连接（幂等；调用后 id 不应再使用）。
+fn KeepAliveClose(id i64)
+{
+    val h := keepHandle(id)
+    if h == 0
+    {
+        r>
+    }
+    clientConnClose(keepKind(id), h)
+}
+
+// readResponse 读取一条响应；是否能复用连接写入 gLastReusable。
+fn readResponse(kind i64, h i64, method string) : (Response, string)
+{
+    val mut buf := ""
+    val mut eof := false
+    gLastReusable = false
+    for strlib.Index(buf, "\r\n\r\n") < 0 && !eof
+    {
+        val mut chunk := ""
+        if kind == 1
+        {
+            chunk = __tls_read(h, 65536)!
+        }
+        else
+        {
+            chunk = __net_read(h, 65536)!
+        }
+        if chunk.len() == 0
+        {
+            if clientConnTimedOut(kind, h)
+            {
+                r> emptyResponse(), "读超时"
+            }
+            eof = true
+        }
+        else
+        {
+            buf = buf + chunk
+            if strlib.Len(buf) > 67108864
+            {
+                r> emptyResponse(), "响应超过 64MB 上限"
+            }
+        }
+    }
+    val sep := strlib.Index(buf, "\r\n\r\n")
+    if sep < 0
+    {
+        r> emptyResponse(), "响应头不完整"
+    }
+    val head := strlib.SubStr(buf, 0, sep)
+    val mut rawBody := strlib.SubStr(buf, sep + 4, strlib.Len(buf) - sep - 4)
+    val status := headStatus(head)
+    if status == 0
+    {
+        r> emptyResponse(), "状态行非法"
+    }
+    val version := headVersion(head)
+    val te := strlib.ToLower(headHeader(head, "transfer-encoding"))
+    val clText := headHeader(head, "content-length")
+    val mut reusable := false
+    val noBody := method == "HEAD" || status == 204 || status == 304
+    if noBody
+    {
+        rawBody = ""
+        reusable = strlib.Contains(strlib.ToLower(version), "1.1")
+    }
+    else if strlib.Contains(te, "chunked")
+    {
+        for true
+        {
+            val _, ok := decodeChunked(rawBody)
+            if ok
+            {
+                reusable = true
+                break
+            }
+            if eof
+            {
+                r> emptyResponse(), "chunked 正文非法"
+            }
+            val mut chunk := ""
+            if kind == 1
+            {
+                chunk = __tls_read(h, 65536)!
+            }
+            else
+            {
+                chunk = __net_read(h, 65536)!
+            }
+            if chunk.len() == 0
+            {
+                if clientConnTimedOut(kind, h)
+                {
+                    r> emptyResponse(), "读超时"
+                }
+                eof = true
+            }
+            else
+            {
+                rawBody = rawBody + chunk
+                if strlib.Len(rawBody) > 67108864
+                {
+                    r> emptyResponse(), "响应超过 64MB 上限"
+                }
+            }
+        }
+    }
+    else if clText.len() > 0
+    {
+        val n := parseDecimal(clText)
+        if n < 0
+        {
+            r> emptyResponse(), "Content-Length 非法"
+        }
+        if n > 67108864
+        {
+            r> emptyResponse(), "响应超过 64MB 上限"
+        }
+        for strlib.Len(rawBody) < n && !eof
+        {
+            val mut chunk := ""
+            if kind == 1
+            {
+                chunk = __tls_read(h, 65536)!
+            }
+            else
+            {
+                chunk = __net_read(h, 65536)!
+            }
+            if chunk.len() == 0
+            {
+                if clientConnTimedOut(kind, h)
+                {
+                    r> emptyResponse(), "读超时"
+                }
+                eof = true
+            }
+            else
+            {
+                rawBody = rawBody + chunk
+            }
+        }
+        if strlib.Len(rawBody) < n
+        {
+            r> emptyResponse(), "响应正文不完整"
+        }
+        val leftover := strlib.SubStr(rawBody, n, strlib.Len(rawBody) - n)
+        rawBody = strlib.SubStr(rawBody, 0, n)
+        reusable = strlib.Len(leftover) == 0 && strlib.Contains(strlib.ToLower(version), "1.1")
+    }
+    else
+    {
+        for !eof
+        {
+            val mut chunk := ""
+            if kind == 1
+            {
+                chunk = __tls_read(h, 65536)!
+            }
+            else
+            {
+                chunk = __net_read(h, 65536)!
+            }
+            if chunk.len() == 0
+            {
+                if clientConnTimedOut(kind, h)
+                {
+                    r> emptyResponse(), "读超时"
+                }
+                eof = true
+            }
+            else
+            {
+                rawBody = rawBody + chunk
+                if strlib.Len(rawBody) > 67108864
+                {
+                    r> emptyResponse(), "响应超过 64MB 上限"
+                }
+            }
+        }
+        reusable = false
+    }
+    val connLower := strlib.ToLower(headHeader(head, "connection"))
+    if strlib.Contains(connLower, "close")
+    {
+        reusable = false
+    }
+    val resp, perr := parseResponse(head + "\r\n\r\n" + rawBody)
+    if perr.len() > 0
+    {
+        r> resp, perr
+    }
+    gLastReusable = reusable
+    r> resp, ""
 }

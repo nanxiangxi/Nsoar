@@ -1,0 +1,174 @@
+// 判定点：http.DialKeepAliveVia 经 HTTP 代理（absolute-form 请求行）访问目标，
+// 代理与目标都只接受一条连接，正文正确返回。
+package main
+impt "fmt"
+impt "http"
+impt "net"
+impt "strlib"
+impt "sync"
+impt "time"
+
+fn targetConn(c net.Conn, accepted sync.Atomic)
+{
+    val mut buf := ""
+    for strlib.Index(buf, "\r\n\r\n") < 0
+    {
+        val ch := c.Read(4096)!
+        if ch.len() == 0
+        {
+            c.Close()
+            r>
+        }
+        buf = buf + ch
+    }
+    accepted.Add(1)
+    c.Write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nvia-proxy")!
+    c.Close()
+}
+
+fn targetServe(l net.Listener, accepted sync.Atomic)
+{
+    for true
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            r>
+        }
+        spawn targetConn(c.clone(), accepted.clone())
+    }
+}
+
+fn proxyConn(c net.Conn, accepted sync.Atomic)
+{
+    val mut buf := ""
+    for strlib.Index(buf, "\r\n\r\n") < 0
+    {
+        val ch := c.Read(4096)!
+        if ch.len() == 0
+        {
+            c.Close()
+            r>
+        }
+        buf = buf + ch
+    }
+    accepted.Add(1)
+    val sep := strlib.Index(buf, "\r\n\r\n")
+    val head := strlib.SubStr(buf, 0, sep)
+    val lines := strlib.Split(head, "\r\n")
+    val mut firstLine := ""
+    if lines.len() > 0
+    {
+        firstLine = lines[0]
+    }
+    val parts := strlib.SplitN(firstLine, " ", 3)
+    if parts.len() < 3
+    {
+        c.Close()
+        r>
+    }
+    // absolute-form: GET http://host:port/path HTTP/1.1
+    val mut targetURL := ""
+    if parts.len() >= 2
+    {
+        targetURL = parts[1]
+    }
+    val scheme := strlib.Index(targetURL, "://")
+    if scheme < 0
+    {
+        c.Close()
+        r>
+    }
+    val rest := strlib.SubStr(targetURL, scheme + 3, strlib.Len(targetURL) - scheme - 3)
+    val slash := strlib.IndexByte(rest, 47)
+    val mut hostport := rest
+    val mut path := "/"
+    if slash >= 0
+    {
+        hostport = strlib.SubStr(rest, 0, slash)
+        path = strlib.SubStr(rest, slash, strlib.Len(rest) - slash)
+    }
+    val colon := strlib.LastIndexByte(hostport, 58)
+    val mut thost := hostport
+    val mut tport := i64(80)
+    if colon >= 0
+    {
+        thost = strlib.SubStr(hostport, 0, colon)
+        tport = strlib.ToInt(strlib.SubStr(hostport, colon + 1, strlib.Len(hostport) - colon - 1))
+    }
+    val up := net.Connect(thost, tport)!
+    if !up.Valid()
+    {
+        c.Close()
+        r>
+    }
+    up.Write("GET " + path + " HTTP/1.1\r\nHost: " + hostport + "\r\nConnection: close\r\n\r\n")!
+    for true
+    {
+        val ch := up.Read(4096)!
+        if ch.len() == 0
+        {
+            break
+        }
+        c.Write(ch)!
+    }
+    up.Close()
+    c.Close()
+}
+
+fn proxyServe(l net.Listener, accepted sync.Atomic)
+{
+    for true
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            r>
+        }
+        spawn proxyConn(c.clone(), accepted.clone())
+    }
+}
+
+fn main()
+{
+    val target := net.Listen(0)
+    val proxy := net.Listen(0)
+    val mut tacc := sync.Atomic.New(0)
+    val mut pacc := sync.Atomic.New(0)
+    val mut ok := false
+    scope
+    {
+        spawn targetServe(target.clone(), tacc.clone())
+        spawn proxyServe(proxy.clone(), pacc.clone())
+        val base := "http://127.0.0.1:" + fmt.ToString(target.Port())
+        val proxyBase := "http://127.0.0.1:" + fmt.ToString(proxy.Port())
+        val id, cerr := http.DialKeepAliveVia(base, proxyBase, false)!
+        if cerr.len() > 0
+        {
+            fmt.Println("dial=" + cerr)
+        }
+        else
+        {
+            val r, e := http.KeepAliveGetVia(id, base, proxyBase, base + "/hello")!
+            if e.len() > 0
+            {
+                fmt.Println("err=" + e)
+            }
+            else
+            {
+                fmt.Println(r.Body())
+                ok = true
+            }
+            http.KeepAliveClose(id)
+        }
+        time.Sleep(50)!
+        fmt.Println(fmt.ToString(tacc.Load()))
+        fmt.Println(fmt.ToString(pacc.Load()))
+        target.Close()
+        proxy.Close()
+    }
+    if !ok
+    {
+        fmt.Println("failed")
+    }
+}

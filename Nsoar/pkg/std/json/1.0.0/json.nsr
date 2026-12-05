@@ -7,7 +7,8 @@ package json
 //   if ok { fmt.Println(json.Stringify(v)) }
 //
 // Value 是递归枚举；对象用 map[string]Value，数组用 []Value。
-// 数字统一 f64（JSON 只有一种 number 类型），序列化保留整数/小数形态。
+// 数字：整数按 Int(i64)/Uint(u64) 精确保留（>2^53 不丢精度），小数/指数
+// 为 Num(f64)；超出 u64 范围的整数退回 f64。用 json.AsInt/AsFloat 读取。
 // ============================================================================
 impt "fmt"
 impt "strlib"
@@ -17,9 +18,140 @@ enum Value
     Null
     Bool(b bool)
     Num(n f64)
+    Int(i i64)
+    Uint(u u64)
     Str(s string)
     Arr(items []Value)
     Obj(fields map[string]Value)
+}
+
+fn AsInt(v Value) : (i64, bool)
+{
+    val mut out := i64(0)
+    val mut ok := false
+    match v
+    {
+        Value.Int(i) =>
+        {
+            out = i
+            ok = true
+        }
+        Value.Uint(u) =>
+        {
+            if u <= 9223372036854775807
+            {
+                out = i64(u)
+                ok = true
+            }
+        }
+        Value.Num(n) =>
+        {
+            val f := f64(i64(n))
+            if n == f
+            {
+                out = i64(n)
+                ok = true
+            }
+        }
+        _ => {}
+    }
+    r> out, ok
+}
+
+fn AsFloat(v Value) : (f64, bool)
+{
+    val mut out := 0.0
+    val mut ok := false
+    match v
+    {
+        Value.Num(n) =>
+        {
+            out = n
+            ok = true
+        }
+        Value.Int(i) =>
+        {
+            out = f64(i)
+            ok = true
+        }
+        Value.Uint(u) =>
+        {
+            out = f64(u)
+            ok = true
+        }
+        _ => {}
+    }
+    r> out, ok
+}
+
+fn IsNumber(v Value) : bool
+{
+    r> match v
+    {
+        Value.Num(_) => { y> true }
+        Value.Int(_) => { y> true }
+        Value.Uint(_) => { y> true }
+        _ => { y> false }
+    }
+}
+
+// parseIntegerText 严格解析 JSON 整数文本。
+// 返回 (ok, negative, i64 值, u64 值)：负数只用 iv；正数在 i64 内用 iv，
+// 超出 i64 但不超过 u64 时用 uv；再大则 ok=false（调用方退回 f64）。
+fn parseIntegerText(t string) : (bool, bool, i64, u64)
+{
+    val n := t.len()
+    if n == 0
+    {
+        r> false, false, 0, 0
+    }
+    val mut i := i64(0)
+    val mut neg := false
+    if strlib.ByteAt(t, 0) == 45
+    {
+        neg = true
+        i = 1
+    }
+    if i >= n
+    {
+        r> false, false, 0, 0
+    }
+    val mut acc u64 = 0
+    for i < n
+    {
+        val b := strlib.ByteAt(t, i)
+        if b < 48 || b > 57
+        {
+            r> false, false, 0, 0
+        }
+        val d := u64(b - 48)
+        if neg
+        {
+            if acc > ((u64(1) << 63) - d) / 10
+            {
+                r> false, false, 0, 0
+            }
+        }
+        else if acc > (18446744073709551615 - d) / 10
+        {
+            r> false, false, 0, 0
+        }
+        acc = acc * 10 + d
+        i = i + 1
+    }
+    if neg
+    {
+        if acc > (u64(1) << 63)
+        {
+            r> false, false, 0, 0
+        }
+        r> true, true, 0 - i64(acc), 0
+    }
+    if acc <= 9223372036854775807
+    {
+        r> true, false, i64(acc), acc
+    }
+    r> true, false, 0, acc
 }
 
 // hexVal 十六进制字符转数值；非法返回 -1。
@@ -202,6 +334,7 @@ impl Parser
     fn self mut parseNumber() : Value
     {
         val start := self.pos
+        val mut isFloat := false
         val mut c := self.peek()
         if c == 45
         {
@@ -221,6 +354,7 @@ impl Parser
         }
         if c == 46
         {
+            isFloat = true
             self.pos = self.pos + 1
             c = self.peek()
             val mut fd := 0
@@ -237,6 +371,7 @@ impl Parser
         }
         if c == 101 || c == 69
         {
+            isFloat = true
             self.pos = self.pos + 1
             c = self.peek()
             if c == 43 || c == 45
@@ -257,6 +392,22 @@ impl Parser
             }
         }
         val text := strlib.SubStr(self.src, start, self.pos - start)
+        if !isFloat
+        {
+            val ok, neg, iv, uv := parseIntegerText(text)
+            if ok
+            {
+                if neg
+                {
+                    r> Value.Int(iv)
+                }
+                if uv > 9223372036854775807
+                {
+                    r> Value.Uint(uv)
+                }
+                r> Value.Int(i64(uv))
+            }
+        }
         r> Value.Num(strlib.ToFloat(text))
     }
 
@@ -548,6 +699,8 @@ fn stringifyD(v Value, depth i64) : string
         Value.Null => { y> "null" }
         Value.Bool(b) => { y> boolText(b) }
         Value.Num(n) => { y> numText(n) }
+        Value.Int(i) => { y> fmt.ToString(i) }
+        Value.Uint(u) => { y> fmt.ToString(u) }
         Value.Str(s) => { y> escapeString(s) }
         Value.Arr(items) =>
         {

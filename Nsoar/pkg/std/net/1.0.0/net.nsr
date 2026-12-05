@@ -40,6 +40,8 @@ intrinsic fn __net_timed_out(h i64) : i64
 
 // UDP 数据报原语（原型：recvfrom 在 I/O 线程池阻塞，带超时用 select）。
 intrinsic fn __net_udp_bind(port i64) : i64
+intrinsic fn __net_udp_bind_on(host string, port i64) : i64
+intrinsic fn __net_udp_set_broadcast(h i64, on i64) : i64
 intrinsic fn __net_udp_port(h i64) : i64
 intrinsic fn __net_udp_sendto(h i64, host string, port i64, data string, len i64) : i64
 intrinsic fn __net_udp_recv(h i64, max i64) : string
@@ -190,6 +192,13 @@ impl Udp {
         __net_set_read_timeout(self.h, ms)
     }
 
+    // SetBroadcast 允许发送广播数据报（SO_BROADCAST）。
+    fn self SetBroadcast(on bool) : bool {
+        val mut v := i64(0)
+        if on { v = 1 }
+        r> __net_udp_set_broadcast(self.h, v) == 1
+    }
+
     // TimedOut 最近一次 ReadFrom 是否因超时返回
     fn self TimedOut() : bool {
         r> __net_timed_out(self.h) == 1
@@ -245,6 +254,11 @@ impl Udp {
 // ListenUDP 绑定 UDP 端口（0 = 内核分配）；失败 panic。
 fn ListenUDP(port i64) : Udp {
     r> Udp { h: __net_udp_bind(port) }
+}
+
+// ListenUDPOn 绑定到指定 IPv4 本地地址（如 "127.0.0.1"；"0.0.0.0" 表示全部）。
+fn ListenUDPOn(host string, port i64) : Udp {
+    r> Udp { h: __net_udp_bind_on(host, port) }
 }
 
 // ============================================================================

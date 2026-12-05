@@ -1437,7 +1437,7 @@ long long nsoar_net_connect(const char* host, long long port) {
  * 先 select 等待可读，避免永久阻塞。
  * ============================================================================ */
 
-long long nsoar_net_udp_bind(long long port) {
+long long nsoar_net_udp_bind_on(const char* host, long long port) {
     nsoar_net_ensure();
     NsoarSock fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd == NSOAR_SOCK_INVALID) nsoar_panic("net.ListenUDP: socket 创建失败");
@@ -1447,6 +1447,16 @@ long long nsoar_net_udp_bind(long long port) {
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (host && *host && strcmp(host, "0.0.0.0") != 0) {
+        if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+#ifdef _WIN32
+            closesocket(fd);
+#else
+            close(fd);
+#endif
+            return 0;
+        }
+    }
     addr.sin_port = htons((unsigned short)port);
     if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
 #ifdef _WIN32
@@ -1464,6 +1474,17 @@ long long nsoar_net_udp_bind(long long port) {
     h->is_udp = 1;
     h->refcount = 1;
     return (long long)(intptr_t)h;
+}
+
+long long nsoar_net_udp_bind(long long port) {
+    return nsoar_net_udp_bind_on(NULL, port);
+}
+
+/* UDP 广播开关（setsockopt SO_BROADCAST）；返回 1 成功。 */
+long long nsoar_net_udp_set_broadcast(long long handle, long long on) {
+    NsoarNetHandle* h = nsoar_net_check(handle, "net.Udp.SetBroadcast: 无效句柄");
+    int v = on ? 1 : 0;
+    return setsockopt(h->fd, SOL_SOCKET, SO_BROADCAST, (const char*)&v, sizeof(v)) == 0 ? 1 : 0;
 }
 
 /* 已绑定端口（0 表示失败）。 */

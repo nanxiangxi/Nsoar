@@ -1,0 +1,44 @@
+// 判定点：JSON 整数按 Int/Uint 精确保留（>2^53 不丢精度），小数仍为 f64；
+// 序列化逐字往返；AsInt/AsFloat 访问器工作正常。
+package main
+impt "fmt"
+impt "json"
+
+fn main()
+{
+    val doc := "{\"a\":9007199254740993,\"b\":18446744073709551615,\"c\":-9223372036854775808,\"d\":1.5}"
+    val v, ok := json.Parse(doc)
+    fmt.Println(fmt.ToString(ok))
+    match v
+    {
+        json.Value.Obj(fields) =>
+        {
+            val a json.Value = fields.get("a")
+            val ai, aok := json.AsInt(a)
+            fmt.Println(fmt.ToString(ai))
+            fmt.Println(fmt.ToString(aok))
+            fmt.Println(json.Stringify(a))
+
+            val b json.Value = fields.get("b")
+            fmt.Println(json.Stringify(b))
+            val bi, bok := json.AsInt(b)
+            fmt.Println(fmt.ToString(bi))
+            fmt.Println(fmt.ToString(bok))
+
+            val c json.Value = fields.get("c")
+            val ci, cok := json.AsInt(c)
+            fmt.Println(fmt.ToString(ci))
+            fmt.Println(fmt.ToString(cok))
+
+            val d json.Value = fields.get("d")
+            val df, dok := json.AsFloat(d)
+            fmt.Println(fmt.ToString(df))
+            fmt.Println(fmt.ToString(dok))
+            fmt.Println(json.Stringify(d))
+        }
+        _ =>
+        {
+            fmt.Println("not-object")
+        }
+    }
+}
