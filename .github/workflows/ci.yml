@@ -311,4 +311,6 @@ jobs:
         if: env.NSOAR_CFLAGS_ASAN != ''
         env:
           NSOAR_CFLAGS: ${{ env.NSOAR_CFLAGS_ASAN }}
+          # 纯计时断言在 qemu+ASan 下不具代表性。
+          NSOAR_TEST_SKIP: "esc/90_cancel_in_cpu_loop,stdlib/11_fmt_sprintf_nsoar,stdlib/13_map_scaling"
         run: Nsoar/bin/nsoar test --asan --target linux-arm64 --sysroot /tmp/armroot examples/test/conformance
