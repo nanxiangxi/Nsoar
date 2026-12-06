@@ -480,16 +480,14 @@ static void* g_ossl_handle_crypto;
 #define SSL_CTRL_SET_TLSEXT_HOSTNAME 55
 #define TLSEXT_NAMETYPE_host_name 0
 
-static int tls_posix_load(void) {
-    if (g_ossl.tried) return g_ossl.ready;
-    g_ossl.tried = 1;
+static void tls_posix_do_load(void) {
     const char* ssl_names[] = {"libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.dylib", NULL};
     const char* crypto_names[] = {"libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so", "libcrypto.dylib", NULL};
     for (int i = 0; ssl_names[i] && !g_ossl_handle_ssl; i++)
         g_ossl_handle_ssl = dlopen(ssl_names[i], RTLD_NOW | RTLD_LOCAL);
     for (int i = 0; crypto_names[i] && !g_ossl_handle_crypto; i++)
         g_ossl_handle_crypto = dlopen(crypto_names[i], RTLD_NOW | RTLD_LOCAL);
-    if (!g_ossl_handle_ssl || !g_ossl_handle_crypto) return 0;
+    if (!g_ossl_handle_ssl || !g_ossl_handle_crypto) return;
 #define TLS_SYM(field, name) g_ossl.field = (void*)dlsym(g_ossl_handle_ssl, name)
     TLS_SYM(TLS_client_method, "TLS_client_method");
     TLS_SYM(TLS_server_method, "TLS_server_method");
@@ -516,10 +514,18 @@ static int tls_posix_load(void) {
     if (!g_ossl.TLS_client_method || !g_ossl.SSL_CTX_new || !g_ossl.SSL_new ||
         !g_ossl.SSL_set_fd || !g_ossl.SSL_connect || !g_ossl.SSL_read ||
         !g_ossl.SSL_write || !g_ossl.SSL_free || !g_ossl.SSL_CTX_free) {
-        return 0;
+        return;
     }
     g_ossl.ready = 1;
-    return 1;
+}
+
+/* pthread_once：并发首次 TLS 连接（I/O 池多线程各自 Connect）时，
+ * 旧实现用裸 `tried` 标志，后到线程看到 tried 但 ready 尚未置位 →
+ * 误报"无法加载 libssl"，连接直接失败（WSL 并发压测 75% 失败）。 */
+static int tls_posix_load(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, tls_posix_do_load);
+    return g_ossl.ready;
 }
 
 static void tls_posix_err(NsoarTls* t, const char* prefix) {
@@ -918,6 +924,8 @@ static void nsoar_tls_read_job(void* p) {
 #else
     int buffered = 0;
 #endif
+    long long deadline_ms = 0;
+    if (t->read_timeout_ms > 0) deadline_ms = nsoar_time_ms() + t->read_timeout_ms;
     if (!buffered && t->read_timeout_ms > 0) {
         int wr = nsoar_net_wait_readable(t->sock, t->read_timeout_ms);
         if (wr == 0) {
@@ -958,14 +966,39 @@ static void nsoar_tls_read_job(void* p) {
         if (saved_flags >= 0) fcntl(t->sock, F_SETFL, saved_flags);
         return;
     }
-    int n = g_ossl.SSL_read(t->ssl, buf, (int)cap);
-    if (saved_flags >= 0) fcntl(t->sock, F_SETFL, saved_flags);
-    if (n > 0) a->out = nsoar_string_new(buf, n);
-    else if (g_ossl.SSL_get_error) {
-        int e = g_ossl.SSL_get_error(t->ssl, n);
-        if (e == 2 /* SSL_ERROR_WANT_READ */) t->last_timed_out = 1;
-        else if (e != 6 /* SSL_ERROR_ZERO_RETURN */) tls_posix_err(t, "TLS 读取失败");
+    /* SSL_read 可能返回 WANT_READ（对端还没把完整 TLS 记录送达、或
+     * 握手后的 session ticket 帧）。旧实现把它直接当超时返回空串，
+     * 并发 keep-alive 下偶发"读超时"。这里在 deadline 内循环等待，
+     * 只有真正到点才置 timed_out。 */
+    for (;;) {
+        int n = g_ossl.SSL_read(t->ssl, buf, (int)cap);
+        if (saved_flags >= 0) fcntl(t->sock, F_SETFL, saved_flags);
+        if (n > 0) {
+            a->out = nsoar_string_new(buf, n);
+            break;
+        }
+        int e = 0;
+        if (g_ossl.SSL_get_error) e = g_ossl.SSL_get_error(t->ssl, n);
+        if (e == 2 /* SSL_ERROR_WANT_READ */) {
+            if (t->read_timeout_ms <= 0) break;
+            long long rem = deadline_ms - nsoar_time_ms();
+            if (rem <= 0) {
+                t->last_timed_out = 1;
+                break;
+            }
+            int wr = nsoar_net_wait_readable(t->sock, (int)rem);
+            if (wr == 0) {
+                t->last_timed_out = 1;
+                break;
+            }
+            if (wr < 0) break;
+            if (saved_flags >= 0) fcntl(t->sock, F_SETFL, saved_flags | O_NONBLOCK);
+            continue;
+        }
+        if (e != 6 /* SSL_ERROR_ZERO_RETURN */ && e != 0) tls_posix_err(t, "TLS 读取失败");
+        break;
     }
+    if (saved_flags >= 0) fcntl(t->sock, F_SETFL, saved_flags);
     free(buf);
 #endif
 }

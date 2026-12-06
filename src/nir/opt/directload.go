@@ -3,6 +3,7 @@ package niropt
 import (
 	"Nsoar/nir"
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -113,8 +114,15 @@ func (o *optimizer) hoistDirectLoadsInFunction(fn *nir.Function) {
 		if len(accessNames) == 0 {
 			continue
 		}
-		// 逐个判定「区间静止」并插入提升
+		// 逐个判定「区间静止」并插入提升。按名字排序：preheader 里的
+		// val_ref/deref 插入顺序直接决定生成的 IR 顺序，遍历 map 会让
+		// 两次构建产生不同字节（可复现构建实测，Windows 门禁抓到）。
+		names := make([]string, 0, len(accessNames))
 		for name := range accessNames {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
 			if o.bodyMutatesArrayIdentity(body, name) {
 				continue
 			}

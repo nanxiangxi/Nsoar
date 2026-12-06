@@ -2553,9 +2553,123 @@ func offsetProbeNames(clangPath, runtimeC string, platform *codegen.TargetPlatfo
 // offsetProbeValues 编译探针并解析出「偏移函数名 → 立即数」。
 // 探针只对每个名字生成一个 `long long probe(void){return <常量>;}`，
 // clang -O0 会直接生成 `movl $N, %eax; retq`，正则取 N 即可。
+// offsetProbeCachePath 返回偏移探针结果的缓存文件路径。
+//
+// 探针每次都要把整份 runtime.c 交给 clang -O2 -S 编译；1558 个 conformance
+// 用例串行/并行跑下来等于重复编译 1558 次同一份运行时源码（实测是测试
+// 启动阶段的主要 CPU 来源，32 核并发时会造成明显的系统负载）。偏移常量
+// 只由运行时源码 + clang + 目标三元组/sysroot + 探针名单决定，可以安全缓存。
+func offsetProbeCachePath(clangPath, runtimeC string, platform *codegen.TargetPlatform, sysroot string, names []string) string {
+	h := sha256.New()
+	h.Write([]byte("offprobe-v1\x00"))
+	h.Write([]byte(clangIdentity(clangPath)))
+	h.Write([]byte{0})
+	h.Write([]byte(platform.Triple))
+	h.Write([]byte{0})
+	h.Write([]byte(sysroot))
+	h.Write([]byte{0})
+	// 运行时源码 + 同目录所有 .c/.inc/.h（include 的头文件分散在这些文件里）
+	dir := filepath.Dir(runtimeC)
+	if entries, err := os.ReadDir(dir); err == nil {
+		var files []string
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			n := e.Name()
+			if strings.HasSuffix(n, ".c") || strings.HasSuffix(n, ".inc") || strings.HasSuffix(n, ".h") {
+				files = append(files, n)
+			}
+		}
+		sort.Strings(files)
+		for _, n := range files {
+			b, err := os.ReadFile(filepath.Join(dir, n))
+			if err != nil {
+				continue
+			}
+			h.Write([]byte(n))
+			h.Write([]byte{0})
+			h.Write(b)
+			h.Write([]byte{0})
+		}
+	} else {
+		return ""
+	}
+	sortedNames := append([]string(nil), names...)
+	sort.Strings(sortedNames)
+	for _, n := range sortedNames {
+		h.Write([]byte(n))
+		h.Write([]byte{0})
+	}
+	key := hex.EncodeToString(h.Sum(nil))[:16]
+	base := os.Getenv("NSOAR_CACHE_DIR")
+	if base == "" {
+		uc, err := os.UserCacheDir()
+		if err != nil || uc == "" {
+			uc = os.TempDir()
+		}
+		base = filepath.Join(uc, "nsoar", "obj")
+	}
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return ""
+	}
+	return filepath.Join(base, "offprobe-"+key+".txt")
+}
+
+func readOffsetProbeCache(path string) map[string]int64 {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	vals := make(map[string]int64)
+	for _, ln := range strings.Split(string(data), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		parts := strings.SplitN(ln, "\t", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		if v, err := strconv.ParseInt(parts[1], 10, 64); err == nil {
+			vals[parts[0]] = v
+		}
+	}
+	if len(vals) == 0 {
+		return nil
+	}
+	return vals
+}
+
+func writeOffsetProbeCache(path string, names []string, vals map[string]int64) {
+	if path == "" || len(vals) == 0 {
+		return
+	}
+	var sb strings.Builder
+	for _, n := range names {
+		if v, ok := vals[n]; ok {
+			fmt.Fprintf(&sb, "%s\t%d\n", n, v)
+		}
+	}
+	tmp := path + ".tmp" + strconv.Itoa(os.Getpid())
+	if err := os.WriteFile(tmp, []byte(sb.String()), 0o644); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+	}
+}
+
 func offsetProbeValues(clangPath, runtimeC string, platform *codegen.TargetPlatform, sysroot string, names []string) map[string]int64 {
 	if len(names) == 0 {
 		return nil
+	}
+	cachePath := offsetProbeCachePath(clangPath, runtimeC, platform, sysroot, names)
+	if vals := readOffsetProbeCache(cachePath); vals != nil {
+		return vals
 	}
 	dir, err := os.MkdirTemp("", "nsoar-offprobe-*")
 	if err != nil {
@@ -2625,6 +2739,7 @@ func offsetProbeValues(clangPath, runtimeC string, platform *codegen.TargetPlatf
 	if len(vals) == 0 {
 		return nil
 	}
+	writeOffsetProbeCache(cachePath, names, vals)
 	return vals
 }
 

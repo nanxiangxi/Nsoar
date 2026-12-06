@@ -322,6 +322,11 @@ func AndroidLinkFlags(sysroot, triple string) []string {
 		out = append(out, "-L"+apiDir, "-B"+apiDir)
 	}
 
+	// NDK 不含 libgcc；clang 驱动对 unknown-linux 默认仍选 libgcc，
+	// 链接期报 "unable to find library -lgcc"。显式选 compiler-rt：
+	// NDK 的 resource-dir 里带 libclang_rt.builtins-<arch>-android.a。
+	out = append(out, "--rtlib=compiler-rt")
+
 	// 2. NDK 自带的 clang resource-dir（compiler-rt / libunwind）
 	if rd := ndkResourceDir(prebuilt); rd != "" {
 		out = append(out, "-resource-dir="+rd)

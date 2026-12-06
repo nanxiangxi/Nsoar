@@ -1502,8 +1502,20 @@ fn clientConnClose(kind i64, h i64)
     __net_close(h)
 }
 
-fn clientConnSetReadTimeout(kind i64, h i64, ms i64)
+// clientConnShutdown 只 teardown 不释放句柄：对端声明不可复用时由
+// KeepAliveRoundTripVia 调用，最终 free 仍由调用方的 KeepAliveClose 完成。
+// （TLS 的 teardown 幂等；free 只能有一次。）
+fn clientConnShutdown(kind i64, h i64)
 {
+    if kind == 1
+    {
+        __tls_close(h)
+        r>
+    }
+    __net_shutdown(h)
+}
+
+fn clientConnSetReadTimeout(kind i64, h i64, ms i64){
     if ms <= 0
     {
         r>
@@ -1839,18 +1851,28 @@ fn KeepAliveRoundTripVia(id i64, baseURL string, proxyURL string, method string,
     val written := clientConnWriteAll(kind, h, req)!
     if written < strlib.Len(req)
     {
-        clientConnClose(kind, h)
+        // 失败时不在这里关闭：连接 id 仍归调用方，由 KeepAliveClose 关闭
+        // 一次。此前在这里 clientConnClose（close+free），调用方随后再
+        // KeepAliveClose 同一 id → use-after-free / double free（ASan
+        // 实测 nsoar_tls_close 读已释放 NsoarTls）。
         r> emptyResponse(), "请求写入不完整"
     }
     val resp, rerr, reusable := readResponse(kind, h, method)!
     if rerr.len() > 0
     {
-        clientConnClose(kind, h)
         r> resp, rerr
     }
-    if !keepAlive || !reusable
+    if !keepAlive
     {
         clientConnClose(kind, h)
+        r> resp, ""
+    }
+    if !reusable
+    {
+        // 对端已声明 Connection: close：立即 teardown，但句柄所有权仍归
+        // 调用方（KeepAliveClose 负责 free 一次）。返回成功，与本轮请求
+        // 的响应语义一致。
+        clientConnShutdown(kind, h)
     }
     r> resp, ""
 }
@@ -1877,7 +1899,8 @@ fn KeepAlivePost(id i64, baseURL string, url string, body string, contentType st
     r> r, e
 }
 
-// KeepAliveClose 关闭连接（幂等；调用后 id 不应再使用）。
+// KeepAliveClose 关闭连接（每个 id 只能关闭一次；调用后 id 失效，
+// 调用方应把保存 id 的变量置 0）。
 fn KeepAliveClose(id i64)
 {
     val h := keepHandle(id)

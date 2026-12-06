@@ -82,6 +82,8 @@ fn Worker(cfg Config, count i64, out Chan<Result>)
                 res.err = e
             }
             http.KeepAliveClose(id)
+            // 关闭后 id 失效：置 0 防止重连失败时结尾再关一次（双重释放）。
+            id = 0
             val nid, ne := DialConfig(cfg)!
             if ne.len() > 0
             {
