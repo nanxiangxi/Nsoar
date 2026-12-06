@@ -163,6 +163,24 @@ func (t *Translator) translateMemPrimitive(fn *nir.Function, block *nir.BasicBlo
 		block.AddInst(&nir.AtomicInst{Op: "load", Result: vr, Ptr: p})
 		return vr, true
 
+	case "atomicLoadAcquire":
+		if len(expr.Args) != 1 {
+			return nil, false
+		}
+		p := t.translateExpr(fn, block, expr.Args[0])
+		vr := &nir.VirtualRegister{ID: t.builder.NewVR()}
+		block.AddInst(&nir.AtomicInst{Op: "loadAcquire", Result: vr, Ptr: p})
+		return vr, true
+
+	case "atomicStoreRelease":
+		if len(expr.Args) != 2 {
+			return nil, false
+		}
+		p := t.translateExpr(fn, block, expr.Args[0])
+		v := t.translateExpr(fn, block, expr.Args[1])
+		block.AddInst(&nir.AtomicInst{Op: "storeRelease", Ptr: p, A: v})
+		return &nir.ConstInt{Val: 0}, true
+
 	case "atomicStore":
 		if len(expr.Args) != 2 {
 			return nil, false

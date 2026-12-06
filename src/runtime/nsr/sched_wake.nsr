@@ -119,17 +119,16 @@ fn chanPublish(c ptr, value i64, single i64) : i64
     // 与 Rust `sync_channel` 的 10ms 持平。
     if single != 0
     {
-        val enq := enqPtr.cast<i64>().load()
-        val deq := c.offset(__chan_off_deq_pos()).cast<i64>().load()
+        // aarch64 弱序：位置推进用 seq_cst（release），值先写。
+        val enq := mem.atomicLoadAcquire(enqPtr)
+        val deq := mem.atomicLoadAcquire(c.offset(__chan_off_deq_pos()))
         if i64(enq) - i64(deq) >= cap
         {
             r> 0 - 1 // 满
         }
         val cell := cells.offset((i64(enq) & (cap - 1)) * cellSz)
         cell.offset(valOff).cast<i64>().store(i64(value))
-        // 位置推进必须在值写入之后（x86 的 store 不会重排到前一条 store 之前；
-        // 读者侧同样靠位置读取得的顺序性）
-        enqPtr.cast<i64>().store(enq + 1)
+        mem.atomicStoreRelease(enqPtr, enq + 1)
         r> 0
     }
     val mut pos := enqPtr.cast<i64>().load()
@@ -181,15 +180,16 @@ fn chanConsume(c ptr, out ptr, single i64) : i64
     // 的位置，槽里的 seq 不再写——两核不再争同一行。
     if single != 0
     {
-        val deq := deqPtr.cast<i64>().load()
-        val enq := c.offset(__chan_off_enq_pos()).cast<i64>().load()
+        // aarch64 弱序：位置用 seq_cst（acquire 读 / release 写）。
+        val deq := mem.atomicLoadAcquire(deqPtr)
+        val enq := mem.atomicLoadAcquire(c.offset(__chan_off_enq_pos()))
         if enq == deq
         {
             r> 0 - 1 // 空
         }
         val cell := cells.offset((i64(deq) & (cap - 1)) * cellSz)
         out.cast<i64>().store(cell.offset(valOff).cast<i64>().load())
-        deqPtr.cast<i64>().store(deq + 1)
+        mem.atomicStoreRelease(deqPtr, deq + 1)
         r> 0
     }
     val mut pos := deqPtr.cast<i64>().load()

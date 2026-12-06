@@ -268,9 +268,9 @@ func (t *Translator) inferCallReturnType(expr *parser.CallExpr) string {
 			return "ptr"
 		case "ptrToInt":
 			return "i64"
-		case "atomicLoad", "atomicAdd", "atomicSub", "atomicCas":
+		case "atomicLoad", "atomicLoadAcquire", "atomicAdd", "atomicSub", "atomicCas":
 			return "i64"
-		case "atomicStore", "atomicFence":
+		case "atomicStore", "atomicStoreRelease", "atomicFence":
 			return "void"
 		case "call":
 			// mem.call<R>(...)：返回类型就是显式类型实参 R（文档 §5.6）

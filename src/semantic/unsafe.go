@@ -52,9 +52,12 @@ var memPrimitives = map[string]memPrimitive{
 	"ptrToInt":   {args: 1, sig: "mem.ptrToInt(p) : int"},
 	"storePtr":   {args: 2, sig: "mem.storePtr(p, v)"},
 	// 原子原语（文档 19_unsafe.md §5.4）：无锁数据结构的地基。
-	// 全部 seq_cst；add/sub 返回新值，cas 返回旧值。
+	// atomicLoad/Store 为 seq_cst；Acquire/Release 版本用于弱序架构
+	// （aarch64）的环形发布/消费协议，x86 上退化为普通 mov。
 	"atomicLoad":  {args: 1, sig: "mem.atomicLoad(p) : int"},
 	"atomicStore": {args: 2, sig: "mem.atomicStore(p, v)"},
+	"atomicLoadAcquire":  {args: 1, sig: "mem.atomicLoadAcquire(p) : int"},
+	"atomicStoreRelease": {args: 2, sig: "mem.atomicStoreRelease(p, v)"},
 	"atomicAdd":   {args: 2, sig: "mem.atomicAdd(p, v) : int"},
 	"atomicSub":   {args: 2, sig: "mem.atomicSub(p, v) : int"},
 	"atomicCas":   {args: 3, sig: "mem.atomicCas(p, old, new) : int"},
@@ -197,7 +200,7 @@ func (a *Analyzer) analyzeMemPrimitive(expr *parser.CallExpr, prim string) bool 
 	// 未知的内存原语
 	if !known {
 		a.diags.Error(expr.GetPos(),
-			"未知的内存原语 'mem.%s'（支持 alloc/zeroed/free/copy/move/zero/realloc/sizeOf/addressOf/dataOf/stringFrom/loadPtr/storePtr/intToPtr/ptrToInt/atomicLoad/atomicStore/atomicAdd/atomicSub/atomicCas/atomicFence/call）", prim)
+			"未知的内存原语 'mem.%s'（支持 alloc/zeroed/free/copy/move/zero/realloc/sizeOf/addressOf/dataOf/stringFrom/loadPtr/storePtr/intToPtr/ptrToInt/atomicLoad/atomicStore/atomicLoadAcquire/atomicStoreRelease/atomicAdd/atomicSub/atomicCas/atomicFence/call）", prim)
 		for _, arg := range expr.Args {
 			a.analyzeExpr(arg)
 		}

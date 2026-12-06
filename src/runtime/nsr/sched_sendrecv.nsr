@@ -260,8 +260,11 @@ fn chanSend(c ptr, value i64) : i64
         c.offset(__chan_off_select_waiters()).cast<i64>().load() == 0
     {
         val enqPtr := c.offset(__chan_off_enq_pos())
-        val enq := enqPtr.cast<i64>().load()
-        val deq := c.offset(__chan_off_deq_pos()).cast<i64>().load()
+        // 位置用 seq_cst 原子访问：aarch64 是弱序，普通 store 允许
+        // 值写入晚于位置推进可见 → 读取方看到 enq 前进但值还是旧的
+        // （arm64 上 10 万条消息丢 13，x86 的 TSO 掩盖了该问题）。
+        val enq := mem.atomicLoadAcquire(enqPtr)
+        val deq := mem.atomicLoadAcquire(c.offset(__chan_off_deq_pos()))
         val cap := i64(c.offset(__chan_off_cap()).cast<i64>().load())
         if i64(enq) - i64(deq) < cap
         {
@@ -270,7 +273,7 @@ fn chanSend(c ptr, value i64) : i64
             val cells := mem.intToPtr(c.offset(__chan_off_cells()).cast<i64>().load())
             val cell := cells.offset((i64(enq) & (cap - 1)) * __chan_cell_sizeof())
             cell.offset(__chan_cell_value_off()).cast<i64>().store(i64(value))
-            enqPtr.cast<i64>().store(enq + 1)
+            mem.atomicStoreRelease(enqPtr, enq + 1)
             tBatchCnt = tBatchCnt + 1
             if waiters != 0 || (tBatchCnt & chanBatchMask()) == 0
             {
@@ -586,8 +589,9 @@ fn chanRecvInto(c ptr, buf ptr) : ptr
         c.offset(__chan_off_select_waiters()).cast<i64>().load() == 0
     {
         val deqPtr := c.offset(__chan_off_deq_pos())
-        val deq := deqPtr.cast<i64>().load()
-        val enq := c.offset(__chan_off_enq_pos()).cast<i64>().load()
+        // 同发送侧：aarch64 弱序，位置必须 seq_cst（acquire/release）。
+        val deq := mem.atomicLoadAcquire(deqPtr)
+        val enq := mem.atomicLoadAcquire(c.offset(__chan_off_enq_pos()))
         if enq != deq
         {
             // 消费前的无锁预读（D294，与发送侧对称）
@@ -597,7 +601,7 @@ fn chanRecvInto(c ptr, buf ptr) : ptr
             val cell := cells.offset((i64(deq) & (cap - 1)) * __chan_cell_sizeof())
             val mv := cell.offset(__chan_cell_value_off()).cast<i64>().load()
             buf.offset(8).cast<i64>().store(mv)
-            deqPtr.cast<i64>().store(deq + 1)
+            mem.atomicStoreRelease(deqPtr, deq + 1)
             buf.cast<i64>().store(1)
             tBatchCnt = tBatchCnt + 1
             if waiters != 0 || (tBatchCnt & chanBatchMask()) == 0

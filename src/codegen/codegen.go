@@ -3008,8 +3008,12 @@ func (cg *Codegen) emitAtomic(inst *nir.AtomicInst) {
 	switch inst.Op {
 	case "load":
 		cg.output.WriteString(fmt.Sprintf("  %sload atomic i64, i8* %s seq_cst, align 8\n", result, ptr))
+	case "loadAcquire":
+		cg.output.WriteString(fmt.Sprintf("  %sload atomic i64, i8* %s acquire, align 8\n", result, ptr))
 	case "store":
 		cg.output.WriteString(fmt.Sprintf("  store atomic i64 %s, i8* %s seq_cst, align 8\n", cg.atomicI64(inst.A), ptr))
+	case "storeRelease":
+		cg.output.WriteString(fmt.Sprintf("  store atomic i64 %s, i8* %s release, align 8\n", cg.atomicI64(inst.A), ptr))
 	case "add", "sub":
 		op := "add"
 		if inst.Op == "sub" {

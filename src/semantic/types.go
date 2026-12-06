@@ -991,10 +991,10 @@ func InferCallType(expr *parser.CallExpr, st *SymbolTable) *core.Type {
 			return core.PtrType
 		case "ptrToInt":
 			return core.I64Type
-		case "atomicLoad", "atomicAdd", "atomicSub", "atomicCas":
+		case "atomicLoad", "atomicLoadAcquire", "atomicAdd", "atomicSub", "atomicCas":
 			// 原子读改写返回 int64（add/sub 是新值，cas 是读到的旧值）
 			return core.I64Type
-		case "atomicStore", "atomicFence":
+		case "atomicStore", "atomicStoreRelease", "atomicFence":
 			return core.VoidType
 		case "call":
 			// mem.call<R>(...)：返回类型就是显式类型实参 R（文档 §5.6）
