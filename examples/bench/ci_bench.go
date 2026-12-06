@@ -38,6 +38,9 @@ var defaultCases = []benchCase{
 	{"primes", "compute/primes/primes", "10000000"},
 	{"hashmap", "data/hashmap/hashmap", "2000000"},
 	{"strings", "data/strings/strings", "100000"},
+	// 并发路径：通道 acquire/release 与 SPSC 快路径改动必须进入性能门禁。
+	{"channel", "concurrency/channel/channel", "1000000"},
+	{"spsc", "concurrency/spsc/spsc", "1000000"},
 }
 
 var (
@@ -53,6 +56,9 @@ var (
 )
 
 var reANSI = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+// 并发基准把 n/ms/sum 打在同一行；ms 是计时，比较校验和时必须剔除。
+var reMs = regexp.MustCompile(`\bms=[0-9]+`)
 
 type langRun struct {
 	times    []float64
@@ -80,7 +86,7 @@ func checksumOf(out string) string {
 			strings.Contains(line, "us=") {
 			continue
 		}
-		return line
+		return reMs.ReplaceAllString(line, "ms=*")
 	}
 	return ""
 }
