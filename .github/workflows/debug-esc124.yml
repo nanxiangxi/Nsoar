@@ -45,18 +45,19 @@ jobs:
       - name: Loop, sample on hang
         run: |
           set -u
-          rm -f /tmp/rc.txt
           for exe in /tmp/esc124 /tmp/esc124_asan; do
             echo "===== binary $exe"
             for i in $(seq 1 20); do
-              rm -f /tmp/rc.txt /tmp/out.txt /tmp/sample.txt
-              ( "$exe" > /tmp/out.txt 2>&1; echo $? > /tmp/rc.txt ) &
+              rm -f /tmp/out.txt /tmp/sample.txt /tmp/rc.txt
+              "$exe" > /tmp/out.txt 2>&1 &
               pid=$!
+              exited=0
               for s in $(seq 1 20); do
-                [ -f /tmp/rc.txt ] && break
+                st=$(ps -p "$pid" -o stat= 2>/dev/null | tr -d '[:space:]')
+                if [ -z "$st" ] || [ "${st#Z}" != "$st" ]; then exited=1; break; fi
                 sleep 1
               done
-              if [ ! -f /tmp/rc.txt ]; then
+              if [ "$exited" = 0 ]; then
                 echo "=== HUNG exe=$exe iter=$i pid=$pid"
                 echo "--- output:"; cat /tmp/out.txt || true
                 echo "--- ps:"; ps -p "$pid" -o pid,stat,etime,command || true
@@ -64,10 +65,11 @@ jobs:
                 /usr/bin/sample "$pid" 3 -file /tmp/sample.txt 2>&1 || true
                 cat /tmp/sample.txt || true
                 kill -9 "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
                 exit 1
               fi
-              wait "$pid" 2>/dev/null || true
-              rc=$(cat /tmp/rc.txt)
+              wait "$pid"
+              rc=$?
               echo "ok iter=$i rc=$rc out=$(tr '\n' ' ' < /tmp/out.txt)"
               if [ "$rc" != "0" ]; then
                 echo "--- rc=$rc output:"; cat /tmp/out.txt
