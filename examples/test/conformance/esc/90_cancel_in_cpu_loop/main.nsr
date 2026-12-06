@@ -21,6 +21,16 @@ fn work() : i64 {
 
 fn main()
 {
+    // 先在**同一台机器/同一负载**下跑一遍完整循环作为基线：CI runner 的
+    // 绝对速度差异很大（arm64 原生 runner 上固定 150ms 阈值曾误判为太慢）。
+    // 取消是否及时应表现为「远小于跑完整个循环」，而不是绝对毫秒数。
+    val full0 := time.NowMs()
+    val fullAcc := work()
+    val fullMs := time.NowMs() - full0
+    if fullAcc < 0
+    {
+        fmt.Println("unexpected-acc")
+    }
     val begin := time.NowMs()
     scope {
         val t := spawn work()
@@ -34,6 +44,7 @@ fn main()
         fmt.Println("canceled")
     }
     val elapsed := time.NowMs() - begin
-    // 跑完 2 亿次迭代约需 200ms+；被取消应当远快于此
-    if elapsed < 150 { fmt.Println("及时退出") } else { fmt.Println("太慢") }
+    // 跑完整循环要 fullMs；被取消应当只花其中很小一部分。
+    // 用两倍余量吸收计时与调度抖动；若取消完全无效，elapsed ≈ fullMs。
+    if elapsed * 2 < fullMs { fmt.Println("及时退出") } else { fmt.Println("太慢") }
 }

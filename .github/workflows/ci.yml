@@ -303,10 +303,10 @@ jobs:
     env:
       NSOAR_NATIVE: "0"
       HOMEBREW_NO_AUTO_UPDATE: "1"
-      # 3 核 macOS runner 上并发/取消压力用例偶发超过默认 10s（本机与
-      # Linux/Windows CI 均正常）；放宽到 30s 只影响超时判定，不掩盖
-      # 真正的死循环（仍会被杀）。
-      NSOAR_TEST_TIMEOUT: "30"
+      # 3 核 macOS runner：并发压到 2，并放宽单用例超时；取消/select 压测
+      # 在满核并发下偶发超时（Linux/Windows 正常）。真正的死循环仍会被杀。
+      NSOAR_TEST_TIMEOUT: "60"
+      NSOAR_TEST_JOBS: "2"
     steps:
       - uses: actions/checkout@v4
 
