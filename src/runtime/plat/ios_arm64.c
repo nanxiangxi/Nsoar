@@ -66,7 +66,8 @@ long long nsoar_plat_futex(void *addr, long long op, long long val, long long ti
     if (op == 0 /* FUTEX_WAIT */) {
         uint32_t us = timeout_ms < 0 ? 0 : (uint32_t)(timeout_ms * 1000);
         int r = __ulock_wait(OP_WAIT64, addr, (uint64_t)val, us);
-        return r < 0 ? -errno : 0;
+        /* ULF_NO_ERRNO：返回值直接是 -errno（不设置 errno）。 */
+        return r < 0 ? (long long)r : 0;
     }
     int count = val <= 0 ? 0x7FFFFFFF : (int)val;
     __ulock_wake(OP_WAIT64 | (count == 0x7FFFFFFF ? ULOCK_WAKE_WAKE_ALL
@@ -77,8 +78,9 @@ long long nsoar_plat_futex(void *addr, long long op, long long val, long long ti
 
 long long nsoar_plat_wait(void *addr, long long expect) {
     int r = __ulock_wait(OP_WAIT64, addr, (uint64_t)expect, 0);
-    /* 0 = 被唤醒；-EINTR/-EALREADY 也视为「值已改变」，返回 1 */
-    return r >= 0 || errno == NSOAR_EINTR || errno == NSOAR_EALREADY;
+    /* ULF_NO_ERRNO：__ulock_wait 直接返回负 errno，不设置 errno。
+       EINTR/EALREADY 都表示等待被取消/值已变化，视为已唤醒。 */
+    return (r == 0 || r == -NSOAR_EINTR || r == -NSOAR_EALREADY) ? 1 : 0;
 }
 
 long long nsoar_plat_wait_timeout(void *addr, long long expect, long long ms) {
