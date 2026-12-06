@@ -670,6 +670,7 @@ intrinsic fn __worker_off_cv() : i64
 intrinsic fn __inject_head_ptr() : i64
 intrinsic fn __inject_n_ptr() : i64
 intrinsic fn __inject_wake_level_ptr() : i64
+intrinsic fn __inject_wake_pending_ptr() : i64
 intrinsic fn __idle_workers_ptr() : i64
 intrinsic fn __rr_next_atomic() : i64
 
@@ -762,6 +763,20 @@ fn injectPush(t ptr)
             injectWakeOne()
         }
     }
+    else if idleWorkers() > 0
+    {
+        // 低积压（逐条 spawn→wait 的常见形态）：立即唤醒一个 idle worker，
+        // 否则任务要等 worker 的 5ms park 超时才被看到。pending 去重保证
+        // 一次 drain 之前最多一次唤醒，风暴下不会退化成逐任务 signal。
+        val pp := mem.intToPtr(__inject_wake_pending_ptr())
+        if mem.atomicCas(pp, 0, 1) == 0
+        {
+            if injectWakeOne() == 0
+            {
+                mem.atomicStore(pp, 0)
+            }
+        }
+    }
 }
 
 val mut gInjectStride i64 = 0
@@ -792,17 +807,18 @@ fn injectStride() : i64
 // 从轮转起点扫描：单个轮转位可能正好落在忙碌 worker 上，导致「唤醒丢失」
 // ——任务积压却无人接手，在少 worker（2~4）场景尤为明显（它们全都忙，
 // 轮转位命中即丢唤醒）。扫描至多 live 个，找到 parked 即停止。
-fn injectWakeOne()
+fn injectWakeOne() : i64
 {
     val live := __workers_live()
     if live <= 0
     {
-        r>
+        r> 0
     }
     val base := __workers_base()
     val wsz := __worker_sizeof()
     val start := __rr_next_atomic()
     val mut k := 0
+    val mut signaled := 0
     for k < live
     {
         val idx := (start + k) % live
@@ -812,6 +828,7 @@ fn injectWakeOne()
         if ok != 0
         {
             nsoar_cond_signal(wCv(w))
+            signaled = 1
         }
         __lock_unlock(wLock(w))
         if ok != 0
@@ -820,6 +837,7 @@ fn injectWakeOne()
         }
         k = k + 1
     }
+    r> signaled
 }
 
 // injectWakeAll 收尾排空：唤醒所有 park 的 worker，让它们去取聚合队列里
@@ -854,12 +872,14 @@ fn injectDrain(self ptr, max i64) : i64
     // 一次 CAS 摘下当前全部任务，再本地遍历一次得到长度与链尾
     // （O(cnt)，但只在每次 drain 时做一次，摊销到每个任务约 1ns）。
     val headPtr := mem.intToPtr(__inject_head_ptr())
+    val wakePendingPtr := mem.intToPtr(__inject_wake_pending_ptr())
     val mut hInt := 0
     for true
     {
         hInt = mem.atomicLoad(headPtr)
         if hInt == 0
         {
+            mem.atomicStore(wakePendingPtr, 0)
             r> 0
         }
         if mem.atomicCas(headPtr, hInt, 0) == hInt
@@ -867,6 +887,8 @@ fn injectDrain(self ptr, max i64) : i64
             break
         }
     }
+    // 本次 drain 已经接手唤醒职责：允许后续 push 再次唤醒。
+    mem.atomicStore(wakePendingPtr, 0)
     val h := mem.intToPtr(hInt)
     val mut cnt := 0
     val mut last := nilPtrValue()

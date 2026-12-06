@@ -442,6 +442,13 @@ static NsoarTask* g_inject_head = NULL;
  * 队列已是 CAS 栈：只有头指针与计数，没有 tail/lock（旧字段已删除）。 */
 static volatile long long g_inject_n = 0;
 static int g_inject_wake_level = 0; /* 积压每增长该阈值就唤醒一个 park 的 worker */
+/* 「聚合队列已有一个未完成的唤醒」去重标志：低积压（逐条 spawn→wait）时
+ * 每次 push 都唤醒一个 idle worker，消除 5ms park 轮询延迟；风暴时由该
+ * 标志把唤醒合并成「每次 drain 一个」，不产生信号风暴。 */
+static volatile long long g_inject_wake_pending = 0;
+long long nsoar_inject_wake_pending_ptr(void) {
+    return (long long)(intptr_t)&g_inject_wake_pending;
+}
 /* 当前 worker 指针的存储已迁到 Nsoar（D247）。 */
 extern NSOAR_THREAD_LOCAL void* nsoar_t_worker;
 #define t_worker ((NsoarWorker*)nsoar_t_worker)
