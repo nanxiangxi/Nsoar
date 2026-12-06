@@ -334,7 +334,7 @@ fn chanCloseImpl(c ptr)
     setChanPtr(c, __chan_off_recv_waiters_tail(), nilPtrValue())
     setChanPtr(c, __chan_off_send_waiters(), nilPtrValue())
     setChanPtr(c, __chan_off_send_waiters_tail(), nilPtrValue())
-    val hasSels := !chanPtr(c, __chan_off_select_waiters()).isNull()
+    val hasSels := !mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters()))).isNull()
     __lock_unlock(c.offset(__chan_off_lock()))
     chanWakeChain(recvs, 0, c)
     if hasSels

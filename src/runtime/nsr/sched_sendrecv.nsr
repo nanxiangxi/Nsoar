@@ -211,7 +211,7 @@ fn flushPendingWake()
     }
     tPendingChan = nilPtrValue()
     mem.atomicFence()
-    val sels := c.offset(__chan_off_select_waiters()).cast<i64>().load()
+    val sels := mem.atomicLoad(c.offset(__chan_off_select_waiters()))
     if tPendingKind == 1
     {
         if mem.atomicLoad(c.offset(__chan_off_recv_waiting())) > 0 || sels != 0
@@ -257,7 +257,7 @@ fn chanSend(c ptr, value i64) : i64
     // 发布后屏障 + 复查接收者。
     if c.offset(__chan_off_spsc()).cast<i32>().load() == 2 &&
         c.offset(__chan_off_closed()).cast<i32>().load() == 0 &&
-        c.offset(__chan_off_select_waiters()).cast<i64>().load() == 0
+        mem.atomicLoad(c.offset(__chan_off_select_waiters())) == 0
     {
         val enqPtr := c.offset(__chan_off_enq_pos())
         // 位置用 seq_cst 原子访问：aarch64 是弱序，普通 store 允许
@@ -279,7 +279,7 @@ fn chanSend(c ptr, value i64) : i64
             {
                 mem.atomicFence()
                 if mem.atomicLoad(c.offset(__chan_off_recv_waiting())) > 0 ||
-                    c.offset(__chan_off_select_waiters()).cast<i64>().load() != 0
+                    mem.atomicLoad(c.offset(__chan_off_select_waiters())) != 0
                 {
                     chanWakeReaders(c, 1, 1, 1)
                 }
@@ -297,7 +297,7 @@ fn chanSend(c ptr, value i64) : i64
                     // 非任务线程不会回到 workerMain，必须在返回前自己补检查。
                     flushPendingWake()
                     mem.atomicFence()
-                    val sels := c.offset(__chan_off_select_waiters()).cast<i64>().load()
+                    val sels := mem.atomicLoad(c.offset(__chan_off_select_waiters()))
                     if mem.atomicLoad(c.offset(__chan_off_recv_waiting())) > 0 || sels != 0
                     {
                         chanWakeReaders(c, 1, 1, 1)
@@ -346,7 +346,7 @@ fn chanSend(c ptr, value i64) : i64
     // 协议决定要不要唤醒（下面已有的逻辑）。等待者只是**可能**需要被
     // 叫醒，不影响能否发布。
     if fastOk && !unbounded &&
-        chanPtr(c, __chan_off_select_waiters()).isNull() &&
+        mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters()))).isNull() &&
         chanI32(c, __chan_off_closed()) == 0
     {
         val pr := chanPublish(c, value, single)
@@ -358,7 +358,7 @@ fn chanSend(c ptr, value i64) : i64
             // 但 select 的等待者可能刚刚挂上去。
             chanFence()
             if mem.atomicLoad(recvWaitPtr(c)) > 0 ||
-                !chanPtr(c, __chan_off_select_waiters()).isNull()
+                !mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters()))).isNull()
             {
                 chanWakeReaders(c, 1, 1, 1)
             }
@@ -414,7 +414,7 @@ fn chanSendSlow(c ptr, value i64, single i64) : i64
                 // 已在「检查」与「发布」之间登记并挂起 → 双方永睡）。
                 chanFence()
                 if mem.atomicLoad(recvWaitPtr(c)) > 0 ||
-                    !chanPtr(c, __chan_off_select_waiters()).isNull()
+                    !mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters()))).isNull()
                 {
                     chanWakeReaders(c, 1, 1, 1)
                 }
@@ -538,7 +538,7 @@ fn chanSendSlow(c ptr, value i64, single i64) : i64
     {
         nsoar_cond_broadcast(c.offset(__chan_off_cv()))
     }
-    val hasSels := !chanPtr(c, __chan_off_select_waiters()).isNull()
+    val hasSels := !mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters()))).isNull()
     val hasAny := hasSels ||
         !chanPtr(c, __chan_off_recv_waiters()).isNull() ||
         chanI32(c, __chan_off_cv_waiters()) > 0
@@ -586,7 +586,7 @@ fn chanRecvInto(c ptr, buf ptr) : ptr
     // 等待者 / 空（落回通用路径）三种情况照旧。
     if c.offset(__chan_off_spsc()).cast<i32>().load() == 2 &&
         c.offset(__chan_off_closed()).cast<i32>().load() == 0 &&
-        c.offset(__chan_off_select_waiters()).cast<i64>().load() == 0
+        mem.atomicLoad(c.offset(__chan_off_select_waiters())) == 0
     {
         val deqPtr := c.offset(__chan_off_deq_pos())
         // 同发送侧：aarch64 弱序，位置必须 seq_cst（acquire/release）。
@@ -608,7 +608,7 @@ fn chanRecvInto(c ptr, buf ptr) : ptr
             {
                 mem.atomicFence()
                 if mem.atomicLoad(c.offset(__chan_off_send_waiting())) > 0 ||
-                    c.offset(__chan_off_select_waiters()).cast<i64>().load() != 0
+                    mem.atomicLoad(c.offset(__chan_off_select_waiters())) != 0
                 {
                     chanWakeWriters(c, 1, 1)
                 }
@@ -623,7 +623,7 @@ fn chanRecvInto(c ptr, buf ptr) : ptr
                 {
                     flushPendingWake()
                     mem.atomicFence()
-                    val sels := c.offset(__chan_off_select_waiters()).cast<i64>().load()
+                    val sels := mem.atomicLoad(c.offset(__chan_off_select_waiters()))
                     if mem.atomicLoad(c.offset(__chan_off_send_waiting())) > 0 || sels != 0
                     {
                         chanWakeWriters(c, 1, 1)
@@ -656,7 +656,7 @@ fn chanRecvInto(c ptr, buf ptr) : ptr
     val outv := buf.offset(8)
     if fastOk &&
         chanI32(c, __chan_off_unbounded()) == 0 &&
-        chanPtr(c, __chan_off_select_waiters()).isNull() &&
+        mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters()))).isNull() &&
         chanI32(c, __chan_off_closed()) == 0 &&
         chanConsume(c, outv, single) == 0
     {
@@ -717,7 +717,7 @@ fn chanRecv(c ptr) : ptr
     // 取走后 fence+复查会唤醒写者（注册-检查协议保证不丢唤醒）。
     // 无界通道强制慢路径（锁内与扩容互斥）。
     if fastOk && !unbounded &&
-        chanPtr(c, __chan_off_select_waiters()).isNull() &&
+        mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters()))).isNull() &&
         chanI32(c, __chan_off_closed()) == 0 &&
         chanConsume(c, out, single) == 0
     {
@@ -753,7 +753,7 @@ fn chanRecvSlow(c ptr, single i64, out ptr) : ptr
     // 预算由 chanSpinBudget 自适应（主线程连续空手两次就退回短预算）。
     if chanFastDisabled() == 0 &&
         chanI32(c, __chan_off_unbounded()) == 0 &&
-        chanPtr(c, __chan_off_select_waiters()).isNull() && chanI32(c, __chan_off_closed()) == 0
+        mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters()))).isNull() && chanI32(c, __chan_off_closed()) == 0
     {
         val mut sp := 0
         val budget := chanSpinBudget(single)
@@ -891,7 +891,7 @@ fn chanRecvSlow(c ptr, single i64, out ptr) : ptr
         mem.atomicSub(recvWaitPtr(c), 1)
         nsoar_worker_block_end()
     }
-    val hasSels := !chanPtr(c, __chan_off_select_waiters()).isNull()
+    val hasSels := !mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters()))).isNull()
     val hasAny := hasSels ||
         !chanPtr(c, __chan_off_send_waiters()).isNull() ||
         chanI32(c, __chan_off_cv_waiters()) > 0

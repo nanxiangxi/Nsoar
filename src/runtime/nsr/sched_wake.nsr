@@ -350,7 +350,7 @@ fn chanWakeSelects(c ptr, hasSels i64)
     val tasks := mem.alloc(64 * 8)
     val mut ns := 0
     __lock_lock(c.offset(__chan_off_lock()))
-    val mut reg := chanPtr(c, __chan_off_select_waiters())
+    val mut reg := mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters())))
     for !reg.isNull() && ns < 64
     {
         val sel := mem.loadPtr(reg.offset(__selreg_off_sel()))
@@ -434,7 +434,7 @@ fn chanWakeReaders(c ptr, hasAny i64, hasSels i64, maxTasks i64)
     }
     if hasSels != 0
     {
-        val mut reg := chanPtr(c, __chan_off_select_waiters())
+        val mut reg := mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters())))
         for !reg.isNull() && ns < 64
         {
             val sel := mem.loadPtr(reg.offset(__selreg_off_sel()))

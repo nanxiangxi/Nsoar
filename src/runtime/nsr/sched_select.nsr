@@ -52,8 +52,8 @@ fn selRegister(s ptr)
             }
             mem.storePtr(reg.offset(__selreg_off_sel()), s)
             __lock_lock(c.offset(__chan_off_lock()))
-            mem.storePtr(reg.offset(__selreg_off_next()), chanPtr(c, __chan_off_select_waiters()))
-            setChanPtr(c, __chan_off_select_waiters(), reg)
+            mem.storePtr(reg.offset(__selreg_off_next()), mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters()))))
+            mem.atomicStore(c.offset(__chan_off_select_waiters()), mem.ptrToInt(reg))
             __lock_unlock(c.offset(__chan_off_lock()))
         }
         i = i + 1
@@ -75,7 +75,7 @@ fn selUnregister(s ptr)
             __lock_lock(c.offset(__chan_off_lock()))
             // 链上按 sel 反查；找不到说明已被唤醒方摘走
             val mut prev := nilPtrValue()
-            val mut cur := chanPtr(c, __chan_off_select_waiters())
+            val mut cur := mem.intToPtr(mem.atomicLoad(c.offset(__chan_off_select_waiters())))
             for !cur.isNull()
             {
                 if mem.loadPtr(cur.offset(__selreg_off_sel())) == s
@@ -90,7 +90,7 @@ fn selUnregister(s ptr)
                 val nx := mem.loadPtr(cur.offset(__selreg_off_next()))
                 if prev.isNull()
                 {
-                    setChanPtr(c, __chan_off_select_waiters(), nx)
+                    mem.atomicStore(c.offset(__chan_off_select_waiters()), mem.ptrToInt(nx))
                 }
                 else
                 {
