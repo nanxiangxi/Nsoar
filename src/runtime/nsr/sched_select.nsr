@@ -182,6 +182,12 @@ fn selWait(h ptr, nonBlocking i64) : i64
             mem.storePtr(self.offset(__task_off_block_obj()), nilPtrValue())
         }
         selRegister(h)
+        // 注册与发送方「发布后检查」构成 Dekker：发送方在发布值后
+        // 检查 select_waiters（fence + seq_cst load）。如果它没看到
+        // 本次注册，那么我们的扫描必须看到它已发布的值；否则双方都
+        // 会「错过」对方而永久挂起。因此注册之后、扫描之前必须有
+        // 一条 seq_cst fence（仅靠两个不同变量的 seq_cst 访问不够）。
+        mem.atomicFence()
         val ready := selScan(h)
         if ready >= 0
         {
@@ -222,6 +228,8 @@ fn selWait(h ptr, nonBlocking i64) : i64
             // 可能观察到「发送方已写入但未看到我的注册」；反序会让二者
             // 之间到达的数据永久丢失唤醒。
             selRegister(h)
+            // 同 stateless 分支：Dekker 需要注册与扫描之间的 seq_cst fence。
+            mem.atomicFence()
             val ready := selScan(h)
             if ready >= 0
             {
