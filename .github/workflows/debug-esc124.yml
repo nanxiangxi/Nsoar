@@ -70,7 +70,7 @@ jobs:
               fi
               wait "$pid"
               rc=$?
-              echo "ok iter=$i rc=$rc out=$(tr '\n' ' ' < /tmp/out.txt)"
+              echo "ok iter=$i rc=$rc last=$(tail -1 /tmp/out.txt)"
               if [ "$rc" != "0" ]; then
                 echo "--- rc=$rc output:"; cat /tmp/out.txt
                 exit 1
