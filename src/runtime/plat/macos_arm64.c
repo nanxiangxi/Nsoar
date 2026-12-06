@@ -31,7 +31,7 @@ struct nsoar_timespec {
 extern int nanosleep(const struct nsoar_timespec *req, struct nsoar_timespec *rem);
 extern long sysconf(int name);
 extern void *pthread_self(void);
-extern unsigned int mach_thread_self(void);
+extern unsigned int pthread_mach_thread_np(void *);
 extern int *__error(void);
 #define errno (*__error())
 #define _SC_NPROCESSORS_ONLN 58
@@ -69,8 +69,10 @@ long long nsoar_plat_cpu_count(void) {
 }
 
 long long nsoar_plat_tid(void) {
-    /* mach thread port 转成整数：同一线程恒定，不同线程不同 */
-    return (long)(uintptr_t)mach_thread_self();
+    /* 必须用 pthread_mach_thread_np：mach_thread_self() 每次调用都会创建
+     * 一份 mach port send right，频繁取 tid 会泄漏 IPC 空间，最终让
+     * ulock/pthread 操作失败（macOS 长跑并发用例随机挂起的根因）。 */
+    return (long)(uintptr_t)pthread_mach_thread_np(pthread_self());
 }
 
 long long nsoar_plat_futex(void *addr, long long op, long long val, long long timeout_ms) {
