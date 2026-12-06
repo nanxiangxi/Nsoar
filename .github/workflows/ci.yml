@@ -370,7 +370,7 @@ jobs:
 
       - name: Leak suite
         working-directory: src
-        run: ../examples/test/leak/run.sh
+        run: bash ../examples/test/leak/run.sh
 
       - name: Toolchain & productivity e2e
         run: |
