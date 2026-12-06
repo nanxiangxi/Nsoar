@@ -1,0 +1,76 @@
+name: debug-esc124
+
+on:
+  workflow_dispatch:
+
+jobs:
+  debug:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      NSOAR_NATIVE: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+      - name: Install LLVM
+        run: |
+          set -eu
+          brew update
+          if ! brew install llvm; then
+            brew install llvm@18
+            P="$(brew --prefix llvm@18)"
+          else
+            P="$(brew --prefix llvm)"
+          fi
+          echo "LLVM_PREFIX=$P"
+          bash toolchain/macos/setup.sh "$P"
+          echo "NSOAR_TOOLCHAIN=$GITHUB_WORKSPACE/toolchain/macos" >> "$GITHUB_ENV"
+          echo "NSOAR_MACOS_CLANG=$P/bin/clang" >> "$GITHUB_ENV"
+          "$P/bin/clang" --version
+      - name: Build compiler and stdlib
+        working-directory: src
+        run: |
+          mkdir -p ../Nsoar/bin
+          go build -o ../Nsoar/bin/nsoar .
+          ../Nsoar/bin/nsoar std
+      - name: Build test binaries
+        working-directory: src
+        run: |
+          ../Nsoar/bin/nsoar build ../examples/test/conformance/esc/124_select_wake_finish_race/main.nsr -o /tmp/esc124
+          ../Nsoar/bin/nsoar build --asan ../examples/test/conformance/esc/124_select_wake_finish_race/main.nsr -o /tmp/esc124_asan
+      - name: Loop, sample on hang
+        run: |
+          set -u
+          rm -f /tmp/rc.txt
+          for exe in /tmp/esc124 /tmp/esc124_asan; do
+            echo "===== binary $exe"
+            for i in $(seq 1 20); do
+              rm -f /tmp/rc.txt /tmp/out.txt /tmp/sample.txt
+              ( "$exe" > /tmp/out.txt 2>&1; echo $? > /tmp/rc.txt ) &
+              pid=$!
+              for s in $(seq 1 20); do
+                [ -f /tmp/rc.txt ] && break
+                sleep 1
+              done
+              if [ ! -f /tmp/rc.txt ]; then
+                echo "=== HUNG exe=$exe iter=$i pid=$pid"
+                echo "--- output:"; cat /tmp/out.txt || true
+                echo "--- ps:"; ps -p "$pid" -o pid,stat,etime,command || true
+                echo "--- sample:"
+                /usr/bin/sample "$pid" 3 -file /tmp/sample.txt 2>&1 || true
+                cat /tmp/sample.txt || true
+                kill -9 "$pid" 2>/dev/null || true
+                exit 1
+              fi
+              wait "$pid" 2>/dev/null || true
+              rc=$(cat /tmp/rc.txt)
+              echo "ok iter=$i rc=$rc out=$(tr '\n' ' ' < /tmp/out.txt)"
+              if [ "$rc" != "0" ]; then
+                echo "--- rc=$rc output:"; cat /tmp/out.txt
+                exit 1
+              fi
+            done
+          done
+          echo "NO HANG"

@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   # 按需分组手动触发（公开仓库的托管 runner 免费；macOS ×10 仍需限量）。
   #   core=true        Linux/Windows 核心门禁（默认）
