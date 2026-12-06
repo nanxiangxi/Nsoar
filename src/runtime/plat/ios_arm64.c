@@ -38,6 +38,9 @@ extern int __ulock_wake(uint32_t op, void *addr, uint64_t wake_value);
 
 /* 64 位比较等待（Nsoar 的等待槽是 8 字节） */
 #define OP_WAIT64 (UL_COMPARE_AND_WAIT64 | ULF_NO_ERRNO)
+/* 唤醒 op 不能带 ULF_NO_ERRNO（它是 wait 专用标志；带上会被
+ * 内核按无效操作拒绝，wake 静默失败 → 所有等待永久挂起）。 */
+#define OP_WAKE64 UL_COMPARE_AND_WAIT64
 
 long long nsoar_plat_sleep(long long ms) {
     if (ms <= 0) {
@@ -72,7 +75,7 @@ long long nsoar_plat_futex(void *addr, long long op, long long val, long long ti
         return r < 0 ? (long long)r : 0;
     }
     int count = val <= 0 ? 0x7FFFFFFF : (int)val;
-    __ulock_wake(OP_WAIT64 | (count == 0x7FFFFFFF ? ULOCK_WAKE_WAKE_ALL
+    __ulock_wake(OP_WAKE64 | (count == 0x7FFFFFFF ? ULOCK_WAKE_WAKE_ALL
                                                   : ULOCK_WAKE_WAKE_ONE),
                  addr, 0);
     return 0;
@@ -95,6 +98,6 @@ long long nsoar_plat_wait_timeout(void *addr, long long expect, long long ms) {
 }
 
 void nsoar_plat_wake(void *addr, long long n) {
-    uint32_t op = OP_WAIT64 | (n <= 0 ? ULOCK_WAKE_WAKE_ALL : ULOCK_WAKE_WAKE_ONE);
+    uint32_t op = OP_WAKE64 | (n <= 0 ? ULOCK_WAKE_WAKE_ALL : ULOCK_WAKE_WAKE_ONE);
     __ulock_wake(op, addr, 0);
 }
