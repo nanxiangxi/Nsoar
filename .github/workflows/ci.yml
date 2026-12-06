@@ -303,14 +303,10 @@ jobs:
     env:
       NSOAR_NATIVE: "0"
       HOMEBREW_NO_AUTO_UPDATE: "1"
-      # 3 核 macOS runner：并发压到 2，并放宽单用例超时；取消/select 压测
-      # 在满核并发下偶发超时（Linux/Windows 正常）。真正的死循环仍会被杀。
+      # 3 核 macOS runner：并发压到 2、单用例超时放宽到 60s，吸收 runner
+      # 抖动；真正的死循环仍会被杀。
       NSOAR_TEST_TIMEOUT: "60"
       NSOAR_TEST_JOBS: "2"
-      # 已知 macOS 专属问题（非弱序）：select 被双通道同时唤醒、任务结束
-      # 回收后偶发挂起（Linux/Windows/arm64 Linux 均通过）。先跳过以保持
-      # 门禁可信，跟踪项见 docs/语言文档/已知限制总览.md。
-      NSOAR_TEST_SKIP: "esc/124_select_wake_finish_race"
     steps:
       - uses: actions/checkout@v4
 
