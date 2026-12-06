@@ -131,29 +131,29 @@ fn chanPublish(c ptr, value i64, single i64) : i64
         mem.atomicStoreRelease(enqPtr, enq + 1)
         r> 0
     }
-    val mut pos := enqPtr.cast<i64>().load()
+    val mut pos := mem.atomicLoadAcquire(enqPtr)
     for true
     {
         val cell := cells.offset((i64(pos) & (cap - 1)) * cellSz)
-        val seq := cell.offset(seqOff).cast<i64>().load()
+        val seq := mem.atomicLoadAcquire(cell.offset(seqOff))
         val dif := seq - 2 * pos
         if dif == 0
         {
             if single != 0
             {
                 // SPSC：唯一写者，位置行是生产者私有行，无需原子 RMW
-                enqPtr.cast<i64>().store(pos + 1)
+                mem.atomicStoreRelease(enqPtr, pos + 1)
                 cell.offset(valOff).cast<i64>().store(i64(value))
-                cell.offset(seqOff).cast<i64>().store(2 * pos + 1)
+                mem.atomicStoreRelease(cell.offset(seqOff), 2 * pos + 1)
                 r> 0
             }
             if mem.atomicCas(enqPtr, i64(pos), i64(pos + 1)) == i64(pos)
             {
                 cell.offset(valOff).cast<i64>().store(i64(value))
-                cell.offset(seqOff).cast<i64>().store(2 * pos + 1)
+                mem.atomicStoreRelease(cell.offset(seqOff), 2 * pos + 1)
                 r> 0
             }
-            pos = enqPtr.cast<i64>().load()
+            pos = mem.atomicLoadAcquire(enqPtr)
         }
         else if dif < 0
         {
@@ -161,7 +161,7 @@ fn chanPublish(c ptr, value i64, single i64) : i64
         }
         else
         {
-            pos = enqPtr.cast<i64>().load()
+            pos = mem.atomicLoadAcquire(enqPtr)
         }
     }
     r> 0 - 1
@@ -192,28 +192,28 @@ fn chanConsume(c ptr, out ptr, single i64) : i64
         mem.atomicStoreRelease(deqPtr, deq + 1)
         r> 0
     }
-    val mut pos := deqPtr.cast<i64>().load()
+    val mut pos := mem.atomicLoadAcquire(deqPtr)
     for true
     {
         val cell := cells.offset((i64(pos) & (cap - 1)) * cellSz)
-        val seq := cell.offset(seqOff).cast<i64>().load()
+        val seq := mem.atomicLoadAcquire(cell.offset(seqOff))
         val dif := seq - (2 * pos + 1)
         if dif == 0
         {
             if single != 0
             {
-                deqPtr.cast<i64>().store(pos + 1)
+                mem.atomicStoreRelease(deqPtr, pos + 1)
                 out.cast<i64>().store(cell.offset(valOff).cast<i64>().load())
-                cell.offset(seqOff).cast<i64>().store(2 * (pos + i64(cap)))
+                mem.atomicStoreRelease(cell.offset(seqOff), 2 * (pos + i64(cap)))
                 r> 0
             }
             if mem.atomicCas(deqPtr, i64(pos), i64(pos + 1)) == i64(pos)
             {
                 out.cast<i64>().store(cell.offset(valOff).cast<i64>().load())
-                cell.offset(seqOff).cast<i64>().store(2 * (pos + i64(cap)))
+                mem.atomicStoreRelease(cell.offset(seqOff), 2 * (pos + i64(cap)))
                 r> 0
             }
-            pos = deqPtr.cast<i64>().load()
+            pos = mem.atomicLoadAcquire(deqPtr)
         }
         else if dif < 0
         {
@@ -221,7 +221,7 @@ fn chanConsume(c ptr, out ptr, single i64) : i64
         }
         else
         {
-            pos = deqPtr.cast<i64>().load()
+            pos = mem.atomicLoadAcquire(deqPtr)
         }
     }
     r> 0 - 1
