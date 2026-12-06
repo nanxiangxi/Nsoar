@@ -31,12 +31,12 @@ fn main()
         val a Chan<i64> = chan.new(1)
         val b Chan<i64> = chan.new(1)
         val t := spawn pick(a.clone(), b.clone())
-        if r < 5 || r % 1000 == 0 { io.Eprintln("iter " + fmt.ToString(r) + " spawned") }
+        io.Eprintln("iter " + fmt.ToString(r) + " spawned")
         a.send(1)!
         b.send(1)!
-        if r < 5 || r % 1000 == 0 { io.Eprintln("iter " + fmt.ToString(r) + " sent") }
+        io.Eprintln("iter " + fmt.ToString(r) + " sent")
         sum = sum + t.wait()!
-        if r < 5 || r % 1000 == 0 { io.Eprintln("iter " + fmt.ToString(r) + " waited=" + fmt.ToString(sum)) }
+        io.Eprintln("iter " + fmt.ToString(r) + " waited=" + fmt.ToString(sum))
         r = r + 1
     }
     fmt.Println(fmt.ToString(sum))
