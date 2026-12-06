@@ -2752,6 +2752,12 @@ func offsetProbeValues(clangPath, runtimeC string, platform *codegen.TargetPlatf
 func findRuntimeStubs(runtimeC string, platform *codegen.TargetPlatform) []string {
 	dir := filepath.Join(filepath.Dir(runtimeC), "plat")
 	osName := platform.OS
+	// Platform.OS 对 macOS 是 "darwin"，而平台桩文件按 "macos_*.c" 命名；
+	// 不映射会退回 posix_common.c（全局 mutex + pthread condvar），
+	// 既慢（每次 park 5ms 轮询）又没用上 `__ulock_wait` 快速路径。
+	if osName == "darwin" {
+		osName = "macos"
+	}
 	arch := platform.Arch
 	switch arch {
 	case "x86_64":
