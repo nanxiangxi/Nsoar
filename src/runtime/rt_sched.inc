@@ -283,7 +283,11 @@ typedef struct NsoarWorker {
 } NsoarWorker;
 
 /* 自旋提示：短任务风暴下让 worker 先自旋再 park，避免每任务一次内核唤醒交互 */
-#if defined(_MSC_VER)
+/* ARM 目标（Windows ARM64 也定义 _MSC_VER）没有 _mm_pause：先按架构排除，
+ * 否则 Windows ARM64 上会因 '_mm_pause' 未声明而编译失败。 */
+#if defined(__aarch64__) || defined(__arm__)
+#define NSOAR_PAUSE() ((void)0)
+#elif defined(_MSC_VER)
 #define NSOAR_PAUSE() _mm_pause()
 #elif defined(__x86_64__) || defined(__i386__)
 #define NSOAR_PAUSE() __builtin_ia32_pause()
