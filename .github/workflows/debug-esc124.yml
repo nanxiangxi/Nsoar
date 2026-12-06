@@ -13,6 +13,40 @@ jobs:
       NSOAR_NATIVE: "0"
     steps:
       - uses: actions/checkout@v4
+      - name: Probe ulock primitives
+        run: |
+          set -eu
+          cat > /tmp/ulockprobe.c <<'C'
+          #include <pthread.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <unistd.h>
+          extern int __ulock_wait(uint32_t op, void *addr, uint64_t value, uint32_t timeout_us);
+          extern int __ulock_wake(uint32_t op, void *addr, uint64_t wake_value);
+          static volatile long long v;
+          static void* waiter(void *arg) {
+              int r = __ulock_wait(5 | 0x01000000, (void*)&v, 2, 0);
+              printf("waiter ret=%d\n", r);
+              return 0;
+          }
+          int main(int argc, char **argv) {
+              uint32_t wakeop = 5 | 0x0200;
+              if (argc > 1) wakeop |= 0x01000000; /* 旧行为：wake 也带 ULF_NO_ERRNO */
+              v = 2;
+              pthread_t t;
+              pthread_create(&t, 0, waiter, 0);
+              usleep(200000);
+              v = 0;
+              int w = __ulock_wake(wakeop, (void*)&v, 0);
+              printf("wake ret=%d op=0x%x\n", w, wakeop);
+              pthread_join(t, 0);
+              puts("ulock probe done");
+              return 0;
+          }
+          C
+          clang -O1 -o /tmp/ulockprobe /tmp/ulockprobe.c
+          /tmp/ulockprobe; echo "probe1 rc=$?"
+          /tmp/ulockprobe old; echo "probe2(wake+NO_ERRNO) rc=$?"
       - uses: actions/setup-go@v5
         with:
           go-version-file: src/go.mod
