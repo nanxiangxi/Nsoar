@@ -15,38 +15,50 @@ jobs:
       - uses: actions/checkout@v4
       - name: Probe ulock primitives
         run: |
-          set -eu
+          set -u
           cat > /tmp/ulockprobe.c <<'C'
           #include <pthread.h>
           #include <stdint.h>
           #include <stdio.h>
+          #include <time.h>
           #include <unistd.h>
           extern int __ulock_wait(uint32_t op, void *addr, uint64_t value, uint32_t timeout_us);
           extern int __ulock_wake(uint32_t op, void *addr, uint64_t wake_value);
           static volatile long long v;
+          static uint32_t g_wait_op;
+          static int g_ret;
           static void* waiter(void *arg) {
-              int r = __ulock_wait(5 | 0x01000000, (void*)&v, 2, 0);
-              printf("waiter ret=%d\n", r);
+              struct timespec a, b;
+              clock_gettime(CLOCK_MONOTONIC, &a);
+              g_ret = __ulock_wait(g_wait_op, (void*)&v, 2, 300000);
+              clock_gettime(CLOCK_MONOTONIC, &b);
+              printf("  waiter ret=%d elapsed_ms=%ld\n", g_ret,
+                     (long)((b.tv_sec-a.tv_sec)*1000 + (b.tv_nsec-a.tv_nsec)/1000000));
               return 0;
           }
-          int main(int argc, char **argv) {
-              uint32_t wakeop = 5 | 0x0200;
-              if (argc > 1) wakeop |= 0x01000000; /* 旧行为：wake 也带 ULF_NO_ERRNO */
-              v = 2;
+          static void run(const char *name, uint32_t wop, uint32_t kop) {
+              v = 2; g_wait_op = wop; g_ret = 999;
+              printf("--- %s wait_op=0x%x wake_op=0x%x\n", name, wop, kop);
               pthread_t t;
               pthread_create(&t, 0, waiter, 0);
-              usleep(200000);
+              usleep(100000);
               v = 0;
-              int w = __ulock_wake(wakeop, (void*)&v, 0);
-              printf("wake ret=%d op=0x%x\n", w, wakeop);
+              int w = __ulock_wake(kop, (void*)&v, 0);
+              printf("  wake ret=%d\n", w);
               pthread_join(t, 0);
+          }
+          int main(void) {
+              setvbuf(stdout, 0, _IONBF, 0);
+              run("A noerr-wait plain-wakeall", 5|0x01000000, 5|0x0200);
+              run("B noerr-wait noerr-wakeall", 5|0x01000000, 5|0x01000000|0x0200);
+              run("C plain-wait plain-wakeall", 5, 5|0x0200);
+              run("D plain-wait wake-one", 5, 5|0x0100);
               puts("ulock probe done");
               return 0;
           }
           C
           clang -O1 -o /tmp/ulockprobe /tmp/ulockprobe.c
-          /tmp/ulockprobe; echo "probe1 rc=$?"
-          /tmp/ulockprobe old; echo "probe2(wake+NO_ERRNO) rc=$?"
+          /tmp/ulockprobe; echo "probe rc=$?"
       - uses: actions/setup-go@v5
         with:
           go-version-file: src/go.mod
