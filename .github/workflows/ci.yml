@@ -9,6 +9,7 @@ on:
   #   macos=true       macOS 14/15 全量
   #   arm64=true       Linux arm64 qemu 全量
   #   arm64native=true Linux arm64 原生 runner 全量
+  #   winarm=true      Windows ARM64 原生 runner 全量
   workflow_dispatch:
     inputs:
       core:
@@ -29,6 +30,10 @@ on:
         default: false
       arm64native:
         description: "运行 Linux arm64 原生 runner 验证"
+        type: boolean
+        default: false
+      winarm:
+        description: "运行 Windows ARM64 原生 runner 验证"
         type: boolean
         default: false
 
@@ -485,6 +490,58 @@ jobs:
 
       - name: Conformance ASan (native arm64)
         run: Nsoar/bin/nsoar test --asan examples/test/conformance
+
+  # Windows ARM64 原生 runner（公开仓库可用，2026-12 起):与 x64 Windows
+  # 同一 MSVC ABI，但走 aarch64-pc-windows-msvc + 原生 ARM64 工具链。
+  # 注意：Windows ARM64 上 _MSC_VER 也有定义但没有 _mm_pause，运行时
+  # NSOAR_PAUSE 已按架构先判为 no-op。
+  nsoar-windows-arm64:
+    name: nsoar-windows-arm64
+    runs-on: windows-11-arm
+    if: github.event_name == 'workflow_dispatch' && inputs.winarm
+    timeout-minutes: 60
+    env:
+      NSOAR_NATIVE: "0"
+      NSOAR_NO_LTO: "1"
+    defaults:
+      run:
+        working-directory: src
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+
+      - name: Toolchain
+        run: |
+          clang --version
+          llvm-ar --version
+          command -v link.exe || true
+
+      - name: Build compiler and stdlib
+        run: |
+          mkdir -p ../Nsoar/bin
+          go build -o ../Nsoar/bin/nsoar.exe .
+          ../Nsoar/bin/nsoar.exe version
+          ../Nsoar/bin/nsoar.exe std
+
+      - name: Conformance (native arm64)
+        run: ../Nsoar/bin/nsoar.exe test ../examples/test/conformance
+
+      - name: Conformance ASan (native arm64)
+        run: ../Nsoar/bin/nsoar.exe test --asan ../examples/test/conformance
+
+      - name: Tool smokes
+        run: |
+          bash ../examples/tools/ssg/smoke.sh
+          bash ../examples/tools/kvstore/smoke.sh
+          bash ../examples/tools/svm/smoke.sh
+          bash ../examples/tools/manifest/smoke.sh
+          bash ../examples/tools/zpack/smoke.sh
+          bash ../examples/tools/cfg/smoke.sh
+          bash ../examples/test/demo_smoke.sh
 
   # 移动端构建 smoke：GitHub 托管 runner 没有真机/模拟器运行环境，
   # 这里验证「交叉构建产物 + 平台能力门禁（tls/进程 API 编译期拒绝）」。

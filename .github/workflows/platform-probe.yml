@@ -51,20 +51,12 @@ jobs:
         run: |
           uname -m
           go version
-      - name: Install LLVM
+      - name: Toolchain (system clang; brew LLVM on Intel runner is too slow)
         run: |
           set -eu
-          brew update
-          if ! brew install llvm; then
-            brew install llvm@18
-            P="$(brew --prefix llvm@18)"
-          else
-            P="$(brew --prefix llvm)"
-          fi
-          bash toolchain/macos/setup.sh "$P"
-          echo "NSOAR_TOOLCHAIN=$GITHUB_WORKSPACE/toolchain/macos" >> "$GITHUB_ENV"
-          echo "NSOAR_MACOS_CLANG=$P/bin/clang" >> "$GITHUB_ENV"
-          "$P/bin/clang" --version
+          xcrun --find clang || true
+          clang --version
+          llvm-ar --version 2>/dev/null || ar --version | head -1
       - name: Build compiler and stdlib
         working-directory: src
         run: |
