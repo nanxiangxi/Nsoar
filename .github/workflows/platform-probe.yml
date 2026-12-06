@@ -1,0 +1,78 @@
+name: platform-probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  windows-arm64:
+    name: windows-11-arm
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+      - name: Environment
+        run: |
+          uname -m || true
+          echo "PROCESSOR_ARCHITECTURE=$PROCESSOR_ARCHITECTURE"
+          go version
+      - name: Build compiler and stdlib
+        working-directory: src
+        run: |
+          mkdir -p ../Nsoar/bin
+          go build -o ../Nsoar/bin/nsoar.exe .
+          ../Nsoar/bin/nsoar.exe version
+          ../Nsoar/bin/nsoar.exe std
+      - name: Build and run hello
+        working-directory: src
+        run: |
+          ../Nsoar/bin/nsoar.exe build ../examples/test/mobile_smoke/hello.nsr -o /tmp/hello-arm64.exe
+          /tmp/hello-arm64.exe
+
+  macos-intel:
+    name: macos-15-intel
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env:
+      NSOAR_NATIVE: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+      - name: Environment
+        run: |
+          uname -m
+          go version
+      - name: Install LLVM
+        run: |
+          set -eu
+          brew update
+          if ! brew install llvm; then
+            brew install llvm@18
+            P="$(brew --prefix llvm@18)"
+          else
+            P="$(brew --prefix llvm)"
+          fi
+          bash toolchain/macos/setup.sh "$P"
+          echo "NSOAR_TOOLCHAIN=$GITHUB_WORKSPACE/toolchain/macos" >> "$GITHUB_ENV"
+          echo "NSOAR_MACOS_CLANG=$P/bin/clang" >> "$GITHUB_ENV"
+          "$P/bin/clang" --version
+      - name: Build compiler and stdlib
+        working-directory: src
+        run: |
+          mkdir -p ../Nsoar/bin
+          go build -o ../Nsoar/bin/nsoar .
+          ../Nsoar/bin/nsoar std
+      - name: Build and run hello
+        working-directory: src
+        run: |
+          ../Nsoar/bin/nsoar build ../examples/test/mobile_smoke/hello.nsr -o /tmp/hello-x64
+          /tmp/hello-x64
