@@ -2139,6 +2139,12 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	clangArgs = append(clangArgs, platform.GetLinkerFlags()...)
 	// extern fn 的外部符号：--link-lib <name> → -l<name>（文档 20_extern.md §4）
 	for _, lib := range cfg.linkLibs {
+		// Windows（MSVC ABI）没有独立的 libm/libpthread/libdl：数学函数、
+		// 线程与动态库加载都在 CRT/Kernel32 里。可移植代码常写 -lm，
+		// 直接透传给 lld-link 会得到 "could not open 'm.lib'"。
+		if platform.OS == "windows" && (lib == "m" || lib == "pthread" || lib == "dl") {
+			continue
+		}
 		clangArgs = append(clangArgs, "-l"+lib)
 	}
 	// 测试框架传入的额外目标文件（extern 用例的自定义符号）。

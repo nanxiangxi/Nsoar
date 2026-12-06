@@ -1,0 +1,255 @@
+// zpack —— ZIP 打包/查看/解包 CLI（真实项目验证用例）。
+//
+// 用法:
+//   zpack pack -dir DIR -out FILE     # 递归打包（跳过 .git），路径用 '/'
+//   zpack list FILE [-json]           # 列出中央目录
+//   zpack extract FILE -out DIR       # 解包（拒绝 ../ 路径）
+//   zpack cat FILE NAME               # 输出单个条目内容
+package main
+
+impt "compress"
+impt "flag"
+impt "fmt"
+impt "io"
+impt "json"
+impt "os"
+impt "sort"
+impt "strlib"
+
+fn ShouldSkip(name string) : bool
+{
+    r> name == ".git"
+}
+
+fn Collect(dir string, prefix string, mut files []compress.ZipFile)
+{
+    val names := os.ListDir(dir)
+    val sorted := sort.Strings(names)
+    for name in sorted
+    {
+        if ShouldSkip(name)
+        {
+            continue
+        }
+        val full := os.JoinPath(dir, name)
+        val mut rel := name
+        if prefix.len() > 0
+        {
+            rel = prefix + "/" + name
+        }
+        if os.IsDir(full)
+        {
+            Collect(full, rel, files)
+            continue
+        }
+        if !os.IsFile(full)
+        {
+            continue
+        }
+        files.push(compress.ZipFile { name: rel, data: os.ReadFile(full) })
+    }
+}
+
+fn DoPack(a flag.Args) : i64
+{
+    val dir := a.Get("dir")
+    val out := a.Get("out")
+    if dir.len() == 0 || out.len() == 0
+    {
+        io.Eprintln("用法: zpack pack -dir DIR -out FILE")
+        r> 2
+    }
+    if !os.IsDir(dir)
+    {
+        io.Eprintln("不是目录: " + dir)
+        r> 2
+    }
+    val mut files []compress.ZipFile = []
+    Collect(dir, "", files)
+    val z := compress.ZipCreate(files)
+    if z.len() == 0
+    {
+        io.Eprintln("打包失败")
+        r> 1
+    }
+    if !os.WriteFile(out, z)
+    {
+        io.Eprintln("写文件失败: " + out)
+        r> 1
+    }
+    fmt.Println("packed " + fmt.ToString(files.len()) + " files, " +
+        fmt.ToString(z.len()) + " bytes -> " + out)
+    r> 0
+}
+
+fn DoList(a flag.Args) : i64
+{
+    val path := a.Pos(1)
+    if path.len() == 0
+    {
+        io.Eprintln("用法: zpack list FILE [-json]")
+        r> 2
+    }
+    val z := os.ReadFile(path)
+    val mut ok := true
+    val es := compress.ZipEntries(z) !> {
+        io.Eprintln("不是有效的 zip: " + error)
+        ok = false
+        r> []compress.ZipEntry{}
+    }
+    if !ok
+    {
+        r> 1
+    }
+    if a.Has("json")
+    {
+        val mut arr []json.Value = []
+        for e in es
+        {
+            val mut obj map[string]json.Value = {}
+            obj.set("name", json.Value.Str(e.name))
+            obj.set("method", json.Value.Int(e.method))
+            obj.set("compSize", json.Value.Int(e.compSize))
+            obj.set("uncompSize", json.Value.Int(e.uncompSize))
+            arr.push(json.Value.Obj(obj))
+        }
+        fmt.Println(json.Stringify(json.Value.Arr(arr)))
+        r> 0
+    }
+    for e in es
+    {
+        fmt.Println(fmt.ToString(e.compSize) + " " + fmt.ToString(e.uncompSize) +
+            " " + fmt.ToString(e.method) + " " + e.name)
+    }
+    r> 0
+}
+
+fn SafeOutPath(root string, name string) : string
+{
+    r> os.JoinPath(root, name)
+}
+
+fn DoExtract(a flag.Args) : i64
+{
+    val path := a.Pos(1)
+    val outDir := a.Get("out")
+    if path.len() == 0 || outDir.len() == 0
+    {
+        io.Eprintln("用法: zpack extract FILE -out DIR")
+        r> 2
+    }
+    if !os.MkdirAll(outDir)
+    {
+        io.Eprintln("无法创建输出目录: " + outDir)
+        r> 1
+    }
+    val z := os.ReadFile(path)
+    val mut zok := true
+    val es := compress.ZipEntries(z) !> {
+        io.Eprintln("不是有效的 zip: " + error)
+        zok = false
+        r> []compress.ZipEntry{}
+    }
+    if !zok
+    {
+        r> 1
+    }
+    val mut n := i64(0)
+    for e in es
+    {
+        if e.name.len() == 0
+        {
+            continue
+        }
+        if !compress.ZipSafeName(e.name)
+        {
+            io.Eprintln("拒绝不安全的条目路径: " + e.name)
+            continue
+        }
+        val dst := SafeOutPath(outDir, e.name)
+        val mut isDir := false
+        if e.name.len() >= 1
+        {
+            if strlib.ByteAt(e.name, e.name.len() - 1) == 47
+            {
+                isDir = true
+            }
+        }
+        if isDir
+        {
+            os.MkdirAll(dst)
+            continue
+        }
+        os.MkdirAll(os.PathDir(dst))
+        val mut eok := true
+        val data := compress.ZipExtract(z, e.name, 268435456) !> {
+            io.Eprintln("解压失败 " + e.name + ": " + error)
+            eok = false
+            r> ""
+        }
+        if !eok
+        {
+            continue
+        }
+        if !os.WriteFile(dst, data)
+        {
+            io.Eprintln("写文件失败: " + dst)
+            r> 1
+        }
+        n = n + 1
+    }
+    fmt.Println("extracted " + fmt.ToString(n) + " files -> " + outDir)
+    r> 0
+}
+
+fn DoCat(a flag.Args) : i64
+{
+    val path := a.Pos(1)
+    val name := a.Pos(2)
+    if path.len() == 0 || name.len() == 0
+    {
+        io.Eprintln("用法: zpack cat FILE NAME")
+        r> 2
+    }
+    val z := os.ReadFile(path)
+    val mut ok := true
+    val data := compress.ZipExtract(z, name, 268435456) !> {
+        io.Eprintln("读取失败: " + error)
+        ok = false
+        r> ""
+    }
+    if !ok
+    {
+        r> 1
+    }
+    fmt.Print(data)
+    r> 0
+}
+
+fn main()
+{
+    val a := flag.Parse(os.Argv())
+    val cmd := a.Pos(0)
+    val mut rc := i64(2)
+    if cmd == "pack"
+    {
+        rc = DoPack(a)
+    }
+    else if cmd == "list"
+    {
+        rc = DoList(a)
+    }
+    else if cmd == "extract"
+    {
+        rc = DoExtract(a)
+    }
+    else if cmd == "cat"
+    {
+        rc = DoCat(a)
+    }
+    else
+    {
+        io.Eprintln("用法: zpack pack|list|extract|cat ...")
+    }
+    os.Exit(rc)
+}

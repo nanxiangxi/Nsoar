@@ -193,6 +193,9 @@ jobs:
       - name: manifest smoke
         run: bash ../examples/tools/manifest/smoke.sh
 
+      - name: zpack smoke
+        run: bash ../examples/tools/zpack/smoke.sh
+
   bench-linux:
     name: bench-linux
     runs-on: ubuntu-24.04
@@ -288,15 +291,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # GitHub 已下线 Intel 的 macos-13 runner，这里只跑 Apple Silicon。
-        # Intel macOS 由本地 VM 验证（见平台矩阵）。
-        os: [macos-14, macos-15]
+        # GitHub 已下线 macos-13（Intel）与 macos-14；只保留 macos-15。
+        # 两者都是 Apple Silicon；Intel macOS 由本地 VM 验证（见平台矩阵）。
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     if: github.event_name == 'workflow_dispatch' && inputs.macos
     timeout-minutes: 90
     env:
       NSOAR_NATIVE: "0"
       HOMEBREW_NO_AUTO_UPDATE: "1"
+      # 3 核 macOS runner 上并发/取消压力用例偶发超过默认 10s（本机与
+      # Linux/Windows CI 均正常）；放宽到 30s 只影响超时判定，不掩盖
+      # 真正的死循环（仍会被杀）。
+      NSOAR_TEST_TIMEOUT: "30"
     steps:
       - uses: actions/checkout@v4
 
@@ -383,6 +390,9 @@ jobs:
 
       - name: manifest smoke
         run: bash examples/tools/manifest/smoke.sh
+
+      - name: zpack smoke
+        run: bash examples/tools/zpack/smoke.sh
 
       - name: Performance gate
         run: go run examples/bench/ci_bench.go -rounds 3

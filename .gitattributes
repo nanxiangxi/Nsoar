@@ -1,0 +1,15 @@
+# 统一使用 LF 检出：lexer/字符串用例包含多行字面量，CRLF 会改变
+# 字面量内容与「未闭合字符字面量」的诊断路径（Windows CI 曾因此失败）。
+* text=auto eol=lf
+# 明确二进制，避免被当作文本转换
+*.png binary
+*.jpg binary
+*.ico binary
+*.jar binary
+*.pdf binary
+*.zip binary
+*.exe binary
+*.o binary
+*.a binary
+*.lib binary
+*.pfx binary
