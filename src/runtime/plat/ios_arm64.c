@@ -42,6 +42,17 @@ extern int __ulock_wake(uint32_t op, void *addr, uint64_t wake_value);
  * 内核按无效操作拒绝，wake 静默失败 → 所有等待永久挂起）。 */
 #define OP_WAKE64 UL_COMPARE_AND_WAIT64
 
+/* 该内核不接受 ULOCK_WAKE_WAKE_ALL（实测返回 -1/-3，等待者永不唤醒）；
+ * WAKE_ONE 可用。用 "一次唤醒一个、直到没有等待者" 模拟 wake-all。 */
+static void ulock_wake_many(void *addr, long long n) {
+    long long limit = n <= 0 ? 4096 : n;
+    for (long long i = 0; i < limit; i++) {
+        if (__ulock_wake(OP_WAKE64 | ULOCK_WAKE_WAKE_ONE, addr, 0) < 0) {
+            break; /* 没有更多等待者 */
+        }
+    }
+}
+
 long long nsoar_plat_sleep(long long ms) {
     if (ms <= 0) {
         return 0;
@@ -74,10 +85,7 @@ long long nsoar_plat_futex(void *addr, long long op, long long val, long long ti
         /* ULF_NO_ERRNO：返回值直接是 -errno（不设置 errno）。 */
         return r < 0 ? (long long)r : 0;
     }
-    int count = val <= 0 ? 0x7FFFFFFF : (int)val;
-    __ulock_wake(OP_WAKE64 | (count == 0x7FFFFFFF ? ULOCK_WAKE_WAKE_ALL
-                                                  : ULOCK_WAKE_WAKE_ONE),
-                 addr, 0);
+    ulock_wake_many(addr, val);
     return 0;
 }
 
@@ -98,6 +106,5 @@ long long nsoar_plat_wait_timeout(void *addr, long long expect, long long ms) {
 }
 
 void nsoar_plat_wake(void *addr, long long n) {
-    uint32_t op = OP_WAKE64 | (n <= 0 ? ULOCK_WAKE_WAKE_ALL : ULOCK_WAKE_WAKE_ONE);
-    __ulock_wake(op, addr, 0);
+    ulock_wake_many(addr, n);
 }
