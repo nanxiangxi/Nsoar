@@ -622,17 +622,22 @@ jobs:
       - name: Android build smoke
         run: MOBILE_TARGETS=android-arm64 bash examples/test/mobile_smoke.sh
 
-      # 运行期 smoke：KVM 加速的 x86_64 模拟器（android-amd64 目标）。
-      # 只在显式输入 androidemu=true 时运行，避免每次核心门禁都起模拟器。
+      # 运行期 smoke：x86_64 模拟器（android-amd64 目标）。GitHub Linux
+      # runner 无 KVM，emulator 自动 -accel off；新版 emulator 需要显式
+      # TCG 授权（ANDROID_I_WANT_MY_TCG），启动更慢故放宽 boot 超时。
+      # 只在显式输入 androidemu=true 时运行。
       - name: Android emulator run smoke
         if: github.event_name == 'workflow_dispatch' && inputs.androidemu
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
         with:
-          api-level: 34
+          api-level: 30
           target: google_apis
           arch: x86_64
           disable-animations: true
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          emulator-boot-timeout: 20
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
           script: |
             export NSOAR_NDK="$ANDROID_NDK_HOME"
             MOBILE_TARGETS=android-amd64 \
