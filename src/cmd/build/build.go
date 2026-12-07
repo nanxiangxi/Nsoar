@@ -2362,16 +2362,24 @@ func isStdlibFunc(name string) bool {
 // 归档路径进缓存目录（与 runtime.o 同机制），多次构建复用。
 func platformArchive(clangPath string, objs []string, p *codegen.TargetPlatform) string {
 	ar := "llvm-ar"
-	if sib, err := exec.LookPath("llvm-ar"); err == nil {
-		ar = sib
-	}
-	// 优先用 clang 同目录的 llvm-ar（随附工具链）
-	if dir := filepath.Dir(clangPath); dir != "" && dir != "." {
-		cand := filepath.Join(dir, "llvm-ar")
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			ar = cand
-		} else if st, err := os.Stat(cand + ".exe"); err == nil && !st.IsDir() {
-			ar = cand + ".exe"
+	// macOS：/usr/bin/llvm-ar 是 xcrun shim（无 CLT 时 exit 72），而 Xcode 的
+	// clang 同目录也没有 llvm-ar。系统 /usr/bin/ar 能归档 Mach-O 对象，直接用。
+	if runtime.GOOS == "darwin" {
+		if _, err := os.Stat("/usr/bin/ar"); err == nil {
+			ar = "/usr/bin/ar"
+		}
+	} else {
+		if sib, err := exec.LookPath("llvm-ar"); err == nil {
+			ar = sib
+		}
+		// 优先用 clang 同目录的 llvm-ar（随附工具链）
+		if dir := filepath.Dir(clangPath); dir != "" && dir != "." {
+			cand := filepath.Join(dir, "llvm-ar")
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				ar = cand
+			} else if st, err := os.Stat(cand + ".exe"); err == nil && !st.IsDir() {
+				ar = cand + ".exe"
+			}
 		}
 	}
 	base := os.Getenv("NSOAR_CACHE_DIR")
