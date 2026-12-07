@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -61,6 +62,15 @@ func (c *Command) Run(args []string) error {
 
 	// 归档工具：随附工具链的 llvm-ar（缺失时回退 PATH 上的 llvm-ar）
 	arBin = resolveAr()
+	//  macOS 的 /usr/bin/llvm-ar 是 xcrun shim（无 Xcode CLT 时报 exit 72），不能直接用。
+	// 若 NSOAR_TOOLCHAIN/bin/llvm-ar 指向它，改为系统 /usr/bin/ar。
+	if runtime.GOOS == "darwin" && strings.Contains(arBin, "llvm-ar") {
+		if target, err := os.Readlink(arBin); err == nil && strings.HasSuffix(target, "/llvm-ar") {
+			if _, err := os.Stat("/usr/bin/ar"); err == nil {
+				arBin = "/usr/bin/ar"
+			}
+		}
+	}
 
 	stdlibDir := findStdlibDir()
 	if stdlibDir == "" {
