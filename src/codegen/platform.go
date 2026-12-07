@@ -288,6 +288,14 @@ var Platforms = map[string]*TargetPlatform{
 		SDKSysrootEnv:  "NSOAR_IOS_SDK",
 		SDKSysrootHint: "需要 iOS SDK（受许可限制，不能随编译器分发）。在 macOS 上装 Xcode 后指向 $(xcrun --sdk iphoneos --show-sdk-path)；只能在 Mac 上构建。",
 	},
+	"ios-simulator-arm64": {
+		// Apple Silicon 模拟器目标（Xcode simulator 上运行 smoke）。
+		Triple:     "arm64-apple-ios-simulator",
+		DataLayout: "e-m:o-i64:64-i128:128-n32:64-S128-Fn32",
+		OS:         "ios", Arch: "arm64", IsMobile: true,
+		SDKSysrootEnv:  "NSOAR_IOS_SIM_SDK",
+		SDKSysrootHint: "需要 iOS Simulator SDK。在 macOS 上装 Xcode 后指向 $(xcrun --sdk iphonesimulator --show-sdk-path)；只能在 Mac 上构建。",
+	},
 	"harmonyos-arm64": {
 		Triple:     "aarch64-unknown-linux-ohos",
 		DataLayout: "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",

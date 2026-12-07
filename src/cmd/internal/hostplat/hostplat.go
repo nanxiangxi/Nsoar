@@ -81,7 +81,11 @@ func CompileFlagsFor(unit *soartc.ToolchainUnit, p *codegen.TargetPlatform) []st
 	// （"thread-local storage is not supported for the current target"），
 	// 运行时全部 thread_local 状态都会编译失败。CI 探针实测 13.0 可用。
 	if p.OS == "ios" {
-		out = append(out, "-mios-version-min=13.0")
+		if strings.Contains(p.Triple, "ios-simulator") {
+			out = append(out, "-mios-simulator-version-min=13.0")
+		} else {
+			out = append(out, "-mios-version-min=13.0")
+		}
 	}
 	return out
 }
@@ -171,7 +175,11 @@ func LinkFlagsFor(unit *soartc.ToolchainUnit, p *codegen.TargetPlatform) []strin
 	}
 	// 与编译期一致：部署目标决定 TLS/load command，链接也必须带。
 	if p.OS == "ios" {
-		out = append(out, "-mios-version-min=13.0")
+		if strings.Contains(p.Triple, "ios-simulator") {
+			out = append(out, "-mios-simulator-version-min=13.0")
+		} else {
+			out = append(out, "-mios-version-min=13.0")
+		}
 	}
 	return out
 }

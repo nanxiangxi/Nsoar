@@ -398,6 +398,34 @@ jobs:
           NSOAR_IOS_SDK="$IOS_SDK" MOBILE_TARGETS=ios-arm64 \
             bash examples/test/mobile_smoke.sh
 
+      # 运行期：Apple Silicon 上启动 iOS simulator，用 simctl spawn 跑两个
+      # 用例并与 .expected 比对（hello、并发）。
+      - name: iOS simulator run smoke
+        if: contains(matrix.os, 'macos-15') && runner.arch == 'ARM64'
+        run: |
+          set -eu
+          SIM_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          echo "iOS simulator SDK: $SIM_SDK"
+          UDID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ && /(Shutdown|Booted)/ {print $2; exit}')"
+          [ -n "$UDID" ] || { echo "没有可用的 iPhone simulator" >&2; exit 1; }
+          echo "simulator UDID: $UDID"
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$UDID" -b
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"; xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true' EXIT
+          export NSOAR_IOS_SIM_SDK="$SIM_SDK"
+          for t in hello concurrency; do
+            Nsoar/bin/nsoar build --target ios-simulator-arm64 \
+              "examples/test/mobile_smoke/$t.nsr" -o "$TMP/$t"
+            got="$(xcrun simctl spawn "$UDID" "$TMP/$t")"
+            want="$(cat "examples/test/mobile_smoke/$t.expected")"
+            if [ "$got" != "$want" ]; then
+              echo "FAIL(ios-simulator/$t): 期望 '$want'，得到 '$got'" >&2
+              exit 1
+            fi
+            echo "ok ios-simulator/$t (run)"
+          done
+
       - name: Leak suite
         working-directory: src
         run: bash ../examples/test/leak/run.sh
