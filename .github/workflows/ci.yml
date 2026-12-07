@@ -531,7 +531,17 @@ jobs:
         run: ../Nsoar/bin/nsoar.exe test ../examples/test/conformance
 
       - name: Conformance ASan (native arm64)
-        run: ../Nsoar/bin/nsoar.exe test --asan ../examples/test/conformance
+        run: |
+          # 官方 LLVM Windows 发行包没有 aarch64-pc-windows-msvc 的 ASan
+          # 运行库（Go 在 Windows 也不提供 ASan）。装的是 x64 LLVM 时明确
+          # 跳过并说明，不把「缺运行库」伪装成用例失败。
+          RT="$(clang -print-resource-dir)"
+          if [ ! -f "$RT/lib/aarch64-pc-windows-msvc/clang_rt.asan_dynamic.lib" ] &&
+             [ ! -f "$RT/lib/windows/clang_rt.asan_dynamic-aarch64.lib" ]; then
+            echo "SKIP ASan: LLVM resource-dir 缺少 aarch64 ASan runtime（$RT）"
+            exit 0
+          fi
+          ../Nsoar/bin/nsoar.exe test --asan ../examples/test/conformance
 
       - name: Tool smokes
         run: |

@@ -56,7 +56,16 @@ jobs:
           set -eu
           xcrun --find clang || true
           clang --version
-          llvm-ar --version 2>/dev/null || ar --version | head -1
+          mkdir -p "$GITHUB_WORKSPACE/toolchain/macos/bin"
+          if command -v llvm-ar >/dev/null 2>&1; then
+            ln -sf "$(command -v llvm-ar)" "$GITHUB_WORKSPACE/toolchain/macos/bin/llvm-ar"
+          elif ARBIN="$(xcrun --find llvm-ar 2>/dev/null)"; then
+            ln -sf "$ARBIN" "$GITHUB_WORKSPACE/toolchain/macos/bin/llvm-ar"
+          else
+            ln -sf /usr/bin/ar "$GITHUB_WORKSPACE/toolchain/macos/bin/llvm-ar"
+          fi
+          echo "NSOAR_TOOLCHAIN=$GITHUB_WORKSPACE/toolchain/macos" >> "$GITHUB_ENV"
+          ls -l "$GITHUB_WORKSPACE/toolchain/macos/bin/llvm-ar"
       - name: Build compiler and stdlib
         working-directory: src
         run: |
