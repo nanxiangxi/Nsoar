@@ -3389,6 +3389,11 @@ func compileEmbeddedRuntime(clangPath string, platform *codegen.TargetPlatform, 
 	if cfg.cellParamOff {
 		h.Write([]byte("no-cell-param\x00"))
 	}
+	// 外部 CFLAGS 进缓存键：iOS 的 -femulated-tls、arm64 的 --rtlib 等
+	// 会改变运行时目标文件，不包含会让上一次构建的 .o 被误复用。
+	if extra := os.Getenv("NSOAR_CFLAGS"); extra != "" {
+		h.Write([]byte("cflags:" + extra + "\x00"))
+	}
 	// C 运行时布局（runtime.c / rt_*.inc）通过 offsetof 探针注入翻译成
 	// 立即数；只改 C 布局而不动 .nsr 时，运行时对象必须重建，否则旧偏移
 	// 与新的 C 结构体错位（静默内存损坏）。

@@ -380,7 +380,9 @@ jobs:
         run: |
           IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           echo "iOS SDK: $IOS_SDK"
-          NSOAR_IOS_SDK="$IOS_SDK" MOBILE_TARGETS=ios-arm64 bash examples/test/mobile_smoke.sh
+          # iOS 目标不支持 _Thread_local（Apple 限制），用 clang 的 -femulated-tls
+          # 模拟 TLS：构建 smoke 可用，运行期语义一致（只是访问稍慢）。
+          NSOAR_CFLAGS="-femulated-tls" NSOAR_IOS_SDK="$IOS_SDK" MOBILE_TARGETS=ios-arm64 bash examples/test/mobile_smoke.sh
 
       - name: Leak suite
         working-directory: src
