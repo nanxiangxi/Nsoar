@@ -273,6 +273,14 @@ var Platforms = map[string]*TargetPlatform{
 		SDKSysrootEnv:  "NSOAR_NDK",
 		SDKSysrootHint: "需要 Android NDK。装好后设置 NSOAR_NDK 指向 NDK 根目录（含 toolchains/llvm/prebuilt/<host>/sysroot），或用 --sysroot 直接指定该 sysroot。",
 	},
+	"android-amd64": {
+		// x86_64 模拟器目标（CI 用 KVM 加速的 x86_64 emulator 跑 smoke）。
+		Triple:     "x86_64-linux-android24",
+		DataLayout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+		OS:         "android", Arch: "x86_64", IsMobile: true,
+		SDKSysrootEnv:  "NSOAR_NDK",
+		SDKSysrootHint: "需要 Android NDK。装好后设置 NSOAR_NDK 指向 NDK 根目录（含 toolchains/llvm/prebuilt/<host>/sysroot），或用 --sysroot 直接指定该 sysroot。",
+	},
 	"ios-arm64": {
 		Triple:     "aarch64-apple-ios",
 		DataLayout: "e-m:o-i64:64-i128:128-n32:64-S128-Fn32",

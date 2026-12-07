@@ -36,6 +36,10 @@ on:
         description: "运行 Windows ARM64 原生 runner 验证"
         type: boolean
         default: false
+      androidemu:
+        description: "运行 Android x86_64 模拟器运行期 smoke"
+        type: boolean
+        default: false
 
 jobs:
   go:
@@ -590,7 +594,7 @@ jobs:
   mobile-android:
     name: mobile-android
     runs-on: ubuntu-24.04
-    if: github.event_name != 'workflow_dispatch' || inputs.core
+    if: github.event_name != 'workflow_dispatch' || inputs.core || inputs.androidemu
     timeout-minutes: 30
     env:
       NSOAR_NATIVE: "0"
@@ -624,6 +628,23 @@ jobs:
           echo "NDK=$NDK"
       - name: Android build smoke
         run: MOBILE_TARGETS=android-arm64 bash examples/test/mobile_smoke.sh
+
+      # 运行期 smoke：KVM 加速的 x86_64 模拟器（android-amd64 目标）。
+      # 只在显式输入 androidemu=true 时运行，避免每次核心门禁都起模拟器。
+      - name: Android emulator run smoke
+        if: github.event_name == 'workflow_dispatch' && inputs.androidemu
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          script: |
+            export NSOAR_NDK="$ANDROID_NDK_HOME"
+            MOBILE_TARGETS=android-amd64 \
+            MOBILE_RUN_CMD="bash examples/test/mobile_smoke/android_run_one.sh" \
+              bash examples/test/mobile_smoke.sh
 
   # HarmonyOS SDK 受许可限制，runner 不自带；配置仓库 Secret `OHOS_SDK_URL`
   # （zip/tar 可下载地址）后自动执行，否则显式跳过（job 保持绿色）。
