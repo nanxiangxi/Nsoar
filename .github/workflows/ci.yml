@@ -299,9 +299,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # GitHub 已下线 macos-13（Intel）与 macos-14；只保留 macos-15。
-        # 两者都是 Apple Silicon；Intel macOS 由本地 VM 验证（见平台矩阵）。
-        os: [macos-15]
+        # macos-15 = Apple Silicon（brew LLVM，自带 ASan/LTO）；
+        # macos-15-intel = Intel（Xcode LLVM 17 + /usr/bin/ar，brew 在此
+        # runner 上装 LLVM 超过 30 分钟，故用系统 clang）。
+        os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     if: github.event_name == 'workflow_dispatch' && inputs.macos
     timeout-minutes: 90
@@ -328,6 +329,18 @@ jobs:
         run: |
           set -eu
           sw_vers
+          if [ "${RUNNER_ARCH:-}" = "X64" ] || uname -m | grep -q 'x86_64'; then
+            # Intel runner：brew 装 LLVM 会超过 30 分钟；直接用 Xcode 自带
+            # clang 17（支持 opaque pointer）。llvm-ar 由 setup.sh 回退到
+            # /usr/bin/ar（Xcode 的 /usr/bin/llvm-ar 是失效的 xcrun shim）。
+            P="$(xcrun --find clang | sed 's#/bin/clang$##')"
+            echo "using Xcode clang prefix: $P"
+            "$P/bin/clang" --version
+            bash toolchain/macos/setup.sh "$P"
+            echo "NSOAR_TOOLCHAIN=$GITHUB_WORKSPACE/toolchain/macos" >> "$GITHUB_ENV"
+            echo "NSOAR_MACOS_CLANG=$P/bin/clang" >> "$GITHUB_ENV"
+            exit 0
+          fi
           brew --version
           brew update
           if ! brew install llvm; then
@@ -363,7 +376,7 @@ jobs:
         run: ../Nsoar/bin/nsoar test --asan ../examples/test/conformance
 
       - name: iOS build smoke
-        if: matrix.os == 'macos-14'
+        if: contains(matrix.os, 'macos-15')
         run: |
           IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           echo "iOS SDK: $IOS_SDK"
