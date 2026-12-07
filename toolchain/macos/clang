@@ -35,9 +35,11 @@ MAJOR=$("$CLANG" --version 2>/dev/null | head -1 | sed -n 's/.*version \([0-9][0
 
 compile=0
 sawll=0
+apple_mobile=0
 for a in "$@"; do
     [ "$a" = "-c" ] && compile=1
     case "$a" in *.ll) sawll=1 ;; esac
+    case "$a" in *ios*|*tvos*|*watchos*) apple_mobile=1 ;; esac
 done
 
 out=()
@@ -67,7 +69,7 @@ if [ "$MAJOR" -le 16 ] && { [ $compile -eq 1 ] || [ $sawll -eq 1 ]; }; then
     out=(-mllvm -opaque-pointers "${out[@]}")
 fi
 
-if [ "$(uname -s)" = "Darwin" ]; then
+if [ "$(uname -s)" = "Darwin" ] && [ "$apple_mobile" -eq 0 ]; then
     SDK=$(xcrun --show-sdk-path 2>/dev/null)
     [ -n "$SDK" ] && out+=("-F$SDK/System/Library/Frameworks")
 fi

@@ -8,7 +8,7 @@ set -eu
 bin="${1:?用法: $0 <binary>}"
 name="$(basename "$bin")"
 remote="/data/local/tmp/nsoar_smoke_$name"
-adb push "$bin" "$remote" >/dev/null
+adb push "$bin" "$remote" >/dev/null 2>&1
 adb shell "chmod 755 $remote"
 adb shell "cd /data/local/tmp && ./nsoar_smoke_$name"
 adb shell "rm -f $remote" >/dev/null 2>&1 || true
