@@ -320,7 +320,7 @@ jobs:
         with:
           go-version-file: src/go.mod
 
-      - name: Intel runner: disable LTO for the 90m job budget
+      - name: Intel runner - disable LTO for the 90m job budget
         if: runner.arch == 'X64'
         run: echo "NSOAR_NO_LTO=1" >> "$GITHUB_ENV"
 
