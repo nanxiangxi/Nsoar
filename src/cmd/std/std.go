@@ -147,6 +147,14 @@ func buildOnePackage(name string, files []string, libFile string, opts build.Opt
 
 // resolveAr 定位 llvm-ar：随附工具链优先，其次 PATH。
 func resolveAr() string {
+	// macOS 的 llvm-ar 有两个坑：brew 版可能不在 PATH；Xcode 的 /usr/bin/llvm-ar
+	// 是 xcrun shim，缺少 CLT 时直接 exit 72。/usr/bin/ar 是系统自带的真 ar，
+	// 能归档 clang -c 产出的 .o，优先用它。
+	if runtime.GOOS == "darwin" {
+		if _, err := os.Stat("/usr/bin/ar"); err == nil {
+			return "/usr/bin/ar"
+		}
+	}
 	// NSOAR_TOOLCHAIN 指向 macOS/自定义工具链目录（bin/ 下是 clang 包装与
 	// llvm-ar 符号链接）；该目录不在 PATH 上，必须显式查。
 	if dir := os.Getenv("NSOAR_TOOLCHAIN"); dir != "" {
