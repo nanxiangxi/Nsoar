@@ -17,13 +17,11 @@ cat > "$here/bin/clang" <<EOF
 NSOAR_MACOS_CLANG="$prefix/bin/clang" exec bash "$here/clang" "\$@"
 EOF
 chmod +x "$here/bin/clang"
-# Apple 的 Xcode toolchain 只提供 `ar`（没有 llvm-ar）；直接 symlink 会断链，
-# 导致 nsoar std 的 resolveAr 找不到归档工具。优先用 prefix 自带的 llvm-ar，
-# 否则回退系统 ar（LLVM bitcode 静态库用 ar 亦可，macOS CI 实测可行）。
+# Apple 的 Xcode toolchain 只提供 `ar`（没有真正的 llvm-ar）；`/usr/bin/llvm-ar`
+# 是 xcrun shim，调用时反而报 exit 72。所以优先用 prefix 自带的 llvm-ar，
+# 否则直接用 /usr/bin/ar，不从 PATH 找（避免命中 xcrun shim）。
 if [ -x "$prefix/bin/llvm-ar" ]; then
   ln -sf "$prefix/bin/llvm-ar" "$here/bin/llvm-ar"
-elif command -v llvm-ar >/dev/null 2>&1; then
-  ln -sf "$(command -v llvm-ar)" "$here/bin/llvm-ar"
 else
   ln -sf /usr/bin/ar "$here/bin/llvm-ar"
 fi
