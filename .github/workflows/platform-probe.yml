@@ -51,21 +51,16 @@ jobs:
         run: |
           uname -m
           go version
-      - name: Toolchain (system clang; brew LLVM on Intel runner is too slow)
+      - name: Toolchain (system Xcode clang; brew LLVM on Intel runner exceeds 30m)
         run: |
           set -eu
-          xcrun --find clang || true
-          clang --version
-          mkdir -p "$GITHUB_WORKSPACE/toolchain/macos/bin"
-          if command -v llvm-ar >/dev/null 2>&1; then
-            ln -sf "$(command -v llvm-ar)" "$GITHUB_WORKSPACE/toolchain/macos/bin/llvm-ar"
-          elif ARBIN="$(xcrun --find llvm-ar 2>/dev/null)"; then
-            ln -sf "$ARBIN" "$GITHUB_WORKSPACE/toolchain/macos/bin/llvm-ar"
-          else
-            ln -sf /usr/bin/ar "$GITHUB_WORKSPACE/toolchain/macos/bin/llvm-ar"
-          fi
+          P="$(xcrun --find clang | sed 's#/bin/clang$##')"
+          echo "clang prefix=$P"
+          "$P/bin/clang" --version
+          bash toolchain/macos/setup.sh "$P"
           echo "NSOAR_TOOLCHAIN=$GITHUB_WORKSPACE/toolchain/macos" >> "$GITHUB_ENV"
-          ls -l "$GITHUB_WORKSPACE/toolchain/macos/bin/llvm-ar"
+          echo "NSOAR_MACOS_CLANG=$P/bin/clang" >> "$GITHUB_ENV"
+          ls -l "$GITHUB_WORKSPACE/toolchain/macos/bin/"
       - name: Build compiler and stdlib
         working-directory: src
         run: |
