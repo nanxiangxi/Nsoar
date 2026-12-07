@@ -72,3 +72,18 @@ jobs:
         run: |
           ../Nsoar/bin/nsoar build ../examples/test/mobile_smoke/hello.nsr -o /tmp/hello-x64
           /tmp/hello-x64
+
+      # 诊断：iOS 目标上 _Thread_local 是否只是缺部署目标版本（clang 对
+      # 过老的 iOS 版本禁用 TLS）。结果决定 iOS 运行时适配方向。
+      - name: iOS clang TLS probe
+        run: |
+          set -u
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          printf '_Thread_local int x = 1;\nint main(void){ return x - 1; }\n' > /tmp/t.c
+          for extra in "" "-mios-version-min=13.0"; do
+            if clang --target=arm64-apple-ios -isysroot "$SDK" $extra -c /tmp/t.c -o /tmp/t.o 2>/tmp/err; then
+              echo "TLS OK with [$extra]"
+            else
+              echo "TLS FAIL with [$extra]"; head -3 /tmp/err
+            fi
+          done
