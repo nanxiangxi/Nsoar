@@ -309,7 +309,8 @@ jobs:
         os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     if: github.event_name == 'workflow_dispatch' && inputs.macos
-    timeout-minutes: 90
+    # Intel runner 上普通 + ASan 各需 ~40-60 分钟，90 分钟不够。
+    timeout-minutes: 150
     env:
       NSOAR_NATIVE: "0"
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -326,7 +327,10 @@ jobs:
 
       - name: Intel runner - disable LTO for the 90m job budget
         if: runner.arch == 'X64'
-        run: echo "NSOAR_NO_LTO=1" >> "$GITHUB_ENV"
+        run: |
+          echo "NSOAR_NO_LTO=1" >> "$GITHUB_ENV"
+          # Intel runner 4 核：ASan 全量用 3 并发，避免超过 job 时间预算。
+          echo "NSOAR_TEST_JOBS=3" >> "$GITHUB_ENV"
 
       # 用 Homebrew 的现代 LLVM（≥17）：原生支持 opaque pointer，
       # 自带 ASan 运行库与 ld64 full LTO。Apple CLT 14 解析不了生成的 IR。
