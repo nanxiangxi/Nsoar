@@ -1,3 +1,11 @@
+/* iOS/tvOS：tls/http 在平台能力门禁被编译期拒绝，运行时不需要
+ * TLS 实现；Apple 的部分 Security API（SecItemImport 等）在 iOS SDK 上
+ * 不可用，编译整段会失败。 */
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#else
 /* ============================================================================
  * TLS 客户端运行时（平台原生）
  *
@@ -1719,3 +1727,5 @@ void nsoar_tls_listen_close(long long handle) {
     l->magic = 0;
     free(l);
 }
+
+#endif /* TARGET_OS_IPHONE */
