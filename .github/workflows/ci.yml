@@ -375,14 +375,23 @@ jobs:
         working-directory: src
         run: ../Nsoar/bin/nsoar test --asan ../examples/test/conformance
 
-      - name: iOS build smoke
+      - name: iOS capability gate
         if: contains(matrix.os, 'macos-15')
         run: |
           IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           echo "iOS SDK: $IOS_SDK"
-          # iOS 目标不支持 _Thread_local（Apple 限制），用 clang 的 -femulated-tls
-          # 模拟 TLS：构建 smoke 可用，运行期语义一致（只是访问稍慢）。
-          NSOAR_CFLAGS="-femulated-tls" NSOAR_IOS_SDK="$IOS_SDK" MOBILE_TARGETS=ios-arm64 bash examples/test/mobile_smoke.sh
+          # iOS 目标上 Apple 的 SDK 禁用 _Thread_local 与 system()，
+          # C 运行时（含全部 thread_local 调度状态）无法直接编译。
+          # 这里只验证**平台能力门禁**：TLS/进程 API 在编译期被正确拒绝，
+          # 不把「运行期代码生成失败」伪装成通过。iOS 代码生成仍为 C 级，
+          # 详见 docs/开发流程/平台支持验证矩阵.md。
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          NSOAR_IOS_SDK="$IOS_SDK" src/Nsoar/bin/nsoar build --target ios-arm64 \
+            examples/test/mobile_smoke/tls_reject.nsr -o "$TMP/tls_reject" \
+            >"$TMP/out" 2>&1 && { echo "FAIL: TLS 应被 iOS 平台门禁拒绝"; cat "$TMP/out"; exit 1; } || true
+          grep -q "平台能力检查失败" "$TMP/out" || { echo "FAIL: 缺少平台能力诊断"; cat "$TMP/out"; exit 1; }
+          echo "iOS capability gate OK (TLS rejected at compile time)"
 
       - name: Leak suite
         working-directory: src
