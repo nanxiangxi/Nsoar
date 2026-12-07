@@ -2,6 +2,25 @@
  * 错误处理
  * ============================================================================ */
 
+/* iOS/tvOS 沙箱禁止子进程：Apple SDK 把 system/fork/exec/popen 标记为
+ * unavailable（调用即编译错误）。运行时保留同一套 API 形状，但调用直接
+ * 失败——与 Go 在不支持 os/exec 的平台上的行为一致。这里用宏屏蔽调用点，
+ * 避免在头文件声明之外再引入不可用符号。 */
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#define NSOAR_NO_SUBPROC 1
+#define system(cmd) (-1)
+#define fork() ((pid_t)-1)
+#define execvp(file, argv) (-1)
+#define execl(...) (-1)
+#define popen(cmd, mode) ((FILE*)0)
+#define pclose(f) (-1)
+#define waitpid(pid, status, options) ((pid_t)-1)
+#define kill(pid, sig) (-1)
+#endif
+#endif
+
 /* 错误处理（log_error / unhandled_error / panic）已迁到 Nsoar
  * （src/runtime/nsr/mem.nsr，D248）。三者语义分明：
  *   panic            运行时崩溃，退出码 1

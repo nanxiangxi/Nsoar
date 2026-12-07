@@ -77,6 +77,12 @@ func CompileFlagsFor(unit *soartc.ToolchainUnit, p *codegen.TargetPlatform) []st
 		}
 	}
 	out = append(out, runtimeLibFlag(p.Triple))
+	// iOS 必须显式给部署目标：不给时 clang 认为目标过老而禁用 TLS
+	// （"thread-local storage is not supported for the current target"），
+	// 运行时全部 thread_local 状态都会编译失败。CI 探针实测 13.0 可用。
+	if p.OS == "ios" {
+		out = append(out, "-mios-version-min=13.0")
+	}
 	return out
 }
 
@@ -162,6 +168,10 @@ func LinkFlagsFor(unit *soartc.ToolchainUnit, p *codegen.TargetPlatform) []strin
 	// 全部由 AndroidLinkFlags 补齐（D318）。
 	if p.OS == "android" {
 		out = append(out, AndroidLinkFlags(unit.Sysroot, p.Triple)...)
+	}
+	// 与编译期一致：部署目标决定 TLS/load command，链接也必须带。
+	if p.OS == "ios" {
+		out = append(out, "-mios-version-min=13.0")
 	}
 	return out
 }
