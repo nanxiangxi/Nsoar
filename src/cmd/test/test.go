@@ -638,6 +638,17 @@ func runTestBackend(t testCase, backend string) (bool, string, runInfo) {
 
 	// 正常用例：编译必须成功
 	if compErr != nil {
+		// NSOAR_TEST_SKIP_CAPABILITY=1：把「被平台能力门禁拒绝」记为跳过。
+		// 用于移动端全量门禁——那里 tls/http/进程 API 本就不可用，
+		// 拒绝是**正确行为**，不该算回归。只在诊断明确是平台能力限制时
+		// 跳过；其它编译错误仍然失败（不能用它掩盖真实缺陷）。
+		if os.Getenv("NSOAR_TEST_SKIP_CAPABILITY") == "1" &&
+			(strings.Contains(compOut, "目标平台能力检查失败") ||
+				strings.Contains(compOut, "目标平台") && strings.Contains(compOut, "不可用")) {
+			info.kind = "capability_skip"
+			info.detail = "平台能力门禁拒绝（按预期跳过）"
+			return true, "", info
+		}
 		return false, fmt.Sprintf("  编译失败: %v\n%s", compErr, indent(compOut)), info
 	}
 
