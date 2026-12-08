@@ -15,7 +15,15 @@ cd "$(dirname "$0")/../.."
 
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${NSOAR_NDK:-}}}"
 [ -n "$NDK" ] || { echo "未设置 ANDROID_NDK_HOME" >&2; exit 1; }
-SYSROOT="$(find "$NDK" -maxdepth 4 -type d -name sysroot 2>/dev/null | head -1)"
+# NDK 版本间布局不同：r27 在 toolchains/llvm/prebuilt/<tag>/sysroot，
+# r30 更深。不硬编码深度，全树找第一个含 usr/include 的 sysroot。
+SYSROOT=""
+for cand in $(find "$NDK" -type d -name sysroot 2>/dev/null); do
+	if [ -d "$cand/usr/include" ]; then
+		SYSROOT="$cand"
+		break
+	fi
+done
 [ -n "$SYSROOT" ] || { echo "未找到 NDK sysroot（$NDK）" >&2; exit 1; }
 echo "NDK sysroot: $SYSROOT"
 
