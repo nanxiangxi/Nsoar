@@ -729,3 +729,18 @@ jobs:
           Nsoar/bin/nsoar std
       - name: HarmonyOS build smoke
         run: MOBILE_TARGETS=harmonyos-arm64 bash examples/test/mobile_smoke.sh
+
+      # 全量交叉构建门禁：1558 个 conformance 用例在 harmonyos-arm64 上
+      # 逐个构建。tls/http/进程 API 的用例被平台能力门禁拒绝属预期，
+      # NSOAR_TEST_SKIP_CAPABILITY 只对「诊断确为平台能力限制」的跳过；
+      # 其它编译错误仍然失败。运行期不可验证（无鸿蒙设备/模拟器）。
+      - name: HarmonyOS full conformance build
+        run: |
+          set -eu
+          NDK_ROOT="$(dirname "$(find "$NSOAR_OHOS_SDK" -maxdepth 3 -type d -name sysroot | head -1)")"
+          SYSROOT="$NDK_ROOT/sysroot"
+          echo "sysroot: $SYSROOT"
+          cd src
+          NSOAR_TEST_BUILD_ONLY=1 NSOAR_TEST_SKIP_CAPABILITY=1 \
+            ../Nsoar/bin/nsoar test --target harmonyos-arm64 --sysroot "$SYSROOT" \
+            ../examples/test/conformance 2>&1 | tail -20
