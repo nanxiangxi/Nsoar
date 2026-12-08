@@ -36,17 +36,27 @@ for t in "${target_list[@]}"; do
 		"$NSOAR" build --target "$t" -o "$out" "$src" >"$build_log" 2>&1
 		rc=$?
 		if [ "$name" = "tls_reject" ]; then
-			if [ $rc -eq 0 ]; then
-				echo "FAIL(build) $t/$name: 期望被平台门禁拒绝，实际成功"
-				fail=$((fail+1))
-			elif ! grep -q "目标平台能力检查失败" "$build_log"; then
-				echo "FAIL(diag) $t/$name: 缺少平台能力诊断"
-				cat "$build_log" >&2
-				fail=$((fail+1))
-			else
-				echo "ok $t/$name (compile-rejected)"
-				pass=$((pass+1))
-			fi
+			# 仅在没有 TLS 后端的平台（Android/HarmonyOS）应被拒绝；
+			# iOS SecureTransport 与桌面平台都有后端，允许构建。
+			case "$t" in
+			android-*|harmonyos-*)
+				if [ $rc -eq 0 ]; then
+					echo "FAIL(build) $t/$name: 期望被平台门禁拒绝，实际成功"
+					fail=$((fail+1))
+				elif ! grep -q "目标平台能力检查失败" "$build_log"; then
+					echo "FAIL(diag) $t/$name: 缺少平台能力诊断"
+					cat "$build_log" >&2
+					fail=$((fail+1))
+				else
+					echo "ok $t/$name (compile-rejected)"
+					pass=$((pass+1))
+				fi
+				;;
+			*)
+				echo "skip $t/$name (该平台有 TLS 后端，不做拒绝断言)"
+				skip=$((skip+1))
+				;;
+			esac
 			continue
 		fi
 		if [ $rc -ne 0 ]; then

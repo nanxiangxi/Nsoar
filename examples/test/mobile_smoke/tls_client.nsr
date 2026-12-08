@@ -1,0 +1,11 @@
+package main
+impt "fmt"
+impt "tls"
+
+// TLS 客户端可用性自检：不依赖外网。
+// Available() 报告平台是否具备 TLS 后端（iOS = SecureTransport，
+// Android/HarmonyOS = 无后端，此时构建期就被平台能力门禁拒绝）。
+fn main()
+{
+    fmt.Println(fmt.ToString(tls.Available()))
+}

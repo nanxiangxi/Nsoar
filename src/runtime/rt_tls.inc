@@ -1,11 +1,3 @@
-/* iOS/tvOS：tls/http 在平台能力门禁被编译期拒绝，运行时不需要
- * TLS 实现；Apple 的部分 Security API（SecItemImport 等）在 iOS SDK 上
- * 不可用，编译整段会失败。 */
-#if defined(__APPLE__)
-#include <TargetConditionals.h>
-#endif
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-#else
 /* ============================================================================
  * TLS 客户端运行时（平台原生）
  *
@@ -699,7 +691,9 @@ static int tls_posix_handshake(NsoarTls* t, const char* host, long long verify) 
     return 0;
 }
 
-/* 读取 PEM 文件中的第一个安全对象并 retain。 */
+/* 读取 PEM 文件中的第一个安全对象并 retain。
+ * 仅 macOS：SecItemImport 属于 iOS SDK 不提供的 API。 */
+#if !defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE
 static CFTypeRef tls_apple_pem_item(const char* path) {
     FILE* f;
     long n;
@@ -745,7 +739,7 @@ static SecIdentityRef tls_apple_identity(SecCertificateRef cert, SecKeyRef key) 
     return create(NULL, cert, key);
 }
 
-
+#endif /* !iOS：SecItemImport / SecIdentityCreate 仅 macOS */
 
 /* 返回 1 = 读到数据（*out 已设置），0 = EOF/超时/错误。 */
 static int tls_apple_read(NsoarTls* t, long long max, char** out) {
@@ -1209,6 +1203,9 @@ char* nsoar_tls_last_error(long long handle) {
 long long nsoar_tls_available(void) {
 #ifdef _WIN32
     return 1;
+#elif defined(__APPLE__)
+    /* SecureTransport 是系统框架，无需加载运行时库。 */
+    return 1;
 #else
     return tls_posix_load();
 #endif
@@ -1472,6 +1469,17 @@ static int tls_win_server_handshake(NsoarTls* t, NsoarTlsListener* l) {
     return 0;
 }
 #elif defined(__APPLE__)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+/* iOS 是客户端平台：没有可信的服务端证书/私钥导入路径
+ * （SecItemImport 不在 SDK 里）。明确报不支持，而不是编译失败。 */
+static int tls_posix_listen(NsoarTlsListener* l, const char* certPath, const char* keyPath) {
+    (void)certPath;
+    (void)keyPath;
+    snprintf(l->err, sizeof(l->err),
+             "iOS 不支持 TLS 服务端（SecureTransport 的证书导入仅 macOS 提供）");
+    return -1;
+}
+#else
 static int tls_posix_listen(NsoarTlsListener* l, const char* certPath, const char* keyPath) {
     SecCertificateRef cert = (SecCertificateRef)tls_apple_pem_item(certPath);
     SecKeyRef key = (SecKeyRef)tls_apple_pem_item(keyPath);
@@ -1526,6 +1534,7 @@ static int tls_apple_server_handshake(NsoarTls* t, NsoarTlsListener* l) {
     t->ssl = ctx;
     return 0;
 }
+#endif /* iOS 服务端占位 */
 
 #else
 static int tls_posix_listen(NsoarTlsListener* l, const char* certPath, const char* keyPath) {
@@ -1728,4 +1737,3 @@ void nsoar_tls_listen_close(long long handle) {
     free(l);
 }
 
-#endif /* TARGET_OS_IPHONE */

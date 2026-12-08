@@ -216,16 +216,20 @@ func checkPlatformCapabilities(program *parser.Program, p *codegen.TargetPlatfor
 	if program == nil || p == nil {
 		return nil
 	}
-	// 已确认没有 TLS 原生后端的移动目标。macOS 虽有 POSIX dlopen 路径但
-	// 依赖系统/用户安装的 libssl，保留可构建能力，由 tls.Available() 报告。
+	// 已确认没有 TLS 原生后端的移动目标：
+	//   Android / HarmonyOS —— NDK 都不带 libssl，运行时也无法 dlopen；
+	//   iOS —— SecureTransport **客户端**可用（rt_tls.inc Apple 段），
+	//          因此不再拒绝，服务端单独报不支持。
+	// macOS 虽有 POSIX dlopen 路径但依赖系统/用户安装的 libssl，
+	// 保留可构建能力，由 tls.Available() 报告。
 	switch p.OS {
-	case "ios", "android", "harmonyos":
+	case "android", "harmonyos":
 	default:
 		return nil
 	}
 	blocked := map[string]string{
-		"tls":  "TLS（Windows SChannel / POSIX OpenSSL 之外的后端尚未实现）",
-		"http": "HTTP 的 https 路径依赖 tls；移动端请先使用 net，或等待平台原生 TLS 后端",
+		"tls":  "该移动端 NDK 不带 libssl/libcrypto，运行时也没有可 dlopen 的实现（iOS 走 SecureTransport，不受此限）",
+		"http": "HTTP 的 https 路径依赖 tls；该移动端请先用 net，或等待平台原生 TLS 后端",
 	}
 	var out []string
 	for _, imp := range program.Imports {
