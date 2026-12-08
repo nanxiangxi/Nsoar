@@ -683,7 +683,7 @@ jobs:
           # 注意：该 action 把 script 的每一行当独立 shell 调用执行，
           # 多行续行（反斜杠/括号）会被拆断（实测 "Syntax error: end of
           # file unexpected"）。必须写成单行或调用仓库脚本。
-          script: bash examples/test/run_android_conformance.sh
+          script: bash examples/test/run_android_verify.sh
 
   # HarmonyOS SDK 受许可限制，runner 不自带；配置仓库 Secret `OHOS_SDK_URL`
   # （zip/tar 可下载地址）后自动执行，否则显式跳过（job 保持绿色）。
