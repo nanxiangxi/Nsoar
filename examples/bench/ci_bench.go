@@ -46,6 +46,7 @@ var defaultCases = []benchCase{
 var (
 	rounds     = flag.Int("rounds", 3, "每个语言运行轮数（取中位数）")
 	only       = flag.String("only", "", "只跑指定用例（逗号分隔）")
+	skip       = flag.String("skip", "", "跳过指定用例（逗号分隔，用于已知平台限制）")
 	rootFlag   = flag.String("root", ".", "仓库根目录")
 	nsoarFlag  = flag.String("nsoar", "", "nsoar 可执行文件（默认自动查找 Nsoar/bin/nsoar）")
 	maxGo      = flag.Float64("max-vs-go", 1.40, "单例 Nsoar/Go 时间比上限（Go ≥50ms 的用例）")
@@ -159,6 +160,22 @@ func main() {
 		os.Exit(2)
 	}
 	cases := defaultCases
+	if *skip != "" {
+		skipSet := map[string]bool{}
+		for _, n := range strings.Split(*skip, ",") {
+			skipSet[strings.TrimSpace(n)] = true
+		}
+		var kept []benchCase
+		for _, c := range cases {
+			if !skipSet[c.Name] {
+				kept = append(kept, c)
+			}
+		}
+		if n := len(cases) - len(kept); n > 0 {
+			fmt.Printf("跳过 %d 个用例: %s\n", n, strings.TrimSpace(*skip))
+		}
+		cases = kept
+	}
 	if *only != "" {
 		var picked []benchCase
 		set := map[string]bool{}
