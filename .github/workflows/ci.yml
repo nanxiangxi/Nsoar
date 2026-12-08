@@ -679,7 +679,15 @@ jobs:
           emulator-boot-timeout: 1200
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
           script: |
-            export NSOAR_NDK="$ANDROID_NDK_HOME"; MOBILE_TARGETS=android-amd64 MOBILE_RUN_CMD="bash examples/test/mobile_smoke/android_run_one.sh" bash examples/test/mobile_smoke.sh
+            export NSOAR_NDK="$ANDROID_NDK_HOME"
+            export NSOAR_TEST_EXEC_PREFIX="bash examples/test/exec_android.sh"
+            set +e
+            ( cd src && ../Nsoar/bin/nsoar test --target android-amd64 \
+                --sysroot "$(find "$NSOAR_NDK" -maxdepth 3 -type d -name sysroot | head -1)" \
+                ../examples/test/conformance ) 2>&1 | tail -40
+            rc=${PIPESTATUS[0]}
+            echo "=== 设备端 conformance 退出码: $rc"
+            exit $rc
 
   # HarmonyOS SDK 受许可限制，runner 不自带；配置仓库 Secret `OHOS_SDK_URL`
   # （zip/tar 可下载地址）后自动执行，否则显式跳过（job 保持绿色）。
