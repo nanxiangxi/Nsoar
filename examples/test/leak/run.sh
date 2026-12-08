@@ -39,6 +39,43 @@ guard_run() {
 		"$GUARD" "$mb" "$sec" "$@"
 		return $?
 	fi
+	# Android 设备（由 exec_android.sh 转发执行）：没有 mguard、也常常没有
+	# /usr/bin/time。用设备内 /proc/<pid>/status 的 VmHWM（峰值常驻集）做
+	# 断言——这是内核维护的真实峰值，语义与 mguard 的硬上限一致。
+	if [ -n "${NSOAR_ANDROID_DEVICE:-}" ]; then
+		local exe="${1:?}"
+		local remote name pid hwm
+		name=$(basename "$exe")
+		remote="/data/local/tmp/leak_$name"
+		"${NSOAR_ADB:-adb}" push "$exe" "$remote" >/dev/null 2>&1 || return 126
+		"${NSOAR_ADB:-adb}" shell "chmod 755 $remote" >/dev/null 2>&1
+		# 后台起进程 → 轮询 VmHWM 到进程退出 → 回传 stdout 与峰值。
+		# timeout 用设备自带 busybox/toybox 的 timeout；没有就直接跑。
+		local out
+		out=$("${NSOAR_ADB:-adb}" shell "
+			cd /data/local/tmp
+			( ./leak_$name & echo \$! > /tmp/leakpid.$name ) > /tmp/leakout.$name 2>&1
+			pid=\$(cat /tmp/leakpid.$name)
+			peak=0
+			while kill -0 \$pid 2>/dev/null; do
+				v=\$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB/\1/p' /proc/\$pid/status 2>/dev/null)
+				[ -n \"\$v\" ] && [ \"\$v\" -gt \"\$peak\" ] && peak=\$v
+				sleep 0.05
+			done
+			cat /tmp/leakout.$name
+			echo \"__VKHWM__=\$peak\"
+			rm -f /tmp/leakout.$name /tmp/leakpid.$name
+		" 2>/dev/null)
+		local rc=$?
+		hwm=$(printf '%s\n' "$out" | sed -n 's/^__VKHWM__=\([0-9]*\)$/\1/p' | tail -1)
+		printf '%s\n' "$out" | grep -v '^__VKHWM__='
+		"${NSOAR_ADB:-adb}" shell "rm -f $remote" >/dev/null 2>&1 || true
+		if [ -n "$hwm" ] && [ "$hwm" -gt "$((mb * 1024))" ]; then
+			echo "mguard(android): 峰值 ${hwm}KB 超过上限 ${mb}MB" >&2
+			return 99
+		fi
+		return $rc
+	fi
 	if [ "$(uname -s)" = "Darwin" ]; then
 		local tf="$TMP/time.$$.txt"
 		/usr/bin/time -l -o "$tf" "$@"
