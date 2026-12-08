@@ -684,41 +684,40 @@ jobs:
   # HarmonyOS SDK 受许可限制，runner 不自带；配置仓库 Secret `OHOS_SDK_URL`
   # （zip/tar 可下载地址）后自动执行，否则显式跳过（job 保持绿色）。
   mobile-harmonyos:
-    name: mobile-harmonyos (optional)
+    name: mobile-harmonyos
     runs-on: ubuntu-24.04
-    if: github.event_name == 'workflow_dispatch'
-    timeout-minutes: 30
+    if: github.event_name != 'workflow_dispatch' || inputs.core
+    timeout-minutes: 60
     env:
       NSOAR_NATIVE: "0"
+      # 可直接用 Secret 指定的 SDK 包覆盖；否则用华为云镜像的 OpenHarmony SDK。
       OHOS_SDK_URL: ${{ secrets.OHOS_SDK_URL }}
+      OHOS_SDK_VERSION: "5.0.3-Release"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: src/go.mod
-      - name: Check SDK secret
-        id: sdk
+      - name: Install toolchain and OpenHarmony NDK
         run: |
-          if [ -z "${OHOS_SDK_URL:-}" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "SKIP: OHOS_SDK_URL secret is not configured"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install SDK and toolchain
-        if: steps.sdk.outputs.ready == 'true'
-        run: |
+          set -eu
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm unzip
+          sudo apt-get install -y clang lld llvm unzip curl
+          url="${OHOS_SDK_URL:-https://repo.huaweicloud.com/openharmony/os/$OHOS_SDK_VERSION/ohos-sdk-windows_linux-public.tar.gz}"
+          echo "SDK: $url"
           mkdir -p "$RUNNER_TEMP/ohos"
-          curl -fsSL "$OHOS_SDK_URL" -o "$RUNNER_TEMP/ohos/sdk.zip"
-          unzip -q "$RUNNER_TEMP/ohos/sdk.zip" -d "$RUNNER_TEMP/ohos/sdk"
-          echo "NSOAR_OHOS_SDK=$RUNNER_TEMP/ohos/sdk" >> "$GITHUB_ENV"
+          # SDK 约 3 GB；只取 Linux 的 native 与 toolchains 两个 zip。
+          curl -fsSL "$url" | tar xz -C "$RUNNER_TEMP/ohos" \
+            --wildcards '*/linux/native-*.zip' '*/linux/toolchains-*.zip'
+          NATIVE_ZIP="$(find "$RUNNER_TEMP/ohos" -name 'native-*.zip' | head -1)"
+          [ -n "$NATIVE_ZIP" ] || { echo "未找到 native SDK 包" >&2; exit 1; }
+          unzip -q "$NATIVE_ZIP" -d "$RUNNER_TEMP/ohos/native"
+          NDK="$(find "$RUNNER_TEMP/ohos/native" -maxdepth 3 -type d -name sysroot | head -1)"
+          [ -n "$NDK" ] || { echo "未找到 sysroot" >&2; exit 1; }
+          echo "NSOAR_OHOS_SDK=$(dirname "$NDK")" >> "$GITHUB_ENV"
       - name: Build compiler and stdlib
-        if: steps.sdk.outputs.ready == 'true'
         run: |
           (cd src && mkdir -p ../Nsoar/bin && go build -o ../Nsoar/bin/nsoar .)
           Nsoar/bin/nsoar std
       - name: HarmonyOS build smoke
-        if: steps.sdk.outputs.ready == 'true'
         run: MOBILE_TARGETS=harmonyos-arm64 bash examples/test/mobile_smoke.sh
