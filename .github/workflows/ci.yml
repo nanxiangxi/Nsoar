@@ -678,16 +678,10 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 1200
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
-          script: |
-            export NSOAR_NDK="$ANDROID_NDK_HOME"
-            export NSOAR_TEST_EXEC_PREFIX="bash examples/test/exec_android.sh"
-            set +e
-            ( cd src && ../Nsoar/bin/nsoar test --target android-amd64 \
-                --sysroot "$(find "$NSOAR_NDK" -maxdepth 3 -type d -name sysroot | head -1)" \
-                ../examples/test/conformance ) 2>&1 | tail -40
-            rc=${PIPESTATUS[0]}
-            echo "=== 设备端 conformance 退出码: $rc"
-            exit $rc
+          # 注意：该 action 把 script 的每一行当独立 shell 调用执行，
+          # 多行续行（反斜杠/括号）会被拆断（实测 "Syntax error: end of
+          # file unexpected"）。必须写成单行或调用仓库脚本。
+          script: bash examples/test/run_android_conformance.sh
 
   # HarmonyOS SDK 受许可限制，runner 不自带；配置仓库 Secret `OHOS_SDK_URL`
   # （zip/tar 可下载地址）后自动执行，否则显式跳过（job 保持绿色）。

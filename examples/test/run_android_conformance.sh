@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# 在 Android 设备/模拟器上跑全量 conformance。
+#
+# 由 CI 的 android-emulator-runner 调用（该 action 把 script 的每一行当独立
+# shell 执行，所以逻辑必须放在脚本里，不能内联多行）。
+#
+# 依赖：
+#   ANDROID_NDK_HOME  NDK 根（GitHub runner 自带）
+#   adb               在 PATH 上（模拟器已 boot）
+#
+# 环境变量：
+#   NSOAR_TEST_JOBS   并发度（设备端串行更快：默认 1）
+set -u
+cd "$(dirname "$0")/../.."
+
+NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${NSOAR_NDK:-}}}"
+[ -n "$NDK" ] || { echo "未设置 ANDROID_NDK_HOME" >&2; exit 1; }
+SYSROOT="$(find "$NDK" -maxdepth 4 -type d -name sysroot 2>/dev/null | head -1)"
+[ -n "$SYSROOT" ] || { echo "未找到 NDK sysroot（$NDK）" >&2; exit 1; }
+echo "NDK sysroot: $SYSROOT"
+
+NSOAR=./Nsoar/bin/nsoar
+[ -x "$NSOAR" ] || { echo "找不到编译器 $NSOAR" >&2; exit 1; }
+
+# 设备端：adb push 每次约 0.3s，1558 个用例串行更稳（并行会争用 adb）。
+export NSOAR_TEST_EXEC_PREFIX="bash examples/test/exec_android.sh"
+export NSOAR_TEST_JOBS="${NSOAR_TEST_JOBS:-1}"
+export NSOAR_TEST_TIMEOUT="${NSOAR_TEST_TIMEOUT:-60}"
+# 无 TLS 后端的用例被平台能力门禁拒绝是正确行为，记为 skip 而非失败。
+export NSOAR_TEST_SKIP_CAPABILITY=1
+
+echo "=== Android ($(adb shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')) 全量 conformance ==="
+"$NSOAR" test --target android-amd64 --sysroot "$SYSROOT" examples/test/conformance
+rc=$?
+echo "=== 设备端 conformance 退出码: $rc ==="
+exit $rc
