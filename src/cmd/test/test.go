@@ -643,6 +643,13 @@ func runTestBackend(t testCase, backend string) (bool, string, runInfo) {
 
 	// panic 用例：编译必须成功，运行必须失败（非零退出），消息出现在 stdout/stderr
 	if t.expectPanic != "" {
+		// 只构建模式：无法执行，退化为「编译通过即可」（panic 断言无法验证）。
+		if os.Getenv("NSOAR_TEST_BUILD_ONLY") == "1" {
+			info.kind = "build_only"
+			info.exe = result.ExePath
+			info.detail = "编译成功（NSOAR_TEST_BUILD_ONLY，panic 断言未验证）"
+			return true, "", info
+		}
 		runOut, _, runErr := runProgram(t, result)
 		if runErr == nil {
 			return false, fmt.Sprintf("  期望运行时 panic，但程序正常退出\n%s", indent(string(runOut))), info
@@ -665,6 +672,15 @@ func runTestBackend(t testCase, backend string) (bool, string, runInfo) {
 	}
 
 	// 运行（stdout 比对）
+	// NSOAR_TEST_BUILD_ONLY=1：只验证交叉构建是否成功，不执行产物。
+	// 用于「目标平台没有设备/模拟器」的验证（如 HarmonyOS 交叉构建门禁）。
+	// 必须显式开启：默认仍要求执行，否则本机用例会漏掉运行期缺陷。
+	if os.Getenv("NSOAR_TEST_BUILD_ONLY") == "1" {
+		info.kind = "build_only"
+		info.exe = result.ExePath
+		info.detail = "编译成功（NSOAR_TEST_BUILD_ONLY，未执行）"
+		return true, "", info
+	}
 	runOut, runErrOut, err := runProgram(t, result)
 	if err != nil {
 		return false, fmt.Sprintf("  运行失败: %v\n%s", err, indent(string(runOut))), info
