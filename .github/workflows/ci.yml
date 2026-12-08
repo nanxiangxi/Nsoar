@@ -392,14 +392,14 @@ jobs:
         run: |
           IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           echo "iOS SDK: $IOS_SDK"
-          # 编译器给 iOS 目标补 -mios-version-min=13.0（否则 clang 禁 TLS）；
-          # 运行时把 Apple SDK 禁用的子进程 API（system/fork/popen）屏蔽为
-          # 直接失败。构建 smoke 覆盖 hello/并发/文件/网络 + TLS 编译期拒绝。
+          # tls_client 断言 SecureTransport 客户端后端在 iOS 可用；
+          # tls_reject 只在无 TLS 后端的平台（Android/HarmonyOS）做拒绝断言，
+          # iOS 上自动 skip。
           NSOAR_IOS_SDK="$IOS_SDK" MOBILE_TARGETS=ios-arm64 \
             bash examples/test/mobile_smoke.sh
 
-      # 运行期：Apple Silicon 上启动 iOS simulator，用 simctl spawn 跑两个
-      # 用例并与 .expected 比对（hello、并发）。
+      # 运行期：Apple Silicon 上启动 iOS simulator，用 simctl spawn 跑用例并与
+      # .expected 比对。tls_client 断言 SecureTransport 客户端后端真实可用。
       - name: iOS simulator run smoke
         if: contains(matrix.os, 'macos-15') && runner.arch == 'ARM64'
         run: |
@@ -414,7 +414,7 @@ jobs:
           TMP="$(mktemp -d)"
           trap 'rm -rf "$TMP"; xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true' EXIT
           export NSOAR_IOS_SIM_SDK="$SIM_SDK"
-          for t in hello concurrency; do
+          for t in hello concurrency tls_client; do
             Nsoar/bin/nsoar build --target ios-simulator-arm64 \
               "examples/test/mobile_smoke/$t.nsr" -o "$TMP/$t"
             got="$(xcrun simctl spawn "$UDID" "$TMP/$t")"
