@@ -380,7 +380,10 @@ func (p *TargetPlatform) GetLinkerFlags() []string {
 	case "android":
 		return []string{"-lc", "-lm", "-landroid"}
 	case "ios":
-		return []string{"-lc", "-lm", "-lSystem", "-framework", "Foundation"}
+		// Security：运行时的 Apple 加密实现（SecKeyCreateSignature /
+		// SecKeyCreateWithData 等）在 iOS 上同样存在；Xcode clang 不会
+		// autolink，必须显式链接。
+		return []string{"-lc", "-lm", "-lSystem", "-framework", "Foundation", "-framework", "Security"}
 	case "harmonyos":
 		return []string{"-lc", "-lm"}
 	default:
