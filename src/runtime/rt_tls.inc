@@ -1470,13 +1470,20 @@ static int tls_win_server_handshake(NsoarTls* t, NsoarTlsListener* l) {
 }
 #elif defined(__APPLE__)
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-/* iOS 是客户端平台：没有可信的服务端证书/私钥导入路径
- * （SecItemImport 不在 SDK 里）。明确报不支持，而不是编译失败。 */
+/* iOS 是客户端平台：SecureTransport 的服务端证书导入（SecItemImport 与
+ * SecIdentityCreate）不在 iOS SDK 里。listen 直接报不支持，握手占位只为
+ * 满足 accept 路径的符号引用。 */
 static int tls_posix_listen(NsoarTlsListener* l, const char* certPath, const char* keyPath) {
     (void)certPath;
     (void)keyPath;
     snprintf(l->err, sizeof(l->err),
              "iOS 不支持 TLS 服务端（SecureTransport 的证书导入仅 macOS 提供）");
+    return -1;
+}
+
+static int tls_apple_server_handshake(NsoarTls* t, NsoarTlsListener* l) {
+    (void)l;
+    snprintf(t->err, sizeof(t->err), "iOS 不支持 TLS 服务端");
     return -1;
 }
 #else
