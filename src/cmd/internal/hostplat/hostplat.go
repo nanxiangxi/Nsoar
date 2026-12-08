@@ -42,6 +42,15 @@ func archKey(arch string) string {
 	return arch
 }
 
+// ohosNDKRoot 返回 HarmonyOS 目标的 OpenHarmony NDK 根（空 = 非目标或无 sysroot）。
+// unit.Sysroot 形如 <ndk>/sysroot，含 llvm/ 与 sysroot/ 的 NDK 根就是它的上一级。
+func ohosNDKRoot(p *codegen.TargetPlatform, unit *soartc.ToolchainUnit) string {
+	if p == nil || unit == nil || p.OS != "harmonyos" || unit.Sysroot == "" {
+		return ""
+	}
+	return filepath.Dir(unit.Sysroot)
+}
+
 // CompileFlagsFor 返回**指定工具链单元**编译该目标所需的参数（D317）。
 //
 // 与 CompileFlags 的差别：sysroot 与 runtime 库都由单元决定，因为不同单元
@@ -53,7 +62,10 @@ func CompileFlagsFor(unit *soartc.ToolchainUnit, p *codegen.TargetPlatform) []st
 		return nil
 	}
 	var out []string
-	if unit.ResourceDir != "" {
+	// HarmonyOS：NDK 自带 clang 的 resource-dir 必须**替代**宿主单元的那个
+	// （宿主 resource-dir 里没有 aarch64-linux-ohos 目标）。
+	ohosNDK := ohosNDKRoot(p, unit)
+	if unit.ResourceDir != "" && ohosNDK == "" {
 		// 官方发行包的资源目录与 llvm-mingw 布局不同，必须显式指定。
 		// 注意：mingw 目标也要传——不在随附 llvm-mingw 目录里运行时，
 		// clang 靠自身位置找不到内置头（stddef.h/stdarg.h），
@@ -77,6 +89,12 @@ func CompileFlagsFor(unit *soartc.ToolchainUnit, p *codegen.TargetPlatform) []st
 		}
 	}
 	out = append(out, runtimeLibFlag(p.Triple))
+	// HarmonyOS 编译期：NDK 的 resource-dir 提供 crt 与 compiler-rt。
+	if ohosNDK != "" {
+		if rd := ohosResourceDir(ohosNDK, ohosArchOf(p.Triple)); rd != "" {
+			out = append(out, "-resource-dir="+rd)
+		}
+	}
 	// iOS 必须显式给部署目标：不给时 clang 认为目标过老而禁用 TLS
 	// （"thread-local storage is not supported for the current target"），
 	// 运行时全部 thread_local 状态都会编译失败。CI 探针实测 13.0 可用。
@@ -140,7 +158,13 @@ func LinkFlagsFor(unit *soartc.ToolchainUnit, p *codegen.TargetPlatform) []strin
 		return nil
 	}
 	var out []string
-	if unit.ResourceDir != "" {
+	// HarmonyOS：NDK 自带 clang 的 resource-dir 必须**替代**宿主单元的那个。
+	// 宿主 clang 的 resource-dir 里没有 aarch64-linux-ohos 目标，
+	// crtbegin/crtend 与 compiler-rt 都找不到（实测 "cannot open
+	// crtbeginS.o"）。resource-dir 重复出现时 clang 取其一，所以这里
+	// 直接不追加 unit.ResourceDir。
+	ohosNDK := ohosNDKRoot(p, unit)
+	if unit.ResourceDir != "" && ohosNDK == "" {
 		out = append(out, "-resource-dir="+unit.ResourceDir)
 	}
 	musl := strings.Contains(p.Triple, "musl")
@@ -172,6 +196,10 @@ func LinkFlagsFor(unit *soartc.ToolchainUnit, p *codegen.TargetPlatform) []strin
 	// 全部由 AndroidLinkFlags 补齐（D318）。
 	if p.OS == "android" {
 		out = append(out, AndroidLinkFlags(unit.Sysroot, p.Triple)...)
+	}
+	// HarmonyOS：OpenHarmony NDK 的 resource-dir / libunwind 不在 sysroot 里。
+	if ohosNDK != "" {
+		out = append(out, HarmonyOSLinkFlags(ohosNDK, p.Triple)...)
 	}
 	// 与编译期一致：部署目标决定 TLS/load command，链接也必须带。
 	if p.OS == "ios" {

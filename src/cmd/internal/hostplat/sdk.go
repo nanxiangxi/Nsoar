@@ -396,6 +396,78 @@ func highestAPIDir(archDir string) string {
 }
 
 // ndkResourceDir 返回 NDK 自带的 clang 资源目录（含 lib/clang/<ver>）。
+// HarmonyOSLinkFlags 返回 OpenHarmony（鸿蒙）目标链接所需的额外参数。
+//
+// OpenHarmony NDK 布局（`<sdk>/native/`）与 Android NDK 类似但有几处
+// 关键差异，实测（native 26.0.0.38 / clang 15.0.4）：
+//
+//	sysroot/usr/lib/aarch64-linux-ohos/{Scrt1.o,crti.o,crtn.o,libc.so}
+//	llvm/lib/clang/<ver>/lib/aarch64-linux-ohos/{clang_rt.crtbegin.o,
+//	                                            libclang_rt.builtins.a}
+//	llvm/lib/aarch64-linux-ohos/libunwind.a
+//
+// 因此必须显式给：
+//  1. sysroot 自带 clang 的 **resource-dir**——crtbegin/crtend 与
+//     compiler-rt 只在那里，宿主 clang 的 resource-dir 里没有
+//     aarch64-linux-ohos 目标。
+//  2. `-L<llvm>/lib/<triple>`——libunwind.a 在这里，不在 sysroot 里。
+//
+// 不给这两条时链接报 "cannot open crtbeginS.o" 与 "unable to find
+// library -l:libunwind.a"（本地实测）。
+func HarmonyOSLinkFlags(ndkRoot, triple string) []string {
+	if ndkRoot == "" {
+		return nil
+	}
+	var out []string
+	arch := ohosArchOf(triple)
+	// 1. resource-dir：`<ndk>/llvm/lib/clang/<ver>`（取含目标目录的那一个）
+	if rd := ohosResourceDir(ndkRoot, arch); rd != "" {
+		out = append(out, "-resource-dir="+rd)
+	}
+	// NDK 不带 libgcc；compiler-rt 在 resource-dir 里。
+	out = append(out, "--rtlib=compiler-rt")
+	// 2. libunwind / libc++ 所在目录
+	libDir := filepath.Join(ndkRoot, "llvm", "lib", arch)
+	if st, err := os.Stat(filepath.Join(libDir, "libunwind.a")); err == nil && !st.IsDir() {
+		out = append(out, "-L"+libDir)
+	}
+	// C 程序也要 libunwind（异常展开符号）。
+	out = append(out, "-l:libunwind.a")
+	return out
+}
+
+// ohosArchOf 把三元组映射为 OpenHarmony sysroot 里的库目录名。
+func ohosArchOf(triple string) string {
+	switch {
+	case strings.HasPrefix(triple, "aarch64"):
+		return "aarch64-linux-ohos"
+	case strings.HasPrefix(triple, "arm"):
+		return "arm-linux-ohos"
+	case strings.HasPrefix(triple, "x86_64"):
+		return "x86_64-linux-ohos"
+	}
+	return triple
+}
+
+// ohosResourceDir 在 <ndk>/llvm/lib/clang/<ver> 下找带 arch 子目录的那个。
+func ohosResourceDir(ndkRoot, arch string) string {
+	base := filepath.Join(ndkRoot, "llvm", "lib", "clang")
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		p := filepath.Join(base, e.Name())
+		if st, err := os.Stat(filepath.Join(p, "lib", arch)); err == nil && st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
 func ndkResourceDir(prebuilt string) string {
 	base := filepath.Join(prebuilt, "lib", "clang")
 	entries, err := os.ReadDir(base)
