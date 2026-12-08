@@ -628,7 +628,9 @@ jobs:
     name: mobile-android
     runs-on: ubuntu-24.04
     if: github.event_name != 'workflow_dispatch' || inputs.core || inputs.androidemu
-    timeout-minutes: 30
+    # 模拟器 TCG 启动 ~5 分钟（runner 无 KVM）+ 1558 用例逐个 adb push/执行
+    # ≈ 15~25 分钟，30 分钟不够。
+    timeout-minutes: 90
     env:
       NSOAR_NATIVE: "0"
     steps:
