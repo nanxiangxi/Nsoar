@@ -656,7 +656,8 @@ if ok {
 | `crypto.AesGcmAvailable() : bool` | 平台后端（BCrypt / OpenSSL）是否可用 |
 | `crypto.ChaCha20Poly1305Encrypt(key, nonce, aad, pt) : string !AesError` | RFC 8439；key 32、nonce 12；返回 ct || tag(16) |
 | `crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, blob) : string !AesError` | 校验 tag |
-| `crypto.ChaCha20Poly1305Available() : bool` | ChaCha20-Poly1305 后端是否可用 |
+| `crypto.ChaCha20Poly1305Available() : bool` | 恒为 true：平台后端缺失时由纯 Nsoar 实现顶上（见下方 §ChaCha20 说明） |
+| `crypto.ChaCha20Poly1305Backend() : bool` | 诊断用：当前是否走平台后端（false = 纯 Nsoar 路径），不参与安全判定 |
 | `crypto.RsaPssSign(privPem, msg) : string !AesError` | RSA-PSS-SHA256（salt=32）；PEM 支持 PKCS#1 `RSA PRIVATE KEY` 与 PKCS#8 `PRIVATE KEY` |
 | `crypto.RsaPssVerify(pubPem, msg, sig) : bool !AesError` | 公钥支持 SPKI `PUBLIC KEY`；`AesError.BadKey` 表示密钥非法 |
 | `crypto.RsaPssAvailable() : bool` | 平台后端（BCrypt / OpenSSL）是否可用 |
@@ -666,6 +667,24 @@ if ok {
 
 DER 解析在 Nsoar 完成，平台后端只接收原始分量/DER。Ed25519 尚未提供。
 `std/rand` 是非安全 PRNG，不能用于密钥、nonce、令牌；TLS 仍由 `std/tls` 提供。
+
+### ChaCha20-Poly1305 的纯 Nsoar 回落
+
+平台后端（Windows BCrypt / macOS·iOS Security / POSIX OpenSSL EVP）可用时走后端；
+**不可用时**由 `std/crypto` 内的纯 Nsoar 实现顶上——静态 musl 产物（Android NDK、
+HarmonyOS、`linux-musl-*`）没有动态装载器，`dlopen libcrypto` 必然失败，
+这条回落让 ChaCha20-Poly1305 在这些平台上依然可用，且输出与后端**逐字节一致**
+（RFC 8439 向量双路径校验）。
+
+两条路径共用同一 API 契约，因此 `ChaCha20Poly1305Available()` 恒为 `true`；
+要判断当前走哪条用 `ChaCha20Poly1305Backend()`（仅诊断）。
+
+为什么纯实现符合安全边界：ChaCha20 是纯 ARX、Poly1305 用 26 位分段 + 掩码选择，
+都没有秘密相关的分支或查表，标签比较走 `EqualConstantTime`——与 HMAC-SHA256
+同属「结构上无秘密分支」的算法，不涉及禁止的表驱动 AES。详情见
+`docs/开发流程/加密与压缩安全边界.md` §2.3.2。
+
+> AES-GCM / RSA-PSS / ECDSA 仍只有平台后端，静态 musl 上如实报告不可用。
 
 ## compress
 
@@ -861,6 +880,7 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `75_gzip_stream` | GzipReader 分块 Feed/Read、超上限与 CRC 错误 |
 | `76_aes_gcm` | NIST AES-128/256-GCM 向量、解密、tag 篡改、非法 key/nonce |
 | `77_chacha20_poly1305` | RFC 8439 向量、解密、tag 篡改、非法 key |
+| `92_chacha20_poly1305_pure` | 纯 Nsoar 回落路径：RFC 8439 向量、空明文/空 AAD/非 ASCII/跨块长明文/错 key/截断密文/篡改 tag（不带 skip_target，任何平台都跑） |
 | `78_zip_entries` | ZipEntries 结构体数组、元数据、S8 出口释放证明 |
 | `79_zip_write` | ZipCreate：local header、中央目录、EOCD、回读 |
 | `80_gzip_writer` | GzipWriter 分块 Write/Finish、往返 |
