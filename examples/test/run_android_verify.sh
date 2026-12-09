@@ -83,10 +83,16 @@ for d in $(echo "$DIRS" | tr ',' ' '); do
 	[ -d "$dir" ] || { echo "skip 不存在的分类 $d"; continue; }
 	echo "--- 运行 $d"
 	# 结果行与失败明细必须都保留：只 tail 末尾会把 FAIL 用例名吞掉，
-	# 事后无法从 CI 日志判断到底哪个用例失败（踩过）。
+	# 事后无法从 CI 日志判断到底哪个用例失败（踩过）。失败时还要把
+	# 「=== FAIL: xxx ===」之后的期望/实际差异打出来，否则只知道名字
+	# 不知道差在哪（也踩过）。
 	full="$("$NSOAR" test --target android-amd64 --sysroot "$SYSROOT" "$dir" 2>&1)"
 	rc=$?
 	echo "$full" | grep -E "=== FAIL:|^FAIL |^错误|通过, " || echo "$full" | tail -4
+	if [ $rc -ne 0 ]; then
+		echo "--- $d 失败明细（=== FAIL: 块）---"
+		echo "$full" | awk '/=== FAIL: /{p=1} p{print}'
+	fi
 	echo "--- $d 退出码: $rc"
 	[ $rc -ne 0 ] && fail=1
 done

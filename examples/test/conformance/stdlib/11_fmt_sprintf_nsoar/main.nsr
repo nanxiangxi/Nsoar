@@ -30,16 +30,38 @@ fn main()
     // 非 ASCII
     fmt.Println("[" + fmt.Sprintf2("{}与{}", "中文", "测试") + "]")
 
-    // 性能：50k 次三段替换
+    // 性能：三段替换不得退化成 O(n^2)。
+    //
+    // 判定用**规模增长率**而非绝对耗时：绝对上限依赖平台速度（Android 模拟器
+    // 走 TCG 软件模拟，同一份代码比原生慢 100 倍以上，绝对毫秒断言必然误报）。
+    // 不变式：调用次数放大 4 倍，耗时不得放大到 8 倍以上——线性实现约 4 倍，
+    // 每次调用 O(i) 的退化实现会到 16 倍，与平台快慢无关（+30ms 吸收毫秒量化）。
     val f := "a={} b={} c={}"
+    sprintWork(f, 20000) // 预热（首次分配/缓存）
     val t0 := time.NowMs()
+    val n1 := sprintWork(f, 200000)
+    val t1 := time.NowMs()
+    val n2 := sprintWork(f, 800000)
+    val t2 := time.NowMs()
+    val c1 := t1 - t0
+    val c2 := t2 - t1
+    val mut scaled := false
+    if c2 <= c1 * 8 + 30
+    {
+        scaled = true
+    }
+    fmt.Println(fmt.ToString(n1 > 0) + " " + fmt.ToString(n2 > n1) + " " + fmt.ToString(scaled) + " perf-ok")
+}
+
+// sprintWork 跑 count 次三段替换，返回累计长度（防止调用被优化掉）。
+fn sprintWork(f string, count i64) : i64
+{
     val mut n := 0
     val mut i := 0
-    for i < 50000
+    for i < count
     {
         n = n + fmt.Sprintf3(f, i, i + 1, i + 2).len()
         i = i + 1
     }
-    val t1 := time.NowMs()
-    fmt.Println(fmt.ToString(n > 0) + " " + fmt.ToString(t1 - t0 < 300) + " perf-ok")
+    r> n
 }
