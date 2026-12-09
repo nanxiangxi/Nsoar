@@ -878,7 +878,7 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `73_gzip` | 跨实现 gzip 解码、往返、解压上限、CRC 错误、二进制安全 |
 | `74_zip` | 中央目录遍历、stored/deflate 条目、路径穿越拒绝、大小上限、CRC |
 | `75_gzip_stream` | GzipReader 分块 Feed/Read、超上限与 CRC 错误 |
-| `76_aes_gcm` | NIST AES-128/256-GCM 向量、解密、tag 篡改、非法 key/nonce |
+| `76_aes_gcm` | NIST AES-128/256-GCM 向量、解密、tag 篡改、非法 key/nonce、**空明文 + 非空 AAD**（OpenSSL EVP 的 AAD `outl` 复用缺陷回归） |
 | `77_chacha20_poly1305` | RFC 8439 向量、解密、tag 篡改、非法 key |
 | `92_chacha20_poly1305_pure` | 纯 Nsoar 回落路径：RFC 8439 向量、空明文/空 AAD/非 ASCII/跨块长明文/错 key/截断密文/篡改 tag（不带 skip_target，任何平台都跑） |
 | `78_zip_entries` | ZipEntries 结构体数组、元数据、S8 出口释放证明 |

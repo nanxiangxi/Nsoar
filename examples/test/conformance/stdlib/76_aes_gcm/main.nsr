@@ -1,4 +1,10 @@
 // AES-GCM NIST 向量（AES-128 16 字节零明文；AES-256 空明文）+ 认证失败。
+//
+// 「空明文 + 非空 AAD」必须单独覆盖：OpenSSL EVP 的 EVP_EncryptUpdate/
+// EVP_DecryptUpdate 在只处理 AAD 时会把 outl 改成 **AAD 长度**，若把它当作
+// 密文长度就会算出总长 = aadlen，既有越界写又让 total==n 判定失败。该缺陷
+// 只在 OpenSSL 后端（Linux/Android/HarmonyOS/musl）上显现，空 AAD 的用例
+// 永远碰不到（outl 保持 0），所以这里显式保留这条断言。
 package main
 impt "crypto"
 impt "fmt"
@@ -22,4 +28,12 @@ fn main()
     fmt.Println(crypto.AesGcmDecrypt(k1, iv, "", bad) !> { r> "E:" + error })
     fmt.Println(crypto.AesGcmEncrypt("abc", iv, "", pt) !> { r> "E:" + error })
     fmt.Println(crypto.AesGcmEncrypt(k1, "12345", "", pt) !> { r> "E:" + error })
+
+    // 空明文 + 非空 AAD：OpenSSL EVP 的 AAD outl 复用缺陷的回归用例。
+    // 参考值由 Go crypto/cipher 的 GCM.Seal(nil, iv, nil, aad) 给出。
+    val aad, ok5 := hex.Decode("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    val e3 := crypto.AesGcmEncrypt(k2, iv, aad, "") !> { r> "ERR" }
+    fmt.Println(hex.Encode(e3))
+    val back3 := crypto.AesGcmDecrypt(k2, iv, aad, e3) !> { r> "ERR" }
+    fmt.Println(fmt.ToString(back3 == ""))
 }

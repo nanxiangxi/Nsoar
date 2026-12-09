@@ -183,7 +183,12 @@ static int nsoar_aead_posix(int kind, int enc, const unsigned char* key, int key
                                unsigned char* out, unsigned char* tag) {
     void* ctx;
     const void* cipher;
-    int len = 0, total = 0;
+    /* aadout 必须与 len 分开：EVP_*Update 处理 AAD 时按 OpenSSL 约定把
+     * outl 置成 AAD 长度（实测 aadlen=12 → outl=12）。若沿用同一个 len，
+     * 「非空 AAD + 空明文」就会把 12 当密文长度：total=12，out+12 越过
+     * 输出缓冲（解密缓冲只有 cn+1 字节），且最终 total==n 判定失败 →
+     * 空明文 + 非空 AAD 的 AEAD 在 OpenSSL 后端上必然失败。 */
+    int len = 0, total = 0, aadout = 0;
     unsigned char one = 0;
     if (!nsoar_evp_load()) return 0;
     cipher = nsoar_evp_cipher_for(kind, keylen);
@@ -194,7 +199,7 @@ static int nsoar_aead_posix(int kind, int enc, const unsigned char* key, int key
         if (!e_enc_init(ctx, cipher, NULL, NULL, NULL)) goto fail;
         if (!e_ctrl(ctx, NS_EVP_CTRL_GCM_SET_IVLEN, ivlen, NULL)) goto fail;
         if (!e_enc_init(ctx, NULL, NULL, key, iv)) goto fail;
-        if (aadlen > 0 && !e_enc_upd(ctx, NULL, &len, aad, aadlen)) goto fail;
+        if (aadlen > 0 && !e_enc_upd(ctx, NULL, &aadout, aad, aadlen)) goto fail;
         if (n > 0 && !e_enc_upd(ctx, out, &len, in, n)) goto fail;
         total = len;
         if (!e_enc_fin(ctx, out + total, &len)) goto fail;
@@ -206,7 +211,7 @@ static int nsoar_aead_posix(int kind, int enc, const unsigned char* key, int key
     if (!e_dec_init(ctx, cipher, NULL, NULL, NULL)) goto fail;
     if (!e_ctrl(ctx, NS_EVP_CTRL_GCM_SET_IVLEN, ivlen, NULL)) goto fail;
     if (!e_dec_init(ctx, NULL, NULL, key, iv)) goto fail;
-    if (aadlen > 0 && !e_dec_upd(ctx, NULL, &len, aad, aadlen)) goto fail;
+    if (aadlen > 0 && !e_dec_upd(ctx, NULL, &aadout, aad, aadlen)) goto fail;
     if (n > 0 && !e_dec_upd(ctx, out, &len, in, n)) goto fail;
     total = len;
     if (!e_ctrl(ctx, NS_EVP_CTRL_GCM_SET_TAG, 16, tag)) goto fail;
