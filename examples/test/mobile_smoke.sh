@@ -45,7 +45,7 @@ for t in "${target_list[@]}"; do
 		rc=$?
 		# 无后端平台上 tls_reject / tls_client 都应被平台能力门禁拒绝；
 		# 有后端平台上二者都应能构建（tls_client 还要求运行输出 true）。
-		if [ $has_tls -eq 0 ] && { [ "$name" = "tls_reject" ] || [ "$name" = "tls_client" ]; }; then
+		if [ $has_tls -eq 0 ] && { [ "$name" = "tls_reject" ] || [ "$name" = "tls_client" ] || [ "$name" = "tls_handshake_fail" ]; }; then
 			if [ $rc -eq 0 ]; then
 				echo "FAIL(build) $t/$name: 期望被平台门禁拒绝，实际成功"
 				fail=$((fail+1))
