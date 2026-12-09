@@ -40,6 +40,10 @@ on:
         description: "运行 Android x86_64 模拟器运行期 smoke"
         type: boolean
         default: false
+      ios:
+        description: "运行 iOS 模拟器全量 conformance"
+        type: boolean
+        default: false
 
 jobs:
   go:
@@ -684,6 +688,47 @@ jobs:
           # 多行续行（反斜杠/括号）会被拆断（实测 "Syntax error: end of
           # file unexpected"）。必须写成单行或调用仓库脚本。
           script: bash examples/test/run_android_verify.sh
+
+  # iOS 模拟器全量 conformance：与 Android 的 TCG 模拟器不同，iOS simulator
+  # 与宿主同内核、原生速度，可以真跑完整 1558 个用例（编译 + 逐用例执行 +
+  # .expected 比对）。平台无进程模型，os.StartProcess 等被语义层拒绝是预期
+  # 行为（NSOAR_TEST_SKIP_CAPABILITY 只跳过该类诊断）。
+  mobile-ios:
+    name: mobile-ios
+    runs-on: macos-15
+    if: github.event_name == 'workflow_dispatch' && inputs.ios
+    timeout-minutes: 150
+    env:
+      NSOAR_NATIVE: "0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      NSOAR_TEST_JOBS: "3"
+      NSOAR_TEST_TIMEOUT: "60"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+      - name: Install LLVM toolchain
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "0"
+        run: |
+          set -eu
+          if ! brew install llvm; then
+            brew install llvm@18
+            LLVM_PREFIX="$(brew --prefix llvm@18)"
+          else
+            LLVM_PREFIX="$(brew --prefix llvm)"
+          fi
+          bash toolchain/macos/setup.sh "$LLVM_PREFIX"
+          echo "NSOAR_TOOLCHAIN=$GITHUB_WORKSPACE/toolchain/macos" >> "$GITHUB_ENV"
+          echo "NSOAR_MACOS_CLANG=$LLVM_PREFIX/bin/clang" >> "$GITHUB_ENV"
+          "$LLVM_PREFIX/bin/clang" --version
+      - name: Build compiler and stdlib
+        run: |
+          (cd src && mkdir -p ../Nsoar/bin && go build -o ../Nsoar/bin/nsoar .)
+          Nsoar/bin/nsoar std
+      - name: iOS simulator full conformance
+        run: bash examples/test/run_ios_verify.sh
 
   # HarmonyOS SDK 受许可限制，runner 不自带；配置仓库 Secret `OHOS_SDK_URL`
   # （zip/tar 可下载地址）后自动执行，否则显式跳过（job 保持绿色）。
