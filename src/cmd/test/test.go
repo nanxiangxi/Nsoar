@@ -34,6 +34,11 @@ import (
 //   <base>.backend      可选：编译后端列表（逗号/空白分隔）
 //   <base>.deny_unsafe  可选：存在即用 --deny-unsafe 构建（禁止一切 unsafe）
 //   <base>.link_lib     可选：extern fn 需要的库名（空白分隔 → -l<name>）
+//   <base>.skip_target  可选：该用例在这些目标平台上不适用（每行一个子串，
+//                       匹配 --target 名或宿主 GOOS）。用于「断言依赖某个
+//                       平台后端，而该后端在目标平台客观上不存在」的用例
+//                       （如 AES-GCM 需要 dlopen libcrypto，静态 musl 产物
+//                       根本不能 dlopen）。跳过会如实计数，不改期望输出。
 //   <base>.mismatch     可选：偏差说明（不参与运行，仅供人工阅读）
 //
 // 用法：
@@ -52,10 +57,10 @@ func (c *Command) Description() string {
 // options 测试运行选项。
 type options struct {
 	dir     string
-	keep    bool // 保留构建产物（exe/ll），默认清理
-	verbose bool // 输出每个用例的编译/运行证据
-	asan    bool // 启用地址消毒器（运行时与链接 -fsanitize=address），内存安全门禁
-	unit    bool // 用户项目单元测试模式（发现 *_test.nsr）
+	keep    bool   // 保留构建产物（exe/ll），默认清理
+	verbose bool   // 输出每个用例的编译/运行证据
+	asan    bool   // 启用地址消毒器（运行时与链接 -fsanitize=address），内存安全门禁
+	unit    bool   // 用户项目单元测试模式（发现 *_test.nsr）
 	target  string // --target：交叉构建目标（如 linux-musl-arm64）
 	sysroot string // --sysroot：交叉构建的系统根
 }
@@ -105,6 +110,8 @@ type testCase struct {
 	debugInfo    bool     // 存在 <base>.debug：用 --debug 构建（D315）
 	linkLibs     []string // 来自 <base>.link_lib：extern fn 的 -l 参数
 	extraSources []string // 用例目录下的 .c 源：编译后以 --extra-obj 链接（extern 自定义符号）
+	// skipTargets 来自 <base>.skip_target：命中 --target 名或宿主 GOOS 时跳过。
+	skipTargets []string
 }
 
 func (c *Command) Run(args []string) error {
@@ -224,6 +231,12 @@ func (c *Command) Run(args []string) error {
 		infos   []runInfo
 	}
 	skipList := splitSkip(os.Getenv("NSOAR_TEST_SKIP"))
+	// 当前目标的匹配串集合：显式 --target 时用目标名；否则用宿主 GOOS。
+	// 用于 <base>.skip_target 的按平台跳过。
+	targetKeys := []string{runtime.GOOS}
+	if testOpts.target != "" {
+		targetKeys = append(targetKeys, testOpts.target)
+	}
 	results := make([]testResult, len(tests))
 	jobs := make(chan int, len(tests))
 	for i := range tests {
@@ -242,6 +255,13 @@ func (c *Command) Run(args []string) error {
 					results[i] = testResult{ok: true, skipped: true}
 					mu.Lock()
 					fmt.Printf("SKIP %-22s (NSOAR_TEST_SKIP)\n", t.name)
+					mu.Unlock()
+					continue
+				}
+				if hit, why := skipTargetMatch(t.skipTargets, targetKeys); hit {
+					results[i] = testResult{ok: true, skipped: true}
+					mu.Lock()
+					fmt.Printf("SKIP %-22s (%s)\n", t.name, why)
 					mu.Unlock()
 					continue
 				}
@@ -413,6 +433,18 @@ func newTestCase(dir, base, name string) testCase {
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, base+".link_lib")); err == nil {
 		t.linkLibs = strings.Fields(string(data))
+	}
+	// <base>.skip_target：断言依赖某平台后端（如 dlopen libcrypto 的
+	// AES-GCM）时，该后端在目标平台客观不存在的场合跳过。只影响被点名
+	// 的目标，其余平台照常全量执行。
+	if data, err := os.ReadFile(filepath.Join(dir, base+".skip_target")); err == nil {
+		for _, line := range strings.Split(normalizeNL(string(data)), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			t.skipTargets = append(t.skipTargets, line)
+		}
 	}
 	// extern 用例的自定义 C 符号：用例目录里与 main 同名的 .c（如 main.c）
 	// 或任意 *.c，编译后以 --extra-obj 链接，让 extern fn / extern 变量能
@@ -1073,4 +1105,17 @@ func skipMatch(name string, patterns []string) bool {
 		}
 	}
 	return false
+}
+
+// skipTargetMatch 判断用例的 .skip_target 是否命中当前目标。
+// patterns 与 keys 均为子串匹配；命中时返回 (true, 说明)。
+func skipTargetMatch(patterns, keys []string) (bool, string) {
+	for _, p := range patterns {
+		for _, k := range keys {
+			if k != "" && strings.Contains(k, p) {
+				return true, "skip_target=" + p
+			}
+		}
+	}
+	return false, ""
 }
