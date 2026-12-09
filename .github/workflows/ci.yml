@@ -87,7 +87,7 @@ jobs:
       # CI 不针对 runner CPU 做 -march=native，保持可复现。
       NSOAR_NATIVE: "0"
       # 核心门禁关闭 LTO：Windows MSVC 下每个用例链接都跑 ThinLTO，
-      # 1550 个用例会超过 job 超时；LTO 代码生成与性能由 bench-* 任务覆盖。
+      # 全套件会超过 job 超时；LTO 代码生成与性能由 bench-* 任务覆盖。
       NSOAR_NO_LTO: "1"
     defaults:
       run:
