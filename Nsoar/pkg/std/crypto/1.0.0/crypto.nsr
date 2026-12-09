@@ -145,14 +145,37 @@ fn AesGcmDecrypt(key string, nonce string, aad string, blob string) : string !Ae
 }
 
 // ============================================================================
-// ChaCha20-Poly1305（RFC 8439；平台后端，key 32 字节、nonce 12 字节）
+// ChaCha20-Poly1305（RFC 8439；key 32 字节、nonce 12 字节）
+//
+// 首选平台后端（Windows BCrypt / macOS·iOS Security / POSIX OpenSSL EVP）；
+// 后端不可用时（**静态 musl**：Android NDK、HarmonyOS、linux-musl-*，静态
+// 产物没有动态装载器，`dlopen libcrypto` 必然失败）回落到本文件的**纯
+// Nsoar 实现**。两条路径输出逐字节一致（RFC 8439 向量双跑校验）。
+//
+// 纯实现为什么符合安全边界（docs/开发流程/加密与压缩安全边界.md §2.3）：
+//   - ChaCha20 是纯 ARX（加/异或/循环移位），无 S 盒、无查表、无秘密相关
+//     分支——侧信道安全性由算法结构保证，不依赖实现技巧；
+//   - Poly1305 用 26 位分段 + u64 累加，同样无秘密相关分支/查表；
+//   - 标签比较走 EqualConstantTime（逐字节 XOR 累积）。
+// 这正是边界文档允许的「结构上无秘密分支」的原语，不涉及 §1.1 禁止的
+// 表驱动 AES。
 // ============================================================================
 
 intrinsic fn __chacha20_poly1305_encrypt_str(key string, iv string, aad string, pt string) : string
 intrinsic fn __chacha20_poly1305_decrypt_str(key string, iv string, aad string, data string) : string
 intrinsic fn __chacha20_poly1305_available() : i64
 
+// ChaCha20Poly1305Available 报告是否有平台后端。
+//
+// 恒为 true：平台后端缺失时纯 Nsoar 实现顶上（见下一节）。
 fn ChaCha20Poly1305Available() : bool
+{
+    r> true
+}
+
+// ChaCha20Poly1305Backend 报告当前是否在用平台后端（false = 纯 Nsoar 路径）。
+// 仅用于诊断与测试，不参与安全判定。
+fn ChaCha20Poly1305Backend() : bool
 {
     r> __chacha20_poly1305_available() != 0
 }
@@ -167,12 +190,15 @@ fn ChaCha20Poly1305Encrypt(key string, nonce string, aad string, plaintext strin
     {
         r> AesError::BadNonce
     }
-    val blob := __chacha20_poly1305_encrypt_str(key, nonce, aad, plaintext)
-    if blob.len() == 0
+    if __chacha20_poly1305_available() != 0
     {
-        r> AesError::Unavailable
+        val blob := __chacha20_poly1305_encrypt_str(key, nonce, aad, plaintext)
+        if blob.len() == plaintext.len() + 16
+        {
+            r> blob
+        }
     }
-    r> blob
+    r> cc20Seal(key, nonce, aad, plaintext)
 }
 
 fn ChaCha20Poly1305Decrypt(key string, nonce string, aad string, blob string) : string !AesError
@@ -189,12 +215,478 @@ fn ChaCha20Poly1305Decrypt(key string, nonce string, aad string, blob string) : 
     {
         r> AesError::BadCiphertext
     }
-    val resp := __chacha20_poly1305_decrypt_str(key, nonce, aad, blob)
-    if resp.len() == 0
+    if __chacha20_poly1305_available() != 0
+    {
+        val resp := __chacha20_poly1305_decrypt_str(key, nonce, aad, blob)
+        // 后端约定：成功时明文 + 末尾 1 字节哨兵；空明文也至少 1 字节，
+        // 所以「长度 = 明文 + 1 > 0」是成功判据，长度 0 是失败。
+        if resp.len() > 0
+        {
+            r> strlib.SubStr(resp, 0, resp.len() - 1)
+        }
+        r> AesError::AuthFailed
+    }
+    val opened, ok := cc20Open(key, nonce, aad, blob)
+    if !ok
     {
         r> AesError::AuthFailed
     }
-    r> strlib.SubStr(resp, 0, resp.len() - 1)
+    r> opened
+}
+
+// ---------------------------------------------------------------------------
+// 纯 Nsoar ChaCha20-Poly1305（RFC 8439）
+//
+// 字节一律用 u8 值（0..255）在 i64 域里搬运，不经过字符串拼接——`+` 拼接
+// 字符串时任何 >= 0x80 的字节都会被 UTF-8 编码成两字节（见 std/hex 的同类
+// 注释），密文会立刻损坏。输入用 strlib.ByteAt 取，输出用 mem.alloc +
+// ptr.store 写原始字节，最后 mem.stringFrom 一次性成串。
+// ---------------------------------------------------------------------------
+
+val cc20Sigma0 u32 = u32(0x61707865) // "expa"
+val cc20Sigma1 u32 = u32(0x3320646e) // "nd 3"
+val cc20Sigma2 u32 = u32(0x79622d32) // "2-by"
+val cc20Sigma3 u32 = u32(0x6b206574) // "te k"
+
+// cc20Rotl32 32 位循环左移。
+fn cc20Rotl32(x u32, n u32) : u32
+{
+    r> (x << n) | (x >> (u32(32) - n))
+}
+
+// cc20Rd32 从字符串 off 处读小端 32 位。
+fn cc20Rd32(s string, off i64) : u32
+{
+    r> u32(strlib.ByteAt(s, off)) |
+        (u32(strlib.ByteAt(s, off + 1)) << u32(8)) |
+        (u32(strlib.ByteAt(s, off + 2)) << u32(16)) |
+        (u32(strlib.ByteAt(s, off + 3)) << u32(24))
+}
+
+// cc20Qr 一轮 ChaCha 四分之一轮（列轮与对角轮共用）。
+fn cc20Qr(a0 u32, b0 u32, c0 u32, d0 u32) : (u32, u32, u32, u32)
+{
+    val mut a := a0
+    val mut b := b0
+    val mut c := c0
+    val mut d := d0
+    a = a + b
+    d = cc20Rotl32(d ^ a, u32(16))
+    c = c + d
+    b = cc20Rotl32(b ^ c, u32(12))
+    a = a + b
+    d = cc20Rotl32(d ^ a, u32(8))
+    c = c + d
+    b = cc20Rotl32(b ^ c, u32(7))
+    r> a, b, c, d
+}
+
+// cc20Block 生成 64 字节密钥流块（RFC 8439 §2.3）。返回 []u32 长度为 16，
+// 调用侧按 16 个常量下标读取（S5 只接受可证明的常量下标）。
+fn cc20Block(key string, counter u32, nonce string) : []u32
+{
+    assume(key.len() >= 32)
+    assume(nonce.len() >= 12)
+    val init []u32 = [cc20Sigma0, cc20Sigma1, cc20Sigma2, cc20Sigma3, cc20Rd32(key, 0), cc20Rd32(key, 4), cc20Rd32(key, 8), cc20Rd32(key, 12), cc20Rd32(key, 16), cc20Rd32(key, 20), cc20Rd32(key, 24), cc20Rd32(key, 28), counter, cc20Rd32(nonce, 0), cc20Rd32(nonce, 4), cc20Rd32(nonce, 8)]
+    val mut w []u32 = [init[0], init[1], init[2], init[3], init[4], init[5], init[6], init[7], init[8], init[9], init[10], init[11], init[12], init[13], init[14], init[15]]
+    val mut r := 0
+    for r < 10
+    {
+        // 列轮
+        val a0, b0, c0, d0 := cc20Qr(w[0], w[4], w[8], w[12])
+        w[0] = a0
+        w[4] = b0
+        w[8] = c0
+        w[12] = d0
+        val a1, b1, c1, d1 := cc20Qr(w[1], w[5], w[9], w[13])
+        w[1] = a1
+        w[5] = b1
+        w[9] = c1
+        w[13] = d1
+        val a2, b2, c2, d2 := cc20Qr(w[2], w[6], w[10], w[14])
+        w[2] = a2
+        w[6] = b2
+        w[10] = c2
+        w[14] = d2
+        val a3, b3, c3, d3 := cc20Qr(w[3], w[7], w[11], w[15])
+        w[3] = a3
+        w[7] = b3
+        w[11] = c3
+        w[15] = d3
+        // 对角轮
+        val a4, b4, c4, d4 := cc20Qr(w[0], w[5], w[10], w[15])
+        w[0] = a4
+        w[5] = b4
+        w[10] = c4
+        w[15] = d4
+        val a5, b5, c5, d5 := cc20Qr(w[1], w[6], w[11], w[12])
+        w[1] = a5
+        w[6] = b5
+        w[11] = c5
+        w[12] = d5
+        val a6, b6, c6, d6 := cc20Qr(w[2], w[7], w[8], w[13])
+        w[2] = a6
+        w[7] = b6
+        w[8] = c6
+        w[13] = d6
+        val a7, b7, c7, d7 := cc20Qr(w[3], w[4], w[9], w[14])
+        w[3] = a7
+        w[4] = b7
+        w[9] = c7
+        w[14] = d7
+        r = r + 1
+    }
+    val mut out []u32 = []
+    val mut i := 0
+    for i < 16
+    {
+        out.push(w[i] + init[i])
+        i = i + 1
+    }
+    r> out
+}
+
+// cc20Xor 用从 counter 起的密钥流异或 data，结果写入 out（容量已就绪）。
+fn cc20Xor(key string, counter u32, nonce string, data string, out ptr)
+{
+    val n := data.len()
+    val mut off := 0
+    val mut c := counter
+    for off < n
+    {
+        val ks := cc20Block(key, c, nonce)
+        val mut i := 0
+        for i < 64 && off + i < n
+        {
+            val wv := ks[i / 4]
+            val sh := u32((i % 4) * 8)
+            val kb := u8((wv >> sh) & u32(0xff))
+            val pb := u8(strlib.ByteAt(data, off + i))
+            out.offset(off + i).cast<u8>().store(u8(pb ^ kb))
+            i = i + 1
+        }
+        off = off + 64
+        c = c + u32(1)
+    }
+}
+
+// cc20MulR 完成 Poly1305 的 h *= r（26 位 5 段表示），返回新 5 段。
+fn cc20MulR(h0 u32, h1 u32, h2 u32, h3 u32, h4 u32, r0 u32, r1 u32, r2 u32, r3 u32, r4 u32, s1 u32, s2 u32, s3 u32, s4 u32) : (u32, u32, u32, u32, u32)
+{
+    val d0 := u64(h0) * u64(r0) + u64(h1) * u64(s4) + u64(h2) * u64(s3) + u64(h3) * u64(s2) + u64(h4) * u64(s1)
+    val d1 := u64(h0) * u64(r1) + u64(h1) * u64(r0) + u64(h2) * u64(s4) + u64(h3) * u64(s3) + u64(h4) * u64(s2)
+    val d2 := u64(h0) * u64(r2) + u64(h1) * u64(r1) + u64(h2) * u64(r0) + u64(h3) * u64(s4) + u64(h4) * u64(s3)
+    val d3 := u64(h0) * u64(r3) + u64(h1) * u64(r2) + u64(h2) * u64(r1) + u64(h3) * u64(r0) + u64(h4) * u64(s4)
+    val d4 := u64(h0) * u64(r4) + u64(h1) * u64(r3) + u64(h2) * u64(r2) + u64(h3) * u64(r1) + u64(h4) * u64(r0)
+    val mut c := d0 >> u64(26)
+    val n0 := u32(d0) & u32(0x3ffffff)
+    val e1 := d1 + c
+    c = e1 >> u64(26)
+    val n1 := u32(e1) & u32(0x3ffffff)
+    val e2 := d2 + c
+    c = e2 >> u64(26)
+    val n2 := u32(e2) & u32(0x3ffffff)
+    val e3 := d3 + c
+    c = e3 >> u64(26)
+    val n3 := u32(e3) & u32(0x3ffffff)
+    val e4 := d4 + c
+    c = e4 >> u64(26)
+    val n4 := u32(e4) & u32(0x3ffffff)
+    val t0 := n0 + u32(c) * u32(5)
+    val t1 := n1 + (t0 >> u32(26))
+    r> t0 & u32(0x3ffffff), t1, n2, n3, n4
+}
+
+// cc20Poly1305 计算 16 字节标签并写入 out（out 容量 ≥ 16）。
+//
+// msg 是「aad || pad16 || ct || pad16 || len(aad) || len(ct)」拼好的一次性
+// 字节串（长度可由 aadLen/ctLen 推出，无需再分配）。key 取前 16 字节为 r，
+// 后 16 字节为 s。
+fn cc20Poly1305(key string, msg string, out ptr)
+{
+    assume(key.len() >= 32)
+    val r0 := cc20Rd32(key, 0) & u32(0x3ffffff)
+    val r1 := (cc20Rd32(key, 3) >> u32(2)) & u32(0x3ffff03)
+    val r2 := (cc20Rd32(key, 6) >> u32(4)) & u32(0x3ffc0ff)
+    val r3 := (cc20Rd32(key, 9) >> u32(6)) & u32(0x3f03fff)
+    val r4 := (cc20Rd32(key, 12) >> u32(8)) & u32(0x00fffff)
+    val s1 := r1 * u32(5)
+    val s2 := r2 * u32(5)
+    val s3 := r3 * u32(5)
+    val s4 := r4 * u32(5)
+    val mut h0 := u32(0)
+    val mut h1 := u32(0)
+    val mut h2 := u32(0)
+    val mut h3 := u32(0)
+    val mut h4 := u32(0)
+    val hibit := u32(1) << u32(24)
+    val n := msg.len()
+    val mut off := 0
+    for off + 16 <= n
+    {
+        h0 = h0 + (cc20Rd32(msg, off) & u32(0x3ffffff))
+        h1 = h1 + ((cc20Rd32(msg, off + 3) >> u32(2)) & u32(0x3ffffff))
+        h2 = h2 + ((cc20Rd32(msg, off + 6) >> u32(4)) & u32(0x3ffffff))
+        h3 = h3 + ((cc20Rd32(msg, off + 9) >> u32(6)) & u32(0x3ffffff))
+        h4 = h4 + ((cc20Rd32(msg, off + 12) >> u32(8)) | hibit)
+        val m0, m1, m2, m3, m4 := cc20MulR(h0, h1, h2, h3, h4, r0, r1, r2, r3, r4, s1, s2, s3, s4)
+        h0 = m0
+        h1 = m1
+        h2 = m2
+        h3 = m3
+        h4 = m4
+        off = off + 16
+    }
+    // 末尾不足 16 字节：补 0x01（RFC 8439 §2.5.1 的 hibit），其余补 0
+    val left := n - off
+    if left > 0
+    {
+        val mut blk := mem.alloc(16)
+        val mut i := 0
+        for i < 16
+        {
+            val mut b := 0
+            if i < left
+            {
+                b = strlib.ByteAt(msg, off + i)
+            }
+            else if i == left
+            {
+                b = 1
+            }
+            blk.offset(i).cast<u8>().store(u8(b))
+            i = i + 1
+        }
+        val bl := mem.stringFrom(blk, 16)
+        mem.free(blk)
+        h0 = h0 + (cc20Rd32(bl, 0) & u32(0x3ffffff))
+        h1 = h1 + ((cc20Rd32(bl, 3) >> u32(2)) & u32(0x3ffffff))
+        h2 = h2 + ((cc20Rd32(bl, 6) >> u32(4)) & u32(0x3ffffff))
+        h3 = h3 + ((cc20Rd32(bl, 9) >> u32(6)) & u32(0x3ffffff))
+        h4 = h4 + (cc20Rd32(bl, 12) >> u32(8))
+        val p0, p1, p2, p3, p4 := cc20MulR(h0, h1, h2, h3, h4, r0, r1, r2, r3, r4, s1, s2, s3, s4)
+        h0 = p0
+        h1 = p1
+        h2 = p2
+        h3 = p3
+        h4 = p4
+    }
+    // 完全进位传播
+    val mut c := h1 >> u32(26)
+    h1 = h1 & u32(0x3ffffff)
+    h2 = h2 + c
+    c = h2 >> u32(26)
+    h2 = h2 & u32(0x3ffffff)
+    h3 = h3 + c
+    c = h3 >> u32(26)
+    h3 = h3 & u32(0x3ffffff)
+    h4 = h4 + c
+    c = h4 >> u32(26)
+    h4 = h4 & u32(0x3ffffff)
+    h0 = h0 + c * u32(5)
+    c = h0 >> u32(26)
+    h0 = h0 & u32(0x3ffffff)
+    h1 = h1 + c
+    // 计算 g = h + 5 - 2^130；若 h >= p 取 g，否则保留 h（无分支取掩码）
+    val g0 := h0 + u32(5)
+    val mut gc := g0 >> u32(26)
+    val gg0 := g0 & u32(0x3ffffff)
+    val g1 := h1 + gc
+    gc = g1 >> u32(26)
+    val gg1 := g1 & u32(0x3ffffff)
+    val g2 := h2 + gc
+    gc = g2 >> u32(26)
+    val gg2 := g2 & u32(0x3ffffff)
+    val g3 := h3 + gc
+    gc = g3 >> u32(26)
+    val gg3 := g3 & u32(0x3ffffff)
+    val g4 := h4 + gc - (u32(1) << u32(26))
+    val mask := (g4 >> u32(31)) - u32(1)
+    val nmask := (u32(0) - u32(1)) - mask
+    val f0 := (h0 & nmask) | (gg0 & mask)
+    val f1 := (h1 & nmask) | (gg1 & mask)
+    val f2 := (h2 & nmask) | (gg2 & mask)
+    val f3 := (h3 & nmask) | (gg3 & mask)
+    val f4 := (h4 & nmask) | (g4 & mask)
+    // 5×26 位折回 4 个 32 位字
+    val w0 := f0 | (f1 << u32(26))
+    val w1 := (f1 >> u32(6)) | (f2 << u32(20))
+    val w2 := (f2 >> u32(12)) | (f3 << u32(14))
+    val w3 := (f3 >> u32(18)) | (f4 << u32(8))
+    // 加上 s = key[16..32]，模 2^128
+    val mut fw := u64(w0) + u64(cc20Rd32(key, 16))
+    val o0 := u32(fw)
+    fw = u64(w1) + u64(cc20Rd32(key, 20)) + (fw >> u64(32))
+    val o1 := u32(fw)
+    fw = u64(w2) + u64(cc20Rd32(key, 24)) + (fw >> u64(32))
+    val o2 := u32(fw)
+    fw = u64(w3) + u64(cc20Rd32(key, 28)) + (fw >> u64(32))
+    val o3 := u32(fw)
+    out.offset(0).cast<u8>().store(u8(o0 & u32(0xff)))
+    out.offset(1).cast<u8>().store(u8((o0 >> u32(8)) & u32(0xff)))
+    out.offset(2).cast<u8>().store(u8((o0 >> u32(16)) & u32(0xff)))
+    out.offset(3).cast<u8>().store(u8((o0 >> u32(24)) & u32(0xff)))
+    out.offset(4).cast<u8>().store(u8(o1 & u32(0xff)))
+    out.offset(5).cast<u8>().store(u8((o1 >> u32(8)) & u32(0xff)))
+    out.offset(6).cast<u8>().store(u8((o1 >> u32(16)) & u32(0xff)))
+    out.offset(7).cast<u8>().store(u8((o1 >> u32(24)) & u32(0xff)))
+    out.offset(8).cast<u8>().store(u8(o2 & u32(0xff)))
+    out.offset(9).cast<u8>().store(u8((o2 >> u32(8)) & u32(0xff)))
+    out.offset(10).cast<u8>().store(u8((o2 >> u32(16)) & u32(0xff)))
+    out.offset(11).cast<u8>().store(u8((o2 >> u32(24)) & u32(0xff)))
+    out.offset(12).cast<u8>().store(u8(o3 & u32(0xff)))
+    out.offset(13).cast<u8>().store(u8((o3 >> u32(8)) & u32(0xff)))
+    out.offset(14).cast<u8>().store(u8((o3 >> u32(16)) & u32(0xff)))
+    out.offset(15).cast<u8>().store(u8((o3 >> u32(24)) & u32(0xff)))
+}
+
+// cc20Pad16 把 buf 写到 p 的 off 处，补 0 到 16 的倍数，返回写入总字节数。
+fn cc20Pad16(p ptr, off i64, src string) : i64
+{
+    val n := src.len()
+    val mut i := 0
+    for i < n
+    {
+        p.offset(off + i).cast<u8>().store(u8(strlib.ByteAt(src, i)))
+        i = i + 1
+    }
+    val mut w := n
+    val r := n % 16
+    if r != 0
+    {
+        val mut k := r
+        for k < 16
+        {
+            p.offset(off + w).cast<u8>().store(u8(0))
+            w = w + 1
+            k = k + 1
+        }
+    }
+    r> w
+}
+
+// cc20MacBuffer 组装 MAC 输入 aad || pad16 || ct || pad16 || len(aad) || len(ct)，
+// 返回成串（已分配）。
+fn cc20MacBuffer(aad string, ct string) : string
+{
+    val al := aad.len()
+    val cl := ct.len()
+    val ap := al + (16 - al % 16) % 16
+    val cp := cl + (16 - cl % 16) % 16
+    val total := ap + cp + 16
+    val p := mem.alloc(total + 1)
+    if p.isNull()
+    {
+        r> ""
+    }
+    val mut w := cc20Pad16(p, 0, aad)
+    val cw := cc20Pad16(p, w, ct)
+    w = w + cw
+    // 长度用 64 位小端（RFC 8439 §2.8 的 LE64(aad) || LE64(ct)）
+    val mut k := 0
+    for k < 8
+    {
+        p.offset(w).cast<u8>().store(u8(u64(al) >> u64(k * 8)) & u8(0xff))
+        w = w + 1
+        k = k + 1
+    }
+    val mut j := 0
+    for j < 8
+    {
+        p.offset(w).cast<u8>().store(u8(u64(cl) >> u64(j * 8)) & u8(0xff))
+        w = w + 1
+        j = j + 1
+    }
+    val s := mem.stringFrom(p, total)
+    mem.free(p)
+    r> s
+}
+
+// cc20Seal 纯 Nsoar 加密：输出 ciphertext || tag(16)。
+fn cc20Seal(key string, nonce string, aad string, pt string) : string
+{
+    val n := pt.len()
+    val total := n + 16
+    val out := mem.alloc(total + 1)
+    if out.isNull()
+    {
+        r> ""
+    }
+    cc20Xor(key, u32(1), nonce, pt, out)
+    // 一次性密钥 r||s = ChaCha20 块 0 的前 32 字节（按小端逐字节写出）
+    val b0 := cc20Block(key, u32(0), nonce)
+    val ob := mem.alloc(33)
+    val mut wi := 0
+    for wi < 8
+    {
+        val wv := b0[wi]
+        ob.offset(wi * 4).cast<u8>().store(u8(wv & u32(0xff)))
+        ob.offset(wi * 4 + 1).cast<u8>().store(u8((wv >> u32(8)) & u32(0xff)))
+        ob.offset(wi * 4 + 2).cast<u8>().store(u8((wv >> u32(16)) & u32(0xff)))
+        ob.offset(wi * 4 + 3).cast<u8>().store(u8((wv >> u32(24)) & u32(0xff)))
+        wi = wi + 1
+    }
+    val otk := mem.stringFrom(ob, 32)
+    mem.free(ob)
+    // 密文成串以便计算 MAC
+    val ct := mem.stringFrom(out, n)
+    val mac := cc20MacBuffer(aad, ct)
+    val tag := mem.alloc(16)
+    cc20Poly1305(otk, mac, tag)
+    val mut t := 0
+    for t < 16
+    {
+        out.offset(n + t).cast<u8>().store(tag.offset(t).cast<u8>().load())
+        t = t + 1
+    }
+    mem.free(tag)
+    val sealed := mem.stringFrom(out, total)
+    mem.free(out)
+    r> sealed
+}
+
+// cc20Open 纯 Nsoar 解密：校验标签（常量时间）后解密，返回 (明文, 是否通过)。
+fn cc20Open(key string, nonce string, aad string, blob string) : (string, bool)
+{
+    val n := blob.len() - 16
+    if n < 0
+    {
+        r> "", false
+    }
+    val ct := strlib.SubStr(blob, 0, n)
+    val b0 := cc20Block(key, u32(0), nonce)
+    val ob := mem.alloc(33)
+    val mut wi := 0
+    for wi < 8
+    {
+        val wv := b0[wi]
+        ob.offset(wi * 4).cast<u8>().store(u8(wv & u32(0xff)))
+        ob.offset(wi * 4 + 1).cast<u8>().store(u8((wv >> u32(8)) & u32(0xff)))
+        ob.offset(wi * 4 + 2).cast<u8>().store(u8((wv >> u32(16)) & u32(0xff)))
+        ob.offset(wi * 4 + 3).cast<u8>().store(u8((wv >> u32(24)) & u32(0xff)))
+        wi = wi + 1
+    }
+    val otk := mem.stringFrom(ob, 32)
+    mem.free(ob)
+    val mac := cc20MacBuffer(aad, ct)
+    val tag := mem.alloc(16)
+    cc20Poly1305(otk, mac, tag)
+    val got := mem.stringFrom(tag, 16)
+    mem.free(tag)
+    val want := strlib.SubStr(blob, n, 16)
+    if !EqualConstantTime(got, want)
+    {
+        r> "", false
+    }
+    val out := mem.alloc(n + 1)
+    if out.isNull()
+    {
+        r> "", false
+    }
+    cc20Xor(key, u32(1), nonce, ct, out)
+    val pt := mem.stringFrom(out, n)
+    mem.free(out)
+    r> pt, true
 }
 
 // ============================================================================
