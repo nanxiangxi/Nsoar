@@ -74,8 +74,11 @@ for d in $(echo "$DIRS" | tr ',' ' '); do
 	dir="examples/test/conformance/$d"
 	[ -d "$dir" ] || { echo "skip 不存在的分类 $d"; continue; }
 	echo "--- 运行 $d"
-	"$NSOAR" test --target android-amd64 --sysroot "$SYSROOT" "$dir" 2>&1 | tail -4
-	rc=${PIPESTATUS[0]}
+	# 结果行与失败明细必须都保留：只 tail 末尾会把 FAIL 用例名吞掉，
+	# 事后无法从 CI 日志判断到底哪个用例失败（踩过）。
+	full="$("$NSOAR" test --target android-amd64 --sysroot "$SYSROOT" "$dir" 2>&1)"
+	rc=$?
+	echo "$full" | grep -E "=== FAIL:|^FAIL |^错误|通过, " || echo "$full" | tail -4
 	echo "--- $d 退出码: $rc"
 	[ $rc -ne 0 ] && fail=1
 done

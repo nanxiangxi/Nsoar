@@ -98,8 +98,9 @@ export NSOAR_TEST_SKIP="${NSOAR_TEST_SKIP:-esc/90_cancel_in_cpu_loop}"
 
 if [ -z "$DIRS" ]; then
 	echo "=== [2/2] 运行：全部分类 ==="
-	"$NSOAR" test --target harmonyos-arm64 --sysroot "$SR" examples/test/conformance 2>&1 | tail -6
-	rc=${PIPESTATUS[0]}
+	full="$("$NSOAR" test --target harmonyos-arm64 --sysroot "$SR" examples/test/conformance 2>&1)"
+	rc=$?
+	echo "$full" | grep -E "=== FAIL:|^FAIL |^错误|通过, " || echo "$full" | tail -6
 	echo "--- 全量运行退出码: $rc"
 	[ $rc -ne 0 ] && fail=1
 else
@@ -108,8 +109,10 @@ else
 		dir="examples/test/conformance/$d"
 		[ -d "$dir" ] || { echo "skip 不存在的分类 $d"; continue; }
 		echo "--- 运行 $d"
-		"$NSOAR" test --target harmonyos-arm64 --sysroot "$SR" "$dir" 2>&1 | tail -4
-		rc=${PIPESTATUS[0]}
+		# 保留结果行与失败用例名（只 tail 会吞掉 FAIL 明细）。
+		full="$("$NSOAR" test --target harmonyos-arm64 --sysroot "$SR" "$dir" 2>&1)"
+		rc=$?
+		echo "$full" | grep -E "=== FAIL:|^FAIL |^错误|通过, " || echo "$full" | tail -4
 		echo "--- $d 退出码: $rc"
 		[ $rc -ne 0 ] && fail=1
 	done
