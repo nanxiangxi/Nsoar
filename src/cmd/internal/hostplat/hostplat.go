@@ -156,6 +156,12 @@ func runtimeLibFlag(triple string) string {
 // windows-amd64 这类名称的 arm64/x86_64 一致部分；简化起见用目标三元组的
 // 架构前缀与 runtime.GOARCH 比对。
 func SupportsLTO(p *codegen.TargetPlatform) bool {
+	// HarmonyOS 目标关闭 LTO：其 libc.a 是 LLVM 15 位码，链接必须用 NDK 的
+	// lld-15；宿主 clang-18 产出的 LTO 位码它读不了。所以 IR/运行时都必须
+	// 编成机器码 .o（-fno-lto），即便宿主与目标同架构（arm64 host）。
+	if p != nil && p.OS == "harmonyos" {
+		return false
+	}
 	host := runtime.GOARCH // amd64 / arm64 / 386 / arm
 	arch := p.Arch
 	// 平台表用 x86_64/arm64/arm/386/riscv64/... 这类写法，先归一化。

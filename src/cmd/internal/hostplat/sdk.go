@@ -414,12 +414,38 @@ func highestAPIDir(archDir string) string {
 //
 // 不给这两条时链接报 "cannot open crtbeginS.o" 与 "unable to find
 // library -l:libunwind.a"（本地实测）。
+//
+// # 静态链接
+//
+// 鸿蒙同样是 musl libc，产物应当自包含（不依赖目标机 libc 版本，与其它
+// musl 目标一致）。更重要的是：**动态链接会引入 OHOS 专有符号**——
+// `<sys/select.h>` 的 FD_SET/FD_CLR 宏会调用 `__fd_chk()`，该符号只在
+// OHOS 的 libc.so/libc.a 里，Alpine musl 根（qemu 运行验证用）没有，
+// 于是 `Error relocating ... __fd_chk: symbol not found`（实测 10 个
+// stdlib/net 用例失败）。static 链接把 OHOS 自己的 libc.a 编进产物，
+// 既在真机上正确，也能在 Alpine musl 根下运行。
+//
+// # 用 NDK 自带的 lld 链接
+//
+// OHOS sysroot 的 `usr/lib/aarch64-linux-ohos/libc.a` 是 **LLVM 15 位码**
+// （`Not an enum attribute (Producer: 'LLVM15.0.4' Reader: 'LLVM 18.1.3')`,
+// 实测）。用宿主的 clang-18 lld 静态链接会直接拒绝该归档。NDK 自带
+// `llvm/bin/ld.lld`（LLVM 15），能读自己的位码归档；宿主 clang 仍负责把
+// `.ll`/运行时编成机器码 .o（关闭 LTO），lld-15 只做最终的 ELF 链接。
+// 本地实测：clang-18 编机器码 .o + NDK lld-15 + OHOS libc.a → 静态
+// aarch64 ELF，qemu-aarch64 下运行输出正确。
 func HarmonyOSLinkFlags(ndkRoot, triple string) []string {
 	if ndkRoot == "" {
 		return nil
 	}
 	var out []string
 	arch := ohosArchOf(triple)
+	// 静态链接：产物自包含 OHOS libc（含 __fd_chk 等专有符号）。
+	out = append(out, "-static")
+	// 用 NDK 自带的 lld（LLVM 15）链接：只有它能读 OHOS libc.a 的 LLVM15 位码。
+	if lld := ohosLld(ndkRoot); lld != "" {
+		out = append(out, "-fuse-ld="+lld)
+	}
 	// 1. resource-dir：`<ndk>/llvm/lib/clang/<ver>`（取含目标目录的那一个）
 	if rd := ohosResourceDir(ndkRoot, arch); rd != "" {
 		out = append(out, "-resource-dir="+rd)
@@ -462,6 +488,18 @@ func ohosResourceDir(ndkRoot, arch string) string {
 		}
 		p := filepath.Join(base, e.Name())
 		if st, err := os.Stat(filepath.Join(p, "lib", arch)); err == nil && st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+// ohosLld 返回 NDK 自带的 ld.lld（LLVM 15），静态链接 OHOS libc.a 时必须用它。
+// OHOS 的 libc.a 是 LLVM 15 位码，宿主 clang-18 的 lld 读不了。
+func ohosLld(ndkRoot string) string {
+	for _, name := range []string{"ld.lld", "ld.lld.exe", "lld", "lld.exe"} {
+		p := filepath.Join(ndkRoot, "llvm", "bin", name)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
 		}
 	}
