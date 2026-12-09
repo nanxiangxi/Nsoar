@@ -309,13 +309,43 @@ char* nsoar_aes_gcm_decrypt_str(const char* key, const char* iv, const char* aad
     return s;
 }
 
+/* Windows：BCrypt 的 CHACHA20_POLY1305 是**独立算法标识符**，老系统上
+ * BCryptOpenAlgorithmProvider 会失败（AES provider 存在不等于 ChaCha 存在）。
+ * 直接探测一次并缓存，避免把 AES 的可用性当成 ChaCha 的。 */
+#ifdef _WIN32
+static int g_bc_chacha_state = 0;
+static int nsoar_bcrypt_chacha_probe(void) {
+    nsoar_bcrypt_alg alg = NULL;
+    if (g_bc_chacha_state) return g_bc_chacha_state == 1;
+    g_bc_chacha_state = 2;
+    if (!nsoar_bcrypt_load()) return 0;
+    if (g_bc_open(&alg, L"CHACHA20_POLY1305", NULL, 0) != 0) return 0;
+    g_bc_close(alg);
+    g_bc_chacha_state = 1;
+    return 1;
+}
+#endif
+
 /* ChaCha20-Poly1305（同为平台后端；key 必须 32 字节）。 */
 int nsoar_chacha20_poly1305_available(void);
 int nsoar_chacha20_poly1305_available(void) {
 #ifdef __APPLE__
     return 1;
+#elif defined(_WIN32)
+    return nsoar_bcrypt_chacha_probe();
 #else
-    return nsoar_aes_gcm_available();
+    /* POSIX EVP：AES-GCM 与 ChaCha20-Poly1305 是两个**独立的 cipher 符号**，
+     * 不能把 AES 的可用性当成 ChaCha 的。libcrypto 的实现并不总是两者
+     * 都提供旧式 EVP_CIPHER 接口——Android 的 libcrypto 是 BoringSSL，
+     * 只有 EVP_AEAD_* API，没有 EVP_chacha20_poly1305。
+     *
+     * 沿用 AES 可用性会在这种后端上**谎报**可用：加密因为拿不到符号而回落
+     * 纯 Nsoar 实现（密文仍正确），解密却会认定「后端说可用，所以空结果
+     * 一定是认证失败」→ 能加密、不能解密（2026-12-09 Android CI 实测：
+     * 77/92_chacha20_poly1305 的密文与 RFC 8439 向量逐字节一致，但所有
+     * 解密都 AuthFailed）。因此这里必须显式要求 ChaCha 符号本身已解析。 */
+    if (!nsoar_evp_load()) return 0;
+    return e_chacha != NULL;
 #endif
 }
 

@@ -734,8 +734,11 @@ jobs:
       # 模拟器没有 KVM，指令被逐条软件翻译，工作线程的调度/取消路径被放大
       # 到与主循环同一量级（本地 x86 上几秒的用例在模拟器上要 38s），这类
       # 纯计时断言在该环境下不具代表性——记 SKIP 而不是伪装通过。
-      # 该用例在桌面六平台与 iOS simulator（原生速度）均全量执行。
-      NSOAR_TEST_SKIP: "esc/90_cancel_in_cpu_loop"
+      # stdlib/13_map_scaling 同属纯计时断言（5 万键插入/查找各限 500ms，
+      # 断言的是哈希表不退化），TCG 下单次插入循环实测 101s，与算法复杂度
+      # 无关，同样记 SKIP。两类用例在桌面六平台与 iOS simulator（原生速度）
+      # 均全量执行，不使用该跳过。
+      NSOAR_TEST_SKIP: "esc/90_cancel_in_cpu_loop,stdlib/13_map_scaling"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

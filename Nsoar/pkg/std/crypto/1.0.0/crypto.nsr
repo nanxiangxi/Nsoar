@@ -224,7 +224,13 @@ fn ChaCha20Poly1305Decrypt(key string, nonce string, aad string, blob string) : 
         {
             r> strlib.SubStr(resp, 0, resp.len() - 1)
         }
-        r> AesError::AuthFailed
+        // 后端给出了空结果。注意这里**不能立刻判定 AuthFailed**：
+        // 那会让「后端自称可用但实际拿不到结果」的平台变成「能加密、
+        // 不能解密」——加密侧会回落纯实现（密文正确），解密侧却永远
+        // 失败。2026-12-09 Android CI 实测正是如此（BoringSSL 没有
+        // EVP_chacha20_poly1305）。改为与加密侧对称地回落纯实现：
+        // cc20Open 同样用 EqualConstantTime 校验标签，篡改数据仍然被拒绝，
+        // 掉入这里不会削弱认证。
     }
     val opened, ok := cc20Open(key, nonce, aad, blob)
     if !ok
