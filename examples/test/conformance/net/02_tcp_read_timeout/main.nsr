@@ -1,6 +1,11 @@
 // 设计来源: docs/语言文档/09_编译器/05_运行时与并发架构.md §6（net 与 I/O）
 // 设计要求: 无栈任务里的 net 读支持超时；到点后 Read 返回空串且 TimedOut() 为真
 // 判定点: 对端 800ms 不发数据，任务内 Read(超时 50ms) 返回空串、TimedOut() 为真
+//
+// 时序说明：读任务必须**显式 wait**，不能靠 `time.Sleep(300)` 猜它跑完了。
+// Android 的 TCG 模拟器比原生慢 100 倍以上，300ms 内读任务可能还没被调度到，
+// 于是 "done" 先打印、读任务在进程退出时被丢弃（android-full-2 实测只剩
+// "done"）。等任务句柄返回后输出顺序与平台速度无关。
 package main
 
 impt (
@@ -36,16 +41,19 @@ fn main() {
         fmt.Println("listen-failed")
         r>
     }
-    spawn serveQuiet(l.clone())
+    scope {
+        spawn serveQuiet(l.clone())
 
-    val c := net.Connect("127.0.0.1", port)!
-    if !c.Valid() {
-        fmt.Println("connect-failed")
-        r>
+        val c := net.Connect("127.0.0.1", port)!
+        if !c.Valid() {
+            fmt.Println("connect-failed")
+            r>
+        }
+        c.SetReadTimeout(50)
+        val t := spawn doRead(c.clone())
+        // 等到读任务真正返回：超时（50ms）必然早于对端发数据（800ms），
+        // 所以这里的先后顺序是算法保证的，不依赖机器快慢。
+        t.wait()!
+        fmt.Println("done")
     }
-    c.SetReadTimeout(50)
-    spawn doRead(c.clone())
-
-    time.Sleep(300)!
-    fmt.Println("done")
 }

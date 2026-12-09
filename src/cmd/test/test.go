@@ -1098,9 +1098,18 @@ func splitSkip(s string) []string {
 }
 
 // skipMatch 判断用例名是否命中跳过列表（子串匹配，便于按目录跳过）。
+//
+// 另接受「分类前缀」写法：用例显示名是相对**本次扫描根目录**的路径，
+// 所以 `nsoar test examples/test/conformance/esc` 时用例名是
+// `90_cancel_in_cpu_loop`，而 CI 里按全量套件写的跳过项是
+// `esc/90_cancel_in_cpu_loop`。若只做子串匹配，这种跳过在**按分类分别
+// 调用**的场景（run_android_verify.sh / mobile 分片）会静默失效——实测
+// android-full-2 明明设了 NSOAR_TEST_SKIP=esc/90_cancel_in_cpu_loop，
+// 仍然去跑了该用例并超时失败。这里额外允许「pattern 以 /<用例名> 结尾」，
+// 既是精确匹配最后一个路径段，又不会误伤同名前缀的其它用例。
 func skipMatch(name string, patterns []string) bool {
 	for _, p := range patterns {
-		if strings.Contains(name, p) {
+		if strings.Contains(name, p) || strings.HasSuffix(p, "/"+name) {
 			return true
 		}
 	}
