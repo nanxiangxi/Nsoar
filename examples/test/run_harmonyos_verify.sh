@@ -31,7 +31,7 @@
 #   NSOAR_HARMONYOS_SKIP_BUILD=1  跳过全量构建门禁
 #   NSOAR_QEMU_AARCH64      qemu 可执行文件（默认 qemu-aarch64-static）
 #   NSOAR_TEST_JOBS         编译并发度（默认 4）
-#   NSOAR_TEST_TIMEOUT      单用例超时秒（默认 180；qemu 模拟偏慢）
+#   NSOAR_TEST_TIMEOUT      单用例超时秒（默认 300；qemu 模拟偏慢，200 并发 TCP 尤甚）
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -88,7 +88,7 @@ fi
 
 export NSOAR_TEST_EXEC_PREFIX="$QEMU -L $ROOT"
 export NSOAR_TEST_JOBS="${NSOAR_TEST_JOBS:-4}"
-export NSOAR_TEST_TIMEOUT="${NSOAR_TEST_TIMEOUT:-180}"
+export NSOAR_TEST_TIMEOUT="${NSOAR_TEST_TIMEOUT:-300}"
 export NSOAR_TEST_SKIP_CAPABILITY=1
 
 # esc/90 是纯计时断言（取消延迟必须远小于跑完整个循环）。qemu 用户态模拟
