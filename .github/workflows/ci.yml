@@ -40,6 +40,10 @@ on:
         description: "运行 Android x86_64 模拟器运行期 smoke"
         type: boolean
         default: false
+      androidfull:
+        description: "Android 全量运行：6 分片并行跑完 1558 个用例"
+        type: boolean
+        default: false
       ios:
         description: "运行 iOS 模拟器全量 conformance"
         type: boolean
@@ -673,7 +677,7 @@ jobs:
       # 运行期 smoke：x86_64 模拟器（android-amd64 目标）。GitHub Linux
       # runner 无 KVM，emulator 自动 -accel off；新版 emulator 需要显式
       # TCG 授权（ANDROID_I_WANT_MY_TCG），启动更慢故放宽 boot 超时。
-      # 只在显式输入 androidemu=true 时运行。
+      # 只在显式输入 androidemu=true 时运行（抽取 5 个分类）。
       - name: Android emulator run smoke
         if: github.event_name == 'workflow_dispatch' && inputs.androidemu
         uses: reactivecircus/android-emulator-runner@v2
@@ -690,6 +694,75 @@ jobs:
           # 多行续行（反斜杠/括号）会被拆断（实测 "Syntax error: end of
           # file unexpected"）。必须写成单行或调用仓库脚本。
           script: bash examples/test/run_android_verify.sh
+
+  # Android **全量运行**（6 分片）：单台 TCG 模拟器跑完 1558 个用例需
+  # 90+ 分钟（测试运行器串行执行每个用例，见 test.go runMu），因此用 6 个
+  # 并行 job 各持一台模拟器，每片约 260 个用例；合起来覆盖全部 1558，
+  # 不是抽样。用例的编译在宿主并行（NSOAR_TEST_JOBS），执行在设备端。
+  # 每片按「用例数」做了均衡划分（贪心装箱，各片 258–261 个）。
+  mobile-android-full:
+    name: android-full-${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch' && inputs.androidfull
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            dirs: memory,multi_return,if,interface,unsafe,opt
+          - shard: 2
+            dirs: esc,function,switch,extern,net
+          - shard: 3
+            dirs: val,array,for,combo,global
+          - shard: 4
+            dirs: stdlib,map,naming,error_handling,comments,embed
+          - shard: 5
+            dirs: enum,type_system,operators,string,fixed_array,sync
+          - shard: 6
+            dirs: block_syntax,generics,struct,package,robustness,defer,toolchain
+    env:
+      NSOAR_NATIVE: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm unzip
+      - name: Build compiler and stdlib
+        run: |
+          (cd src && mkdir -p ../Nsoar/bin && go build -o ../Nsoar/bin/nsoar .)
+          Nsoar/bin/nsoar std
+      - name: Locate Android NDK
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK/ndk" ] && [ -n "$(ls -A "$SDK/ndk" 2>/dev/null)" ]; then
+            NDK="$(ls -d "$SDK"/ndk/* | sort -V | tail -1)"
+          else
+            SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            [ -x "$SM" ] || SM="$(command -v sdkmanager)"
+            yes | "$SM" --install "ndk;27.0.12077973" >/dev/null 2>&1 || true
+            NDK="$SDK/ndk/27.0.12077973"
+          fi
+          test -d "$NDK/toolchains/llvm/prebuilt" || { echo "未找到 NDK: $NDK" >&2; exit 1; }
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "NDK=$NDK"
+      - name: Android full-run shard ${{ matrix.shard }}
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: "yes"
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-boot-timeout: 1200
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
+          script: NSOAR_ANDROID_SKIP_BUILD=1 NSOAR_ANDROID_DIRS='${{ matrix.dirs }}' bash examples/test/run_android_verify.sh
 
   # iOS 模拟器全量 conformance：与 Android 的 TCG 模拟器不同，iOS simulator
   # 与宿主同内核、原生速度，可以真跑完整 1558 个用例（编译 + 逐用例执行 +
