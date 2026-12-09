@@ -204,3 +204,68 @@ func TestHighestAPIDir(t *testing.T) {
 		t.Errorf("不存在的目录应返回空，得到 %q", got)
 	}
 }
+
+// TestHarmonyOSLinkFlags 锁定鸿蒙静态链接的关键参数：
+//   - `-static`：产物必须自包含 OHOS libc（`__fd_chk` 等专有符号只在 OHOS
+//     libc 里，动态链接到 Alpine musl 会 `Error relocating ... symbol not found`）；
+//   - `-fuse-ld=<NDK 自带 ld.lld>`：OHOS 的 libc.a 是 LLVM 15 位码，宿主
+//     clang-18 的 lld 读不了（实测 "Not an enum attribute"）；
+//   - `-resource-dir=` / `--rtlib=compiler-rt`：NDK 没有 libgcc。
+func TestHarmonyOSLinkFlags(t *testing.T) {
+	ndk := t.TempDir()
+	lld := filepath.Join(ndk, "llvm", "bin", "ld.lld")
+	rd := filepath.Join(ndk, "llvm", "lib", "clang", "15")
+	libDir := filepath.Join(ndk, "llvm", "lib", "aarch64-linux-ohos")
+	for _, d := range []string{
+		filepath.Dir(lld),
+		filepath.Join(rd, "lib", "aarch64-linux-ohos"),
+		libDir,
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(lld, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(libDir, "libunwind.a"), []byte("!"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	flags := HarmonyOSLinkFlags(ndk, "aarch64-unknown-linux-ohos")
+	if len(flags) == 0 {
+		t.Fatal("HarmonyOSLinkFlags 返回空")
+	}
+	joined := strings.Join(flags, " ")
+	for _, want := range []string{
+		"-static",
+		"-fuse-ld=" + lld,
+		"-resource-dir=" + rd,
+		"--rtlib=compiler-rt",
+		"-L" + libDir,
+		"-l:libunwind.a",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("缺少 %q，实际: %s", want, joined)
+		}
+	}
+	// 没有 lld 时仍要给出 -static + resource-dir，只是不带 -fuse-ld。
+	bare := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(bare, "llvm", "lib", "clang", "15", "lib", "aarch64-linux-ohos"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := ohosLld(bare); got != "" {
+		t.Errorf("无 ld.lld 时 ohosLld 应返回空，得到 %q", got)
+	}
+	bj := strings.Join(HarmonyOSLinkFlags(bare, "aarch64-unknown-linux-ohos"), " ")
+	if strings.Contains(bj, "-fuse-ld=") {
+		t.Errorf("无 ld.lld 时不应带 -fuse-ld，实际: %s", bj)
+	}
+	if !strings.Contains(bj, "-static") {
+		t.Errorf("无 ld.lld 时仍应 -static，实际: %s", bj)
+	}
+	// 空 ndk 返回 nil。
+	if f := HarmonyOSLinkFlags("", "aarch64-unknown-linux-ohos"); f != nil {
+		t.Errorf("空 ndk 应返回 nil，得到 %v", f)
+	}
+}
