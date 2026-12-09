@@ -54,8 +54,9 @@ if [ "${NSOAR_ANDROID_SKIP_BUILD:-0}" != "1" ]; then
 fi
 
 # ---- 2. 运行（需要已 boot 的模拟器）----
-# 默认抽样 5 个覆盖面最广的分类（约 265 个用例），用于非分片场景；
-# CI 分片时由 android-shard 显式传入完整的分类子集。
+# 默认抽样 5 个覆盖面最广的分类（用例数随套件增长，不在此写死），用于
+# 非分片场景；CI 分片（android-full-{1..6}）由 matrix 显式传入分类子集，
+# 六片合计即全量。
 # 显式设置 NSOAR_ANDROID_DIRS="" 表示「全部分类」。
 if [ "${NSOAR_ANDROID_DIRS+x}" = "x" ] && [ -z "$NSOAR_ANDROID_DIRS" ]; then
 	DIRS=$(ls -d examples/test/conformance/*/ | xargs -n1 basename | tr '\n' ',' | sed 's/,$//')
