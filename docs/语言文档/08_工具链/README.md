@@ -356,10 +356,18 @@ nsoar test [--keep] [--verbose] [--asan] [directory]
 | `<base>.backend` | 编译后端列表（逗号/空白分隔） |
 | `<base>.deny_unsafe` | 存在即用 `--deny-unsafe` 构建（**已废弃**：用户语法无 `unsafe`，该标志无效果，仅为兼容旧用例保留） |
 | `<base>.link_lib` | `extern fn` 需要的库名（空白分隔 → `-l<name>`） |
+| `<base>.skip_target` | 该用例在这些目标平台上跳过（每行一个子串，匹配 `--target` 名或宿主 GOOS；跳过如实计数） |
 
 **项目用例**：用例目录含 `nsoar.mod` 时，测试框架调用项目构建
 （多文件主包、内部包、锁流程与真实构建一致）。测试自动生成的
 `nsoar.lock` 会在用例结束后清理。
+
+**`skip_target` 的边界**：它只用于「断言依赖某个平台后端，而该后端在目标平台
+客观上不存在」的用例——例如 `stdlib/76_aes_gcm` 断言 `AesGcmAvailable()==true`，
+而 AES-GCM/RSA/ECDSA 的 POSIX 实现是 `dlopen libcrypto`，静态 musl 产物
+（Android/HarmonyOS/`linux-musl-*`）根本不能 `dlopen`，此时后端**正确**报告
+不可用。跳过会如实计数并在进度行标注 `skip_target=…`，不修改 `.expected`、
+不伪装成通过；桌面原生平台仍全量执行这些用例。
 
 运行超时默认 10 秒，`NSOAR_TEST_TIMEOUT`（秒）可调。`--keep` 保留构建产物，
 `--verbose` 输出每个用例的编译/运行证据。
