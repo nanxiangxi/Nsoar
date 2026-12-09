@@ -63,6 +63,14 @@ else
 	DIRS="${NSOAR_ANDROID_DIRS:-array,string,struct,error_handling,generics}"
 fi
 echo "=== [2/2] 运行：$DIRS ==="
+# boot 标记 ≠ 系统服务就绪：紧接着 boot_completed 时 `adb shell true` 也会
+# 偶发 Broken pipe，然后误判整片失败（run 137 shard 1 一个用例都没跑）。
+# 这里显式等到系统真正能执行命令再开始。
+for i in $(seq 1 60); do
+	adb shell true >/dev/null 2>&1 && break
+	echo "等待 adb shell 就绪（$i）"
+	sleep 5
+done
 echo "ABI: $(adb shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')"
 
 export NSOAR_TEST_EXEC_PREFIX="bash examples/test/exec_android.sh"

@@ -769,7 +769,11 @@ jobs:
           api-level: 30
           target: google_apis
           arch: x86_64
-          disable-animations: true
+          # 关掉自动「禁用动画」：那会在 boot 后立刻连发 3 条
+          # `settings put global`。TCG 模拟器 boot 刚完成时 settings 服务
+          # 尚未就绪，实测因此 Broken pipe (32) 让整个 job 在一个用例都没跑
+          # 的情况下失败（run 137 shard 1）。动画对无界面测试毫无影响。
+          disable-animations: false
           emulator-boot-timeout: 1200
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
           script: NSOAR_ANDROID_SKIP_BUILD=1 NSOAR_ANDROID_DIRS='${{ matrix.dirs }}' bash examples/test/run_android_verify.sh
