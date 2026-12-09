@@ -96,25 +96,38 @@ export NSOAR_TEST_SKIP_CAPABILITY=1
 # 与 linux-arm64 qemu job 采取同样的跳过策略；桌面原生平台仍全量执行。
 export NSOAR_TEST_SKIP="${NSOAR_TEST_SKIP:-esc/90_cancel_in_cpu_loop}"
 
+# run_all <标签|分类名>：跑一个集合，同时把完整输出落盘。
+# 只往日志里打「FAIL 明细 + 结果行」：CI 日志空间有限；完整输出留在
+# ${NSOAR_HARMONYOS_FULL_LOG:-/tmp/harmonyos-full.log} 供事后排查。
+# 之前用 `| tail -N` 会把 FAIL 用例名吞掉，导致失败无法定位（踩过）。
+run_all() {
+	local label="$1" full rc log="${NSOAR_HARMONYOS_FULL_LOG:-/tmp/harmonyos-full.log}"
+	# 不能用 `local full=$(...)`：那会吞掉退出码，rc 永远为 0。
+	set +e
+	if [ "$label" = "全量" ]; then
+		full="$("$NSOAR" test --target harmonyos-arm64 --sysroot "$SR" examples/test/conformance 2>&1)"
+	else
+		full="$("$NSOAR" test --target harmonyos-arm64 --sysroot "$SR" "examples/test/conformance/$label" 2>&1)"
+	fi
+	rc=$?
+	set -e
+	{ echo "##### $label (rc=$rc) #####"; echo "$full"; } >> "$log"
+	echo "$full" | grep -E "=== FAIL:|^FAIL |^错误|通过, " || echo "$full" | tail -4
+	echo "--- $label 退出码: $rc（完整输出: $log）"
+	[ $rc -ne 0 ] && fail=1
+	return 0
+}
+
 if [ -z "$DIRS" ]; then
 	echo "=== [2/2] 运行：全部分类 ==="
-	full="$("$NSOAR" test --target harmonyos-arm64 --sysroot "$SR" examples/test/conformance 2>&1)"
-	rc=$?
-	echo "$full" | grep -E "=== FAIL:|^FAIL |^错误|通过, " || echo "$full" | tail -6
-	echo "--- 全量运行退出码: $rc"
-	[ $rc -ne 0 ] && fail=1
+	run_all "全量"
 else
 	echo "=== [2/2] 运行：$DIRS ==="
 	for d in $(echo "$DIRS" | tr ',' ' '); do
 		dir="examples/test/conformance/$d"
 		[ -d "$dir" ] || { echo "skip 不存在的分类 $d"; continue; }
 		echo "--- 运行 $d"
-		# 保留结果行与失败用例名（只 tail 会吞掉 FAIL 明细）。
-		full="$("$NSOAR" test --target harmonyos-arm64 --sysroot "$SR" "$dir" 2>&1)"
-		rc=$?
-		echo "$full" | grep -E "=== FAIL:|^FAIL |^错误|通过, " || echo "$full" | tail -4
-		echo "--- $d 退出码: $rc"
-		[ $rc -ne 0 ] && fail=1
+		run_all "$d"
 	done
 fi
 
