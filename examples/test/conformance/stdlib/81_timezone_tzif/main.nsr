@@ -1,4 +1,9 @@
 // TZif 解析（v1/v2）、偏移区间、格式化，以及 TZDIR + LoadZone。
+//
+// 可移植性说明：`nsoar test` 通过 NSOAR_TEST_EXEC_PREFIX 的适配器执行产物
+// （qemu / adb / simctl spawn），这些适配器不保证进程 cwd 等于宿主 cwd，
+// 所以这里**不能依赖相对路径**。用 os.TempDir()+pid 造绝对目录，并在
+// 进程内用 Setenv 把 TZDIR 指过去，任何运行环境都可复现。
 package main
 impt "fmt"
 impt "time"
@@ -13,12 +18,15 @@ fn main()
     fmt.Println(fmt.ToString(z.OffsetAt(3600 * 1000)))
     fmt.Println(time.FormatZone(0, z))
     fmt.Println(time.FormatZone(3600 * 1000, z))
-    os.MkdirAll("__tzdata/Test")
-    os.WriteFile("__tzdata/Test/Zone", data)
+    val root := os.PathJoin(os.TempDir(), "__nsoar_tz_" + fmt.ToString(os.Getpid()))
+    val dir := os.PathJoin(root, "Test")
+    os.MkdirAll(dir)
+    os.WriteFile(os.PathJoin(dir, "Zone"), data)
+    os.Setenv("TZDIR", root)
     val lz, lok := time.LoadZone("Test/Zone")
     fmt.Println(fmt.ToString(lok))
     fmt.Println(fmt.ToString(lz.OffsetAt(3600 * 1000)))
     val bad, bok := time.ParseZone("not a tzif file")
     fmt.Println(fmt.ToString(bok))
-    os.RemoveAll("__tzdata")
+    os.RemoveAll(root)
 }

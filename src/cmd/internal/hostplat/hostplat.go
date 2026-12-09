@@ -91,8 +91,27 @@ func CompileFlagsFor(unit *soartc.ToolchainUnit, p *codegen.TargetPlatform) []st
 	out = append(out, runtimeLibFlag(p.Triple))
 	// HarmonyOS 编译期：NDK 的 resource-dir 提供 crt 与 compiler-rt。
 	if ohosNDK != "" {
-		if rd := ohosResourceDir(ohosNDK, ohosArchOf(p.Triple)); rd != "" {
+		arch := ohosArchOf(p.Triple)
+		if rd := ohosResourceDir(ohosNDK, arch); rd != "" {
 			out = append(out, "-resource-dir="+rd)
+		}
+		// OpenHarmony SDK 的 sysroot 是**分架构头的 FHS 布局**：
+		//   公共头（stdio.h/string.h…）在  <sysroot>/usr/include/
+		//   架构头（bits/alltypes.h、asm/…）在 <sysroot>/usr/include/<arch>/
+		// `--sysroot` 只会把 <sysroot>/usr/include 加进搜索路径，而 musl 的
+		// stdio.h 里写的是 `#include <bits/alltypes.h>` —— 架构目录不给就
+		// 报 "bits/libc-header-start.h file not found"（本地实测）。
+		// 用 -isystem 而非 -I：这些是系统头，必须排在宿主 /usr/include
+		// 之前且不参与 -Wunused 告警（宿主 glibc 头会抢先命中同名文件）。
+		if sr := unit.Sysroot; sr != "" {
+			inc := filepath.Join(sr, "usr", "include")
+			if st, err := os.Stat(inc); err == nil && st.IsDir() {
+				out = append(out, "-isystem", inc)
+			}
+			archInc := filepath.Join(inc, arch)
+			if st, err := os.Stat(archInc); err == nil && st.IsDir() {
+				out = append(out, "-isystem", archInc)
+			}
 		}
 	}
 	// iOS 必须显式给部署目标：不给时 clang 认为目标过老而禁用 TLS
