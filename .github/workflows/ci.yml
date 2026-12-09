@@ -691,7 +691,10 @@ jobs:
           api-level: 30
           target: google_apis
           arch: x86_64
-          disable-animations: true
+          # 关掉自动「禁用动画」：boot 刚完成时 settings 服务可能尚未就绪，
+          # 连发 `settings put global` 会 Broken pipe (32) 让 job 直接失败
+          # （与 android-full 分片同样的根因）。动画对无界面测试无影响。
+          disable-animations: false
           emulator-boot-timeout: 1200
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
           # 注意：该 action 把 script 的每一行当独立 shell 调用执行，
