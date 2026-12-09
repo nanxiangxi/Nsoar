@@ -191,6 +191,13 @@ fn netShutdown(h i64)
     }
     if chanI32(p, __neth_off_is_listener()) != 0
     {
+        // **必须在关闭 fd 之前**停掉后台接收线程：它循环里做
+        // `FD_SET(h->fd, …)`，fd 一旦变成 -1，Fortify 加固的 musl
+        // （鸿蒙/OpenHarmony libc 的 `__fd_chk`）会直接 abort
+        // （"Musl Fortify runtime error: file descriptor -1 < 0"），
+        // glibc 则静默忽略这个越界位。drop 路径（netClose）已经先
+        // ready_cleanup 再 close，这里补上同样的顺序。
+        nsoar_net_ready_cleanup(h)
         val pool := mem.loadPtr(p.offset(__neth_off_pool()))
         if !pool.isNull()
         {
