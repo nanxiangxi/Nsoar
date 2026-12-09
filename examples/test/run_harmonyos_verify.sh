@@ -70,7 +70,7 @@ fail=0
 
 # ---- 1. 全量构建门禁 ----
 if [ "${NSOAR_HARMONYOS_SKIP_BUILD:-0}" != "1" ]; then
-	echo "=== [1/2] HarmonyOS 全量构建（1558 用例，不执行）==="
+	echo "=== [1/2] HarmonyOS 全量构建（全部用例，不执行）==="
 	NSOAR_TEST_BUILD_ONLY=1 NSOAR_TEST_SKIP_CAPABILITY=1 "$NSOAR" test \
 		--target harmonyos-arm64 --sysroot "$SR" \
 		examples/test/conformance 2>&1 | tail -6

@@ -2573,8 +2573,8 @@ func offsetProbeNames(clangPath, runtimeC string, platform *codegen.TargetPlatfo
 // clang -O0 会直接生成 `movl $N, %eax; retq`，正则取 N 即可。
 // offsetProbeCachePath 返回偏移探针结果的缓存文件路径。
 //
-// 探针每次都要把整份 runtime.c 交给 clang -O2 -S 编译；1558 个 conformance
-// 用例串行/并行跑下来等于重复编译 1558 次同一份运行时源码（实测是测试
+// 探针每次都要把整份 runtime.c 交给 clang -O2 -S 编译；整套 conformance
+// 用例串行/并行跑下来等于重复编译同样多次同一份运行时源码（实测是测试
 // 启动阶段的主要 CPU 来源，32 核并发时会造成明显的系统负载）。偏移常量
 // 只由运行时源码 + clang + 目标三元组/sysroot + 探针名单决定，可以安全缓存。
 func offsetProbeCachePath(clangPath, runtimeC string, platform *codegen.TargetPlatform, sysroot string, names []string) string {

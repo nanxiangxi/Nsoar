@@ -3,13 +3,13 @@
 #
 # GitHub Linux runner 无 KVM → Android emulator 走 TCG 软件模拟。两条约束：
 #   ① 测试运行器用进程内互斥量**串行化每个用例的执行**（避免计时断言互相
-#      干扰），所以 1558 次「adb push + 执行 + 清理」严格串行，单台模拟器
-#      跑全量需要 90 分钟以上；
+#      干扰），所以每个用例都要一次「adb push + 执行 + 清理」且严格串行，
+#      单台模拟器跑全量需要 90 分钟以上；
 #   ② 每个用例的**编译**发生在宿主上，可以并行（NSOAR_TEST_JOBS）。
 #
 # 因此拆成两件事，可任意组合：
-#   · 全量**构建**验证（不需要模拟器，宿主交叉编译 1558 个用例）；
-#   · 运行：单台模拟器跑一个子集，CI 用 6 个并行 job 分片覆盖全部 1558。
+#   · 全量**构建**验证（不需要模拟器，宿主交叉编译全部用例）；
+#   · 运行：单台模拟器跑一个子集，CI 用 6 个并行 job 分片覆盖全部用例。
 #
 # 用法：
 #   bash run_android_verify.sh                    # 全量构建 + 默认抽样
@@ -43,7 +43,7 @@ fail=0
 
 # ---- 1. 全量构建验证（不需要模拟器）----
 if [ "${NSOAR_ANDROID_SKIP_BUILD:-0}" != "1" ]; then
-	echo "=== [1/2] Android 全量构建验证（1558 用例，不执行）==="
+	echo "=== [1/2] Android 全量构建验证（全部用例，不执行）==="
 	# 只用构建模式，此时 NSOAR_TEST_EXEC_PREFIX 不应生效（不执行产物）。
 	NSOAR_TEST_BUILD_ONLY=1 NSOAR_TEST_SKIP_CAPABILITY=1 "$NSOAR" test \
 		--target android-amd64 --sysroot "$SYSROOT" \

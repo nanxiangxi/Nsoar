@@ -41,7 +41,7 @@ on:
         type: boolean
         default: false
       androidfull:
-        description: "Android 全量运行：6 分片并行跑完 1558 个用例"
+        description: "Android 全量运行：6 分片并行跑完全部 conformance 用例"
         type: boolean
         default: false
       ios:
@@ -642,7 +642,7 @@ jobs:
     name: mobile-android
     runs-on: ubuntu-24.04
     if: github.event_name != 'workflow_dispatch' || inputs.core || inputs.androidemu
-    # 模拟器 TCG 启动 ~5 分钟（runner 无 KVM）+ 1558 用例逐个 adb push/执行
+    # 模拟器 TCG 启动 ~5 分钟（runner 无 KVM）+ 每个用例逐个 adb push/执行
     # ≈ 15~25 分钟，30 分钟不够。
     timeout-minutes: 90
     env:
@@ -702,9 +702,9 @@ jobs:
           # file unexpected"）。必须写成单行或调用仓库脚本。
           script: bash examples/test/run_android_verify.sh
 
-  # Android **全量运行**（6 分片）：单台 TCG 模拟器跑完 1558 个用例需
+  # Android **全量运行**（6 分片）：单台 TCG 模拟器跑完全部用例需
   # 90+ 分钟（测试运行器串行执行每个用例，见 test.go runMu），因此用 6 个
-  # 并行 job 各持一台模拟器，每片约 260 个用例；合起来覆盖全部 1558，
+  # 并行 job 各持一台模拟器，每片约 1/6 用例；合起来覆盖全部用例，
   # 不是抽样。用例的编译在宿主并行（NSOAR_TEST_JOBS），执行在设备端。
   # 每片按「用例数」做了均衡划分（贪心装箱，各片 258–261 个）。
   mobile-android-full:
@@ -782,7 +782,7 @@ jobs:
           script: NSOAR_ANDROID_SKIP_BUILD=1 NSOAR_ANDROID_DIRS='${{ matrix.dirs }}' bash examples/test/run_android_verify.sh
 
   # iOS 模拟器全量 conformance：与 Android 的 TCG 模拟器不同，iOS simulator
-  # 与宿主同内核、原生速度，可以真跑完整 1558 个用例（编译 + 逐用例执行 +
+  # 与宿主同内核、原生速度，可以真跑完整套件（编译 + 逐用例执行 +
   # .expected 比对）。平台无进程模型，os.StartProcess 等被语义层拒绝是预期
   # 行为（NSOAR_TEST_SKIP_CAPABILITY 只跳过该类诊断）。
   mobile-ios:
@@ -863,7 +863,7 @@ jobs:
       - name: HarmonyOS build smoke
         run: MOBILE_TARGETS=harmonyos-arm64 bash examples/test/mobile_smoke.sh
 
-      # 全量交叉构建门禁：1558 个 conformance 用例在 harmonyos-arm64 上
+      # 全量交叉构建门禁：全部 conformance 用例在 harmonyos-arm64 上
       # 逐个构建。tls/http/进程 API 的用例被平台能力门禁拒绝属预期，
       # NSOAR_TEST_SKIP_CAPABILITY 只对「诊断确为平台能力限制」的跳过；
       # 其它编译错误仍然失败。运行期不可验证（无鸿蒙设备/模拟器）。
