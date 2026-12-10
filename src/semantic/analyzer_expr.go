@@ -1126,7 +1126,7 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 	// 会让效果查询落空 → 只读形参被当成移动（调用方 move 掉实参、被调方却
 	// 按借用处理 → 实参本体无人释放，S8-A 实测 combo/24 泄漏枚举本体）。
 	if base, _, has := splitGenericTypeName(effectName); has {
-		if entry, ok := a.fnAsts[base]; ok && entry.stmt != nil && len(entry.stmt.TypeParams) > 0 {
+		if a.callGenericAst(base) != nil {
 			effectName = base
 		}
 	}
@@ -1150,15 +1150,16 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 	// 归一化为基础函数名 + CallExpr.TypeArgs，供参数检查/翻译器单态化使用。
 	if id, ok := expr.Func.(*parser.Identifier); ok {
 		if base, typeArgs, has := splitGenericTypeName(id.Value); has {
-			if entry, ok := a.fnAsts[base]; ok && entry.stmt != nil && len(entry.stmt.TypeParams) > 0 {
+			if a.callGenericAst(base) != nil {
 				id.Value = base
 				expr.TypeArgs = typeArgs
 				funcName = base
 			}
 		}
 	}
-	// 泛型调用的类型实参推断与一致性检查（规范 §4/§9）
-	if entry, ok := a.fnAsts[funcName]; ok && entry.stmt != nil && len(entry.stmt.TypeParams) > 0 {
+	// 泛型调用的类型实参推断与一致性检查（规范 §4/§9）。
+	// 按**调用点短名**解析泛型声明：包内调用点的登记键是限定名（见 callAstForName）。
+	if entry := a.callGenericAst(funcName); entry != nil {
 		if !a.genericCallChecked[expr.GetID()] {
 			a.genericCallChecked[expr.GetID()] = true
 			a.checkGenericCallInference(expr, entry)
@@ -1524,10 +1525,7 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 	// 检查参数数量（函数指针变量的参数检查不可靠，跳过）
 	if funcType != nil && funcType.Kind == core.TypeFunc && !isFuncPtrVar {
 		// 泛型函数跳过参数检查（形参类型在单态化时确定）
-		isGenericCall := false
-		if entry, ok := a.fnAsts[funcName]; ok && entry.stmt != nil && len(entry.stmt.TypeParams) > 0 {
-			isGenericCall = true
-		}
+		isGenericCall := a.callGenericAst(funcName) != nil
 		if !isGenericCall {
 			expectedParams := len(funcType.ParamTypes)
 			actualArgs := len(expr.Args)
@@ -1751,7 +1749,7 @@ func (a *Analyzer) fnParamTypeAt(funcName string, pi int) string {
 	if funcName == "" {
 		return ""
 	}
-	entry := a.fnAsts[funcName]
+	entry := a.callAstForName(funcName)
 	if entry == nil {
 		for n, e := range a.fnAsts {
 			if strings.HasSuffix(n, "."+funcName) {

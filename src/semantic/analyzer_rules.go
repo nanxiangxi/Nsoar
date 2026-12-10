@@ -1549,6 +1549,20 @@ func (a *Analyzer) checkCallTargetDefined(expr *parser.CallExpr, funcName string
 					break
 				}
 			}
+			// **本文件私有函数**（小写开头的包级函数，05_naming.md §4）：
+			// fnAsts 的登记键是带文件哈希的内部唯一名 `pkg._f<hash>_name`
+			// （registerPackageFileDecls），后缀匹配 `.<name>` 永远落空。
+			// 未导出**泛型**函数走的就是这条路：它的特化体在
+			// AnalyzeSpecializedFunc 窗口里重新分析，裸短名调用同一文件里的
+			// 私有泛型辅助函数 → 误报「未定义的函数」。
+			// 实测：`sort.nsr` 里 `sortBy` 调用同文件私有 `partition3By` 等
+			// 泛型辅助函数，整个 sort 标准库无法编译。
+			if !matched && a.currentPkg != "" && a.currentFile != "" &&
+				!strings.Contains(funcName, ".") {
+				if _, ok := a.fnAsts[core.FilePrivateQualifiedName(a.currentPkg, a.currentFile, funcName)]; ok {
+					matched = true
+				}
+			}
 			if matched {
 				// 包内文件私有函数只能由声明文件调用（05_naming.md）
 				if a.pkgVisibleFns != nil && !a.pkgVisibleFns[funcName] {

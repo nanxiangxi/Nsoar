@@ -88,6 +88,18 @@ type Translator struct {
 	// NIR 函数名 → 源码函数名（泛型特化/重载后缀时不同）：
 	// 只读参数效果表按源码名注册。
 	fnSourceNames map[string]string
+	// NIR 函数名 → 声明该函数的源文件路径。
+	//
+	// 泛型特化（specializeFunction）在**调用点**递归进入翻译，而调用点可能
+	// 在另一个文件/包的窗口里。特化体的函数名是 `pkg.Name_T`，但体内以
+	// **短名**调用同文件的私有辅助函数（`partition3By(...)`）。限定短名时
+	// `qualifySourceFuncName` 依赖 `currentFile` 才能把私有名映射到
+	// `pkg._f<hash>_name`；不还原声明文件就只能拼出 `pkg.name`，
+	// 得到一个从未注册过的符号 → IR 里只剩 declare、链接期 undefined。
+	fnFiles map[string]string
+	// NIR 函数名 → 声明该函数的包名（"main" 为空串）。
+	// 与 fnFiles 同因：特化/延迟翻译发生在调用点窗口，必须还原声明处包名。
+	fnPkgs map[string]string
 	// NIR 函数名 → 源码形参类型名（按形参顺序，含 self 偏移前的顺序）。
 	// 用于调用实参位置的泛型枚举上下文推断（D381）：`f(Box.Wrap(x))` 时
 	// 拿形参的源码类型 `Box<Box<i64>>` 作 enumInstanceHint 往下传。
@@ -125,6 +137,17 @@ type Translator struct {
 	isMutParam func(funcName string, index int) bool
 	// 语义标记表：Ownership/逃逸判定（结构体栈本体/arena）；nil 则全部走堆
 	markers *semantic.MemoryMarkers
+	// 泛型特化体的内存标记表：特化函数名 → 该特化专属的 marker 表。
+	//
+	// 为什么必须有：泛型函数体在 pass1 **被跳过**，其节点在 markers 主表里
+	// 一条记录都没有（onSpecialize 的 AnalyzeSpecializedFunc 把结果放在
+	// 独立表，避免多个特化共享同一 NodeID 互相覆盖）。翻译器只持有主表 →
+	// 特化体内 `t.markers.Get(nodeID)` 全部返回 nil → 逃逸/Ownership 判定
+	// 退化成「堆」：`val mut seg := Bound{...}` 该走栈本体（OwnOnStack →
+	// stackalloc + 覆盖写）却分配成 `struct.new` 堆本体，令牌无归宿 →
+	// S8-A 报「重绑覆盖仍存活的令牌」（实测 sort.sortBy_i64_dyn）。
+	// 翻译特化函数体期间必须切到这张表（见 translateFunction）。
+	specMarkers map[string]*semantic.MemoryMarkers
 	// 区域继承判定（semantic 终判）：返回 arena 字面量的函数退出不回收帧
 	isFuncInherited func(funcName string) bool
 	// P5：返回来源摘要（Static/Fresh/Param(i)/Unknown）。调用结果深度与
@@ -594,6 +617,37 @@ func WithValueInline(on bool) TranslateOption {
 	return func(t *Translator) { t.valueInline = on }
 }
 
+// WithSpecMarkers 注入泛型特化体的内存标记表（特化函数名 → marker 表）。
+//
+// 泛型函数体在主分析中跳过，特化体在调用点由 AnalyzeSpecializedFunc 补分析，
+// 结果放在独立表里（同一份 AST 的多个实例 NodeID 相同，不能合并进主表）。
+// 翻译器在翻译特化函数体期间必须切到对应表，否则内部的逃逸/Ownership 判定
+// 全部落空（见 Translator.specMarkers）。
+func WithSpecMarkers(m map[string]*semantic.MemoryMarkers) TranslateOption {
+	return func(t *Translator) { t.specMarkers = m }
+}
+
+// specMarkerOf 取某 NIR 特化函数名对应的 marker 表（无则 nil）。
+// 特化名可能是 `pkg.Name_T`、`pkg.Name_T_dyn`、`pkg.Name_T_fnArg` 等：
+// 逐级按 `_` 前缀回退，取最长命中（类型实参本身可能含下划线）。
+func (t *Translator) specMarkerOf(name string) *semantic.MemoryMarkers {
+	if t.specMarkers == nil || name == "" {
+		return nil
+	}
+	if m, ok := t.specMarkers[name]; ok {
+		return m
+	}
+	for i := len(name) - 1; i > 0; i-- {
+		if name[i] != '_' {
+			continue
+		}
+		if m, ok := t.specMarkers[name[:i]]; ok {
+			return m
+		}
+	}
+	return nil
+}
+
 // isTypeNamespace 标识符是否是**类型名**（结构体 / 枚举 / 类型别名），
 // 而不是值空间的变量或全局。
 //
@@ -863,6 +917,8 @@ func Translate(program *parser.Program, sourceFile string,
 		structFieldIndices:    make(map[string]map[string]int),
 		fnParamNames:          make(map[string][]string),
 		fnSourceNames:         make(map[string]string),
+		fnFiles:               make(map[string]string),
+		fnPkgs:                make(map[string]string),
 		fnParamSrcTypes:       make(map[string][]string),
 		closureOwnedParams:    make(map[string]map[string]bool),
 		closureBorrowParams:   make(map[string]bool),

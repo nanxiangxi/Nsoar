@@ -35,6 +35,14 @@ type optimizer struct {
 	// 归并、Map 值按元素键归并。这些身份只对长度成立（S5 守卫/assume
 	// 事实用），元素身份仍走 arrayKey。
 	arrLenKeyLen map[int]string
+	// lenAlias 当前函数的「变量名 → 它是哪个**长度身份键**的别名」映射。
+	// 对应最常见的写法 `val n := xs.len()`：变量 n 本身不是数组，但它
+	// 恒等于 xs 的长度身份键所指表达式的长度。没有这层映射时，
+	// `for i < n { xs[i] }` 无证可证（循环条件的上界解析成变量名 n，
+	// 与访问点 xs 的长度身份接不上），而同一逻辑写成 `for i < xs.len()`
+	// 却能证明——两种语义等价的写法一个通过一个被拒，属实现缺陷。
+	// 只在 n 函数内不被写回时登记（见 stableVars）。
+	lenAlias map[string]string
 	// constLenByVR 当前函数的「数组值 VR → 编译期已知长度」映射
 	// （字面量、切片结果等没有变量名时用它做常量下标证明）。
 	constLenByVR map[int]int64

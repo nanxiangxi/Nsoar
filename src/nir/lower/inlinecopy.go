@@ -42,10 +42,17 @@ func (l *lowerer) generateInlineCopyFuncs() {
 			if fn, ok2 := l.ensureInlineCopy(n); ok2 && fn != "" {
 				l.module.InlineCopyFuncs[typ] = fn
 			}
-			// 槽级释放：结构体本体析构函数正好是「对 p 指向的本体逐字段
-			// 释放、不 free 本体」，可直接用于内联变量槽的重赋值/析构。
+			// 槽级释放：内联变量槽里装的就是结构体**本体字节**（本体不归
+			// 槽所有，属于宿主栈帧/大块），所以必须用 release 变体
+			// （structrel_*，只逐字段释放、不回收本体）。
+			//
+			// 注意不能用 structdrop_*：那是「值独占本体」的语义，末尾会走
+			// nsoar_free_body 回收本体。它现在对 inlineVal 节点恰好不发回收
+			// 指令，但那是 emitStructDropFunc 内部的守卫，不是调用点的契约；
+			// 把意图放在调用名上，才不会在后续重构里被悄悄改坏
+			// （详见 lowerer.structRels 的说明）。
 			if nodeNeedsRelease(n) {
-				if fn, ok2 := l.ensureStructDrop(n); ok2 && fn != "" {
+				if fn, ok2 := l.ensureStructRel(n); ok2 && fn != "" {
 					l.module.InlineReleaseFuncs[typ] = fn
 				}
 			}

@@ -696,6 +696,7 @@ macOS 13/14（Intel + Apple Silicon）上并行执行：
 | `bench-linux` / `bench-windows` | 性能门禁：6 个基准与 Go/Rust 交错对照，比值超限即失败 |
 | `nsoar-macos` | 性能门禁 + fmt/mod e2e（待 runner 验证后升级为 A 级平台） |
 | 工具链 e2e | `fmt_semantics.sh`（幂等性 + 语义保持）与 `mod_verify.sh`（离线校验和）在各平台执行 |
+| 文档代码块 | `doc_snippets.sh`：把 `docs/语言文档/` 下**自包含**的 `nsr` 完整程序抽出来真编译（正例必须通过、标注「编译错误」的反例必须被拒绝） |
 
 CI 使用系统 LLVM（Linux apt / Windows 确保 clang / macOS Xcode CLT），以
 `NSOAR_NATIVE=0` 关闭 `-march=native`，保持不同 runner 之间的可复现性。

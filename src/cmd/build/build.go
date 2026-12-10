@@ -1188,6 +1188,9 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	progressln("=== 阶段 4.1: NIR 语义翻译 ===")
 	// 泛型单态化回调：为特化函数补语义分析（类型检查 + drop 标记）
 	var specMarkers []*semantic.MemoryMarkers
+	// 特化名 → 该特化专属的 marker 表（翻译器按函数名切换，见
+	// nirgen.WithSpecMarkers）。map 是引用类型，回调里边翻译边填充即可。
+	specMarkerByName := make(map[string]*semantic.MemoryMarkers)
 	specErrCount := 0
 	onSpecialize := func(fn *parser.FnStmt, typeParams map[string]string, sourceName string) {
 		if analyzer == nil || semDiags == nil {
@@ -1196,6 +1199,9 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 		prev := len(semDiags.Errors())
 		if m := analyzer.AnalyzeSpecializedFunc(fn, typeParams, sourceName); m != nil {
 			specMarkers = append(specMarkers, m)
+			if fn != nil && fn.Name != nil && fn.Name.Value != "" {
+				specMarkerByName[fn.Name.Value] = m
+			}
 			// assume 不依赖特化类型：并入主表，翻译器 translateCall 才能
 			// 把 `assume(cond)` 发射成 AssumeInst（供 S5 静态证明）。
 			// 特化体的 DropDesc 仍留在独立表里（由 Inject 消费）。
@@ -1217,6 +1223,10 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	opts := []nirgen.TranslateOption{
 		nirgen.WithPackageLoader(loader),
 		nirgen.WithPackageFileASTs(analyzer.PackageFileASTs()),
+		// 特化体的内存标记（逃逸判定/Ownership/DropDesc）：不注入的话特化
+		// 体内所有 marker 查询落空 → 全部按堆处理 → 栈本体结构体泄漏
+		// （S8-A 误报「重绑覆盖仍存活的令牌」，实测 sort.sortBy_i64_dyn）。
+		nirgen.WithSpecMarkers(specMarkerByName),
 	}
 	// 回滚开关：关闭 `mut []T` 的身份单元伴生参数 ABI（见设计文档
 	// 设计-数组元素内联与可变形参ABI.md §A）。语义不变，只影响指令数。

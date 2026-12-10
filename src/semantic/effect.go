@@ -252,6 +252,10 @@ func (a *Analyzer) isReadOnlyParam(funcName string, index int) bool {
 		// 释放 = 真实泄漏）。
 		effects, ok = a.paramEffects[strings.TrimPrefix(funcName, a.currentPkg+".")]
 	}
+	if !ok && a.currentPkg != "" && a.currentFile != "" && !strings.Contains(funcName, ".") {
+		// 本文件私有函数（小写名）按 `pkg._f<hash>_name` 登记，同 mutParamFlags。
+		effects, ok = a.paramEffects[core.FilePrivateQualifiedName(a.currentPkg, a.currentFile, funcName)]
+	}
 	if !ok {
 		if bySuffix, found := lookupQualified(a.paramEffects, funcName); found {
 			effects, ok = bySuffix, true
@@ -293,6 +297,22 @@ func (a *Analyzer) mutParamFlags(funcName string) ([]bool, bool) {
 		}
 		if strings.HasPrefix(funcName, a.currentPkg+".") {
 			if flags, ok := a.mutParams[strings.TrimPrefix(funcName, a.currentPkg+".")]; ok {
+				return flags, true
+			}
+		}
+		// **本文件私有函数**（小写开头的包级函数，05_naming.md §4）：登记键是
+		// 带文件哈希的内部唯一名 `pkg._f<hash>_name`（packageload 的
+		// registerPackageFileDecls 用它登记 fnAsts → 效果表也用这个键）。
+		// 调用点在**同一文件内**写的是裸短名 `name`，上面三种查法全部落空 →
+		// `mut` 形参被当成普通形参，实参被判为「转移所有权」。
+		//
+		// 后果实测：`sort.nsr` 的 `sortInts` 在循环里调本文件私有的
+		// `partition3(arr, ...)`，`arr` 每轮被 move 一次 → 语义层报
+		// 「不能在循环内转移循环外声明的变量 'arr'」，整个 sort 标准库
+		// 无法编译。同一份代码放在 package main 里却正常（那时裸名就是
+		// fnAsts 的键），这也是这个缺陷长期没被发现的原因。
+		if a.currentFile != "" && !strings.Contains(funcName, ".") {
+			if flags, ok := a.mutParams[core.FilePrivateQualifiedName(a.currentPkg, a.currentFile, funcName)]; ok {
 				return flags, true
 			}
 		}

@@ -454,9 +454,16 @@ func (a *Analyzer) multiReturnTypes(call *parser.CallExpr) ([]*core.Type, []stri
 		if !ok {
 			// 包内函数在 multiReturns 里按限定名 `pkg.Name` 登记，而函数体内的
 			// 调用写的是短名 → 先按当前包拼限定名回查（D213）。
+			// 本文件私有函数（小写开头）的登记键带文件哈希 `pkg._f<hash>_name`
+			// （registerPackageFileDecls），`pkg.Name` 拼不出来，必须单独回查，
+			// 否则包内调用私有泛型/多返回值函数全部落空。
 			if pkg := a.st.ActivePackage(); pkg != "" {
 				if qualified, e, found := lookup(pkg + "." + name); found {
 					types, entry, ok = qualified, e, true
+				} else if core.IsFilePrivateName(name) && a.currentFile != "" {
+					if qualified, e, found2 := lookup(core.FilePrivateQualifiedName(pkg, a.currentFile, name)); found2 {
+						types, entry, ok = qualified, e, true
+					}
 				}
 			}
 		}
@@ -655,8 +662,7 @@ func (a *Analyzer) calleeMayInheritArena(call *parser.CallExpr) bool {
 			base = b
 		}
 	}
-	if entry := a.fnAsts[base]; entry != nil && entry.stmt != nil &&
-		len(entry.stmt.TypeParams) > 0 {
+	if a.callGenericAst(base) != nil {
 		return true
 	}
 	return a.IsFuncInherited(name) || a.IsFuncInherited(base)
@@ -1195,6 +1201,52 @@ func (a *Analyzer) genericFuncForName(name string) *parser.FnStmt {
 	return nil
 }
 
+// callAstForName 按**调用点写出的名字**查找函数的 AST 条目（含泛型）。
+//
+// 为什么不能只用 `a.fnAsts[name]`：包级函数在 fnAsts 里的登记键是**限定名**——
+// 共享/导出名是 `pkg.Name`，本文件私有名是 `pkg._f<hash>_Name`
+// （registerPackageFileDecls）。包体内部（以及 Analyzer.AnalyzeSpecializedFunc
+// 的特化窗口）的调用点写的是**短名**，直接查表必然落空。
+//
+// 落空的后果不是「查不到」这么温和：registerPackageFileDecls 对返回类型具体的
+// 泛型函数还会用 `core.NewFuncType(nil, retType)`（**0 个形参**）注册一个
+// SymFunction 只用于返回类型推断；包内调用点因此拿到 0 形参的 funcType，
+// 而 isGenericCall 判定同样落空 → 参数个数检查按 0 个形参执行 →
+// `fn Boxer<T>(xs []T) : i64` 在包内被调用报
+// 「函数调用参数数量不匹配: 期望 0 个参数, 得到 1 个」（实测）。
+//
+// 依次尝试：原名 → 本文件私有内部名 → 当前包限定名。
+func (a *Analyzer) callAstForName(name string) *fnEntry {
+	if a == nil || name == "" {
+		return nil
+	}
+	if e := a.fnAsts[name]; e != nil {
+		return e
+	}
+	if a.currentPkg != "" && a.currentFile != "" {
+		if core.IsFilePrivateName(name) {
+			if e := a.fnAsts[core.FilePrivateQualifiedName(a.currentPkg, a.currentFile, name)]; e != nil {
+				return e
+			}
+		}
+		if !strings.Contains(name, ".") {
+			if e := a.fnAsts[a.currentPkg+"."+name]; e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+// callGenericAst 取调用目标的**泛型**声明条目；非泛型/找不到返回 nil。
+func (a *Analyzer) callGenericAst(name string) *fnEntry {
+	e := a.callAstForName(name)
+	if e == nil || e.stmt == nil || len(e.stmt.TypeParams) == 0 {
+		return nil
+	}
+	return e
+}
+
 // fnAstForName 按源码名或包限定后缀查找普通函数 AST。
 func (a *Analyzer) fnAstForName(name string) *fnEntry {
 	if a == nil {
@@ -1370,14 +1422,22 @@ func (a *Analyzer) AnalyzeSpecializedFunc(fn *parser.FnStmt, typeParams map[stri
 	// 跨包泛型特化：特化体按所属包的上下文分析（sourceName 形如 lib.Box_string.New / lib.Make），
 	// 否则包内以短名引用的类型（如 Box<T>）会被误判为「必须使用包限定名」。
 	savedActivePkg := a.st.ActivePackage()
-	savedCurrentPkg := a.currentPkg
+	savedCurrentPkg, savedCurrentFile := a.currentPkg, a.currentFile
 	if idx := strings.IndexByte(sourceName, '.'); idx > 0 {
 		a.st.SetActivePackage(sourceName[:idx])
 		a.currentPkg = sourceName[:idx]
 	}
+	// 声明文件同样要还原：特化体在**调用点**分析，currentFile 是调用方的。
+	// 文件私有全局值/函数按声明文件判定可见性，用错文件会把合法引用判成
+	// 跨文件访问或直接查不到。
+	if declFile := fn.GetPos().File; declFile != "" {
+		a.currentFile = declFile
+		a.st.SetActiveFile(declFile)
+	}
 	defer func() {
 		a.st.SetActivePackage(savedActivePkg)
-		a.currentPkg = savedCurrentPkg
+		a.currentPkg, a.currentFile = savedCurrentPkg, savedCurrentFile
+		a.st.SetActiveFile(savedCurrentFile)
 	}()
 
 	// 特化分析的 marker 单独收集（避免与主程序/其他特化的 NodeID 冲突）
@@ -1394,6 +1454,24 @@ func (a *Analyzer) AnalyzeSpecializedFunc(fn *parser.FnStmt, typeParams map[stri
 	scopeName := "__typeparam_" + fn.Name.Value
 	a.st.EnterScope(scopeName)
 	defer a.st.ExitScope()
+	// 包级全局值的短名。
+	//
+	// collectPackageGlobals 只把短名定义在**逐文件的临时作用域**里（常量求值/
+	// 类型推断用完就退出了），限定名 `pkg.name` 才留在全局作用域。特化体重
+	// 分析发生在包体分析之后，此时短名已不可见 → 泛型函数体里引用同包的
+	// `val threshold := 12` 报「未定义的标识符」（实测 sort.nsr 的
+	// `insertThreshold`）。这里按声明文件的可见性规则补登记一次：
+	//   · 文件私有名（小写开头）只在声明文件可见；
+	//   · 共享/导出名同包处处可见。
+	for _, gi := range a.globalList {
+		if gi.Pkg != a.currentPkg {
+			continue
+		}
+		if core.IsFilePrivateName(gi.Name) && gi.File != "" && gi.File != a.currentFile {
+			continue
+		}
+		a.defineGlobalShort(gi.Name, gi)
+	}
 	// 同时登记类型参数绑定（canonicalGenericArg / 泛型实例名依赖它把 T 解析为具体类型），
 	// 否则特化体内 `Box<T> { ... }` 会被当作未绑定占位而跳过实例化/类型校验。
 	tpBindings := make(map[string]string, len(typeParams))

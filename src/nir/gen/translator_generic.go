@@ -360,6 +360,16 @@ func (t *Translator) specializeFunction(genericDef *parser.FnStmt, typeArgs []st
 		t.currentPkg = genericDef.Name.Value[:idx]
 	}
 	defer func() { t.currentPkg = prevPkg }()
+	// **同时还原声明文件**：特化体体内以短名调用同文件的私有辅助函数
+	// （`sortBy` 里的 `partition3By`），限定短名要靠 currentFile 才能映射到
+	// `pkg._f<hash>_name`。特化发生在调用点，currentFile 是**调用方**文件；
+	// 不还原就拼出从未注册过的 `pkg.name` → IR 里只剩 declare，链接期
+	// undefined symbol（实测 sort 标准库的 `@sortBy` 未定义）。
+	prevFile := t.currentFile
+	if declFile := t.fnFiles[genericDef.Name.Value]; declFile != "" {
+		t.currentFile = declFile
+	}
+	defer func() { t.currentFile = prevFile }()
 
 	// 创建类型参数映射并检查约束
 	typeParamMap := make(map[string]string)

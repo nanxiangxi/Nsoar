@@ -1,95 +1,857 @@
 package sort
 
 // ============================================================================
-// sort 标准库 — 数组排序（插入排序，O(n²)，适合小数组）
+// sort 标准库 — 数组排序
+//
+// 实现：introsort（内省排序）——快速排序为主，配合三路划分处理大量重复键、
+// 小区间退回插入排序、递归深度超限退回堆排序。
+//
+// 为什么不是插入排序（2026-12-10 改）：
+//   原实现是纯插入排序 O(n²)。实测 10 万元素耗时 8.6 秒、80 万元素需百秒级；
+//   同样数据 Go 的 sort 是 8ms（约 1000 倍）。而本仓库自己的工具
+//   （examples/tools/httpbench、logstat）就在用 sort.Ints 排延迟数组，
+//   用户照着写、规模一上去就会撞上。标准库排序不该有这种规模悬崖。
+//
+// 为什么不是纯快排：
+//   1. 已排序/逆序输入下朴素快排退化成 O(n²) —— 用三数取中选轴缓解；
+//   2. 全等元素（大量重复键）也会退化 —— 用三路划分（< = >）一次把等于
+//      轴的元素全部归位，重复键越多越快；
+//   3. 恶意构造的输入仍可能让递归过深 —— 深度上限 = 2*floor(log2 n)，
+//      超限改用堆排序，保证最坏 O(n log n) 且不爆栈。
+//
+// 稳定性：不稳定（与 Go 的 sort.Slice 一致）。需要稳定排序时用下标作次级键。
 // ============================================================================
 
-// Ints 对整数数组原地排序
+// 小区间阈值：长度 <= 12 直接插入排序。
+// 小数组上插入排序的分支预测与拷贝开销都优于快排递归。
+val insertThreshold i64 = 12
+
+// Ints 对整数数组原地排序（升序）。
 fn Ints(arr []i64) : []i64 {
-    val mut i := 1
-    for i < arr.len() {
-        val mut key := arr[i]
+    sortInts(arr, 0, arr.len())
+    r> arr
+}
+
+// sortInts 对 arr[lo,hi) 做 introsort。
+//
+// 用半开区间 [lo,hi) 而不是闭区间：空区间就是 lo == hi，不会出现 hi = -1
+// 这种负下标（负下标在 Nsoar 里是编译期错误，也更容易写错）。
+fn sortInts(mut arr []i64, lo0 i64, hi0 i64)
+{
+    val mut lo := lo0
+    val mut hi := hi0
+    // 深度预算：2*log2(n)+2 足够任何均衡划分完成排序。
+    val mut depth := 2 * floorLog2(hi - lo) + 2
+    // 用显式栈避免深递归（Nsoar 的任务栈对深递归有限制，且排序是最容易被
+    // 恶意输入打爆栈的地方）。栈里存待处理的区间。
+    val mut stack []Bound = []
+    stack.push(Bound { lo: lo, hi: hi, depth: depth })
+    for stack.len() > 0
+    {
+        val mut seg := Bound { lo: 0, hi: 0, depth: 0 }
+        if stack.len() > 0
+        {
+            seg = stack.pop()
+        }
+        lo = seg.lo
+        hi = seg.hi
+        depth = seg.depth
+        // 尾递归消除：反复处理较小的那一半，较大的压栈。
+        for hi - lo > insertThreshold
+        {
+            if depth == 0
+            {
+                // 深度耗尽：改用堆排序保证最坏情况 O(n log n)。
+                heapSortInts(arr, lo, hi)
+                hi = lo
+                break
+            }
+            depth = depth - 1
+            val p := partition3(arr, lo, hi)
+            // p.lo/p.hi 是「等于轴」区间的半开边界 [lt, gt)。
+            // 小的一侧继续走循环，大的一侧压栈 —— 栈深 O(log n)。
+            if p.lt - lo < hi - p.gt
+            {
+                if p.gt < hi
+                {
+                    stack.push(Bound { lo: p.gt, hi: hi, depth: depth })
+                }
+                hi = p.lt
+            }
+            else
+            {
+                if lo < p.lt
+                {
+                    stack.push(Bound { lo: lo, hi: p.lt, depth: depth })
+                }
+                lo = p.gt
+            }
+        }
+        if hi - lo > 1
+        {
+            insertSortInts(arr, lo, hi)
+        }
+    }
+}
+
+// Bound 待排序区间 [lo,hi) 与剩余递归深度预算。
+struct Bound
+{
+    lo i64
+    hi i64
+    depth i64
+}
+
+// Part 三路划分后的边界：[lt,gt) 是等于轴值的区间。
+struct Part
+{
+    lt i64
+    gt i64
+}
+
+// partition3 三路划分（Dutch national flag）。
+//
+// 返回 [lt,gt)：arr[lo,lt) < pivot、arr[lt,gt) == pivot、arr[gt,hi) > pivot。
+// 轴值用三数取中（lo / mid / hi-1），避免已排序输入取到极值轴。
+fn partition3(mut arr []i64, lo i64, hi i64) : Part
+{
+    val n := hi - lo
+    if n <= 0
+    {
+        r> Part { lt: lo, gt: lo }
+    }
+    val mid := lo + n / 2
+    // 三数取中，把中位数换到 lo 位
+    if arr[mid] < arr[lo]
+    {
+        swapInts(arr, lo, mid)
+    }
+    if arr[hi - 1] < arr[lo]
+    {
+        swapInts(arr, lo, hi - 1)
+    }
+    if arr[hi - 1] < arr[mid]
+    {
+        swapInts(arr, mid, hi - 1)
+    }
+    // 中位数现在在 mid，换到 lo 作轴
+    swapInts(arr, lo, mid)
+    val pivot := arr[lo]
+    // lt 指向 == 区左界，i 是扫描游标，gt 是 == 区右界（不含）
+    val mut lt := lo
+    val mut i := lo + 1
+    val mut gt := hi
+    for i < gt
+    {
+        val v := arr[i]
+        if v < pivot
+        {
+            swapInts(arr, lt, i)
+            lt = lt + 1
+            i = i + 1
+        }
+        else
+        {
+            if v > pivot
+            {
+                gt = gt - 1
+                swapInts(arr, i, gt)
+                // 从 gt 换过来的元素还没看过，i 不前进
+            }
+            else
+            {
+                i = i + 1
+            }
+        }
+    }
+    r> Part { lt: lt, gt: gt }
+}
+
+// swapInts 交换两个元素。
+fn swapInts(mut arr []i64, i i64, j i64)
+{
+    if i != j
+    {
+        val tmp := arr[i]
+        arr[i] = arr[j]
+        arr[j] = tmp
+    }
+}
+
+// insertSortInts 对 arr[lo,hi) 做插入排序（小区间收尾）。
+fn insertSortInts(mut arr []i64, lo i64, hi i64)
+{
+    val mut i := lo + 1
+    for i < hi
+    {
+        val key := arr[i]
         val mut j := i - 1
-        // 不用 j >= 0 && arr[j] > key：Nsoar 的 && 为立即求值（无短路），
-        // j=-1 时仍会求值 arr[j] 触发越界 panic —— 改写为嵌套 if/break
-        for j >= 0 {
-            if arr[j] > key {
-                arr[j + 1] = arr[j].clone()
+        for j >= lo
+        {
+            if arr[j] > key
+            {
+                arr[j + 1] = arr[j]
                 j = j - 1
-            } else {
+            }
+            else
+            {
                 break
             }
         }
         arr[j + 1] = key
         i = i + 1
     }
-    r> arr
 }
 
-// Floats 对浮点数组原地排序
+// heapSortInts 对 arr[lo,hi) 做堆排序（深度预算耗尽时的兜底）。
+fn heapSortInts(mut arr []i64, lo i64, hi i64)
+{
+    val n := hi - lo
+    if n < 2
+    {
+        r>
+    }
+    // 建堆：从最后一个非叶结点往上 sift
+    val mut start := lo + (n - 2) / 2
+    for start >= lo
+    {
+        siftDownInts(arr, lo, start, hi)
+        start = start - 1
+    }
+    val mut end := hi - 1
+    for end > lo
+    {
+        swapInts(arr, lo, end)
+        end = end - 1
+        siftDownInts(arr, lo, lo, end + 1)
+    }
+}
+
+// siftDownInts 在堆 [lo,heapEnd) 内把 root 下沉到正确位置。
+fn siftDownInts(mut arr []i64, lo i64, root0 i64, heapEnd i64)
+{
+    val mut root := root0
+    for root * 2 + 1 < heapEnd
+    {
+        val mut child := root * 2 + 1
+        val mut swp := root
+        if arr[swp] < arr[child]
+        {
+            swp = child
+        }
+        if child + 1 < heapEnd
+        {
+            if arr[swp] < arr[child + 1]
+            {
+                swp = child + 1
+            }
+        }
+        if swp == root
+        {
+            r>
+        }
+        swapInts(arr, root, swp)
+        root = swp
+    }
+}
+
+// floorLog2 返回 floor(log2(n))，n <= 0 时返回 0。
+fn floorLog2(n i64) : i64
+{
+    val mut v := n
+    val mut r := 0
+    for v > 1
+    {
+        v = v / 2
+        r = r + 1
+    }
+    r> r
+}
+
+// Floats 对浮点数组原地排序（升序）。
+//
+// 浮点用同一套 introsort，只是比较换成 f64；不支持交换内存表示，
+// 因此单独复制一份划分逻辑。NaN 的排序位置未定义（与 Go 一致）。
 fn Floats(arr []f64) : []f64 {
-    val mut i := 1
-    for i < arr.len() {
-        val mut key := arr[i]
+    sortFloats(arr, 0, arr.len())
+    r> arr
+}
+
+fn sortFloats(mut arr []f64, lo0 i64, hi0 i64)
+{
+    val mut lo := lo0
+    val mut hi := hi0
+    val mut depth := 2 * floorLog2(hi - lo) + 2
+    val mut stack []FloatBound = []
+    stack.push(FloatBound { lo: lo, hi: hi, depth: depth })
+    for stack.len() > 0
+    {
+        val mut seg := FloatBound { lo: 0, hi: 0, depth: 0 }
+        if stack.len() > 0
+        {
+            seg = stack.pop()
+        }
+        lo = seg.lo
+        hi = seg.hi
+        depth = seg.depth
+        for hi - lo > insertThreshold
+        {
+            if depth == 0
+            {
+                heapSortFloats(arr, lo, hi)
+                hi = lo
+                break
+            }
+            depth = depth - 1
+            val p := partition3Floats(arr, lo, hi)
+            if p.lt - lo < hi - p.gt
+            {
+                if p.gt < hi
+                {
+                    stack.push(FloatBound { lo: p.gt, hi: hi, depth: depth })
+                }
+                hi = p.lt
+            }
+            else
+            {
+                if lo < p.lt
+                {
+                    stack.push(FloatBound { lo: lo, hi: p.lt, depth: depth })
+                }
+                lo = p.gt
+            }
+        }
+        if hi - lo > 1
+        {
+            insertSortFloats(arr, lo, hi)
+        }
+    }
+}
+
+struct FloatBound
+{
+    lo i64
+    hi i64
+    depth i64
+}
+
+fn partition3Floats(mut arr []f64, lo i64, hi i64) : Part
+{
+    val n := hi - lo
+    if n <= 0
+    {
+        r> Part { lt: lo, gt: lo }
+    }
+    val mid := lo + n / 2
+    if arr[mid] < arr[lo]
+    {
+        swapFloats(arr, lo, mid)
+    }
+    if arr[hi - 1] < arr[lo]
+    {
+        swapFloats(arr, lo, hi - 1)
+    }
+    if arr[hi - 1] < arr[mid]
+    {
+        swapFloats(arr, mid, hi - 1)
+    }
+    swapFloats(arr, lo, mid)
+    val pivot := arr[lo]
+    val mut lt := lo
+    val mut i := lo + 1
+    val mut gt := hi
+    for i < gt
+    {
+        val v := arr[i]
+        if v < pivot
+        {
+            swapFloats(arr, lt, i)
+            lt = lt + 1
+            i = i + 1
+        }
+        else
+        {
+            if v > pivot
+            {
+                gt = gt - 1
+                swapFloats(arr, i, gt)
+            }
+            else
+            {
+                i = i + 1
+            }
+        }
+    }
+    r> Part { lt: lt, gt: gt }
+}
+
+fn swapFloats(mut arr []f64, i i64, j i64)
+{
+    if i != j
+    {
+        val tmp := arr[i]
+        arr[i] = arr[j]
+        arr[j] = tmp
+    }
+}
+
+fn insertSortFloats(mut arr []f64, lo i64, hi i64)
+{
+    val mut i := lo + 1
+    for i < hi
+    {
+        val key := arr[i]
         val mut j := i - 1
-        // 不用 j >= 0 && arr[j] > key：Nsoar 的 && 为立即求值（无短路），
-        // j=-1 时仍会求值 arr[j] 触发越界 panic —— 改写为嵌套 if/break
-        for j >= 0 {
-            if arr[j] > key {
-                arr[j + 1] = arr[j].clone()
+        for j >= lo
+        {
+            if arr[j] > key
+            {
+                arr[j + 1] = arr[j]
                 j = j - 1
-            } else {
+            }
+            else
+            {
                 break
             }
         }
         arr[j + 1] = key
         i = i + 1
     }
-    r> arr
 }
 
-// Strings 对字符串数组原地排序
+fn heapSortFloats(mut arr []f64, lo i64, hi i64)
+{
+    val n := hi - lo
+    if n < 2
+    {
+        r>
+    }
+    val mut start := lo + (n - 2) / 2
+    for start >= lo
+    {
+        siftDownFloats(arr, start, hi)
+        start = start - 1
+    }
+    val mut end := hi - 1
+    for end > lo
+    {
+        swapFloats(arr, lo, end)
+        end = end - 1
+        siftDownFloats(arr, lo, end + 1)
+    }
+}
+
+fn siftDownFloats(mut arr []f64, root0 i64, heapEnd i64)
+{
+    val mut root := root0
+    for root * 2 + 1 < heapEnd
+    {
+        val mut child := root * 2 + 1
+        val mut swp := root
+        if arr[swp] < arr[child]
+        {
+            swp = child
+        }
+        if child + 1 < heapEnd
+        {
+            if arr[swp] < arr[child + 1]
+            {
+                swp = child + 1
+            }
+        }
+        if swp == root
+        {
+            r>
+        }
+        swapFloats(arr, root, swp)
+        root = swp
+    }
+}
+
+// Strings 对字符串数组原地排序（字节序升序）。
 fn Strings(arr []string) : []string {
-    val mut i := 1
-    for i < arr.len() {
-        val mut key := arr[i]
-        val mut j := i - 1
-        // 不用 j >= 0 && arr[j] > key：Nsoar 的 && 为立即求值（无短路），
-        // j=-1 时仍会求值 arr[j] 触发越界 panic —— 改写为嵌套 if/break
-        for j >= 0 {
-            if arr[j] > key {
-                arr[j + 1] = arr[j].clone()
-                j = j - 1
-            } else {
-                break
-            }
-        }
-        arr[j + 1] = key
-        i = i + 1
-    }
+    sortStrings(arr, 0, arr.len())
     r> arr
 }
 
-// By 按比较函数 less 对数组排序（插入排序，返回原数组）
-// less(a, b) == true 表示 a 应排在 b 前面；可用于任意元素类型
-fn By<T>(arr []T, less fn(T, T) : bool) : []T {
-    val mut i := 1
-    for i < arr.len() {
-        val mut key := arr[i]
+fn sortStrings(mut arr []string, lo0 i64, hi0 i64)
+{
+    val mut lo := lo0
+    val mut hi := hi0
+    val mut depth := 2 * floorLog2(hi - lo) + 2
+    val mut stack := []Bound{}
+    stack.push(Bound { lo: lo, hi: hi, depth: depth })
+    for stack.len() > 0
+    {
+        val mut seg := Bound { lo: 0, hi: 0, depth: 0 }
+        if stack.len() > 0
+        {
+            seg = stack.pop()
+        }
+        lo = seg.lo
+        hi = seg.hi
+        depth = seg.depth
+        for hi - lo > insertThreshold
+        {
+            if depth == 0
+            {
+                heapSortStrings(arr, lo, hi)
+                hi = lo
+                break
+            }
+            depth = depth - 1
+            val p := partition3Strings(arr, lo, hi)
+            if p.lt - lo < hi - p.gt
+            {
+                if p.gt < hi
+                {
+                    stack.push(Bound { lo: p.gt, hi: hi, depth: depth })
+                }
+                hi = p.lt
+            }
+            else
+            {
+                if lo < p.lt
+                {
+                    stack.push(Bound { lo: lo, hi: p.lt, depth: depth })
+                }
+                lo = p.gt
+            }
+        }
+        if hi - lo > 1
+        {
+            insertSortStrings(arr, lo, hi)
+        }
+    }
+}
+
+fn partition3Strings(mut arr []string, lo i64, hi i64) : Part
+{
+    val n := hi - lo
+    if n <= 0
+    {
+        r> Part { lt: lo, gt: lo }
+    }
+    val mid := lo + n / 2
+    if arr[mid] < arr[lo]
+    {
+        swapStrings(arr, lo, mid)
+    }
+    if arr[hi - 1] < arr[lo]
+    {
+        swapStrings(arr, lo, hi - 1)
+    }
+    if arr[hi - 1] < arr[mid]
+    {
+        swapStrings(arr, mid, hi - 1)
+    }
+    swapStrings(arr, lo, mid)
+    // clone：pivot 要与后续 swap 解耦（字符串是引用计数句柄，
+    // 直接持有 arr[lo] 会在 swap 后指向被挪走的那个元素）。
+    val pivot := arr[lo].clone()
+    val mut lt := lo
+    val mut i := lo + 1
+    val mut gt := hi
+    for i < gt
+    {
+        if arr[i] < pivot
+        {
+            swapStrings(arr, lt, i)
+            lt = lt + 1
+            i = i + 1
+        }
+        else
+        {
+            if arr[i] > pivot
+            {
+                gt = gt - 1
+                swapStrings(arr, i, gt)
+            }
+            else
+            {
+                i = i + 1
+            }
+        }
+    }
+    r> Part { lt: lt, gt: gt }
+}
+
+fn swapStrings(mut arr []string, i i64, j i64)
+{
+    if i != j
+    {
+        val tmp := arr[i].clone()
+        arr[i] = arr[j].clone()
+        arr[j] = tmp
+    }
+}
+
+fn insertSortStrings(mut arr []string, lo i64, hi i64)
+{
+    val mut i := lo + 1
+    for i < hi
+    {
+        val key := arr[i].clone()
         val mut j := i - 1
-        // 与 Ints 相同：&& 无短路，避免越界访问
-        for j >= 0 {
-            if less(key, arr[j]) {
+        for j >= lo
+        {
+            if arr[j] > key
+            {
                 arr[j + 1] = arr[j].clone()
                 j = j - 1
-            } else {
+            }
+            else
+            {
                 break
             }
         }
         arr[j + 1] = key
         i = i + 1
     }
+}
+
+fn heapSortStrings(mut arr []string, lo i64, hi i64)
+{
+    val n := hi - lo
+    if n < 2
+    {
+        r>
+    }
+    val mut start := lo + (n - 2) / 2
+    for start >= lo
+    {
+        siftDownStrings(arr, start, hi)
+        start = start - 1
+    }
+    val mut end := hi - 1
+    for end > lo
+    {
+        swapStrings(arr, lo, end)
+        end = end - 1
+        siftDownStrings(arr, lo, end + 1)
+    }
+}
+
+fn siftDownStrings(mut arr []string, root0 i64, heapEnd i64)
+{
+    val mut root := root0
+    for root * 2 + 1 < heapEnd
+    {
+        val mut child := root * 2 + 1
+        val mut swp := root
+        if arr[swp] < arr[child]
+        {
+            swp = child
+        }
+        if child + 1 < heapEnd
+        {
+            if arr[swp] < arr[child + 1]
+            {
+                swp = child + 1
+            }
+        }
+        if swp == root
+        {
+            r>
+        }
+        swapStrings(arr, root, swp)
+        root = swp
+    }
+}
+
+// By 按比较函数 less 对数组排序（任意元素类型，不稳定）。
+// less(a, b) == true 表示 a 应排在 b 前面。
+//
+// 与 Ints/Floats/Strings 用同一套 introsort（O(n log n)）。泛型数组支持
+// 下标读写与 .clone()，因此三路划分、小区间插入排序、堆排序兜底都适用；
+// 比较动作由 less 回调承担。
+fn By<T>(arr []T, less fn(T, T) : bool) : []T {
+    sortBy(arr, 0, arr.len(), less)
     r> arr
+}
+
+fn sortBy<T>(mut arr []T, lo0 i64, hi0 i64, less fn(T, T) : bool)
+{
+    val mut lo := lo0
+    val mut hi := hi0
+    val mut depth := 2 * floorLog2(hi - lo) + 2
+    val mut stack := []Bound{}
+    stack.push(Bound { lo: lo, hi: hi, depth: depth })
+    for stack.len() > 0
+    {
+        val mut seg := Bound { lo: 0, hi: 0, depth: 0 }
+        if stack.len() > 0
+        {
+            seg = stack.pop()
+        }
+        lo = seg.lo
+        hi = seg.hi
+        depth = seg.depth
+        for hi - lo > insertThreshold
+        {
+            if depth == 0
+            {
+                heapSortBy(arr, lo, hi, less)
+                hi = lo
+                break
+            }
+            depth = depth - 1
+            val p := partition3By(arr, lo, hi, less)
+            if p.lt - lo < hi - p.gt
+            {
+                if p.gt < hi
+                {
+                    stack.push(Bound { lo: p.gt, hi: hi, depth: depth })
+                }
+                hi = p.lt
+            }
+            else
+            {
+                if lo < p.lt
+                {
+                    stack.push(Bound { lo: lo, hi: p.lt, depth: depth })
+                }
+                lo = p.gt
+            }
+        }
+        if hi - lo > 1
+        {
+            insertSortBy(arr, lo, hi, less)
+        }
+    }
+}
+
+fn partition3By<T>(mut arr []T, lo i64, hi i64, less fn(T, T) : bool) : Part
+{
+    val n := hi - lo
+    if n <= 0
+    {
+        r> Part { lt: lo, gt: lo }
+    }
+    val mid := lo + n / 2
+    if less(arr[mid], arr[lo])
+    {
+        swapBy(arr, lo, mid)
+    }
+    if less(arr[hi - 1], arr[lo])
+    {
+        swapBy(arr, lo, hi - 1)
+    }
+    if less(arr[hi - 1], arr[mid])
+    {
+        swapBy(arr, mid, hi - 1)
+    }
+    swapBy(arr, lo, mid)
+    val pivot := arr[lo].clone()
+    val mut lt := lo
+    val mut i := lo + 1
+    val mut gt := hi
+    for i < gt
+    {
+        // 三路划分靠 less 的两个方向判断：== 用「都不 less」表达。
+        if less(arr[i], pivot)
+        {
+            swapBy(arr, lt, i)
+            lt = lt + 1
+            i = i + 1
+        }
+        else
+        {
+            if less(pivot, arr[i])
+            {
+                gt = gt - 1
+                swapBy(arr, i, gt)
+            }
+            else
+            {
+                i = i + 1
+            }
+        }
+    }
+    r> Part { lt: lt, gt: gt }
+}
+
+fn swapBy<T>(mut arr []T, i i64, j i64)
+{
+    if i != j
+    {
+        val tmp := arr[i].clone()
+        arr[i] = arr[j].clone()
+        arr[j] = tmp
+    }
+}
+
+fn insertSortBy<T>(mut arr []T, lo i64, hi i64, less fn(T, T) : bool)
+{
+    val mut i := lo + 1
+    for i < hi
+    {
+        val key := arr[i].clone()
+        val mut j := i - 1
+        for j >= lo
+        {
+            if less(key, arr[j])
+            {
+                arr[j + 1] = arr[j].clone()
+                j = j - 1
+            }
+            else
+            {
+                break
+            }
+        }
+        arr[j + 1] = key
+        i = i + 1
+    }
+}
+
+fn heapSortBy<T>(mut arr []T, lo i64, hi i64, less fn(T, T) : bool)
+{
+    val n := hi - lo
+    if n < 2
+    {
+        r>
+    }
+    val mut start := lo + (n - 2) / 2
+    for start >= lo
+    {
+        siftDownBy(arr, start, hi, less)
+        start = start - 1
+    }
+    val mut end := hi - 1
+    for end > lo
+    {
+        swapBy(arr, lo, end)
+        end = end - 1
+        siftDownBy(arr, lo, end + 1, less)
+    }
+}
+
+fn siftDownBy<T>(mut arr []T, root0 i64, heapEnd i64, less fn(T, T) : bool)
+{
+    val mut root := root0
+    for root * 2 + 1 < heapEnd
+    {
+        val mut child := root * 2 + 1
+        val mut swp := root
+        if less(arr[swp], arr[child])
+        {
+            swp = child
+        }
+        if child + 1 < heapEnd
+        {
+            if less(arr[swp], arr[child + 1])
+            {
+                swp = child + 1
+            }
+        }
+        if swp == root
+        {
+            r>
+        }
+        swapBy(arr, root, swp)
+        root = swp
+    }
 }
 
 

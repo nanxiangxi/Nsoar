@@ -79,6 +79,28 @@ type lowerer struct {
 	// fragDrops 递归类型表片段析构函数（表+片段序号 → 函数名；空串 = 不可展开）。
 	// 片段函数先占名后生成，自引用字段直接调用这个名字（互递归同理）。
 	fragDrops map[string]string
+	// --- 「只释放字段、不回收本体」的析构变体（对应 nsoar_release_desc）---
+	//
+	// 为什么必须有独立一套：`nsoar_drop_desc`（连本体一起回收）与
+	// `nsoar_release_desc`（只释放堆字段、保留本体）是**两种不同语义**，
+	// S2-E3 运行时去 desc 时把它们合并成了同一个 valdrop_*，而 valdrop_*
+	// 委托的 structdrop_* 末尾带 `nsoar_free_body`。
+	//
+	// release 语义的受体永远是「本体不归自己所有」的位置：栈上的内联值结构体、
+	// **arena/静态区数组的元素槽**、只读形参的字段视图。这些位置的本体可能与
+	// 宿主同处一个大块分配里，`nsoar_free_body` 内部只做
+	// `regionPtrToHandle(staticRegion(), p)` 判「p 落在静态 region 内」——
+	// 数组元素槽正好落在静态 region 的数据段里，于是被判成独立对象，
+	// 把**块中间地址**（p-24 处是任意元素字节）当 size-class 块压回空闲链。
+	// 之后 `allocStaticZeroed` 取到该腐坏块 → `handleToPtr` 得 null →
+	// `memZero(null, n)` 段错误（实测 `stdlib/03_collections_generic`、
+	// 最小用例：`fn work(mut arr []S2) { arr[1] = S2{...} }` 且 S2 含 string 字段）。
+	//
+	// 因此 release 路径必须走**不带本体回收**的生成函数。子字段仍用完整析构
+	// （子字段本体是独立分配，该回收）——只有**根**这一层不回收本体。
+	structRels map[string]string
+	enumRels   map[string]string
+	fragRels   map[string]string
 	// --- S2-E2 克隆编译期化（见 clonefunc.go）---
 	arrayClones  map[string]string
 	structClones map[string]string
@@ -1168,11 +1190,16 @@ func (l *lowerer) inlineDescRelease(inst *nir.DropInst, loadVR *nir.VirtualRegis
 		}, true
 	}
 	// 带载荷枚举：调用预生成的 enumdrop（入口自带判空、按 tag 分派）。
+	// 栈本体（DropStack）走枚举的 release 变体：本体不归调用方，不回收。
 	if root.kind == 'T' {
 		if !l.nodeSupported(root) {
 			return nil, false
 		}
-		if name, ok := l.enumDrops[serialize(root)]; ok && name != "" {
+		enumMap := l.enumDrops
+		if inst.Kind == core.DropStack {
+			enumMap = l.enumRels
+		}
+		if name, ok := enumMap[serialize(root)]; ok && name != "" {
 			typ := "i8*"
 			if root.handle {
 				typ = "i64"
@@ -1218,7 +1245,12 @@ func (l *lowerer) inlineDescRelease(inst *nir.DropInst, loadVR *nir.VirtualRegis
 		return seq, true
 	}
 	// 复杂结构体（含嵌套字段）或非栈本体：调用预生成的 structdrop。
-	if name, ok := l.structDrops[serialize(root)]; ok && name != "" {
+	// 栈本体走 structrel（不回收本体，本体随帧消失）；其余走 structdrop。
+	structMap := l.structDrops
+	if inst.Kind == core.DropStack {
+		structMap = l.structRels
+	}
+	if name, ok := structMap[serialize(root)]; ok && name != "" {
 		typ := "i8*"
 		if root.handle {
 			typ = "i64"

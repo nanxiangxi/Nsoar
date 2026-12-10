@@ -1,0 +1,56 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §3（静态边界证明）
+//          + docs/开发流程/内存管理/设计-循环边界证明.md
+// 设计要求: 循环写成 `for i + 1 < xs.len()`（相邻上界，最常见的
+//           「访问 xs[i] 与 xs[i+1]」写法）时，`xs[i]` 与 `xs[i + 1]` 都必须
+//           被静态证明在界内——不能因为上界表达式多了个 `+ 1` 就放弃证明。
+//           同理 `for i + 2 < xs.len()` 时 `xs[i + 2]` 可证。
+// 判定点: 三个求和/最大值函数各给确定结果；常量下标与相邻上界混用也不误报。
+package main
+impt "fmt"
+
+// 相邻上界：i + 1 < len ⇒ i < len 且 i + 1 < len。
+// 函数体里同时用到 a[i] 和 a[i + 1]（差分的典型写法）。
+fn adjacentSum(a []i64) : i64
+{
+    val mut s := 0
+    val mut i := 0
+    for i + 1 < a.len()
+    {
+        s = s + a[i] + a[i + 1]
+        i = i + 1
+    }
+    r> s
+}
+
+// 偏移 2：i + 2 < len ⇒ i、i + 1、i + 2 全部 < len。
+fn strideSum(a []i64) : i64
+{
+    val mut s := 0
+    val mut i := 0
+    for i + 2 < a.len()
+    {
+        s = s + a[i] + a[i + 1] + a[i + 2]
+        i = i + 1
+    }
+    r> s
+}
+
+// 相邻上界 + 空数组：循环体一次都不执行，不能被判成越界。
+fn adjacentSumEmpty() : i64
+{
+    val mut a := []i64{}
+    r> adjacentSum(a)
+}
+
+fn main()
+{
+    val xs := []i64{10, 20, 30, 40, 50}
+    // adjacentSum: (10+20)+(20+30)+(30+40)+(40+50) = 30+50+70+90 = 240
+    fmt.Println(fmt.ToString(adjacentSum(xs)))
+    // strideSum: (10+20+30)+(20+30+40)+(30+40+50) = 60+90+120 = 270
+    fmt.Println(fmt.ToString(strideSum(xs)))
+    fmt.Println(fmt.ToString(adjacentSumEmpty()))
+    // 单元素：i + 1 < 1 为假，循环不执行
+    val one := []i64{7}
+    fmt.Println(fmt.ToString(adjacentSum(one)))
+}

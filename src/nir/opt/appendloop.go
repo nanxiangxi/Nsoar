@@ -127,11 +127,13 @@ func (o *optimizer) appendCandidate(fn *nir.Function, header *nir.BasicBlock) *a
 	if !ok {
 		return nil
 	}
-	idxName, arrBound, _, limit, hasLimit, okBound := o.matchIndexBound(fn, cmpr)
+	idxName, arrBound, _, limit, hasLimit, okBound, boundOff := o.matchIndexBound(fn, cmpr)
 	limitVar := ""
 	limitOff := int64(0)
 	hasConst := false
-	if okBound && hasLimit {
+	if okBound && hasLimit && boundOff == 0 {
+		// `for i + C < N` 的迭代次数是 N-C：不是定长追加的常见形态，
+		// 保守不推断（见 loopFact.boundOff）。
 		hasConst = true
 	} else {
 		idxName, limitVar, limitOff, okBound = o.symbolicBound(cmpr)

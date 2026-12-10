@@ -1,6 +1,7 @@
 package nirlower
 
 import (
+	"Nsoar/core"
 	"Nsoar/nir"
 	"fmt"
 	"hash/fnv"
@@ -39,6 +40,9 @@ func (l *lowerer) generateArrayDropFuncs() {
 	l.mapCbs = map[string]string{}
 	l.userDrops = map[string]string{}
 	l.fragDrops = map[string]string{}
+	l.structRels = map[string]string{}
+	l.enumRels = map[string]string{}
+	l.fragRels = map[string]string{}
 
 	for _, fn := range l.module.Functions {
 		if fn.IsIntrinsic || len(fn.Blocks) == 0 {
@@ -65,10 +69,19 @@ func (l *lowerer) generateArrayDropFuncs() {
 				case 'S':
 					if l.nodeSupported(root) {
 						l.ensureStructDrop(root)
+						// 栈本体（本体不归调用方）另需 release 变体：
+						// lowerDrop 的 inlineDescRelease 只查表、不在降级
+						// 迭代中追加函数。
+						if d.Kind == core.DropStack {
+							l.ensureStructRel(root)
+						}
 					}
 				case 'T':
 					if l.nodeSupported(root) {
 						l.ensureEnumDrop(root)
+						if d.Kind == core.DropStack {
+							l.ensureEnumRel(root)
+						}
 					}
 				case 'D':
 					// 用户析构：ID 可反查时生成判空包装并直接调用。
@@ -491,13 +504,26 @@ func (l *lowerer) ensureChild(n descNode) (string, bool) {
 // 直接调用这个名字（互递归同理）。不可展开时生成走 `nsoar_release_desc`
 // 的兜底函数——已占用的名字必须有定义，成环路径的调用点才不会悬空。
 func (l *lowerer) ensureFragmentDrop(n descNode) (string, bool) {
+	return l.ensureFragmentVariant(n, true)
+}
+
+// ensureFragmentRel 同 ensureFragmentDrop，但**不回收根本体**。
+func (l *lowerer) ensureFragmentRel(n descNode) (string, bool) {
+	return l.ensureFragmentVariant(n, false)
+}
+
+func (l *lowerer) ensureFragmentVariant(n descNode, freeBody bool) (string, bool) {
 	key := n.table + "\x00" + strconv.Itoa(n.frag)
-	if name, ok := l.fragDrops[key]; ok {
+	cache, prefix := l.fragDrops, "fragdrop_"
+	if !freeBody {
+		cache, prefix = l.fragRels, "fragrel_"
+	}
+	if name, ok := cache[key]; ok {
 		return name, name != ""
 	}
 	frag := descFragment(n.table, n.frag)
 	if frag == "" {
-		l.fragDrops[key] = ""
+		cache[key] = ""
 		return "", false
 	}
 	// 片段自身放进 seen：片段内的 `@N`（自引用）立即变成 'R' 节点。
@@ -505,11 +531,11 @@ func (l *lowerer) ensureFragmentDrop(n descNode) (string, bool) {
 		seen: map[int]bool{n.frag: true}, tbl: l.descTables()}
 	root, ok := c.parse()
 	if !ok || !l.nodeSupported(root) {
-		l.fragDrops[key] = ""
+		cache[key] = ""
 		return "", false
 	}
-	name := "fragdrop_" + descHash(key)
-	l.fragDrops[key] = name // 先占名：自引用字段会取到它
+	name := prefix + descHash(key)
+	cache[key] = name // 先占名：自引用字段会取到它
 	switch root.kind {
 	case 'S':
 		children := make([]string, len(root.fields))
@@ -521,7 +547,7 @@ func (l *lowerer) ensureFragmentDrop(n descNode) (string, bool) {
 			}
 			children[i] = cn
 		}
-		l.emitStructDropFunc(name, root, children)
+		l.emitStructDropFunc(name, root, children, freeBody)
 		return name, true
 	case 'T':
 		children := make([][]string, len(root.variants))
@@ -536,11 +562,11 @@ func (l *lowerer) ensureFragmentDrop(n descNode) (string, bool) {
 				children[vi][k] = cn
 			}
 		}
-		l.emitEnumDropFunc(name, root, children)
+		l.emitEnumDropFunc(name, root, children, freeBody)
 		return name, true
 	}
 	// 片段只由 struct/enum 产生（semantic 的 descFragments），其它形态不应出现。
-	l.fragDrops[key] = ""
+	cache[key] = ""
 	return "", false
 }
 
@@ -691,16 +717,30 @@ func emitInlineRelease(block *nir.BasicBlock, base nir.Value, off int64,
 // 函数入口自带判空（堆结构体指针可能为空、数组元素槽可能为零值），
 // 因此调用方可以在任何地方无条件调用。
 func (l *lowerer) ensureStructDrop(n descNode) (string, bool) {
+	return l.ensureStructVariant(n, true)
+}
+
+// ensureStructRel 同 ensureStructDrop，但**不回收根本体**
+// （对应 nsoar_release_desc：本体不归调用方所有）。见 lowerer.structRels。
+func (l *lowerer) ensureStructRel(n descNode) (string, bool) {
+	return l.ensureStructVariant(n, false)
+}
+
+func (l *lowerer) ensureStructVariant(n descNode, freeBody bool) (string, bool) {
 	if n.kind != 'S' || !l.nodeSupported(n) {
 		return "", false
 	}
 	key := serialize(n)
-	if name, ok := l.structDrops[key]; ok {
+	cache, prefix := l.structDrops, "structdrop_"
+	if !freeBody {
+		cache, prefix = l.structRels, "structrel_"
+	}
+	if name, ok := cache[key]; ok {
 		return name, name != ""
 	}
 	// 先占名：字段递归回指本结构体时直接命中缓存（同 ensureArrayDrop）。
-	name := "structdrop_" + descHash(key)
-	l.structDrops[key] = name
+	name := prefix + descHash(key)
+	cache[key] = name
 	children := make([]string, len(n.fields))
 	if n.pooled {
 		// Option<T>：本体由运行时池回收，但 value 槽（偏移 8）可能持有
@@ -709,12 +749,12 @@ func (l *lowerer) ensureStructDrop(n descNode) (string, bool) {
 			cn, ok := l.ensureChild(f)
 			if !ok {
 				l.abandonReserved(name, nir.Param{Name: "p", Type: "i8*"})
-				delete(l.structDrops, key)
+				delete(cache, key)
 				return "", false
 			}
 			children[i] = cn
 		}
-		l.emitStructDropFunc(name, n, children)
+		l.emitStructDropFunc(name, n, children, freeBody)
 		return name, true
 	}
 	for i, f := range n.fields {
@@ -724,18 +764,21 @@ func (l *lowerer) ensureStructDrop(n descNode) (string, bool) {
 		cn, ok := l.ensureChild(f)
 		if !ok {
 			l.abandonReserved(name, nir.Param{Name: "p", Type: "i8*"})
-			delete(l.structDrops, key)
+			delete(cache, key)
 			return "", false
 		}
 		children[i] = cn
 	}
-	l.emitStructDropFunc(name, n, children)
+	l.emitStructDropFunc(name, n, children, freeBody)
 	return name, true
 }
 
 // emitStructDropFunc 生成 structdrop(p i8*)。
 // children[i] 非空时是第 i 个字段的析构函数（结构体本体或数组句柄）。
-func (l *lowerer) emitStructDropFunc(name string, n descNode, children []string) {
+//
+// freeBody 控制**根本体**是否回收（见 lowerer.structRels 的说明）：drop
+// 语义为 true；release 语义（本体不归调用方所有，如数组元素槽）为 false。
+func (l *lowerer) emitStructDropFunc(name string, n descNode, children []string, freeBody bool) {
 	fn := nir.NewFunction(name, "void")
 	typ := "i8*"
 	if n.handle {
@@ -807,7 +850,10 @@ func (l *lowerer) emitStructDropFunc(name string, n descNode, children []string)
 	}
 	// 句柄结构体本体可能是静态 region 的独立分配（structNew/clone）；
 	// 字段释放完后回收本体。arena 句柄由 region 回滚回收，函数内 no-op。
-	if n.handle {
+	if !freeBody {
+		// release 语义：本体不归调用方所有（数组元素槽 / 内联值槽 /
+		// 只读形参视图），只释放堆字段。
+	} else if n.handle {
 		body.AddInst(&nir.CallInst{Func: "nsoar_static_free_handle",
 			Args: []nir.Value{p}, RetType: "void"})
 	} else if !n.inlineVal {
@@ -831,16 +877,29 @@ func (l *lowerer) emitStructDropFunc(name string, n descNode, children []string)
 //
 // 入口自带判空；按 tag 分派到对应变体的字段释放（字段从偏移 8 起）。
 func (l *lowerer) ensureEnumDrop(n descNode) (string, bool) {
+	return l.ensureEnumVariant(n, true)
+}
+
+// ensureEnumRel 同 ensureEnumDrop，但**不回收根本体**。
+func (l *lowerer) ensureEnumRel(n descNode) (string, bool) {
+	return l.ensureEnumVariant(n, false)
+}
+
+func (l *lowerer) ensureEnumVariant(n descNode, freeBody bool) (string, bool) {
 	if n.kind != 'T' || !l.nodeSupported(n) {
 		return "", false
 	}
 	key := serialize(n)
-	if name, ok := l.enumDrops[key]; ok {
+	cache, prefix := l.enumDrops, "enumdrop_"
+	if !freeBody {
+		cache, prefix = l.enumRels, "enumrel_"
+	}
+	if name, ok := cache[key]; ok {
 		return name, name != ""
 	}
 	// 先占名：变体字段递归回指本枚举时直接命中缓存（同 ensureArrayDrop）。
-	name := "enumdrop_" + descHash(key)
-	l.enumDrops[key] = name
+	name := prefix + descHash(key)
+	cache[key] = name
 	children := make([][]string, len(n.variants))
 	for vi, vs := range n.variants {
 		children[vi] = make([]string, len(vs))
@@ -848,18 +907,19 @@ func (l *lowerer) ensureEnumDrop(n descNode) (string, bool) {
 			cn, ok := l.ensureChild(f)
 			if !ok {
 				l.abandonReserved(name, nir.Param{Name: "p", Type: "i8*"})
-				delete(l.enumDrops, key)
+				delete(cache, key)
 				return "", false
 			}
 			children[vi][k] = cn
 		}
 	}
-	l.emitEnumDropFunc(name, n, children)
+	l.emitEnumDropFunc(name, n, children, freeBody)
 	return name, true
 }
 
 // emitEnumDropFunc 生成 enumdrop(p i8*)。
-func (l *lowerer) emitEnumDropFunc(name string, n descNode, children [][]string) {
+// freeBody 同 emitStructDropFunc：drop 为 true，release 为 false。
+func (l *lowerer) emitEnumDropFunc(name string, n descNode, children [][]string, freeBody bool) {
 	fn := nir.NewFunction(name, "void")
 	typ := "i8*"
 	if n.handle {
@@ -924,7 +984,7 @@ func (l *lowerer) emitEnumDropFunc(name string, n descNode, children [][]string)
 	// 回收本体。arena 句柄的 tag 不匹配 → 运行时 no-op，由 region 回滚回收。
 	// 漏掉这一步会让每个带载荷枚举泄漏一份本体（实测 100 万次循环增长
 	// 40MB；`val e := Node.Empty` 的 drop 只释放载荷、不 free 本体）。
-	if n.handle {
+	if freeBody && n.handle {
 		exit.AddInst(&nir.CallInst{Func: "nsoar_static_free_handle",
 			Args: []nir.Value{p}, RetType: "void"})
 	}

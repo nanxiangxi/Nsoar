@@ -67,12 +67,17 @@ func (l *lowerer) generateValueFuncs() {
 					l.rewriteTaskSpawn(b, &bi, c, 6)
 				case "nsoar_task_spawn_st":
 					l.rewriteTaskSpawn(b, &bi, c, 9)
-				case "nsoar_drop_desc", "nsoar_release_desc":
+				case "nsoar_drop_desc":
 					// (value i8*, desc, table) → (slotdrop 值形态)
-					l.rewriteValueDrop(c, false)
-				case "nsoar_drop_desc_h", "nsoar_release_desc_h":
+					l.rewriteValueDrop(c, false, false)
+				case "nsoar_release_desc":
+					// release 语义：只释放堆字段、保留本体（见 rewriteValueDrop）
+					l.rewriteValueDrop(c, false, true)
+				case "nsoar_drop_desc_h":
 					// (handle i64, desc, table) → (句柄形态)
-					l.rewriteValueDrop(c, true)
+					l.rewriteValueDrop(c, true, false)
+				case "nsoar_release_desc_h":
+					l.rewriteValueDrop(c, true, true)
 				}
 			}
 		}
@@ -166,7 +171,16 @@ func (l *lowerer) slotNoopFunc() string {
 
 // rewriteValueDrop 把 nsoar_drop_desc[_h](value, desc, table) 改写为
 // 值形态的生成析构（valdrop/valdroph，参数只有 value）。
-func (l *lowerer) rewriteValueDrop(c *nir.CallInst, handle bool) {
+//
+// releaseOnly 区分两种**语义不同**的原语：
+//   - nsoar_drop_desc[_h]：连本体一起回收（值独占本体）；
+//   - nsoar_release_desc[_h]：只释放堆字段、**保留本体**（本体不归调用方，
+//     如 arena 数组的元素槽、栈内联值、只读形参视图）。
+//
+// 合并两者的后果极严重：本体不归自己所有时仍走 nsoar_free_body，会把
+// 「大块分配中间的地址」当成独立对象压回静态 region 的空闲链，后续分配
+// 拿到腐坏块 → 段错误。详见 lowerer.structRels 的说明。
+func (l *lowerer) rewriteValueDrop(c *nir.CallInst, handle, releaseOnly bool) {
 	table := ""
 	if len(c.Args) >= 3 {
 		table, _ = constStrVal(c.Args[2])
@@ -185,7 +199,7 @@ func (l *lowerer) rewriteValueDrop(c *nir.CallInst, handle bool) {
 		c.Args = c.Args[:1]
 		return
 	}
-	name, ok := l.ensureValDrop(root, handle)
+	name, ok := l.ensureValVariant(root, handle, releaseOnly)
 	if !ok {
 		panic("lower: " + c.Func + " 的类型无法在编译期展开: " +
 			l.firstUnsupported(root) + " desc=" + serialize(root))
@@ -214,18 +228,42 @@ func (l *lowerer) ensureValNoop(handle bool) string {
 	return name
 }
 
-// ensureValDrop 生成「值形态」的析构：
+// ensureValDrop 生成「值形态」的析构（drop 语义：连本体一起回收）。
+func (l *lowerer) ensureValDrop(n descNode, handle bool) (string, bool) {
+	return l.ensureValVariant(n, handle, false)
+}
+
+// ensureValRel 生成「值形态」的释放（release 语义：只释放堆字段、保留本体）。
+func (l *lowerer) ensureValRel(n descNode, handle bool) (string, bool) {
+	return l.ensureValVariant(n, handle, true)
+}
+
+// ensureValVariant 生成「值形态」的析构/释放：
 //
 //	valdrop_<hash>(v i8*)   v 是值本体指针（结构体/字符串/闭包）
 //	valdroph_<hash>(h i64)  h 是句柄（数组/Map）
+//	valrel_<hash> / valrelh_<hash>   release 语义（不回收根本体）
 //
 // 值先落进本地槽再复用 emitNodeRelease 的槽语义，保持与所有其它路径一致。
-func (l *lowerer) ensureValDrop(n descNode, handle bool) (string, bool) {
+//
+// releaseOnly 只影响**根**这一层：结构体/枚举/片段的子函数换成
+// structrel_/enumrel_/fragrel_（不 free 本体）；字段与容器元素的子函数
+// 仍是完整析构（它们的本体是独立分配，必须回收）。
+func (l *lowerer) ensureValVariant(n descNode, handle, releaseOnly bool) (string, bool) {
 	mode := "v:"
 	prefix := "valdrop_"
 	if handle {
 		mode = "h:"
 		prefix = "valdroph_"
+	}
+	if releaseOnly {
+		if handle {
+			mode = "rh:"
+			prefix = "valrelh_"
+		} else {
+			mode = "rv:"
+			prefix = "valrel_"
+		}
 	}
 	if !nodeNeedsRelease(n) {
 		return l.ensureValNoop(handle), true
@@ -239,7 +277,7 @@ func (l *lowerer) ensureValDrop(n descNode, handle bool) (string, bool) {
 	}
 	name := prefix + descHash(key)
 	l.valDrops[key] = name
-	child, ok := l.ensureChild(n)
+	child, ok := l.ensureValChild(n, releaseOnly)
 	if !ok {
 		l.abandonReserved(name, nir.Param{Name: "v", Type: "i8*"})
 		delete(l.valDrops, key)
@@ -247,6 +285,24 @@ func (l *lowerer) ensureValDrop(n descNode, handle bool) (string, bool) {
 	}
 	l.emitValDropFunc(name, n, child, handle)
 	return name, true
+}
+
+// ensureValChild 取根节点的子函数：release 语义下用「不回收本体」的变体。
+func (l *lowerer) ensureValChild(n descNode, releaseOnly bool) (string, bool) {
+	if !releaseOnly {
+		return l.ensureChild(n)
+	}
+	switch n.kind {
+	case 'S':
+		return l.ensureStructRel(n)
+	case 'T':
+		return l.ensureEnumRel(n)
+	case 'R':
+		return l.ensureFragmentRel(n)
+	}
+	// 其余（'a'/'A'/'m'/'D'/'f'）：本体就是容器存储本身，句柄/指针由
+	// 各自的运行时存储回收原语处理，与 drop 一致。
+	return l.ensureChild(n)
 }
 
 // emitValDropFunc 生成值形态析构函数。

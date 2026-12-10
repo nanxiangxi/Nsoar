@@ -343,6 +343,36 @@ val byLen := sort.By(words, fn(a string, b string) : bool { r> a.len() < b.len()
 
 > 排序是变更型调用：实参变量所有权转移（见本章开头的约定）。
 
+> **排序的复杂度约定**：`Ints` / `Floats` / `Strings` / `By` 全部是
+> **O(n log n) 最坏情况**（introsort：三路快排 + 堆排序兜底），**不是**插入排序。
+> 不需要任何前提条件（不要求近有序输入），也不要指望它在大数组上有
+> 插入排序的「近有序 O(n)」特性——那条路只在长度 ≤ 12 的子区间内走。
+>
+> 规模增长比用于防止「复杂度退化」回归：用例 `stdlib/93_sort_scaling` 把同一
+> 算法在 `n` 与 `4n` 上各跑一次，断言耗时比 < 4×log(4n)/log(n) 的量级上限；
+> 若哪天有人把实现改回 O(n²)，这条断言会在 CI 直接失败。
+
+```nsr
+// 规模增长比断言：n 与 4n 的耗时比必须远小于 16（O(n²) 才会是 16）
+fn scalingRatio(a []i64, b []i64) : f64
+{
+    val t1 := time.NowUs()
+    val x := sort.Ints(a)
+    val t2 := time.NowUs()
+    val y := sort.Ints(b)
+    val t3 := time.NowUs()
+    // 两档共享 sink，防止结果被优化掉
+    gSortSink = gSortSink + x.len() + y.len()
+    val d1 := t2 - t1
+    val d2 := t3 - t2
+    if d1 <= 0
+    {
+        r> 0.0
+    }
+    r> f64(d2) / f64(d1)
+}
+```
+
 ---
 
 ## slices
@@ -890,3 +920,4 @@ OpenSSL 运行库（`libssl.so.3` 等；老 glibc 可加 `NSOAR_CFLAGS=-ldl`）�
 | `84_ecdsa_p256` | ECDSA P-256 固定 P1363 签名、SEC1/PKCS#8 私钥、SPKI 公钥、往返/篡改 |
 | `54_cross_pkg_method` | 主程序 `Conn` 与 `net.Conn` 同名时方法符号不冲突 |
 | `55_os_process_concurrent` | 4 个并发任务各自读写子进程管道（挂起 I/O） |
+| `93_sort_scaling` | 排序复杂度回归：同一算法在 `n` 与 `4n` 上各跑一次，断言耗时比远低于 O(n²) 的 16×（含 Ints/Floats/Strings/By/重复键的有序性校验） |

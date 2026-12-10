@@ -109,11 +109,13 @@ func (o *optimizer) fillCandidate(fn *nir.Function, header *nir.BasicBlock) *fil
 	if !ok {
 		return nil
 	}
-	idxName, arrBound, _, limit, hasLimit, okBound := o.matchIndexBound(fn, cmpr)
+	idxName, arrBound, _, limit, hasLimit, okBound, boundOff := o.matchIndexBound(fn, cmpr)
 	limitVar := ""
 	limitOff := int64(0)
 	hasConst := false
-	if okBound && hasLimit {
+	if okBound && hasLimit && boundOff == 0 {
+		// `for i + C < N { push }` 填的是 N-C 个：本 pass 只处理从 0 起步、
+		// 迭代 N 次的形态，带偏移一律保守跳过（见 loopFact.boundOff）。
 		hasConst = true
 	} else {
 		idxName, limitVar, limitOff, okBound = o.symbolicBound(cmpr)

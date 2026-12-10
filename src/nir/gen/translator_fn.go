@@ -276,6 +276,10 @@ func (t *Translator) registerFunction(stmt *parser.FnStmt) {
 	// 泛型函数：存储定义，不立即注册到模块
 	if len(stmt.TypeParams) > 0 {
 		t.genericFuncs[stmt.Name.Value] = stmt
+		// 声明文件：特化在调用点进行，需要据此还原文件上下文（见 fnFiles）
+		if t.currentFile != "" {
+			t.fnFiles[stmt.Name.Value] = t.currentFile
+		}
 		return
 	}
 
@@ -356,9 +360,65 @@ func (t *Translator) registerFunction(stmt *parser.FnStmt) {
 }
 
 // translateFunction 翻译函数体
+// fnContextOf 查函数名对应的「声明处包名 + 源文件」。
+//
+// 特化名（`pkg.Name_i64`、`pkg.Name_i64_dyn`）按前缀剥离后缀查基名：
+// 特化体与基函数在同一文件，包内短名解析规则完全相同。
+// 主程序函数的包名是空串，因此用 ok 而不是「值非空」判断。
+func (t *Translator) fnContextOf(name string) (string, string, bool) {
+	if name == "" {
+		return "", "", false
+	}
+	if p, ok := t.fnPkgs[name]; ok {
+		return p, t.fnFiles[name], true
+	}
+	// 特化名：去掉 `_<类型实参…>` 后缀再查基名（类型实参本身可能含下划线，
+	// 从最长前缀往回退，取最长命中）。
+	for i := len(name) - 1; i > 0; i-- {
+		if name[i] != '_' {
+			continue
+		}
+		if p, ok := t.fnPkgs[name[:i]]; ok {
+			return p, t.fnFiles[name[:i]], true
+		}
+	}
+	return "", "", false
+}
+
 func (t *Translator) translateFunction(stmt *parser.FnStmt) {
 	if stmt.Body == nil {
 		return
+	}
+
+	// 还原「函数所属包/文件」上下文。
+	//
+	// translateFunction 会在**调用点**被递归调用（泛型特化、_dyn 高阶特化、
+	// 闭包体），此时 currentPkg/currentFile 是调用方的。而函数体里的短名
+	// 引用必须按**声明处**解析：包内私有函数 `partition3By` 要映射成
+	// `pkg._f<hash>_name`，共享名要加 `pkg.` 前缀。
+	// 不还原就会拼出从未注册的符号（IR 只剩 declare → 链接期 undefined）。
+	// 未登记的（主程序函数）不改动，保持调用方窗口。
+	if pkg, file, ok := t.fnContextOf(stmt.Name.Value); ok {
+		savedPkg, savedFile := t.currentPkg, t.currentFile
+		t.currentPkg = pkg
+		if file != "" {
+			t.currentFile = file
+		}
+		defer func() { t.currentPkg, t.currentFile = savedPkg, savedFile }()
+	}
+
+	// 切到本函数专属的语义 marker 表（泛型特化体）。
+	//
+	// 泛型函数体在主分析里被跳过，节点在 markers 主表里没有任何记录；特化
+	// 体的标记由 AnalyzeSpecializedFunc 补算并放在独立表（多实例共享同一份
+	// AST，NodeID 相同，不能合并）。不切换 → 特化体内所有 `t.markers.Get(id)`
+	// 落空 → 逃逸/Ownership 退回「堆」，本该是栈本体的 `val mut seg :=
+	// Bound{...}` 变成 `struct.new` 堆分配，令牌无归宿，S8-A 误报泄漏
+	// （实测 sort.sortBy_i64_dyn 的「重绑覆盖仍存活的令牌」）。
+	if m := t.specMarkerOf(stmt.Name.Value); m != nil {
+		savedMarkers := t.markers
+		t.markers = m
+		defer func() { t.markers = savedMarkers }()
 	}
 
 	// 合流块状态不得跨函数泄漏（短路/if 表达式的后续块属于上一个函数）。

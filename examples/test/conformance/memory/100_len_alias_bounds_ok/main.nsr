@@ -1,0 +1,75 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §3（静态边界证明）
+//          + docs/语言文档/05_内存管理/README.md §8（越界 = 编译错误）
+// 设计要求: `val n := xs.len()` 之后写 `for i < n { xs[i] }` 必须可证在界内。
+//           它与 `for i < xs.len()` 语义等价，两种写法不能一个通过一个被拒。
+// 判定点: sumAlias([10,20,30])=60；sumDirect 同；sumChained（val m := n）=60；
+//         写入循环（带下界守卫）后数组内容正确
+package main
+impt "fmt"
+
+// 上界经 val 绑定：这是最常见的写法（避免每轮重算 len）。
+fn sumAlias(xs []i64) : i64
+{
+    val n := xs.len()
+    val mut s := 0
+    val mut i := 0
+    for i < n
+    {
+        s = s + xs[i]
+        i = i + 1
+    }
+    r> s
+}
+
+// 对照：上界直接写 xs.len()（一直可用）。两者必须给同样的结果。
+fn sumDirect(xs []i64) : i64
+{
+    val mut s := 0
+    val mut i := 0
+    for i < xs.len()
+    {
+        s = s + xs[i]
+        i = i + 1
+    }
+    r> s
+}
+
+// 别名再绑定一层：`val m := n`（n 已是长度别名）也要能传递下去。
+fn sumChained(xs []i64) : i64
+{
+    val n := xs.len()
+    val m := n
+    val mut s := 0
+    val mut i := 0
+    for i < m
+    {
+        s = s + xs[i]
+        i = i + 1
+    }
+    r> s
+}
+
+// 写入侧同样要用到该证明：`for i < n { xs[i] = ... }`。
+// 用 mut 借用参数，调用后源数组仍可用（所有权留在调用方）。
+fn doubleAll(mut xs []i64)
+{
+    val n := xs.len()
+    val mut i := 0
+    for i < n
+    {
+        xs[i] = xs[i] * 2
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    val a := [10, 20, 30]
+    fmt.Println(fmt.ToString(sumAlias(a)))
+    fmt.Println(fmt.ToString(sumDirect(a)))
+    fmt.Println(fmt.ToString(sumChained(a)))
+
+    val mut b := [1, 2, 3, 4]
+    doubleAll(b)
+    fmt.Println(fmt.ToString(sumDirect(b)))
+}

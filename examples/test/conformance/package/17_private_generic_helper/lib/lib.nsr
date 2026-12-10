@@ -1,0 +1,45 @@
+package lib
+
+// 本文件私有**泛型**辅助函数（小写开头）：导出的泛型函数体里以裸短名
+// 调用它。曾经 checkCallTargetDefined 的后缀匹配对 `pkg._f<hash>_name`
+// 永远落空 → 特化体重分析时报「未定义的函数」。
+fn pickMax<T>(a T, b T, less fn(T, T) : bool) : T
+{
+    if less(a, b)
+    {
+        r> b
+    }
+    r> a
+}
+
+// 包级全局值：泛型特化体的重分析发生在包体分析之后，短名此前已不可见
+// → 泛型体里引用它报「未定义的标识符」。
+val floorVal i64 = -100
+
+// Reduce 导出泛型：体内以**裸短名**调用同文件的私有泛型 pickMax。
+fn Reduce<T>(a T, b T, less fn(T, T) : bool) : T
+{
+    r> pickMax(a, b, less)
+}
+
+// 泛型体内引用包级全局短名。
+fn Shift<T>(x T) : i64
+{
+    r> floorVal + x
+}
+
+fn Max2(a i64, b i64) : i64
+{
+    r> Reduce(a, b, fn(x i64, y i64) : bool { r> x < y })
+}
+
+fn Min2(a i64, b i64) : i64
+{
+    r> Reduce(a, b, fn(x i64, y i64) : bool { r> x > y })
+}
+
+fn Clamp(a i64, b i64) : i64
+{
+    val m := Max2(a, b)
+    r> Shift(m)
+}

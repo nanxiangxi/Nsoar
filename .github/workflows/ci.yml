@@ -196,6 +196,9 @@ jobs:
           bash ../examples/test/unit_demo.sh
           bash ../examples/test/demo_smoke.sh
 
+      - name: Doc snippets compile
+        run: bash ../examples/test/doc_snippets.sh
+
       - name: httpbench smoke
         run: bash ../examples/tools/httpbench/smoke.sh
 
@@ -451,6 +454,9 @@ jobs:
           bash examples/test/webapp_smoke.sh
           bash examples/test/unit_demo.sh
           bash examples/test/demo_smoke.sh
+
+      - name: Doc snippets compile
+        run: bash examples/test/doc_snippets.sh
 
       - name: httpbench smoke
         run: bash examples/tools/httpbench/smoke.sh

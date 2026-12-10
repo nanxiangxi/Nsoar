@@ -1,0 +1,9 @@
+package main
+
+impt "fmt"
+impt "pkgprivatemut/lib"
+
+fn main() {
+    // 连跑三轮 bump(+1)：1,2,3 → 4,5,6，和 15
+    fmt.Println(fmt.ToString(lib.Run()))
+}

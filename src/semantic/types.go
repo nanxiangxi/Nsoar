@@ -178,7 +178,9 @@ func ResolveTypeName(name string, st *SymbolTable) *core.Type {
 				if n, err := strconv.Atoi(mrest[:ci]); err == nil && n >= 2 {
 					mrest = mrest[ci+1:]
 					for _, mt := range strings.Split(mrest, "_") {
-						if t := core.ResolveTypeName(mt); t != nil {
+						// 用语义层的 ResolveTypeName（认类型参数绑定），
+						// 不能用 core.ResolveTypeName（见下方 `__p` 段同一说明）。
+						if t := ResolveTypeName(mt, st); t != nil {
 							multiRetTypes = append(multiRetTypes, t)
 						}
 					}
@@ -235,10 +237,20 @@ func ResolveTypeName(name string, st *SymbolTable) *core.Type {
 		}
 		// 创建函数类型：有 `__p` 段就按声明解析每个参数类型，
 		// 否则退回「数量对、类型全 i64」的旧行为（无类型信息的调用点）。
+		//
+		// **必须**用语义层的 ResolveTypeName 而不是 core.ResolveTypeName：
+		// 泛型声明 `fn(T, T) : bool` 的类型串里 `T` 是**类型参数**，只有语义
+		// 层知道它当前绑定到哪个具体类型（st.ResolveTypeParam）。用 core 版
+		// 解析 T 会返回 nil，随后被下面 `paramTypes[i] = core.I64Type` 的兜底
+		// 静默当成 i64 —— 泛型体里把 `less fn(T, T) : bool` 往同包/别处的
+		// 泛型 `hlp<T2>(..., less fn(T2,T2):bool)` 转发时，T2 从 less 推成
+		// i64，与从 `arr[0]` 推成的 `Score` 冲突 →
+		// 「类型参数 'T' 的推断冲突: 先前推断为 'Score'，此处为 'i64'」
+		// （实测 sort 标准库 sortBy/heapSortBy/siftDownBy 整条链）。
 		paramTypes := make([]*core.Type, paramCount)
 		for i := range paramTypes {
 			if i < len(paramTypeNames) {
-				if pt := core.ResolveTypeName(paramTypeNames[i]); pt != nil {
+				if pt := ResolveTypeName(paramTypeNames[i], st); pt != nil {
 					paramTypes[i] = pt
 					continue
 				}

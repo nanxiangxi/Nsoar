@@ -1,0 +1,11 @@
+package main
+
+impt "fmt"
+impt "pkgprivategen/lib"
+
+fn main() {
+    fmt.Println(fmt.ToString(lib.Max2(3, 9)))
+    fmt.Println(fmt.ToString(lib.Min2(3, 9)))
+    // Shift(Max2(3,9)) = -100 + 9 = -91
+    fmt.Println(fmt.ToString(lib.Clamp(3, 9)))
+}

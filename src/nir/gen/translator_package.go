@@ -412,6 +412,10 @@ func (t *Translator) registerPackageDecls(pkgName string, f packageFileAST) {
 			origName := s.Name.Value
 			s.Name = &parser.Identifier{Value: qualifiedName}
 			t.registerFunction(s)
+			// 声明处上下文：泛型特化在调用点递归翻译时用它还原包/文件窗口
+			// （特化体内以短名调用同包的辅助函数）。
+			t.fnFiles[qualifiedName] = nsrFile
+			t.fnPkgs[qualifiedName] = pkgName
 			// 注意：不恢复泛型函数的名称，因为 genericFuncs 存储的是指针
 			if len(s.TypeParams) == 0 {
 				s.Name = &parser.Identifier{Value: origName}
@@ -503,6 +507,8 @@ func (t *Translator) translatePackageFileBodies(pkgName string, f packageFileAST
 				}
 				origName := s.Name.Value
 				s.Name = &parser.Identifier{Value: qualifiedName}
+				t.fnFiles[qualifiedName] = nsrFile
+				t.fnPkgs[qualifiedName] = pkgName
 				t.translateFunction(s)
 				// 恢复名称（保留泛型函数的限定名称）
 				if len(s.TypeParams) == 0 {

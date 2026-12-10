@@ -82,6 +82,17 @@ type loopFact struct {
 	// 但只适用于循环体入口块中、且在写回 idx 之前发生的访问。
 	directBound bool
 	entryBody   *nir.BasicBlock
+	// boundOff 循环条件写成 `i + C < len(arr)` 时的偏移量 C（默认 0）。
+	//
+	// 相邻元素比较/滑动窗口的标准写法就是这种形态：
+	//
+	//	for i + 1 < a.len() { if a[i] > a[i + 1] { … } }
+	//
+	// 条件 `i + C < len` 等价于 `i < len - C`。于是对任意 `0 <= k <= C`
+	// 的下标 `i + k` 都有 `i + k <= i + C < len` 成立（上界），这正是
+	// `a[i]` 与 `a[i + 1]` 能同时被证明的原因。C 由 matchIndexBound 提取，
+	// 常量上界时已折算进 limit（此处保持 0）。
+	boundOff int64
 }
 
 // proveBoundsInFunction 在单个函数内收集循环事实，并据此标记数组访问。
@@ -207,6 +218,27 @@ func (o *optimizer) proveBoundsInFunction(fn *nir.Function) {
 		}
 	}
 
+	// 长度别名：`val n := xs.len()` 的 n 恒等于 xs 的长度。
+	//
+	// 一定要在 arrLenKeyLen 之后建（别名要指向**已解析好的长度身份键**），
+	// 且只在 n 是稳定变量时登记——n 一旦被写回，它就不再等于那个长度，
+	// 而循环条件的上界是运行期读到的值，继续沿用别名会把边界证明建立在
+	// 一个已经失效的等式上（安全方向必须是拒绝，不是放行）。
+	o.lenAlias = make(map[string]string)
+	for _, block := range fn.Blocks {
+		for _, inst := range block.Instrs {
+			vd, ok := inst.(*nir.ValDeclInst)
+			if !ok || vd.Name == "" || !o.stableVars[vd.Name] {
+				continue
+			}
+			// 初值形态：`%v = arr.len %arr` 直接给出，或 `%v = val_ref %w`
+			// 且 w 已经是长度别名（`val m := n` 这类再绑定）。
+			if key := o.lenKeyOfValue(vd.Init); key != "" {
+				o.lenAlias[vd.Name] = key
+			}
+		}
+	}
+
 	facts := o.collectLoopFacts(fn)
 	// 直行 push 计数（入口块内的顺序构造）：与函数级事实互补。
 	o.proveSequentialPushLens(fn)
@@ -244,6 +276,7 @@ func (o *optimizer) proveBoundsInFunction(fn *nir.Function) {
 	o.arrLenSrc = nil
 	o.arrLenKey = nil
 	o.arrLenKeyLen = nil
+	o.lenAlias = nil
 	o.vrDefs = nil
 	o.nameDef = nil
 	o.slotNames = nil
@@ -372,6 +405,44 @@ func (o *optimizer) provenSafe(arr, idx nir.Value, facts []loopFact, constLens m
 	// ③ 循环归纳变量：idx 解到变量 i，且存在事实「i < len(arr)」。
 	// 数组身份优先按表达式键匹配（字段容器没有变量名），详见下方循环。
 	if idxName == "" {
+		// ③b 偏移下标：idx = i + k（k 为常量、k >= 0）。
+		//
+		// 循环条件写成 `i + C < len(arr)` 时（C 记在 fact.boundOff），
+		// 任何 `k <= C` 的下标 `i + k` 都满足
+		//   i + k <= i + C < len(arr)。
+		// 这是相邻元素比较的标准写法，也是它以前证不出来的原因：
+		//
+		//	for i + 1 < a.len() { if a[i] > a[i + 1] { … } }
+		//
+		// 上界由 boundOff 给，下界仍要求归纳变量非负（indexNonNegative），
+		// 因为 `i + k >= 0` 依赖 i >= 0 且 k >= 0。
+		terms, constPart, okLin := o.linearTerms(idx)
+		if !okLin || constPart < 0 || len(terms) != 1 {
+			return false
+		}
+		var vName string
+		for n, coef := range terms {
+			if coef != 1 {
+				return false
+			}
+			vName = n
+		}
+		for _, f := range facts {
+			if f.varName != vName || f.boundOff < constPart {
+				continue
+			}
+			if f.arrKey != "" {
+				if f.arrKey != o.arrayKey(arr) {
+					continue
+				}
+			} else if f.arrName == "" || f.arrName != o.valueName(arr) {
+				continue
+			}
+			if !o.indexNonNegative(vName, f) {
+				continue
+			}
+			return true
+		}
 		return false
 	}
 	for _, f := range facts {
@@ -386,11 +457,43 @@ func (o *optimizer) provenSafe(arr, idx nir.Value, facts []loopFact, constLens m
 		} else if f.arrName == "" || f.arrName != arrName {
 			continue
 		}
+		// **下界必须单独成立**。条件 `i < len` 只约束上界；数组下标是
+		// 有符号 i64，负下标读到的是堆上的越界内存——不是崩溃，是静默
+		// 错值（MAL §3.9 要求证不出即编译错误）。
+		//
+		// 归纳变量恒 >= 0 的两个充分条件（任一成立即可）：
+		//   · 起点是常量且 >= 0（`val mut i := 0`）；
+		//   · 循环体内从未写回 i（`for j >= 0` 这类递减循环、`for i < n`
+		//     里直接读参数）——此时 i 的值就是入口条件判过的那个值。
+		//
+		// 起点为负且确实会被写回的一律拒绝：`val mut i := -3` 配
+		// `for i < arr.len()` 会让 arr[-3] 通过证明。
+		if !o.indexNonNegative(idxName, f) {
+			continue
+		}
 		// i 在循环体内只做 +1（collectLoopFacts 已校验），数组长度只会增长
 		// （push 让 len 变大，是放宽而非收紧）→ i < len 在整个循环体内成立。
 		return true
 	}
 	return false
+}
+
+// indexNonNegative 归纳变量在**该循环体内**是否恒 >= 0。
+//
+// 只做「下界」这一件事，与上界证明解耦。保守方向：判不出就返回 false
+// （调用方退回报错，宁可多报也不放过负下标）。
+//
+// 规则③ 只接受非 direct 事实（collectLoopFacts 仅在此时填 startVal/hasStart，
+// direct 事实的 arrName/arrKey 被清空、根本进不了规则③）。非 direct 意味着
+// 归纳变量在体内要么不写、要么只写 `i = i + 1`，两种情况都由起点决定下界：
+//   · 不写 → 值恒等于起点；
+//   · 只 +1 → 单调不减，最小值就是起点。
+// 因此「起点 >= 0 ⟺ 全程 >= 0」，一次判断即足。
+func (o *optimizer) indexNonNegative(name string, f loopFact) bool {
+	if !f.hasStart {
+		return false
+	}
+	return f.startVal >= 0
 }
 
 // divFact 商变量与被除数/正除数的关系。
@@ -454,9 +557,14 @@ func (o *optimizer) collectFillFacts(fn *nir.Function) map[string]fillFact {
 		if !ok {
 			continue
 		}
-		idxName, _, _, limit, hasLimit, ok := o.matchIndexBound(fn, cmpr)
+		idxName, _, _, limit, hasLimit, ok, boundOff := o.matchIndexBound(fn, cmpr)
 		lenVar := ""
 		lenOff := int64(0)
+		if ok && boundOff != 0 {
+			// `for i + C < N { arr.push }` 迭代 N-C 次：常量上限里已减去 C，
+			// 但这类写法不是「定长填充」的常见形态，保守不推断。
+			continue
+		}
 		if !ok {
 			// 符号上界：`for i < X` / `for i <= X`（X 是稳定变量）
 			// 恰好迭代 X 次（`<`）或 X+1 次（`<=`）→ len = X + (off+1)
@@ -1141,6 +1249,45 @@ func (o *optimizer) mapElemKey(m, k nir.Value) string {
 	return ""
 }
 
+// lenKeyOfValue 把一个**初值表达式**解析成「它等于哪个数组的长度」的长度身份键。
+//
+// 覆盖 `val n := xs.len()` 的落地形态：
+//   - `%v = arr.len %xs`（普通数组/字段容器）→ 用 arrLenKeyLen（已由
+//     lenKeyOf 解析好的长度身份键）；
+//   - `%v = val_ref %xs__ln`（只读形参 direct ABI）→ 去 `__ln` 还原成 `xs`；
+//   - `val m := n`（n 本身已是长度别名）→ 查 lenAlias 传递下去。
+//
+// **绝不**退回到 exprKey 的「SSA VR 身份兜底」（`vr<ID>`）：那个兜底的含义是
+// 「同一个 VR 结果表示同一个数组」，对长度身份毫无信息量。一旦让它进
+// lenAlias，任何 `val q := 某算术结果` 都会被登记成「q 是某数组的长度」，
+// 之后 matchIndexBound 会把 `for blk < q` 误判成 `blk < len(arr)` 形态，
+// 把 `hasLimit=false` 的垃圾事实塞进 collectLoopFacts —— 真正的常量/整除
+// 上界事实被顶掉，BCE 整个失效（实测 array/54_symbolic_bounds：
+// `val nb := n / 4` 的 nb 被登记成 len 别名 → `blk < nb` 不再走 divFact
+// 路径 → `a[blk*4+t]` 证不出来）。
+//
+// 解析不出返回空串（调用方据此不登记）。
+func (o *optimizer) lenKeyOfValue(v nir.Value) string {
+	vr, ok := v.(*nir.VirtualRegister)
+	if !ok {
+		return ""
+	}
+	// ① 该 VR 本身就是某个数组的 len（arr.len 指令的结果）
+	if key := o.arrLenKeyLen[vr.ID]; key != "" {
+		return key
+	}
+	// ② VR 来自 val_ref：可能是 `xs__ln`，也可能是另一个别名变量
+	if n, ok2 := o.valRefNames[vr.ID]; ok2 {
+		if strings.HasSuffix(n, "__ln") {
+			return strings.TrimSuffix(n, "__ln")
+		}
+		if key, ok3 := o.lenAlias[n]; ok3 {
+			return key
+		}
+	}
+	return ""
+}
+
 // stableRoot 表达式键的根变量是否稳定（函数内不被写、未取地址）。
 // 容器元素/字段的身份依赖根对象不被重新赋值。
 func (o *optimizer) stableRoot(key string) bool {
@@ -1228,7 +1375,7 @@ func (o *optimizer) collectLoopFacts(fn *nir.Function) []loopFact {
 			continue
 		}
 		// 找 icmp slt/sle (i, len | const)
-		sl, arrName, arrKey, limit, hasLimit, ok := o.matchIndexBound(fn, cmpr)
+		sl, arrName, arrKey, limit, hasLimit, ok, boundOff := o.matchIndexBound(fn, cmpr)
 		limVar := ""
 		limOff := int64(0)
 		if !ok {
@@ -1276,6 +1423,7 @@ func (o *optimizer) collectLoopFacts(fn *nir.Function) []loopFact {
 			limitOff:    limOff,
 			directBound: direct,
 			entryBody:   cond.ThenBlock,
+			boundOff:    boundOff,
 		}
 		if direct {
 			// 非 +1 步长的事实只走 directBound 证明：
@@ -1298,29 +1446,46 @@ func (o *optimizer) collectLoopFacts(fn *nir.Function) []loopFact {
 }
 
 // matchIndexBound 从 icmp 指令里提取 `i < len(arr)` 或 `i < 常量` 形态。
-// 返回归纳变量名、数组变量名与**表达式键**（常量上界时为空）、常量上界及其存在性。
-func (o *optimizer) matchIndexBound(fn *nir.Function, cmp *nir.ICmpInst) (string, string, string, int64, bool, bool) {
+// 返回归纳变量名、数组变量名与**表达式键**（常量上界时为空）、常量上界、
+// 及其存在性，以及左边写成 `i + C` 时的偏移 C（见 loopFact.boundOff）。
+func (o *optimizer) matchIndexBound(fn *nir.Function, cmp *nir.ICmpInst) (string, string, string, int64, bool, bool, int64) {
 	// 只认有符号小于/小于等于（for 循环的典型条件）
 	if cmp.Cond != "slt" && cmp.Cond != "sle" {
-		return "", "", "", 0, false, false
+		return "", "", "", 0, false, false, 0
 	}
+	// 左边允许写成 `i + C`（相邻元素比较/滑动窗口的典型上界）：
+	// 归纳变量取 `i`，偏移记在 boundOff。左边不是「变量 + 常量」时拒绝。
 	lhsName := o.valueName(cmp.LHS)
+	boundOff := int64(0)
 	if lhsName == "" {
-		return "", "", "", 0, false, false
+		terms, constPart, okLin := o.linearTerms(cmp.LHS)
+		if !okLin || constPart < 0 || len(terms) != 1 {
+			return "", "", "", 0, false, false, 0
+		}
+		for n, coef := range terms {
+			if coef != 1 {
+				return "", "", "", 0, false, false, 0
+			}
+			lhsName = n
+		}
+		boundOff = constPart
 	}
-	// RHS 是常量 → `for i < 16`
+	if lhsName == "" {
+		return "", "", "", 0, false, false, 0
+	}
+	// RHS 是常量 → `for i < 16`；`for i + C < 16` 等价于 `i < 16 - C`
 	if ci, ok := cmp.RHS.(*nir.ConstInt); ok {
 		limit := ci.Val
 		// `i <= limit` 等价于 `i < limit+1`
 		if cmp.Cond == "sle" {
 			limit++
 		}
-		return lhsName, "", "", limit, true, true
+		return lhsName, "", "", limit - boundOff, true, true, boundOff
 	}
 	// RHS 是 arr.len 的结果 → 取源数组名与表达式键
 	rhsVR, ok := cmp.RHS.(*nir.VirtualRegister)
 	if !ok {
-		return "", "", "", 0, false, false
+		return "", "", "", 0, false, false, 0
 	}
 	arrName, hasName := o.arrLenSrc[rhsVR.ID]
 	arrKey := o.arrLenKey[rhsVR.ID]
@@ -1328,11 +1493,19 @@ func (o *optimizer) matchIndexBound(fn *nir.Function, cmp *nir.ICmpInst) (string
 		// 只读数组形参 direct ABI：`i < xs__ln` 就是 `i < len(xs)`。
 		if n := o.valueName(cmp.RHS); strings.HasSuffix(n, "__ln") {
 			base := strings.TrimSuffix(n, "__ln")
-			return lhsName, base, base, 0, false, true
+			return lhsName, base, base, 0, false, true, boundOff
 		}
-		return "", "", "", 0, false, false
+		// 长度别名：`val n := xs.len()` 之后循环写成 `for i < n`。
+		// n 恒等于 xs 的长度（登记时已验证 n 不被写回），因此上界就是
+		// len(xs)，与 `for i < xs.len()` 完全等价。
+		if n := o.valueName(cmp.RHS); n != "" {
+			if key, okAlias := o.lenAlias[n]; okAlias && key != "" {
+				return lhsName, n, key, 0, false, true, boundOff
+			}
+		}
+		return "", "", "", 0, false, false, 0
 	}
-	return lhsName, arrName, arrKey, 0, false, true
+	return lhsName, arrName, arrKey, 0, false, true, boundOff
 }
 
 // symbolicBound 从 `i < X` / `i <= X` 提取符号上界（X 必须是稳定变量）。
