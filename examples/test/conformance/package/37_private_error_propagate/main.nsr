@@ -1,0 +1,12 @@
+package main
+
+impt "fmt"
+impt "pkgerrprop/lib"
+
+// 同包私有（小写）函数在包内短名传播：编译必须通过、运行必须得到 -1。
+fn main()
+{
+    val ok := lib.Propagate(7) !> { r> -1 }
+    val bad := lib.Propagate(-7) !> { r> -1 }
+    fmt.Println(fmt.ToString<i64>(ok) + " " + fmt.ToString<i64>(bad))
+}

@@ -46,6 +46,9 @@ func (a *Analyzer) callMaySuspend(call *parser.CallExpr) bool {
 			id.Value == "__tls_write" {
 			return true
 		}
+		// 显式类型实参的泛型调用 `f<i64>(...)`：标识符里带 `<...>`，而
+		// fnAsts 的登记键是**基础函数名**。归一化在 fnMaySuspend 里统一做
+		// （裸名与 `pkg.f<i64>` 两种形态都要处理）。
 		return a.fnMaySuspend(id.Value)
 	}
 	return false
@@ -65,7 +68,33 @@ func (a *Analyzer) fnMaySuspend(name string) bool {
 	if name == "" {
 		return false
 	}
+	// 显式类型实参的泛型调用 `f<i64>(...)` / `pkg.f<i64>(...)`：名字里带
+	// `<...>`，而 fnAsts 的登记键是**基础函数名**（`f` / `pkg.f`）。若不剥离，
+	// 整条链查不到 → 函数体内的挂起点漏判 → 调用点漏写 `!` 被放行
+	// （实测裸名 `Sleepy<i64>(5)` 与限定名 `lib.Sleepy<i64>(5)` 均编译通过，
+	// 而推断式 `Sleepy(5)` 正确报错）。
+	//
+	// 归一化放在这里（所有调用形态的汇合点）而不是 callMaySuspend 的某个
+	// 分支：裸标识符与 InfixExpr 两条路径都会最终落到本函数。只在 base 确实
+	// 解析为已登记的泛型声明时才剥离，避免把同名普通函数误判。
+	if base, _, has := splitGenericTypeName(name); has {
+		if a.callGenericAst(base) != nil {
+			name = base
+		}
+	}
 	// 归一化：短名 → fnAsts 里的登记名（包限定或「类型.方法」）
+	if _, ok := a.fnAsts[name]; !ok {
+		// 本文件私有函数（小写开头）的登记键是 `pkg._f<hash>_name`，后缀
+		// 匹配 `"."+name` 永远落空 → 私有函数的挂起效果被漏判。
+		// 这条与 callAstForName / isReadOnlyParam / mutParamFlags 的私有回查
+		// 是同一套规则（05_naming.md §4）：登记键带文件哈希。
+		if a.currentPkg != "" && a.currentFile != "" && !strings.Contains(name, ".") &&
+			core.IsFilePrivateName(name) {
+			if _, ok2 := a.fnAsts[core.FilePrivateQualifiedName(a.currentPkg, a.currentFile, name)]; ok2 {
+				name = core.FilePrivateQualifiedName(a.currentPkg, a.currentFile, name)
+			}
+		}
+	}
 	if _, ok := a.fnAsts[name]; !ok {
 		for n := range a.fnAsts {
 			if strings.HasSuffix(n, "."+name) {
@@ -451,6 +480,20 @@ func (a *Analyzer) calleeErrorType(name string, call *parser.CallExpr) string {
 	}
 	if t, ok := a.funcErrorTypes[name]; ok {
 		return t
+	}
+	// 包体内部以短名调用同包函数（`Risky(3)`）：错误类型表按**限定名**
+	// （`lib.Risky`）登记，短名直接查必然落空 → 误报「'!>' 的操作数
+	// 'Risky' 未声明错误类型」，整个「包内用 !> 传播同包错误」的写法编不过。
+	// 与 isReadOnlyParam 同一套回查：当前包限定名 + 本文件私有哈希名。
+	if a.currentPkg != "" && !strings.Contains(name, ".") {
+		if t, ok := a.funcErrorTypes[a.currentPkg+"."+name]; ok {
+			return t
+		}
+		if a.currentFile != "" && core.IsFilePrivateName(name) {
+			if t, ok := a.funcErrorTypes[core.FilePrivateQualifiedName(a.currentPkg, a.currentFile, name)]; ok {
+				return t
+			}
+		}
 	}
 	if infix, ok := call.Func.(*parser.InfixExpr); ok && infix.Operator == "." {
 		if right, ok := infix.Right.(*parser.Identifier); ok {

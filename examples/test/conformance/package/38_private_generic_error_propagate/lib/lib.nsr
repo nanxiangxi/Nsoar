@@ -1,0 +1,19 @@
+package lib
+
+enum Neg { Bad() }
+
+fn Risky(x i64) : i64 !Neg
+{
+    if x < 0
+    {
+        r> Neg::Bad
+    }
+    r> x
+}
+
+// 包内**泛型**函数自身声明 !Neg 并用 !> 传播同包错误（D431 同类）：
+// 包加载路径必须像主包 collectFnDecl 一样登记泛型函数的错误组。
+fn Wrap<T>(x T) : i64 !Neg
+{
+    r> Risky(3) !>
+}

@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/13_泛型/README.md §4 + 04_并发/README.md §4
+// 设计要求: 泛型函数体内的挂起点必须被识别，调用点漏写 '!' 是编译错误
+// 判定点: 编译报错「调用可能挂起，请添加挂起标记 '!'」
+//
+// 与 package/18 区分：18 覆盖「本文件私有 + 显式类型实参」；
+// 本用例覆盖「跨包限定名 + 显式类型实参」（D430）——挂起检查走 InfixExpr 分支，
+// 名字是 `lib.Sleepy<i64>`，归一化必须在这个形态下同样生效。
+package main
+
+impt "fmt"
+impt "pkggensusp2/lib"
+
+fn main() {
+    // 漏写 '!'：必须是编译错误
+    fmt.Println(fmt.ToString(lib.Sleepy<i64>(5)))
+}

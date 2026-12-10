@@ -532,6 +532,15 @@ func (a *Analyzer) registerPackageFileDecls(pkgName, canonicalPkg, nsrFile strin
 		}
 		// 登记泛型函数声明（限定名），供调用处按实参推断返回类型（规范 §4）
 		a.st.RegisterGenericFunc(qualified, &fnCopy)
+		// 泛型函数自身的错误组同样要登记：错误组名不涉及类型参数，包内/跨包
+		// 调用处（!>/未消费检查）必须能看到它。主包路径在 collectFnDecl 的
+		// 泛型分支已登记；包装载路径此前漏了这一步 → 包内泛型函数用 `!>` 传播
+		// 被误报「'!>' 的操作数 'Wrap<i64>' 未声明错误类型」（D431 同类）。
+		if fn.ErrorType != nil {
+			if types := declaredErrorTypes(fn.ErrorType); len(types) > 0 {
+				a.funcErrorTypes[qualified] = strings.Join(types, "|")
+			}
+		}
 		// 泛型函数：仅当返回类型是具体类型时注册（供返回类型推断）
 		if !a.genericReturnIsConcrete(fn) {
 			continue
