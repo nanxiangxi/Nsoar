@@ -738,6 +738,12 @@ jobs:
       # 断言的是哈希表不退化），TCG 下单次插入循环实测 101s，与算法复杂度
       # 无关，同样记 SKIP。两类用例在桌面六平台与 iOS simulator（原生速度）
       # 均全量执行，不使用该跳过。
+      #
+      # 注意 stdlib/11_fmt_sprintf_nsoar 不在此列：它曾在 run 48362434696 分片 4
+      # 连续两轮失败，但根因是**用例自身计时不可靠**（基准窗口 20 万次在毫秒
+      # 粒度下会测得 0–5ms，`+30` 绝对余量失效），不是环境不可代表。已改为
+      # 50 万/200 万窗口 + 多轮取最小，退化判据（8x）在任何平台都稳定成立，
+      # 因此它在 Android 上也**全量执行**，不用 skip 掩盖。
       NSOAR_TEST_SKIP: "esc/90_cancel_in_cpu_loop,stdlib/13_map_scaling"
     steps:
       - uses: actions/checkout@v4

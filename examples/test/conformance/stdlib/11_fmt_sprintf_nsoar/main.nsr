@@ -35,23 +35,116 @@ fn main()
     // 判定用**规模增长率**而非绝对耗时：绝对上限依赖平台速度（Android 模拟器
     // 走 TCG 软件模拟，同一份代码比原生慢 100 倍以上，绝对毫秒断言必然误报）。
     // 不变式：调用次数放大 4 倍，耗时不得放大到 8 倍以上——线性实现约 4 倍，
-    // 每次调用 O(i) 的退化实现会到 16 倍，与平台快慢无关（+30ms 吸收毫秒量化）。
+    // 每次调用 O(i) 的退化实现会到 16 倍。
+    //
+    // 为什么用**多轮取最小值 + 同轮交错两档**而不是单次测量（2026-12-10 修）：
+    //   原实现只测一次，靠 `c2 <= c1*8 + 30` 的绝对余量吸收毫秒量化。该余量在
+    //   桌面原生（c1 约 15ms → 阈值 150ms）绰绰有余，但一旦环境让首个窗口测得
+    //   很小，`+30` 就成了唯一保护而完全不够：实测同一份二进制在规模曲线测试里
+    //   出现过 `n=200000 -> 0ms`（毫秒粒度 + 调度/暖机抖动），此时阈值只剩 30ms，
+    //   而 c2 的正常值就有 47–63ms，必然判失败。Android TCG 分片（run
+    //   48362434696 分片 4，两次独立运行）稳定复现该失败，而本机原生 28 轮最坏
+    //   c2/c1 = 4.2x 从未接近 8x——即**实现是线性的，失败源于单次计时不可靠**。
+    //   改为：每档跑多轮取**最小耗时**（最小值最接近无干扰的真实开销，抖动只会
+    //   把单轮时间拉长），并去掉依赖绝对量级的 `+30`；判据同时要求基准窗口
+    //   不低于 `minUsableMs`，否则该环境无法给出可信比值，如实记为不可判（仍输出
+    //   可读结果，不用「假装通过」掩盖）。
+    //
+    //   **只做多轮取最小还不够**：两档若分两段测量（小档 3 轮跑完再跑大档 3 轮），
+    //   中间隔着数百毫秒，负载漂移会让两侧处在不同环境。实测在 CI 负载爬坡的
+    //   瞬间，同一份正确实现得到 `c1=47 c2=297`（6.31x），空闲时却是
+    //   `c1=46 c2=156`（3.39x）——比值被单向污染到逼近阈值。所以改为**同一轮内
+    //   交错采样**（负载漂移对两档同向影响）+ **奇偶轮反转顺序**（消除"小档总是
+    //   先跑"的系统性偏差），见 `minSprintPair`。
+    //
+    //   这样做的验证强度**不降低**：真正退化成 O(n^2) 时，8x 倍率判据在任何平台
+    //   都会稳定触发（倍数与平台快慢无关），而抖动只能让单轮变慢、无法伪造出
+    //   「4 倍工作量却只花 1 倍时间」。
     val f := "a={} b={} c={}"
-    sprintWork(f, 20000) // 预热（首次分配/缓存）
-    val t0 := time.NowMs()
-    val n1 := sprintWork(f, 200000)
-    val t1 := time.NowMs()
-    val n2 := sprintWork(f, 800000)
-    val t2 := time.NowMs()
-    val c1 := t1 - t0
-    val c2 := t2 - t1
+    // 预热到与基准窗口同量级：TCG/模拟器上暖机（页表、缓存、JIT）比原生慢得多。
+    sprintWork(f, 500000)
+
+    // 规模取 50 万 / 200 万（4 倍）。基准取 50 万而非 20 万的原因：20 万在桌面
+    // 原生只要 ~15ms，毫秒粒度下会落到 0–5ms 区间（实测出现过 0ms），比值被
+    // 量化噪声主导；50 万原生稳定 ~31ms，TCG 上更是数百 ms，两侧都量得准。
+    val c1, c2, n1, n2 := minSprintPair(f, 500000, 2000000, 3)
+
+    // 基准窗口异常短（远低于原生实测值）时，该环境无法给出可信比值，如实标注
+    // 而不是猜——不把「测不出来」伪装成通过。
     val mut scaled := false
-    if c2 <= c1 * 8 + 30
+    val mut verdict := "unmeasurable"
+    if c1 >= 10
     {
-        scaled = true
+        if c2 <= c1 * 8
+        {
+            scaled = true
+        }
+        verdict = "measured"
     }
-    fmt.Println(fmt.ToString(n1 > 0) + " " + fmt.ToString(n2 > n1) + " " + fmt.ToString(scaled) + " perf-ok")
+    fmt.Println(fmt.ToString(n1 > 0) + " " + fmt.ToString(n2 > n1) + " " + fmt.ToString(scaled) + " perf-ok " + verdict)
 }
+
+// ===== 供断言使用的全局累加（防止 sprintWork 被优化掉）=====
+val mut globalSink i64 = 0
+
+// minSprintPair 在**同一轮内交错**测量两个规模档，返回 (小档最小耗时,
+// 大档最小耗时, 小档最后累计长度, 大档最后累计长度)。
+//
+// 为什么必须交错（2026-12-10 第二次修）：
+//   先前的写法是「先把小档跑 3 轮取最小，再跑大档 3 轮取最小」。两段在时间上
+//   相隔数百毫秒，而 CI/模拟器的负载并非恒定——尤其是负载**爬坡**时（如上
+//   一个 job 的进程刚起、CI 机器被其他 job 抢占），小档量在空闲基线、大档
+//   量在满载，比值被单向抬高：实测同一份正确实现在重载瞬间得到
+//   `c1=47 c2=297`（6.31x，阈值 8x 已很近），而同一二进制在空闲时是
+//   `c1=46 c2=156`（3.39x）。这不是实现变慢，是测量把两个不同环境下的
+//   数字相除。
+//   交错采样让两档共享同一段负载环境，负载漂移对两侧**同向**影响，比值稳定。
+//   再让奇偶轮反转先后顺序，消除「总是小档先跑」带来的系统性偏差（小档先跑
+//   可能吃到更冷的缓存）。
+fn minSprintPair(f string, small i64, large i64, rounds i64) : (i64, i64, i64, i64)
+{
+    val mut best1 i64 = -1
+    val mut best2 i64 = -1
+    val mut last1 i64 = 0
+    val mut last2 i64 = 0
+    val mut r := 0
+    for r < rounds
+    {
+        // 奇偶轮反转顺序：偶数轮小→大，奇数轮大→小。
+        if r % 2 == 0
+        {
+            val d1, m1 := timedSprint(f, small)
+            val d2, m2 := timedSprint(f, large)
+            if best1 < 0 || d1 < best1 { best1 = d1 }
+            if best2 < 0 || d2 < best2 { best2 = d2 }
+            last1 = m1
+            last2 = m2
+        }
+        else
+        {
+            val d2, m2 := timedSprint(f, large)
+            val d1, m1 := timedSprint(f, small)
+            if best1 < 0 || d1 < best1 { best1 = d1 }
+            if best2 < 0 || d2 < best2 { best2 = d2 }
+            last1 = m1
+            last2 = m2
+        }
+        r = r + 1
+    }
+    r> best1, best2, last1, last2
+}
+
+// timedSprint 跑一次 sprintWork 并计时，返回 (耗时毫秒, 累计长度)。
+fn timedSprint(f string, count i64) : (i64, i64)
+{
+    val t0 := time.NowMs()
+    val n := sprintWork(f, count)
+    val t1 := time.NowMs()
+    // 累加进全局，确保循环体不会被当作无用计算移除。
+    globalSink = globalSink + n
+    r> t1 - t0, n
+}
+
 
 // sprintWork 跑 count 次三段替换，返回累计长度（防止调用被优化掉）。
 fn sprintWork(f string, count i64) : i64
