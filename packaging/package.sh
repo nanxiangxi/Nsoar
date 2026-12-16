@@ -11,11 +11,14 @@
 #   bin/nsoar(.exe)       编译器
 #   pkg/std/...           标准库源码
 #   lib/runtime/...       运行时 C 源码（构建时随用户程序编译）
-#   llvm/...              随附 LLVM 工具链（如提供）
+#   llvm/...              可选：随附 LLVM 工具链（仅当设置 NSOAR_LLVM_DIR）
+#
+# 说明: 默认不打包 llvm/ —— 发布压缩包只含编译器、标准库与运行时；
+#       构建用户程序所需的 LLVM 工具链由用户自备（或另用 NSOAR_LLVM_DIR 打进 zip）。
 #
 # 环境变量:
-#   NSOAR_LLVM_DIR=<dir>  随附 LLVM 工具链目录（缺省：windows-* 用 <repo>/Nsoar/llvm）
-#   NSOAR_SKIP_LLVM=1     不打包 llvm/
+#   NSOAR_LLVM_DIR=<dir>  可选：把该目录作为 llvm/ 打进 zip（须是目标平台可用的 LLVM 工具链）
+#   NSOAR_SKIP_LLVM=1     强制不打包 llvm/（即使设置了 NSOAR_LLVM_DIR）
 #   GO=<go 命令>          默认 go
 set -euo pipefail
 
@@ -76,16 +79,8 @@ for plat in $PLATFORMS; do
     cp "$ROOT"/src/runtime/rt_*.inc "$stage/lib/runtime/" 2>/dev/null || true
     cp -R "$ROOT/src/runtime/plat" "$stage/lib/runtime/plat"
 
-    if [ "${NSOAR_SKIP_LLVM:-0}" != "1" ]; then
-        llvm="${NSOAR_LLVM_DIR:-}"
-        if [ -z "$llvm" ] && [ "$goos" = "windows" ] && [ -d "$ROOT/Nsoar/llvm" ]; then
-            llvm="$ROOT/Nsoar/llvm"
-        fi
-        if [ -n "$llvm" ] && [ -d "$llvm" ]; then
-            cp -R "$llvm" "$stage/llvm"
-        else
-            echo "  [警告] $plat 未提供随附 LLVM 工具链（设置 NSOAR_LLVM_DIR 后可重打）"
-        fi
+    if [ "${NSOAR_SKIP_LLVM:-0}" != "1" ] && [ -n "${NSOAR_LLVM_DIR:-}" ] && [ -d "${NSOAR_LLVM_DIR}" ]; then
+        cp -R "$NSOAR_LLVM_DIR" "$stage/llvm"
     fi
 
     zipname="nsoar-v${VERSION}-${plat}.zip"

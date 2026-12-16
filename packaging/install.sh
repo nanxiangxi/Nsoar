@@ -80,5 +80,19 @@ esac
 
 if [ -x "$BIN_DIR/nsoar" ]; then
     "$BIN_DIR/nsoar" version || true
+    if ! "$BIN_DIR/nsoar" toolchain verify >/dev/null 2>&1; then
+        cat <<'EOF'
+提示: 未找到可用的 LLVM 工具链（clang / lld / llvm-ar）。
+      编译用户程序前请先安装 LLVM：
+        macOS:  xcode-select --install   或 brew install llvm
+        Linux:  sudo apt install clang lld llvm   （Debian / Ubuntu）
+                sudo dnf install clang lld llvm   （Fedora / RHEL）
+      Windows: 安装 LLVM 发行版与 VS 生成工具，或使用 llvm-mingw 并设置 NSOAR_TOOLCHAIN。
+      也可以设置 NSOAR_TOOLCHAIN=<LLVM 根目录>，或用
+        nsoar toolchain bundle --from <LLVM 根目录>
+      把工具链放到安装根目录的 llvm/ 下。
+      安装完成后可用 nsoar doctor 复查环境。
+EOF
+    fi
 fi
 echo "Nsoar $VERSION 安装完成: $HOME_DIR"

@@ -237,7 +237,9 @@ LLVM 工具链解析顺序（先命中先用）：
 3. `CLANG_PATH`（直接指向 clang）；
 4. 系统 `PATH`（兜底，版本不受控）。
 
-使用随附工具链时，若存在 `VERSION` 文件会校验 `clang --version` 与其一致，不一致直接失败（保证可复现）。目标机器**不需要**安装 LLVM / Visual Studio / Windows SDK。
+使用随附工具链时，若存在 `VERSION` 文件会校验 `clang --version` 与其一致，不一致直接失败（保证可复现）。如果 `<安装根>/llvm/` 下是一套完整的随附工具链（例如用 `nsoar toolchain bundle` 从 llvm-mingw / musl 工具链复制而来），目标机器**不需要**另外安装 LLVM / Visual Studio / Windows SDK。
+
+发布压缩包默认**不含** `llvm/`：此时使用 `NSOAR_TOOLCHAIN` 指定的工具链、`CLANG_PATH`，或系统 `PATH` 中的 clang（Linux 还需要 `lld` 与 `llvm-ar`）。
 
 ## 10. 退出码
 

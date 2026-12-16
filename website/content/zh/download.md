@@ -3,7 +3,7 @@ title: 下载与安装
 layout: page
 ---
 
-<p class="dl-lead">v0.0.1 · 2026-12-15 · 解压即用，无需编译标准库</p>
+<p class="dl-lead">v0.0.1 · 2026-12-16 · 编译器 + 标准库 + 运行时</p>
 
 ## 一键安装
 
@@ -22,15 +22,37 @@ layout: page
 </div>
 </div>
 
-<p class="install-note">脚本会下载对应平台的压缩包，解压到 <code>~/.nsoar</code>，并把 <code>bin</code> 目录加入 PATH。</p>
+<p class="install-note">脚本会下载对应平台的压缩包，解压到 <code>~/.nsoar</code>，并把 <code>bin</code> 目录加入 PATH。安装脚本不会安装 LLVM 工具链：如果本机没有可用的 <code>clang</code> / <code>lld</code> / <code>llvm-ar</code>，安装完成后会给出安装提示。</p>
 
 ## 安装后验证
 
 ```bash
 nsoar version
+nsoar doctor
 ```
 
-然后按 [快速开始](guide/01_基础/00-quickstart.html) 写第一个程序。
+`nsoar doctor` 会逐项检查编译器、LLVM 工具链、标准库与缓存。然后按 [快速开始](guide/01_基础/00-quickstart.html) 写第一个程序。
+
+## 前置条件：LLVM 工具链
+
+编译用户程序需要本机的 LLVM 工具链（`clang`、`lld`、`llvm-ar`）。发布压缩包里**不包含** LLVM，只含 Nsoar 自身的编译器、标准库与运行时。
+
+安装 LLVM 的方式（任选其一）：
+
+| 平台 | 安装方式 |
+|---|---|
+| macOS | `xcode-select --install`（提供 clang）；或 `brew install llvm` |
+| Debian / Ubuntu | `sudo apt install clang lld llvm` |
+| Fedora / RHEL | `sudo dnf install clang lld llvm` |
+| Windows | 安装 [LLVM 发行版](https://github.com/llvm/llvm-project/releases)（clang / lld / llvm-ar）以及 VS 生成工具；或使用 llvm-mingw，并把它的根目录设为 `NSOAR_TOOLCHAIN` |
+
+也可以把一份 LLVM 工具链复制为随附布局，之后自动优先使用：
+
+```bash
+nsoar toolchain bundle --from <LLVM 根目录>   # 复制到 <安装根>/llvm/
+```
+
+工具链查找顺序：`NSOAR_TOOLCHAIN` → 随附目录（`<安装根>/llvm/`）→ `CLANG_PATH` → 系统 `PATH`。用 `nsoar toolchain info` 可以查看当前命中的来源与版本。
 
 ## 手动下载
 
@@ -43,7 +65,7 @@ nsoar version
 | Linux | x64 | [nsoar-v0.0.1-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip) |
 | Linux | ARM64 | [nsoar-v0.0.1-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-arm64.zip) |
 
-每个压缩包含编译器（`bin/`）、标准库（`pkg/`）、运行时（`lib/runtime/`）与随附工具链（`llvm/`）；解压后把 `bin/` 加入 PATH 即可。
+每个压缩包的布局：编译器（`bin/`）、标准库源码（`pkg/std/`）、运行时源码（`lib/runtime/`）。解压后把 `bin/` 加入 PATH 即可；LLVM 工具链需另行提供（见上一节）。
 
 ## 平台支持
 
@@ -57,7 +79,7 @@ nsoar version
 | HarmonyOS | ARM64 | 即将推出 |
 | 其他（FreeBSD / NetBSD / OpenBSD / RISC-V / LoongArch 等） | — | 交叉编译已具备，验证中 |
 
-**系统要求**：Windows 10 / 11 · macOS 12+ · Linux glibc 2.31+。
+**系统要求**：Windows 10 / 11 · macOS 12+ · Linux glibc 2.31+；外加可用的 LLVM 工具链（`clang`、`lld`、`llvm-ar`）。
 
 ## 更新记录
 

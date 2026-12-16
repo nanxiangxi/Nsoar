@@ -3,7 +3,7 @@ title: Changelog
 layout: page
 ---
 
-## v0.0.1 — 2026-12-15
+## v0.0.1 — 2026-12-16
 
 First public release.
 

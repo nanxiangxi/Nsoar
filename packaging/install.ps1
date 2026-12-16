@@ -1,11 +1,14 @@
-# Nsoar 安装脚本（Windows / PowerShell）
+# Nsoar install script (Windows / PowerShell)
 #
-# 用法:
+# Usage:
 #   powershell -c "irm https://github.com/nanxiangxi/Nsoar/releases/latest/download/install.ps1 | iex"
 #
-# 环境变量:
-#   NSOAR_VERSION   指定版本（默认取最新 release）
-#   NSOAR_HOME      安装目录（默认 %USERPROFILE%\.nsoar）
+# Environment variables:
+#   NSOAR_VERSION   version to install (default: latest release)
+#   NSOAR_HOME      install directory (default: %USERPROFILE%\.nsoar)
+#
+# This file is ASCII-only on purpose: Windows PowerShell 5.1 parses BOM-less
+# script files as ANSI, so non-ASCII text here would break when run from disk.
 $ErrorActionPreference = "Stop"
 
 $repo = "nanxiangxi/Nsoar"
@@ -15,27 +18,27 @@ if (-not $version) {
     $version = $rel.tag_name.TrimStart("v")
 }
 if (-not $version) {
-    throw "无法获取最新版本，请用 NSOAR_VERSION 指定版本"
+    throw "Could not resolve the latest version; set NSOAR_VERSION explicitly."
 }
 
 $arch = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
 $archName = switch ("$arch") {
     "X64"   { "amd64" }
     "Arm64" { "arm64" }
-    default { throw "不支持的架构: $arch" }
+    default { throw "Unsupported architecture: $arch" }
 }
 
 $asset = "nsoar-v$version-windows-$archName.zip"
 $url = "https://github.com/$repo/releases/download/v$version/$asset"
-$homeDir = if ($env:NSOAR_HOME) { $env:NSOAR_HOME } else { Join-Path $env:USERPROFILE ".nsoar" } }
+$homeDir = if ($env:NSOAR_HOME) { $env:NSOAR_HOME } else { Join-Path $env:USERPROFILE ".nsoar" }
 
-Write-Host "下载 $asset ..."
+Write-Host "Downloading $asset ..."
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("nsoar-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     $zip = Join-Path $tmp $asset
     Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-    Write-Host "解压到 $homeDir ..."
+    Write-Host "Extracting to $homeDir ..."
     New-Item -ItemType Directory -Path $homeDir -Force | Out-Null
     Expand-Archive -Path $zip -DestinationPath $homeDir -Force
 } finally {
@@ -47,11 +50,22 @@ $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (($userPath -split ";") -notcontains $binDir) {
     $newPath = if ($userPath) { $userPath.TrimEnd(";") + ";" + $binDir } else { $binDir }
     [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-    Write-Host "已把 $binDir 加入用户 PATH（新开终端生效）"
+    Write-Host "Added $binDir to the user PATH (open a new terminal to pick it up)."
 }
 
 $nsoar = Join-Path $binDir "nsoar.exe"
+$toolchainOk = $false
 if (Test-Path $nsoar) {
     & $nsoar version
+    & $nsoar toolchain verify *> $null
+    $toolchainOk = ($LASTEXITCODE -eq 0)
 }
-Write-Host "Nsoar $version 安装完成: $homeDir"
+if (-not $toolchainOk) {
+    Write-Host "Note: no usable LLVM toolchain (clang / lld / llvm-ar) was found."
+    Write-Host "      Compiling user programs needs LLVM:"
+    Write-Host "        - install an LLVM release (https://github.com/llvm/llvm-project/releases) and the VS Build Tools;"
+    Write-Host "        - or use llvm-mingw and point the NSOAR_TOOLCHAIN env var at its root;"
+    Write-Host "        - or run: nsoar toolchain bundle --from <LLVM root>  (copies to <install root>\llvm\)"
+    Write-Host "      Run 'nsoar doctor' after installing LLVM to re-check the setup."
+}
+Write-Host "Nsoar $version installed: $homeDir"

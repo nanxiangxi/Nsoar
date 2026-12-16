@@ -3,7 +3,7 @@ title: Download
 layout: page
 ---
 
-<p class="dl-lead">v0.0.1 · 2026-12-15 · standard library included</p>
+<p class="dl-lead">v0.0.1 · 2026-12-16 · compiler + standard library + runtime</p>
 
 ## Quick install
 
@@ -22,15 +22,37 @@ layout: page
 </div>
 </div>
 
-<p class="install-note">The script downloads the archive for your platform, extracts it to <code>~/.nsoar</code>, and adds <code>bin</code> to PATH.</p>
+<p class="install-note">The script downloads the archive for your platform, extracts it to <code>~/.nsoar</code>, and adds <code>bin</code> to PATH. It does not install an LLVM toolchain: if no usable <code>clang</code> / <code>lld</code> / <code>llvm-ar</code> is found, the script prints installation hints.</p>
 
 ## Verify
 
 ```bash
 nsoar version
+nsoar doctor
 ```
 
-Then follow the [Quick start](guide/00-quickstart.html).
+`nsoar doctor` checks the compiler, LLVM toolchain, standard library and cache. Then follow the [Quick start](guide/00-quickstart.html).
+
+## Prerequisite: LLVM toolchain
+
+Compiling user programs needs a local LLVM toolchain (`clang`, `lld`, `llvm-ar`). The release archives do **not** include LLVM — they contain the Nsoar compiler, standard library and runtime only.
+
+Install LLVM with any of:
+
+| Platform | How |
+|---|---|
+| macOS | `xcode-select --install` (provides clang), or `brew install llvm` |
+| Debian / Ubuntu | `sudo apt install clang lld llvm` |
+| Fedora / RHEL | `sudo dnf install clang lld llvm` |
+| Windows | Install the [LLVM release](https://github.com/llvm/llvm-project/releases) (clang / lld / llvm-ar) plus the VS Build Tools; or use llvm-mingw and point `NSOAR_TOOLCHAIN` at its root |
+
+You can also copy an LLVM toolchain into the bundled layout so it is preferred automatically:
+
+```bash
+nsoar toolchain bundle --from <LLVM root>   # copies to <install root>/llvm/
+```
+
+Toolchain lookup order: `NSOAR_TOOLCHAIN` → bundled dir (`<install root>/llvm/`) → `CLANG_PATH` → system `PATH`. Use `nsoar toolchain info` to see which source and version is in use.
 
 ## Manual download
 
@@ -43,7 +65,7 @@ Then follow the [Quick start](guide/00-quickstart.html).
 | Linux | x64 | [nsoar-v0.0.1-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip) |
 | Linux | ARM64 | [nsoar-v0.0.1-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-arm64.zip) |
 
-Each archive contains the compiler (`bin/`), the standard library (`pkg/`), the runtime (`lib/runtime/`) and the bundled toolchain (`llvm/`).
+Each archive contains the compiler (`bin/`), standard library sources (`pkg/std/`) and runtime sources (`lib/runtime/`). Add `bin/` to PATH after extracting; the LLVM toolchain must be provided separately (see above).
 
 ## Platform support
 
@@ -57,7 +79,7 @@ Each archive contains the compiler (`bin/`), the standard library (`pkg/`), the 
 | HarmonyOS | ARM64 | Coming soon |
 | Others (FreeBSD / NetBSD / OpenBSD / RISC-V / LoongArch …) | — | Cross-compilation ready, verification in progress |
 
-**Requirements**: Windows 10 / 11 · macOS 12+ · Linux glibc 2.31+.
+**Requirements**: Windows 10 / 11 · macOS 12+ · Linux glibc 2.31+, plus a working LLVM toolchain (`clang`, `lld`, `llvm-ar`).
 
 ## Changelog
 
