@@ -22,7 +22,7 @@ layout: page
 </div>
 </div>
 
-<p class="install-note">The script downloads the archive for your platform, extracts it to <code>~/.nsoar</code>, and adds <code>bin</code> to PATH. It does not install an LLVM toolchain: if no usable <code>clang</code> / <code>lld</code> / <code>llvm-ar</code> is found, the script prints installation hints.</p>
+<p class="install-note">The script downloads the archive for your platform, extracts it to <code>~/.nsoar</code>, and adds <code>bin</code> to PATH (open a new terminal and the <code>nsoar</code> command works directly). It does not install an LLVM toolchain: if no usable <code>clang</code> / <code>lld</code> / <code>llvm-ar</code> is found, the script prints installation hints.</p>
 
 ## Verify
 

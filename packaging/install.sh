@@ -99,7 +99,7 @@ case ":${PATH}:" in
     *)
         changed=0
         # 已存在的常见配置文件都加上（用户可能切换 shell）。
-        for f in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+        for f in "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bashrc" "$HOME/.zprofile" "$HOME/.zshrc"; do
             if [ -f "$f" ] && ! grep -qF "$BIN_DIR" "$f" 2>/dev/null; then
                 printf '\n# nsoar\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$f"
                 changed=1

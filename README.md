@@ -33,7 +33,7 @@ Windows（PowerShell）：
 powershell -c "irm https://github.com/nanxiangxi/Nsoar/releases/latest/download/install.ps1 | iex"
 ```
 
-也可以从 [Releases](https://github.com/nanxiangxi/Nsoar/releases) 手动下载 `nsoar-v<version>-<platform>.zip`。安装脚本会把编译器解压到 `~/.nsoar` 并把 `bin/` 加入 PATH。
+也可以从 [Releases](https://github.com/nanxiangxi/Nsoar/releases) 手动下载 `nsoar-v<version>-<platform>.zip`。安装脚本会把编译器解压到 `~/.nsoar` 并把 `bin/` 加入 PATH；重新打开终端后，直接执行 `nsoar` 即可。
 
 发布压缩包包含编译器（`bin/`）、标准库源码（`pkg/std/`）与运行时源码（`lib/runtime/`），**不包含** LLVM 工具链。编译用户程序需要本机的 `clang` / `lld` / `llvm-ar`（macOS：`xcode-select --install`；Debian/Ubuntu：`sudo apt install clang lld llvm`；Windows：安装 LLVM 发行版与 VS 生成工具，或使用 llvm-mingw 并设置 `NSOAR_TOOLCHAIN`）。安装后用 `nsoar doctor` 检查环境。详见[下载与安装](https://www.nsaor.cc/zh/download.html)。
 

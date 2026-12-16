@@ -22,7 +22,7 @@ layout: page
 </div>
 </div>
 
-<p class="install-note">脚本会下载对应平台的压缩包，解压到 <code>~/.nsoar</code>，并把 <code>bin</code> 目录加入 PATH。安装脚本不会安装 LLVM 工具链：如果本机没有可用的 <code>clang</code> / <code>lld</code> / <code>llvm-ar</code>，安装完成后会给出安装提示。</p>
+<p class="install-note">脚本会下载对应平台的压缩包，解压到 <code>~/.nsoar</code>，并把 <code>bin</code> 目录加入 PATH（重新打开终端后 <code>nsoar</code> 命令即可直接使用）。安装脚本不会安装 LLVM 工具链：如果本机没有可用的 <code>clang</code> / <code>lld</code> / <code>llvm-ar</code>，安装完成后会给出安装提示。</p>
 
 ## 安装后验证
 
