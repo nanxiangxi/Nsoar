@@ -1,0 +1,47 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define i64 @twice(i64 %x) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %x
+    %v41 = val_ref %x
+    %v42 = add %v40, %v41
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v42
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %id = val_decl UserID, 7
+    %v43 = val_ref %id
+    %v45 = call string @fmt.ToString_i64(%v43)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    %a = val_decl Small, 100
+    %v47 = val_ref %a
+    %v48 = call i64 @twice(%v47)
+    %s = val_decl Small, %v48
+    %v49 = val_ref %s
+    %v51 = call string @fmt.ToString_i64(%v49)
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    %d = val_decl Distance, 2.5
+    %v53 = val_ref %d
+    %v54 = mul %v53, 2
+    %v55 = fptosi %v54 to i64
+    %v56 = call string @fmt.ToString_i64(%v55)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    %w = val_decl Small, 10
+    %v58 = val_ref %w
+    %e = val_decl Distance, %v58
+    %v59 = val_ref %e
+    %v61 = call string @fmt.ToString_i64(%v59)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    scope_end %fn_exit pops=0 vars=[id a s d w e]
+    ret void
+}
+

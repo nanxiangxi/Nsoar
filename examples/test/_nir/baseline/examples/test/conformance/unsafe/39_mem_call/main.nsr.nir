@@ -1,0 +1,35 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 0
+
+define i64 @addPair(i64 %a, i64 %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %a
+    %v41 = val_ref %b
+    %v42 = add %v40, %v41
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v42
+}
+
+define void @noteInto(i64 %slot, i64 %v) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define i64 @identityPtr(i64 %p) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v43 = val_ref %p
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v43
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

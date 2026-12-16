@@ -1,0 +1,44 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 3
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = call i64 @nsoar_chan_new(8, c"i8", c"")
+    %ch = val_decl Chan<i64>, %v40
+    %a = val_decl i64, 0
+    %v41 = call void @fmt.Sprintf(@.str.0, 0)
+    %v42 = call string @fmt.ToString_i64(<nil>)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = arr.new i64
+    %opts = val_decl mut []i64, %v44
+    %c = val_decl i64, 0
+    %v45 = val_ref %opts
+    %v46 = arr.push %v45, 0
+    %v47 = val_ref %opts
+    %v48 = arr.get %v47, 0
+    %v49 = call void @fmt.Sprintf(@.str.1, %v48)
+    %v50 = call string @fmt.ToString_i64(<nil>)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = val_ref %ch
+    <nil> = call void @nsoar_chan_close(%v52)
+    %d = val_decl i64, 0
+    %r = val_decl mut i64, 0
+    br 0, label %bb1, label %bb2
+  bb1: [if.then]
+    write %r, 1
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v54 = val_ref %r
+    %v55 = call void @fmt.Sprintf(@.str.2, %v54)
+    %v56 = call string @fmt.ToString_i64(<nil>)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    scope_end %fn_exit pops=1 vars=[ch a opts c d r]
+    ret void
+}
+

@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5.1
+// 设计要求: 没有通配分支时 match 必须覆盖全部选项
+// 判定点: 缺少 Blue 必须编译失败
+
+package main
+
+enum Color
+{
+    Red
+    Green
+    Blue
+}
+
+fn main()
+{
+    val c := Color.Red
+    match c
+    {
+        Color.Red => { }
+        Color.Green => { }
+    }
+}

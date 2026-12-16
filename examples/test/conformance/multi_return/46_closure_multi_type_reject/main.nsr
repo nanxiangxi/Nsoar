@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §5
+// 设计要求: 闭包每个返回值的类型必须与声明位置一致
+// 判定点: 声明 (i64, string) 却返回两个整数必须编译失败
+package main
+
+fn main()
+{
+    val f := fn(a i64) : (i64, string) { r> a, a }
+    val x, y := f(1)
+}

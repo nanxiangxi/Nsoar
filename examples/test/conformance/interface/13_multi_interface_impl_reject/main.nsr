@@ -1,0 +1,23 @@
+// 判定点: 一个类型实现多个接口 impl T : A, B V1 不支持 → 拒绝
+package main
+
+interface A {
+    fn a(self) : i64
+}
+
+interface B {
+    fn b(self) : i64
+}
+
+struct S {
+    v i64
+}
+
+impl S : A, B {
+    fn self a() : i64 {
+        r> self.v
+    }
+}
+
+fn main() {
+}

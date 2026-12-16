@@ -1,0 +1,62 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define i128 @take(i128 %x) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %x
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v40
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %big = val_decl i128, -1
+    %v41 = val_ref %big
+    %v42 = call i128 @take(%v41)
+    %v43 = call string @fmt.ToString_i128(%v42)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    %v45 = struct.new Big
+    struct.set %v45, tag, 0
+    %v46 = val_ref %big
+    struct.set %v45, v0f0, %v46
+    %e = val_decl i8*, %v45
+    %__match_result_47 = val_decl mut i64, 0
+    %v48 = val_ref %e
+    %v49 = struct.get %v48, tag
+    %v50 = icmp eq %v49, 0
+    br %v50, label %bb2, label %bb4
+  bb1: [match.merge]
+    %v54 = val_ref %__match_result_47
+    %r = val_decl i64, %v54
+    %v55 = val_ref %r
+    %v56 = call string @fmt.ToString_i64(%v55)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    %v58 = arr.new i128
+    %v59 = val_ref %big
+    arr.set %v58, 0, %v59
+    %xs = val_decl []i128, %v58
+    %v60 = val_ref %xs
+    %v61 = arr.get %v60, 0
+    %v62 = call string @fmt.ToString_i128(%v61)
+    %v63 = call void @fmt.Println_string(%v62)
+    <nil> = call void @nsoar_string_release(%v62)
+    scope_end %fn_exit pops=1 vars=[big e r xs]
+    ret void
+  bb2: [match.case.0]
+    %v52 = struct.get %v48, v
+    %__pat_1 = val_decl i128, %v52
+    %v53 = val_ref %__pat_1
+    write %__match_result_47, %v53
+    br label %bb1
+  bb3: [match.case.1]
+    write %__match_result_47, 0
+    br label %bb1
+  bb4: [match.cmp.1]
+    %v51 = icmp eq %v49, 1
+    br %v51, label %bb3, label %bb1
+}
+

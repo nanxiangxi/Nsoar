@@ -1,0 +1,24 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call void @lib.Wrap(42)
+    %b = val_decl i64
+    %v41 = val_ref %b
+    %v42 = call void @lib.Unwrap(%v41)
+    %v43 = call string @fmt.ToString_i64(<nil>)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    %v45 = call void @lib.Wrap(@.str.0)
+    %s = val_decl i64
+    %v46 = val_ref %s
+    %v47 = call void @lib.Unwrap(%v46)
+    %v48 = call string @fmt.ToString_i64(<nil>)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    scope_end %fn_exit pops=0 vars=[b s]
+    ret void
+}
+

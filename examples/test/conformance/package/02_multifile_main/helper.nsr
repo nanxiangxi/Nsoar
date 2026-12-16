@@ -1,0 +1,12 @@
+package main
+
+// 本包共享（camelCase）：同包其他文件可调用
+fn greetingMsg() : string
+{
+    r> "hello"
+}
+
+fn twiceValue(x i64) : i64
+{
+    r> x * 2
+}

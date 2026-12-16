@@ -1,0 +1,23 @@
+package main
+impt "fmt"
+impt "crypto"
+impt "hash"
+impt "strlib"
+fn main()
+{
+    fmt.Println(crypto.HmacSha256Hex("Jefe", "what do ya want for nothing?"))
+    val mut k := ""
+    val mut i := 0
+    for i < 20
+    {
+        k = k + strlib.FromRune(0x0b)
+        i = i + 1
+    }
+    fmt.Println(crypto.HmacSha256Hex(k, "Hi There"))
+    fmt.Println(hash.Sha256Hex("a" + strlib.FromRune(0) + "b"))
+    val r := crypto.RandomBytes(32)
+    fmt.Println(fmt.ToString(crypto.Available()))
+    fmt.Println(fmt.ToString(r.len()))
+    fmt.Println(fmt.ToString(crypto.EqualConstantTime(r, r)))
+    fmt.Println(fmt.ToString(crypto.EqualConstantTime(r, r + "x")))
+}

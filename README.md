@@ -9,6 +9,7 @@ Nsoar 是一门编译时内存安全语言。语言的抽象层建立在物理�
 | `src/` | 编译器源码（Go）：lexer / parser / semantic / NIR / codegen / CLI |
 | `Nsoar/pkg/std/` | 标准库（28 个包） |
 | `website/` | 官网与文档站（文档内容在 `website/content/`，由 Nsoar 自举生成器构建） |
+| `examples/` | 测试与基准：`test/conformance`（语法符合性用例）、`bench/`（Nsoar / Go / Rust 基准）、`demo/` 与 `tools/` |
 
 ## 构建编译器
 

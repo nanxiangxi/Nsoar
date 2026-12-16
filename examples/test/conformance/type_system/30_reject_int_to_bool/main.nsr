@@ -1,0 +1,9 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md §5
+// 设计要求: 整数与布尔不同类，整数不能隐式赋值给 bool
+// 判定点: val b bool = 1 应报声明类型不兼容
+package main
+
+fn main()
+{
+    val b bool = 1
+}

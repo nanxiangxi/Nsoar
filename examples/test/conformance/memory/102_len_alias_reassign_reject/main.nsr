@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §3（静态边界证明）
+//          + docs/语言文档/05_内存管理/README.md §8（越界 = 编译错误）
+// 设计要求: `val n := xs.len()` 只在 n **不被写回**时才等于 xs 的长度。
+//           n 一旦被重新赋值，循环条件的上界就是运行期的任意值，
+//           继续沿用「n 是 len」的等式会把边界证明建立在失效的假设上。
+//           安全方向必须是拒绝，不是放行。
+// 判定点: 本文件**必须编译失败**。若被放行，`f(a, 100)` 会读到 a 之后
+//         的堆内存（数组只有 1 个元素，循环却跑到 100 次）。
+package main
+impt "fmt"
+
+fn bad(xs []i64, big i64) : i64
+{
+    val mut n := xs.len()
+    n = big
+    val mut i := 0
+    val mut s := 0
+    for i < n
+    {
+        s = s + xs[i]
+        i = i + 1
+    }
+    r> s
+}
+
+fn main()
+{
+    val a := [10]
+    fmt.Println(fmt.ToString(bad(a, 100)))
+}

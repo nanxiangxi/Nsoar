@@ -1,0 +1,19 @@
+package geo
+
+struct Point
+{
+    x i64
+}
+
+impl Point
+{
+    fn New(x i64) : Point
+    {
+        r> Point { x: x }
+    }
+
+    fn self Get() : i64
+    {
+        r> self.x
+    }
+}

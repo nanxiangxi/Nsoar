@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/21_embed.md §3、§9
+// 设计要求: 匹配到多个文件不能赋给 string。
+// 判定点: 编译失败
+package main
+
+embed("*.txt")
+val Bad string = ""
+
+fn main()
+{
+}

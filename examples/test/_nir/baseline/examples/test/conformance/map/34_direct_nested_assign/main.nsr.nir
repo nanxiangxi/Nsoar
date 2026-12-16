@@ -1,0 +1,29 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = map.new string, i8*
+    %v41 = arr.new i64
+    arr.set %v41, 0, 1
+    arr.set %v41, 1, 2
+    arr.set %v41, 2, 3
+    %v42 = alloca i64
+    store %v41, %v42
+    %v43 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v40, @.str.0, %v43, c"ai", 8)
+    %m = val_decl mut map[string][]i64, %v40
+    %v44 = val_ref %m
+    %v45 = map.get %v44, @.str.0
+    arr.set %v45, 0, 9
+    %v46 = val_ref %m
+    %v47 = map.get %v46, @.str.0
+    %v48 = arr.get %v47, 0
+    %v49 = call string @fmt.ToString_i64(%v48)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    scope_end %fn_exit pops=1 vars=[m]
+    ret void
+}
+

@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1、02_function.md
+// 设计要求: 标量类型（i64/f64/bool/窄整数）没有方法；用户方法只挂在结构体/枚举上。
+// 判定点: `f().noSuchMethod()`（f 返回 i64）必须编译错误；旧实现因方法存在性
+//         检查只覆盖内建容器而跳过标量，一路走到 codegen 生成非法 LLVM IR
+//         （「生成的 LLVM IR 无效（编译器缺陷）」），用户看不出是方法名拼错。
+package main
+impt "fmt"
+
+fn f() : i64
+{
+    r> 1
+}
+
+fn main()
+{
+    val x := f().noSuchMethod()
+    fmt.Println(fmt.ToString(x))
+}

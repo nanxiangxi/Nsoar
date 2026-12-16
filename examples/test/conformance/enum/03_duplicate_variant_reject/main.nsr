@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §3.1
+// 设计要求: 同一枚举内选项不能重复
+// 判定点: 编译失败，报告选项 'Pending' 重复
+
+package main
+
+enum Status
+{
+    Pending
+    Pending
+}
+
+fn main()
+{
+}

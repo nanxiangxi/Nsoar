@@ -1,0 +1,21 @@
+// RFC 8439 §2.8.2 向量 + 解密 + tag 篡改。
+package main
+impt "crypto"
+impt "fmt"
+impt "hex"
+impt "strlib"
+fn main()
+{
+    fmt.Println(fmt.ToString(crypto.ChaCha20Poly1305Available()))
+    val key, a := hex.Decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    val nonce, b := hex.Decode("070000004041424344454647")
+    val aad, c := hex.Decode("50515253c0c1c2c3c4c5c6c7")
+    val pt := "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    val blob := crypto.ChaCha20Poly1305Encrypt(key, nonce, aad, pt) !> { r> "E:" + error }
+    fmt.Println(hex.Encode(blob))
+    val back := crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, blob) !> { r> "E:" + error }
+    fmt.Println(fmt.ToString(back == pt))
+    val bad := strlib.SubStr(blob, 0, blob.len() - 1) + strlib.FromRune(0)
+    fmt.Println(crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, bad) !> { r> "E:" + error })
+    fmt.Println(crypto.ChaCha20Poly1305Encrypt("short", nonce, aad, pt) !> { r> "E:" + error })
+}

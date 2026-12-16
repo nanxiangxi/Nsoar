@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: 类型参数不仅数量一致，位置也必须与结构体模板逐一对应
+// 判定点: impl<A, B> Pair<B, A> 编译报错（部分特化/位置不匹配）
+
+package main
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+impl<A, B> Pair<B, A>
+{
+    fn self swapped() : B
+    {
+        r> self.first
+    }
+}
+
+fn main()
+{
+}

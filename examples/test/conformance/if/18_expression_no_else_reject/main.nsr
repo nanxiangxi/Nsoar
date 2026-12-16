@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §3
+// 设计要求: 值位置 if 必须包含 else
+// 判定点: 无 else 的 if 表达式必须编译失败
+
+package main
+
+fn main()
+{
+    val r := if false
+    {
+        y> 1
+    }
+}

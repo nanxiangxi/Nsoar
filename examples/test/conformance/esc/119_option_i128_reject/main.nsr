@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5（Option<T> 类型实参）
+// 设计要求: Option 块固定 16 字节，128 位 value 装不下 → 编译期拒绝
+// 判定点: Option<i128> 声明/构造报「Option 元素类型不能是 128 位整数」
+package main
+
+fn main()
+{
+    val big i128 = 170141183460469231731687303715884105727
+    val o Option<i128> = Option.Some(big)
+}

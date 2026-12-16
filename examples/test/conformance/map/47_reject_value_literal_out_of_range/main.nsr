@@ -1,0 +1,9 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §2
+// 设计要求: Map 值字面量只在值类型可表示时窄化，越界必须报错
+// 判定点: map[string]i8 = {"a": 200} 必须编译失败
+package main
+
+fn main()
+{
+    val m map[string]i8 = {"a": 200}
+}

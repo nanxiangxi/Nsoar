@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §2
+// 设计要求: extern 不能带错误类型（外部函数没有 Nsoar 错误语义）
+// 判定点: extern fn f() !E 编译失败
+package main
+
+type Err enum {
+    Bad
+}
+
+extern fn f() !Err
+
+fn main()
+{
+}

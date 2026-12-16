@@ -1,0 +1,11 @@
+{"ts":1000,"level":"info","path":"/a","status":200,"latency_ms":12}
+{"ts":1010,"level":"info","path":"/a","status":200,"latency_ms":8}
+{"ts":1020,"level":"warn","path":"/b","status":404,"latency_ms":30}
+{"ts":1030,"level":"error","path":"/c","status":500,"latency_ms":120}
+{"ts":1040,"level":"info","path":"/b","status":200,"latency_ms":5}
+{"ts":1050,"level":"info","path":"/a","status":200,"latency_ms":7}
+not json
+{"ts":1060,"level":"warn","path":"/c","status":404,"latency_ms":40}
+{"ts":1070,"level":"info","path":"/a","status":200,"latency_ms":9}
+{"ts":1080,"level":"error","path":"/d","status":500,"latency_ms":200}
+{"ts":1090,"level":"info","path":"/d","status":200,"latency_ms":6}

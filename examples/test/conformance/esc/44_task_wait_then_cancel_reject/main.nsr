@@ -1,0 +1,19 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §3.3
+// 设计要求: wait() 消耗句柄，之后任何使用（包括 cancel）都是编译错误
+// 判定点: wait 后调用 cancel 报错「任务句柄已被 wait() 消费」
+
+package main
+
+fn work() : i64
+{
+    r> 1
+}
+
+fn main()
+{
+    scope {
+        val t := spawn work()
+        val v := t.wait()!
+        t.cancel()
+    }
+}

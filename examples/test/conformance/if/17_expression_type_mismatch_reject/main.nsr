@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §3
+// 设计要求: 所有分支 y> 的值类型必须一致
+// 判定点: i64 与 string 混合必须编译失败
+
+package main
+
+fn main()
+{
+    val r := if true
+    {
+        y> 1
+    }
+    else
+    {
+        y> "s"
+    }
+}

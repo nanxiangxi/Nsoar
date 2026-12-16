@@ -1,0 +1,69 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 1
+
+define i8* @wrap(i8* %p) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = struct.new Box
+    %v41 = val_ref %p
+    struct.set %v40, inner, %v41
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v40
+}
+
+define i8* @readLoop(i8* %pos) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    br label %bb2
+  bb2: [for.body]
+    %v42 = val_ref %pos
+    %v43 = struct.get %v42, n
+    %v44 = icmp sgt %v43, 100
+    br %v44, label %bb5, label %bb6
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v52 = val_ref %pos
+    %v53 = call i8* @wrap(%v52)
+    scope_end %fn_exit pops=0 vars=[i]
+    ret %v53
+  bb5: [if.then]
+    %v45 = val_ref %pos
+    %v46 = call i8* @wrap(%v45)
+    scope_end %fn_exit pops=0 vars=[i]
+    ret %v46
+  bb6: [if.else]
+    br label %bb7
+  bb7: [if.merge]
+    %v47 = val_ref %i
+    %v48 = icmp sgt %v47, 3
+    br %v48, label %bb8, label %bb9
+  bb8: [if.then]
+    br label %bb4
+  bb9: [if.else]
+    br label %bb10
+  bb10: [if.merge]
+    %v49 = val_ref %i
+    %v50 = add %v49, 1
+    write %i, %v50
+    br label %bb3
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v54 = struct.new P
+    struct.set %v54, s, @.str.0
+    struct.set %v54, n, 5
+    %v55 = call i8* @readLoop(%v54)
+    %r = val_decl i8*, %v55
+    %v56 = call string @fmt.ToString_i64(0)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    scope_end %fn_exit pops=0 vars=[r]
+    ret void
+}
+

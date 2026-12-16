@@ -1,0 +1,5 @@
+package main
+fn Shared(x i64) : i64
+{
+ r> x + 1
+}

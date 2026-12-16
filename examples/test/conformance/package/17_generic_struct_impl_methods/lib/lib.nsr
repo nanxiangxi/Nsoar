@@ -1,0 +1,17 @@
+package lib
+
+// 跨包泛型结构体 + 泛型 impl：静态构造与实例方法
+
+struct Box<T> {
+    value T
+}
+
+impl<T> Box<T> {
+    fn New(v T) : Box<T> {
+        r> Box<T> { value: v }
+    }
+
+    fn self Get() : T {
+        r> self.value
+    }
+}

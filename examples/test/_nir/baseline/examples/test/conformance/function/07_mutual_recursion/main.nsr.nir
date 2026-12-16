@@ -1,0 +1,52 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 0
+
+define i1 @is_even(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %n
+    %v41 = icmp eq %v40, 0
+    br %v41, label %bb1, label %bb2
+  bb1: [if.then]
+    scope_end %fn_exit pops=0 vars=[]
+    ret true
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v42 = val_ref %n
+    %v43 = sub %v42, 1
+    %v44 = call i1 @is_odd(%v43)
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v44
+}
+
+define i1 @is_odd(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v45 = val_ref %n
+    %v46 = icmp eq %v45, 0
+    br %v46, label %bb1, label %bb2
+  bb1: [if.then]
+    scope_end %fn_exit pops=0 vars=[]
+    ret false
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v47 = val_ref %n
+    %v48 = sub %v47, 1
+    %v49 = call i1 @is_even(%v48)
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v49
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v50 = call i1 @is_even(10)
+    %v51 = call string @fmt.ToString_i1(%v50)
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

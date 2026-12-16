@@ -1,0 +1,23 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call void @exportedtypes.GetID()
+    %id = val_decl exportedtypes.ExportedID
+    %v41 = val_ref %id
+    %v43 = call string @fmt.ToString_i64(%v41)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    %v45 = val_ref %id
+    %v46 = call void @exportedtypes.NextID(%v45)
+    %next = val_decl exportedtypes.ExportedID
+    %v47 = val_ref %next
+    %v49 = call string @fmt.ToString_i64(%v47)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    scope_end %fn_exit pops=0 vars=[id next]
+    ret void
+}
+

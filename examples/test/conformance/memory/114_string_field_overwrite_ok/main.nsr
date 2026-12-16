@@ -1,0 +1,22 @@
+// 设计来源: docs/开发流程/内存管理/设计-S8编译期泄漏闭合证明.md（字符串 ARC）
+// 设计要求: 字符串字段被整体覆盖是**合法**的——字符串逐引用 ARC，旧值自动
+//           release，不构成泄漏；S8 只对无 ARC 的容器本体（数组/Map）报泄漏。
+// 判定点: `b = B{ s: "b"+"c", ... }` 覆盖字符串字段 s，编译必须通过。
+package main
+impt "fmt"
+
+struct B
+{
+    s string
+    n i64
+}
+
+fn main()
+{
+    val mut b := B { s: "a", n: 1 }
+    if b.n > 0
+    {
+        b = B { s: "b" + "c", n: 2 }
+    }
+    fmt.Println(b.s)
+}

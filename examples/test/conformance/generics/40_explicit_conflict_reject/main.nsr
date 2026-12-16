@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §5
+// 设计要求: 显式类型实参与实参推断不一致时必须报告（显式优先 + 不一致诊断）
+// 判定点: identity<i64>("s") 报实参类型与显式类型参数不一致
+
+package main
+
+fn identity<T>(x T) : T
+{
+    r> x
+}
+
+fn main()
+{
+    val a := identity<i64>("s")
+}

@@ -1,0 +1,73 @@
+// 纯 Nsoar ChaCha20-Poly1305 回落路径：静态 musl（Android NDK / HarmonyOS /
+// linux-musl-*）上 `dlopen libcrypto` 必然失败，平台后端不可用，此时必须由
+// std/crypto 的纯 Nsoar 实现顶上，且**输出与平台后端逐字节一致**。
+//
+// 判定点:
+//   1. 后端可用性如实上报（ChaCha20Poly1305Backend），但公开 API 恒可用；
+//   2. RFC 8439 §2.8.2 向量（加密输出 + 往返 + 篡改拒绝）；
+//   3. 边界：空明文 / 空 aad / 非 ASCII / 跨 64B 块的长明文；
+//   4. 参数校验：短 key / 短 nonce / 截断密文 都要如实报错。
+//
+// 平台无关：本用例不使用 skip_target，任何平台都跑（后端在就用后端，
+// 不在就用纯实现），两条路径共用同一组断言 —— 这样纯实现永远不会
+// 「只在特定平台才被验证」。
+package main
+impt "crypto"
+impt "fmt"
+impt "hex"
+impt "strlib"
+
+fn main()
+{
+    // 1) 公开可用性恒为 true；后端可用性是诊断信息，两种取值都合法。
+    fmt.Println(fmt.ToString(crypto.ChaCha20Poly1305Available()))
+
+    // 2) RFC 8439 §2.8.2
+    val key, a := hex.Decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    val nonce, b := hex.Decode("070000004041424344454647")
+    val aad, c := hex.Decode("50515253c0c1c2c3c4c5c6c7")
+    val pt := "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    val blob := crypto.ChaCha20Poly1305Encrypt(key, nonce, aad, pt) !> { r> "E:" + error }
+    fmt.Println(hex.Encode(blob))
+    val back := crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, blob) !> { r> "E:" + error }
+    fmt.Println(fmt.ToString(back == pt))
+
+    // 3) 篡改 tag 必须拒绝
+    val bad := strlib.SubStr(blob, 0, blob.len() - 1) + strlib.FromRune(0)
+    fmt.Println(crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, bad) !> { r> "E:" + error })
+
+    // 4) 参数校验
+    fmt.Println(crypto.ChaCha20Poly1305Encrypt("short", nonce, aad, pt) !> { r> "E:" + error })
+    fmt.Println(crypto.ChaCha20Poly1305Encrypt(key, "short", aad, pt) !> { r> "E:" + error })
+    fmt.Println(crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, "abc") !> { r> "E:" + error })
+
+    // 5) 空明文：输出恰好 16 字节（只有 tag），往返得到空串
+    val emptyCt := crypto.ChaCha20Poly1305Encrypt(key, nonce, aad, "") !> { r> "E:" + error }
+    fmt.Println(fmt.ToString(emptyCt.len()))
+    val emptyBack := crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, emptyCt) !> { r> "E:" + error }
+    fmt.Println(fmt.ToString(emptyBack == ""))
+
+    // 6) 空 aad（AAD 为空时 MAC 输入只含密文与长度）
+    val e2 := crypto.ChaCha20Poly1305Encrypt(key, nonce, "", "hello") !> { r> "E:" + error }
+    fmt.Println(crypto.ChaCha20Poly1305Decrypt(key, nonce, "", e2) !> { r> "E:" + error })
+
+    // 7) 非 ASCII 明文（UTF-8 多字节必须逐字节往返）
+    val u := crypto.ChaCha20Poly1305Encrypt(key, nonce, aad, "中文测试 ABC") !> { r> "E:" + error }
+    fmt.Println(crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, u) !> { r> "E:" + error })
+
+    // 8) 跨多个 64 字节密钥流块的长明文（1000 字节）
+    val mut big := ""
+    val mut i := 0
+    for i < 1000
+    {
+        big = big + "x"
+        i = i + 1
+    }
+    val lb := crypto.ChaCha20Poly1305Encrypt(key, nonce, aad, big) !> { r> "E:" + error }
+    val lback := crypto.ChaCha20Poly1305Decrypt(key, nonce, aad, lb) !> { r> "E:" + error }
+    fmt.Println(fmt.ToString(lback == big) + " len=" + fmt.ToString(lb.len()))
+
+    // 9) 不同 key 不能解开同一密文
+    val k2, d := hex.Decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    fmt.Println(crypto.ChaCha20Poly1305Decrypt(k2, nonce, aad, blob) !> { r> "E:" + error })
+}

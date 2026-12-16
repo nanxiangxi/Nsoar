@@ -1,0 +1,13 @@
+package consts
+
+val Limit := 10
+val Doubled := Limit * 2
+val mut Count := 1
+val mut Items := [1, 2]
+val mut Scores map[string]i64 = {"a": 1}
+val hidden := 3
+
+fn Bump()
+{
+    Count = Count + 1
+}

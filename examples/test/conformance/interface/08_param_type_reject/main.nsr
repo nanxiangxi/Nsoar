@@ -1,0 +1,19 @@
+// 判定点: 实现方法参数类型与接口不符 → 拒绝
+package main
+
+interface Scaler {
+    fn scale(self, k i64) : i64
+}
+
+struct S {
+    v i64
+}
+
+impl S : Scaler {
+    fn self scale(k string) : i64 {
+        r> self.v
+    }
+}
+
+fn main() {
+}

@@ -1,0 +1,9 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §2
+// 设计要求: 错误值通过 `r>` 返回，不是普通整数值
+// 判定点: 在变量初始化中使用 `AppError::Boom` 必须编译失败
+package main
+
+fn main()
+{
+    val e := AppError::Boom
+}

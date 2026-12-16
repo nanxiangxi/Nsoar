@@ -1,0 +1,6 @@
+// 运行期浮点转整数越界：panic 必须带源码文件:行
+package main
+fn main()
+{
+    val x := i64(1e300)
+}

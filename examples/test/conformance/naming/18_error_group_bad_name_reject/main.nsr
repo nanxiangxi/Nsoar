@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §3/§4
+// 设计要求: 错误类型（错误组名）属于包级类型名，参与三级可见性判定
+// 判定点: !Bad_Error 编译报错（导出/包共享名不得含下划线）
+
+package main
+
+fn risky() : i64 !Bad_Error
+{
+    r> Bad_Error::Oops
+}
+
+fn main()
+{
+}

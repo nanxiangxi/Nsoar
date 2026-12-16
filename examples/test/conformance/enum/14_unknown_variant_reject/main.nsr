@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §3
+// 设计要求: 只能访问已声明的选项
+// 判定点: Color.Purple 必须编译失败
+
+package main
+
+enum Color
+{
+    Red
+}
+
+fn main()
+{
+    val c := Color.Purple
+}

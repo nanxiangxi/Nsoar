@@ -1,0 +1,8 @@
+// 运行期除零：panic 必须带源码文件:行（D254）
+package main
+fn main()
+{
+    val a := 8
+    val b := 0
+    val x := a / b
+}

@@ -1,0 +1,89 @@
+; NIR 模块: main
+; 用户函数: 5, 全局变量: 0, 字符串: 0
+
+define []i64 @build() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    arr.set %v40, 0, 11
+    arr.set %v40, 1, 22
+    arr.set %v40, 2, 33
+    scope_end %fn_exit pops=1 vars=[]
+    ret %v40
+}
+
+define i8* @keep() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v41 = call []i64 @build()
+    %t = val_decl []i64, %v41
+    %v49 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v50 = ptrtoint @closure_42 to i64
+    arr.set %v49, 0, %v50
+    %v51 = val_ref %t
+    arr.set %v49, 1, %v51
+    %f = val_decl i8*, %v49
+    %v52 = val_ref %f
+    scope_end %fn_exit pops=0 vars=[t f]
+    ret %v52
+}
+
+define void @churn() {
+  bb0: [entry]
+    scope_begin %fn
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v53 = val_ref %i
+    %v54 = icmp slt %v53, 200
+    br %v54, label %bb2, label %bb4
+  bb2: [for.body]
+    %v55 = arr.new i64
+    arr.set %v55, 0, 900
+    arr.set %v55, 1, 901
+    arr.set %v55, 2, 902
+    %junk = val_decl mut []i64, %v55
+    %v56 = val_ref %junk
+    %v57 = arr.push %v56, 1
+    %v58 = val_ref %i
+    %v59 = add %v58, 1
+    write %i, %v59
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    scope_end %fn_exit pops=1 vars=[i junk]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v61 = call i8* @keep()
+    %f = val_decl i8*, %v61
+    %v62 = call void @churn()
+    %v63 = val_ref %f
+    %v64 = arr.get %v63, 0
+    %v65 = inttoptr %v64 to i8**
+    %v66 = call i64 %v65(%v63)
+    %v67 = call string @fmt.ToString_i64(%v66)
+    %v68 = call void @fmt.Println_string(%v67)
+    <nil> = call void @nsoar_string_release(%v67)
+    scope_end %fn_exit pops=0 vars=[f]
+    ret void
+}
+
+define i64 @closure_42(i8* %__closure) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v43 = val_ref %__closure
+    %v44 = arr.get %v43, 1
+    %v45 = inttoptr %v44 to i64*
+    %v46 = load []i64, %v45
+    %t = val_decl []i64, %v46
+    %v47 = val_ref %t
+    %v48 = arr.get %v47, 1
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v48
+}
+

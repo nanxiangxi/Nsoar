@@ -1,0 +1,23 @@
+// 判定点: os.RenameFile 在目标已存在时覆盖（POSIX rename 语义；
+// Windows 必须用 MoveFileExA + MOVEFILE_REPLACE_EXISTING）。
+package main
+
+impt "fmt"
+impt "os"
+
+fn main()
+{
+    val dir := os.CreateTemp("nsoar-rename-")
+    os.RemoveFile(dir)
+    os.MkdirAll(dir)
+    val a := os.JoinPath(dir, "a.txt")
+    val b := os.JoinPath(dir, "b.txt")
+    os.WriteFile(a, "one")
+    os.WriteFile(b, "two")
+    fmt.Println(fmt.ToString(os.RenameFile(a, b)))
+    fmt.Println(os.ReadFile(b))
+    fmt.Println(fmt.ToString(os.FileExists(a)))
+    fmt.Println(fmt.ToString(os.FileExists(b)))
+    fmt.Println(fmt.ToString(os.RenameFile(a, b)))
+    os.RemoveAll(dir)
+}

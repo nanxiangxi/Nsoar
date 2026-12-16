@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §1、01_语法/16_enum.md §2.1
+// 设计要求: 跨包写 `lib.Box::Wrap(1)` 同样是错误标签误用，必须编译期报错。
+// 判定点: 被调方是 InfixExpr{pkg, ".", ErrorTagExpr}——与同包形态
+//         `Box::Wrap(1)`（ErrorTagExpr 直接作被调方）是同一误用的两种 AST
+//         形态，只拦一种会留下同样的非法 LLVM IR。
+package main
+
+impt "fmt"
+impt "pkgtagcall/lib"
+
+fn main()
+{
+    val b := lib.Box::Wrap(1)
+    fmt.Println("unreachable")
+}

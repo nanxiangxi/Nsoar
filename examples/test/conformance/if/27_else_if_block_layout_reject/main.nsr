@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/03_if.md §4
+// 设计要求: else if 块的多行布局规则与 if 相同
+// 判定点: else if 块 '{' 后未换行必须编译失败
+
+package main
+
+fn main()
+{
+    if false
+    {
+    }
+    else if true { val x := 1
+    }
+}

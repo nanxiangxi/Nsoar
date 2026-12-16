@@ -1,0 +1,59 @@
+; NIR 模块: consts
+; 用户函数: 4, 全局变量: 6, 字符串: 1
+
+define void @Bump() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = global_load @g__consts_nsr_Count : i64
+    %v41 = add %v40, 1
+    %v43 = global_load @g__consts_nsr_Count : i64
+    global_store @g__consts_nsr_Count = %v41 : i64
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_file__consts_nsr() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v44 = global_load @g__consts_nsr_hidden : i64
+    global_store @g__consts_nsr_hidden = 3 : i64
+    %v45 = global_load @g__consts_nsr_Doubled : i64
+    global_store @g__consts_nsr_Doubled = 20 : i64
+    %v46 = global_load @g__consts_nsr_Limit : i64
+    global_store @g__consts_nsr_Limit = 10 : i64
+    %v47 = arr.new i64
+    arr.set %v47, 0, 1
+    arr.set %v47, 1, 2
+    %v48 = global_load @g__consts_nsr_Items : []i64
+    <nil> = call void @nsoar_drop_desc(%v48, c"ai", c"")
+    global_store @g__consts_nsr_Items = %v47 : []i64
+    %v49 = global_load @g__consts_nsr_Count : i64
+    global_store @g__consts_nsr_Count = 1 : i64
+    %v50 = map.new string, i8*
+    %v51 = alloca i64
+    store 1, %v51
+    %v52 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v50, @.str.0, %v52, c"i", 8)
+    %v53 = global_load @g__consts_nsr_Scores : map[string]i64
+    <nil> = call void @nsoar_drop_desc(%v53, c"msi", c"")
+    global_store @g__consts_nsr_Scores = %v50 : map[string]i64
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_pkg_consts() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v54 = call void @nsr_init_file__consts_nsr()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_globals() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v55 = call void @nsr_init_pkg_consts()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

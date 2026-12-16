@@ -1,0 +1,60 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 5
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v54 = struct.new Box
+    struct.set %v54, tag, 1
+    struct.set %v54, v1f0, 123
+    %v55 = call void @show_i64(%v54)
+    %v56 = struct.new Box
+    struct.set %v56, tag, 1
+    struct.set %v56, v1f0, 1
+    %v57 = call void @show_i64(%v56)
+    %v70 = struct.new Pair
+    struct.set %v70, tag, 0
+    struct.set %v70, v0f0, 7
+    struct.set %v70, v0f1, @.str.4
+    %v71 = call void @showPair_i64_i64(%v70)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @show_i64(i8* %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v51 = call void @b.show()
+    %v52 = call string @fmt.ToString_i64(<nil>)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @showPair_i64_i64(i8* %p) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v58 = val_ref %p
+    %v59 = struct.get %v58, tag
+    %v60 = icmp eq %v59, 0
+    br %v60, label %bb2, label %bb1
+  bb1: [match.merge]
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+  bb2: [match.case.0]
+    %v61 = struct.get %v58, a
+    %__pat_1 = val_decl i64, %v61
+    %v62 = struct.get %v58, b
+    %__pat_2 = val_decl i64, %v62
+    %v63 = val_ref %__pat_1
+    %v64 = call string @fmt.ToString_i64(%v63)
+    %v65 = str.concat %v64, @.str.3
+    %v66 = val_ref %__pat_2
+    %v67 = call string @fmt.ToString_i64(%v66)
+    %v68 = str.concat %v65, %v67
+    %v69 = call void @fmt.Println_string(%v68)
+    <nil> = call void @nsoar_string_release(%v68)
+    br label %bb1
+}
+

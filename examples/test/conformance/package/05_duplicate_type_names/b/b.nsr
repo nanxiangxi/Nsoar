@@ -1,0 +1,14 @@
+package b
+
+struct Conn
+{
+    y i64
+}
+
+impl Conn
+{
+    fn self Read() : i64
+    {
+        r> self.y + 100
+    }
+}

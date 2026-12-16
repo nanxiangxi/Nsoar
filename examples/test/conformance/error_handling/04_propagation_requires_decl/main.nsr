@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §3.3（传播形态）/§4.3
+// 设计要求: `!>` 把错误原样返回给调用者，当前函数签名必须声明该错误类型
+// 判定点: 未声明 `!AppError` 的函数使用传播形态 `!>` 必须编译失败
+package main
+
+fn riskyOp(x i64) : i64 !AppError
+{
+    if x < 0
+    {
+        r> AppError::InvalidInput
+    }
+    r> x * 2
+}
+
+fn middle(x i64) : i64
+{
+    val v := riskyOp(x) !>
+    r> v
+}
+
+fn main()
+{
+}

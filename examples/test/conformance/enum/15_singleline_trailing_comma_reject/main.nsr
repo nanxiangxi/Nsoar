@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2
+// 设计要求: 单行枚举不允许尾随逗号
+// 判定点: enum Color { Red, Green, } 必须编译失败
+
+package main
+
+enum Color { Red, Green, }
+
+fn main()
+{
+}

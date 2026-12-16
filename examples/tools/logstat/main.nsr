@@ -1,0 +1,370 @@
+// logstat 读取 JSONL 访问日志并统计：级别/状态码分布、路径 TopN、
+// 延迟分位数与时间跨度。文本或 JSON 输出，JSON 整数精确保留。
+package main
+
+impt "flag"
+impt "fmt"
+impt "io"
+impt "json"
+impt "os"
+impt "sort"
+impt "strlib"
+
+fn Percentile(sorted []i64, p i64) : i64
+{
+    if sorted.len() == 0
+    {
+        r> 0
+    }
+    val mut idx := (sorted.len() - 1) * p / 100
+    if idx < 0
+    {
+        idx = 0
+    }
+    if idx >= sorted.len()
+    {
+        idx = sorted.len() - 1
+    }
+    val mut cnt := i64(0)
+    for v in sorted
+    {
+        if cnt == idx
+        {
+            r> v
+        }
+        cnt = cnt + 1
+    }
+    r> 0
+}
+
+fn FieldStr(v json.Value, key string) : string
+{
+    match v
+    {
+        json.Value.Obj(fields) =>
+        {
+            if fields.has(key)
+            {
+                val fv := fields[key]
+                match fv
+                {
+                    json.Value.Str(s) => { r> s }
+                    _ => { r> "" }
+                }
+            }
+            r> ""
+        }
+        _ => { r> "" }
+    }
+}
+
+fn FieldInt(v json.Value, key string) : (i64, bool)
+{
+    match v
+    {
+        json.Value.Obj(fields) =>
+        {
+            if fields.has(key)
+            {
+                val n, ok := json.AsInt(fields[key])
+                r> n, ok
+            }
+            r> 0, false
+        }
+        _ => { r> 0, false }
+    }
+}
+
+fn FieldLatency(v json.Value) : (i64, bool)
+{
+    match v
+    {
+        json.Value.Obj(fields) =>
+        {
+            if !fields.has("latency_ms")
+            {
+                r> 0, false
+            }
+            val fv := fields["latency_ms"]
+            val n, nok := json.AsInt(fv)
+            if nok
+            {
+                r> n, true
+            }
+            val f, fok := json.AsFloat(fv)
+            if fok
+            {
+                r> i64(f), true
+            }
+            r> 0, false
+        }
+        _ => { r> 0, false }
+    }
+}
+
+fn Inc(mut m map[string]i64, k string)
+{
+    if m.has(k)
+    {
+        m.set(k, m[k] + 1)
+    }
+    else
+    {
+        m.set(k, 1)
+    }
+}
+
+fn SortedKeys(mut m map[string]i64) : []string
+{
+    val mut keys []string = []
+    for k, v in m
+    {
+        keys.push(k)
+    }
+    r> sort.Strings(keys)
+}
+
+fn PrintMap(label string, mut m map[string]i64)
+{
+    val keys := SortedKeys(m)
+    val mut text := ""
+    val mut i := i64(0)
+    for i < keys.len()
+    {
+        if i >= 0
+        {
+            if i < keys.len()
+            {
+                if i > 0
+                {
+                    text = text + ","
+                }
+                text = text + keys[i] + "=" + fmt.ToString(m[keys[i]])
+            }
+        }
+        i = i + 1
+    }
+    fmt.Println(label + ": " + text)
+}
+
+fn main()
+{
+    val a := flag.Parse(os.Argv())
+    val filePath := a.Get("file")
+    val top := a.Int("top", 5)
+    val mut text := ""
+    if filePath.len() > 0
+    {
+        text = os.ReadFile(filePath)
+        if text.len() == 0 && !os.FileExists(filePath)
+        {
+            io.Eprintln("logstat: 无法读取文件 " + filePath)
+            os.Exit(1)
+        }
+    }
+    else
+    {
+        text = io.ReadAll()
+    }
+    val rawLines := strlib.Split(text, "\n")
+    val mut linesTotal := i64(0)
+    val mut parsed := i64(0)
+    val mut errors := i64(0)
+    val mut levels map[string]i64 = {}
+    val mut statuses map[string]i64 = {}
+    val mut paths map[string]i64 = {}
+    val mut lat []i64 = []
+    val mut hasTs := false
+    val mut tsFirst := i64(0)
+    val mut tsLast := i64(0)
+    for raw in rawLines
+    {
+        val line := strlib.TrimSpace(raw)
+        if line.len() == 0
+        {
+            continue
+        }
+        linesTotal = linesTotal + 1
+        val v, ok := json.Parse(line)
+        if !ok
+        {
+            errors = errors + 1
+            continue
+        }
+        parsed = parsed + 1
+        val level := FieldStr(v, "level")
+        if level.len() > 0
+        {
+            Inc(levels, level)
+        }
+        val status, sok := FieldInt(v, "status")
+        if sok
+        {
+            Inc(statuses, fmt.ToString(status))
+        }
+        val path := FieldStr(v, "path")
+        if path.len() > 0
+        {
+            Inc(paths, path)
+        }
+        val latMs, lok := FieldLatency(v)
+        if lok
+        {
+            lat.push(latMs)
+        }
+        val ts, tok := FieldInt(v, "ts")
+        if tok
+        {
+            if !hasTs
+            {
+                tsFirst = ts
+                tsLast = ts
+                hasTs = true
+            }
+            else
+            {
+                if ts < tsFirst
+                {
+                    tsFirst = ts
+                }
+                if ts > tsLast
+                {
+                    tsLast = ts
+                }
+            }
+        }
+    }
+    lat = sort.Ints(lat)
+    val mut sum := i64(0)
+    for v in lat
+    {
+        sum = sum + v
+    }
+    val mut avg := 0.0
+    if lat.len() > 0
+    {
+        avg = f64(sum) / f64(lat.len())
+    }
+    // TopN 路径：逐次选最大（并列按字典序），避免依赖闭包排序。
+    val mut topPaths []string = []
+    val mut topCounts []i64 = []
+    val mut used map[string]bool = {}
+    val mut t := i64(0)
+    for t < top
+    {
+        val mut best := ""
+        val mut bestN := i64(0)
+        for k, c in paths
+        {
+            if used.has(k)
+            {
+                continue
+            }
+            if c > bestN || (c == bestN && (best == "" || k < best))
+            {
+                best = k
+                bestN = c
+            }
+        }
+        if best == ""
+        {
+            break
+        }
+        used.set(best, true)
+        topPaths.push(best)
+        topCounts.push(bestN)
+        t = t + 1
+    }
+    if a.Has("json")
+    {
+        val mut levelObj map[string]json.Value = {}
+        for k, v in levels
+        {
+            levelObj.set(k, json.Value.Int(v))
+        }
+        val mut statusObj map[string]json.Value = {}
+        for k, v in statuses
+        {
+            statusObj.set(k, json.Value.Int(v))
+        }
+        val mut latObj map[string]json.Value = {}
+        latObj.set("count", json.Value.Int(i64(lat.len())))
+        latObj.set("min", json.Value.Int(Percentile(lat, 0)))
+        latObj.set("avg", json.Value.Num(avg))
+        latObj.set("p50", json.Value.Int(Percentile(lat, 50)))
+        latObj.set("p95", json.Value.Int(Percentile(lat, 95)))
+        latObj.set("p99", json.Value.Int(Percentile(lat, 99)))
+        latObj.set("max", json.Value.Int(Percentile(lat, 100)))
+        val mut topArr []json.Value = []
+        val mut ti := i64(0)
+        for ti < topPaths.len()
+        {
+            if ti >= 0
+            {
+                if ti < topPaths.len()
+                {
+                    if ti < topCounts.len()
+                    {
+                        val mut row map[string]json.Value = {}
+                        row.set("path", json.Value.Str(topPaths[ti]))
+                        row.set("count", json.Value.Int(topCounts[ti]))
+                        topArr.push(json.Value.Obj(row))
+                    }
+                }
+            }
+            ti = ti + 1
+        }
+        val mut obj map[string]json.Value = {}
+        obj.set("lines", json.Value.Int(linesTotal))
+        obj.set("parsed", json.Value.Int(parsed))
+        obj.set("errors", json.Value.Int(errors))
+        obj.set("levels", json.Value.Obj(levelObj))
+        obj.set("status", json.Value.Obj(statusObj))
+        obj.set("latency_ms", json.Value.Obj(latObj))
+        if hasTs
+        {
+            val mut spanObj map[string]json.Value = {}
+            spanObj.set("first", json.Value.Int(tsFirst))
+            spanObj.set("last", json.Value.Int(tsLast))
+            spanObj.set("span", json.Value.Int(tsLast - tsFirst))
+            obj.set("span_ms", json.Value.Obj(spanObj))
+        }
+        obj.set("top_paths", json.Value.Arr(topArr))
+        fmt.Println(json.Stringify(json.Value.Obj(obj)))
+        r>
+    }
+    fmt.Println("lines: " + fmt.ToString(linesTotal))
+    fmt.Println("parsed: " + fmt.ToString(parsed))
+    fmt.Println("errors: " + fmt.ToString(errors))
+    PrintMap("levels", levels)
+    PrintMap("status", statuses)
+    fmt.Println("latency_ms: n=" + fmt.ToString(i64(lat.len())) +
+        " min=" + fmt.ToString(Percentile(lat, 0)) +
+        " avg=" + fmt.ToStringPrec(avg, 3) +
+        " p50=" + fmt.ToString(Percentile(lat, 50)) +
+        " p95=" + fmt.ToString(Percentile(lat, 95)) +
+        " p99=" + fmt.ToString(Percentile(lat, 99)) +
+        " max=" + fmt.ToString(Percentile(lat, 100)))
+    if hasTs
+    {
+        fmt.Println("span_ms: first=" + fmt.ToString(tsFirst) +
+            " last=" + fmt.ToString(tsLast) +
+            " span=" + fmt.ToString(tsLast - tsFirst))
+    }
+    fmt.Println("top_paths:")
+    val mut pi := i64(0)
+    for pi < topPaths.len()
+    {
+        if pi >= 0
+        {
+            if pi < topPaths.len()
+            {
+                if pi < topCounts.len()
+                {
+                    fmt.Println("  " + topPaths[pi] + ": " + fmt.ToString(topCounts[pi]))
+                }
+            }
+        }
+        pi = pi + 1
+    }
+}

@@ -1,0 +1,85 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 5
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %__idx_40 = val_decl mut i64, 0
+    %v41 = str.len @.str.0
+    br label %bb1
+  bb1: [for.cond]
+    %v42 = val_ref %__idx_40
+    %v43 = icmp slt %v42, %v41
+    br %v43, label %bb2, label %bb4
+  bb2: [for.body]
+    %v45 = call i64 @nsoar_string_byte_at(@.str.0, %v42)
+    %__c_44 = val_decl i64, %v45
+    %v46 = val_ref %__c_44
+    %v47 = call string @fmt.ToString_i64(%v46)
+    %v48 = call void @fmt.Println_string(%v47)
+    <nil> = call void @nsoar_string_release(%v47)
+    br label %bb3
+  bb3: [for.inc]
+    %v49 = val_ref %__idx_40
+    %v50 = add %v49, 1
+    write %__idx_40, %v50
+    br label %bb1
+  bb4: [for.exit]
+    %__idx_51 = val_decl mut i64, 0
+    %v52 = str.len @.str.1
+    br label %bb5
+  bb5: [for.cond]
+    %v53 = val_ref %__idx_51
+    %v54 = icmp slt %v53, %v52
+    br %v54, label %bb6, label %bb8
+  bb6: [for.body]
+    %__i_55 = val_decl i64, %v53
+    %v57 = call i64 @nsoar_string_byte_at(@.str.1, %v53)
+    %__c_56 = val_decl i64, %v57
+    %v58 = val_ref %__i_55
+    %v59 = call string @fmt.ToString_i64(%v58)
+    %v60 = str.concat %v59, @.str.2
+    %v61 = val_ref %__c_56
+    %v62 = call string @fmt.ToString_i64(%v61)
+    %v63 = str.concat %v60, %v62
+    %v64 = call void @fmt.Println_string(%v63)
+    <nil> = call void @nsoar_string_release(%v63)
+    br label %bb7
+  bb7: [for.inc]
+    %v65 = val_ref %__idx_51
+    %v66 = add %v65, 1
+    write %__idx_51, %v66
+    br label %bb5
+  bb8: [for.exit]
+    %e = val_decl string, @.str.3
+    %n = val_decl mut i64, 0
+    %__idx_67 = val_decl mut i64, 0
+    %v68 = val_ref %e
+    %v69 = str.len %v68
+    br label %bb9
+  bb9: [for.cond]
+    %v70 = val_ref %__idx_67
+    %v71 = icmp slt %v70, %v69
+    br %v71, label %bb10, label %bb12
+  bb10: [for.body]
+    %v73 = call i64 @nsoar_string_byte_at(%v68, %v70)
+    %__c_72 = val_decl i64, %v73
+    %v74 = val_ref %n
+    %v75 = add %v74, 1
+    write %n, %v75
+    br label %bb11
+  bb11: [for.inc]
+    %v77 = val_ref %__idx_67
+    %v78 = add %v77, 1
+    write %__idx_67, %v78
+    br label %bb9
+  bb12: [for.exit]
+    %v79 = val_ref %n
+    %v80 = call string @fmt.ToString_i64(%v79)
+    %v81 = str.concat @.str.4, %v80
+    %v82 = call void @fmt.Println_string(%v81)
+    <nil> = call void @nsoar_string_release(%v81)
+    scope_end %fn_exit pops=0 vars=[e n]
+    ret void
+}
+

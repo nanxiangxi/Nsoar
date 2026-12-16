@@ -1,0 +1,19 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.2、§三.3
+// 设计要求: Task<T> 是 move-only 句柄，复制句柄是编译错误
+// 判定点: 编译报错「Task 句柄是 move-only，不能 clone」
+
+package main
+
+fn work(x i64) : i64
+{
+    r> x
+}
+
+fn main()
+{
+    scope {
+        val t := spawn work(1)
+        val t2 := t.clone()
+        t2.wait()!
+    }
+}

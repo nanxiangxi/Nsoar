@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §4.4（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: struct 字段之间用换行分隔、不写逗号（用户文档 §5）
+// 判定点: 字段 x i64, 的逗号必须被拒绝
+package main
+
+struct Bad
+{
+    x i64,
+    y i64
+}
+
+fn main()
+{
+}

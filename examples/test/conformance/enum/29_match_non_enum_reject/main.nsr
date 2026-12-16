@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5
+// 设计要求: match 的 subject 必须是枚举
+// 判定点: match 1 必须编译失败
+
+package main
+
+fn main()
+{
+    match 1
+    {
+        _ => { }
+    }
+}

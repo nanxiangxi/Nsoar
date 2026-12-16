@@ -1,0 +1,62 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = map.new string, i8*
+    %v41 = arr.new i64
+    arr.set %v41, 0, 1
+    arr.set %v41, 1, 2
+    %v42 = alloca i64
+    store %v41, %v42
+    %v43 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v40, @.str.0, %v43, c"ai", 8)
+    %v44 = arr.new i64
+    arr.set %v44, 0, 3
+    arr.set %v44, 1, 4
+    %v45 = alloca i64
+    store %v44, %v45
+    %v46 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v40, @.str.1, %v46, c"ai", 8)
+    %m = val_decl mut map[string][]i64, %v40
+    %v47 = val_ref %m
+    %v48 = map.values %v47
+    %vs = val_decl i64, %v48
+    %v49 = val_ref %m
+    %v50 = arr.new i64
+    arr.set %v50, 0, 9
+    arr.set %v50, 1, 9
+    map.set %v49, @.str.0, %v50
+    %total = val_decl mut i64, 0
+    %__idx_51 = val_decl mut i64, 0
+    %v52 = val_ref %vs
+    %v53 = arr.len %v52
+    br label %bb1
+  bb1: [for.cond]
+    %v54 = val_ref %__idx_51
+    %v55 = icmp slt %v54, %v53
+    br %v55, label %bb2, label %bb4
+  bb2: [for.body]
+    %v56 = arr.get %v52, %v54
+    %__v_57 = val_decl i64, %v56
+    %v58 = val_ref %total
+    %v59 = val_ref %__v_57
+    %v60 = arr.len %v59
+    %v61 = add %v58, %v60
+    write %total, %v61
+    br label %bb3
+  bb3: [for.inc]
+    %v63 = val_ref %__idx_51
+    %v64 = add %v63, 1
+    write %__idx_51, %v64
+    br label %bb1
+  bb4: [for.exit]
+    %v65 = val_ref %total
+    %v66 = call string @fmt.ToString_i64(%v65)
+    %v67 = call void @fmt.Println_string(%v66)
+    <nil> = call void @nsoar_string_release(%v66)
+    scope_end %fn_exit pops=1 vars=[m vs total]
+    ret void
+}
+

@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §1、01_语法/16_enum.md §2.1
+// 设计要求: `Group::Tag` 是**错误标签**语法，只能由声明了 `!Group` 的函数用
+//           `r>` 返回，不接受参数；带载荷的枚举变体必须用 `Group.Tag(...)` 构造。
+// 判定点: 把 `Box.Wrap(1)` 误写成 `Box::Wrap(1)` 必须给出编译错误，
+//         而不是生成非法 LLVM IR（旧实现报「生成的 LLVM IR 无效（编译器缺陷）」）。
+package main
+impt "fmt"
+
+enum Box { Wrap(n i64) }
+
+fn main()
+{
+    val b := Box::Wrap(1)
+    fmt.Println("unreachable")
+}

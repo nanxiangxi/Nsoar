@@ -1,0 +1,62 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %big = val_decl i128, -1
+    %v40 = arr.new i64
+    %nested = val_decl mut [][]i128, %v40
+    %v41 = arr.new i64
+    %inner = val_decl mut []i128, %v41
+    %v42 = val_ref %inner
+    %v43 = val_ref %big
+    %v44 = arr.push %v42, %v43
+    %v45 = val_ref %nested
+    %v46 = val_ref %inner
+    %v47 = arr.push %v45, %v46
+    %v48 = val_ref %nested
+    %v49 = arr.get %v48, 0
+    %v50 = arr.get %v49, 0
+    %v51 = call string @fmt.ToString_i128(%v50)
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    %v53 = map.new string, i8*
+    %m = val_decl mut map[string][]i128, %v53
+    %v54 = arr.new i64
+    %arr1 = val_decl mut []i128, %v54
+    %v55 = val_ref %arr1
+    %v56 = val_ref %big
+    %v57 = sub %v56, 1
+    %v58 = arr.push %v55, %v57
+    %v59 = val_ref %m
+    %v60 = val_ref %arr1
+    map.set %v59, @.str.0, %v60
+    %v61 = val_ref %m
+    %v62 = map.get %v61, @.str.0
+    %got = val_decl []i128, %v62
+    %v63 = val_ref %got
+    %v64 = arr.get %v63, 0
+    %v65 = call string @fmt.ToString_i128(%v64)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    %v67 = arr.new i64
+    %arr2 = val_decl mut []i128, %v67
+    %v68 = val_ref %arr2
+    %v69 = val_ref %big
+    %v70 = sub %v69, 2
+    %v71 = arr.push %v68, %v70
+    %v72 = struct.new Holder
+    %v73 = val_ref %arr2
+    struct.set %v72, xs, %v73
+    %h = val_decl i8*, %v72
+    %v74 = val_ref %h
+    %v75 = struct.get %v74, xs
+    %v76 = arr.get %v75, 0
+    %v77 = call string @fmt.ToString_i128(%v76)
+    %v78 = call void @fmt.Println_string(%v77)
+    <nil> = call void @nsoar_string_release(%v77)
+    scope_end %fn_exit pops=1 vars=[big nested inner m arr1 got arr2 h]
+    ret void
+}
+

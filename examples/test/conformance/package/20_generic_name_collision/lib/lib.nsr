@@ -1,0 +1,7 @@
+package lib
+
+// 与主程序同名的泛型结构体 Box<T>：身份按「规范包名.短名」隔离
+
+struct Box<T> {
+    value T
+}

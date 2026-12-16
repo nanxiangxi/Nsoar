@@ -1,0 +1,11 @@
+package lib
+
+// 跨包泛型结构体：实例化 + 字段读
+
+struct Box<T> {
+    value T
+}
+
+fn Make<T>(v T) : Box<T> {
+    r> Box<T> { value: v }
+}

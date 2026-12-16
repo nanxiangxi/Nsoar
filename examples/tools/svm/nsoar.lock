@@ -1,0 +1,32 @@
+# nsoar.lock - 自动生成，请勿手动编辑
+lock_version = 1
+
+[[packages]]
+name = "flag"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:db130bfe2396af8799db461da4607a6ada7f4f27c27ffbb1830eedd9082709ea"
+
+[[packages]]
+name = "fmt"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:560a3fc04a7eca2a67ef0f59f43873222aa3c72fb8cdd99b42b652fce2a8efcb"
+
+[[packages]]
+name = "io"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:7c1564fc68d2320809247644eea41cadda69716dec25572b61a6b9d9289cf3ad"
+
+[[packages]]
+name = "os"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:0b94691dae11c690e144e50be4820527470e28d113977dee4e78d5084a2f71ec"
+
+[[packages]]
+name = "strlib"
+version = "1.0.0"
+source = "stdlib"
+checksum = "sha256:c4d26a44e8430602877ae2e8fe7d62623fa2e32eb32e9b4485c455908473511e"

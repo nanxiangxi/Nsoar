@@ -1,0 +1,34 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call void @exportedtypes.GetColor()
+    %c = val_decl exportedtypes.Color
+    %v41 = val_ref %c
+    br label %bb2
+  bb1: [match.merge]
+    %v44 = val_ref %c
+    %v45 = icmp eq %v44, 0
+    %v46 = call string @fmt.ToString_i1(%v45)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = call void @exportedtypes.Name(0)
+    %v49 = call string @fmt.ToString_i64(<nil>)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    scope_end %fn_exit pops=0 vars=[c]
+    ret void
+  bb2: [match.case.0]
+    %v42 = call void @fmt.Println_string(@.str.0)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    br label %bb1
+  bb3: [match.case.1]
+    %v43 = call void @fmt.Println_string(@.str.1)
+    <nil> = call void @nsoar_string_release(@.str.1)
+    br label %bb1
+  bb4: [match.cmp.1]
+    br label %bb3
+}
+

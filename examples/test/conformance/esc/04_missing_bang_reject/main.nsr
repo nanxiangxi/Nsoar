@@ -1,0 +1,11 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.3
+// 设计要求: maySuspend 调用漏写 ! 是编译错误
+// 判定点: 编译报错「调用可能挂起，请添加挂起标记 '!'」
+
+package main
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(4)
+    val m := ch.recv()
+}

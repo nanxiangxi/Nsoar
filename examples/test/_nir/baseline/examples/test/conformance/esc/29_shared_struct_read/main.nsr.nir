@@ -1,0 +1,23 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 1
+
+define void @worker(i64 %c) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call string @fmt.ToString_i64(0)
+    %v41 = call void @fmt.Println_string(%v40)
+    <nil> = call void @nsoar_string_release(%v40)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v42 = struct.new Config
+    struct.set %v42, name, @.str.0
+    %cfg = val_decl i8*, %v42
+    scope_end %fn_exit pops=0 vars=[cfg]
+    ret void
+}
+

@@ -1,0 +1,11 @@
+package lib
+
+// 跨包泛型结构体：通过导入别名 g.Box<i64> 使用
+
+struct Box<T> {
+    value T
+}
+
+fn Make<T>(v T) : Box<T> {
+    r> Box<T> { value: v }
+}

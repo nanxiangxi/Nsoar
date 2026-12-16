@@ -1,0 +1,55 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    arr.set %v40, 0, 5
+    arr.set %v40, 1, 6
+    %a = val_decl mut [2]i64, %v40
+    %v41 = struct.new Holder
+    %v42 = val_ref %a
+    struct.set %v41, data, %v42
+    struct.set %v41, name, @.str.0
+    %h = val_decl i8*, %v41
+    %v43 = val_ref %a
+    arr.set %v43, 0, 50
+    %v44 = val_ref %h
+    %v45 = struct.get %v44, data
+    %v46 = arr.get %v45, 0
+    %v47 = call string @fmt.ToString_i64(%v46)
+    %v48 = call void @fmt.Println_string(%v47)
+    <nil> = call void @nsoar_string_release(%v47)
+    %v49 = val_ref %a
+    %v50 = arr.get %v49, 0
+    %v51 = call string @fmt.ToString_i64(%v50)
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    %v53 = struct.new Holder
+    %v54 = arr.new i64
+    arr.set %v54, 0, 3
+    arr.set %v54, 1, 4
+    struct.set %v53, data, %v54
+    struct.set %v53, name, @.str.1
+    %h2 = val_decl mut i8*, %v53
+    %v55 = val_ref %a
+    %v56 = val_ref %h2
+    struct.set %v56, data, %v55
+    %v58 = val_ref %a
+    arr.set %v58, 1, 66
+    %v59 = val_ref %h2
+    %v60 = struct.get %v59, data
+    %v61 = arr.get %v60, 1
+    %v62 = call string @fmt.ToString_i64(%v61)
+    %v63 = call void @fmt.Println_string(%v62)
+    <nil> = call void @nsoar_string_release(%v62)
+    %v64 = val_ref %h2
+    %v65 = struct.get %v64, name
+    <nil> = call void @nsoar_string_retain(%v65)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    scope_end %fn_exit pops=1 vars=[a h h2]
+    ret void
+}
+

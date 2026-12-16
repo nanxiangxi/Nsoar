@@ -1,0 +1,35 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md §3（显式守卫可证形态）
+// 设计要求: 倒序遍历——`for i >= 0` 的循环计数器（会被 i = i - 1 写回）在
+//           显式守卫 `if i >= 0 { if i < xs.len() { xs[i] } }` 下必须可证。
+// 判定点: 修复前 S5 只认「函数内不被重新赋值」的变量（stableVars），循环
+//         计数器被拒；修复后按「then 块支配 + 写回可达剔除」放行。
+package main
+impt "fmt"
+
+fn reverseOf(xs []string) : []string
+{
+    val mut out []string = []
+    val mut i := xs.len() - 1
+    for i >= 0
+    {
+        if i >= 0
+        {
+            if i < xs.len()
+            {
+                out.push(xs[i])
+            }
+        }
+        i = i - 1
+    }
+    r> out
+}
+
+fn main()
+{
+    val xs := ["a", "b", "c"]
+    val ys := reverseOf(xs)
+    for y in ys
+    {
+        fmt.Println(y)
+    }
+}

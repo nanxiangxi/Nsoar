@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §3.1、§4
+// 设计要求: 可变方法需要一个可变的变量接收者；临时值上没有可变上下文
+// 判定点: Point { x: 1 }.set(2) 必须编译失败
+package main
+
+struct Point
+{
+    x i64
+}
+
+impl Point
+{
+    fn self mut set(v i64)
+    {
+        self.x = v
+    }
+}
+
+fn main()
+{
+    Point { x: 1 }.set(2)
+}

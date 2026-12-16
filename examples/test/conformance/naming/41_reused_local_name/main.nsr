@@ -1,0 +1,23 @@
+// 判定点：同一函数内、不同词法作用域的两个同名变量（内层 string、
+// 外层 Map）必须各自拥有独立的栈槽与析构类型。曾共享同一槽：内层
+// 作用域结束时按最终声明的类型析构，把 Map 句柄当字符串释放。
+package main
+impt "fmt"
+
+fn demo() : i64
+{
+    if true
+    {
+        val mut x := "hello" + "!"
+        fmt.Println(x)
+        x = x + "?"
+    }
+    val x := {"a": 1, "b": 2}
+    fmt.Println(fmt.ToString(x.len()))
+    r> i64(0)
+}
+
+fn main()
+{
+    val _ := demo()
+}

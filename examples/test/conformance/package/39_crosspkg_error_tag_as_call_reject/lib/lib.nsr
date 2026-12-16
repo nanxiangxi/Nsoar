@@ -1,0 +1,3 @@
+package lib
+
+enum Box { Wrap(n i64), Nil }

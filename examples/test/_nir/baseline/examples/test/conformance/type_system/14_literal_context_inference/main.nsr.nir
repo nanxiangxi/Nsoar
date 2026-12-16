@@ -1,0 +1,50 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %f = val_decl f64, 42
+    %v40 = sub 0, 1
+    %g = val_decl f64, %v40
+    %big = val_decl i64, 2000000000
+    %v41 = div 5, 2
+    %h = val_decl i64, %v41
+    %v42 = add 1, 2.5
+    %mixed = val_decl f64, %v42
+    %v43 = sub 0, 1.5
+    %nf = val_decl i1, %v43
+    %v44 = val_ref %f
+    %v45 = fptosi %v44 to i64
+    %v46 = call string @fmt.ToString_i64(%v45)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = val_ref %g
+    %v49 = fptosi %v48 to i64
+    %v50 = call string @fmt.ToString_i64(%v49)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = val_ref %big
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    %v55 = val_ref %h
+    %v56 = call string @fmt.ToString_i64(%v55)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    %v58 = val_ref %mixed
+    %v59 = mul %v58, 2
+    %v60 = fptosi %v59 to i64
+    %v61 = call string @fmt.ToString_i64(%v60)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    %v63 = val_ref %nf
+    %v64 = mul %v63, 2
+    %v65 = fptosi %v64 to i64
+    %v66 = call string @fmt.ToString_i64(%v65)
+    %v67 = call void @fmt.Println_string(%v66)
+    <nil> = call void @nsoar_string_release(%v66)
+    scope_end %fn_exit pops=0 vars=[f g big h mixed nf]
+    ret void
+}
+

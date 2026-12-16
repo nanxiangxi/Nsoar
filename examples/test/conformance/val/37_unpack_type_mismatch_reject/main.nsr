@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §3
+// 设计要求: 统一类型标注必须与每个返回值的类型一致
+// 判定点: (string, i64) 返回值用 val a, b i64 = ... 必须编译失败
+
+package main
+
+fn pair() : (string, i64)
+{
+    r> "x", 2
+}
+
+fn main() {
+    val a, b i64 = pair()
+}

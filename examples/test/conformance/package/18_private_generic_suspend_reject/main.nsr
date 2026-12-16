@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/13_泛型/README.md §4 + 04_并发/README.md §4
+// 设计要求: 泛型函数体内的挂起点必须被识别，调用点漏写 '!' 是编译错误
+// 判定点: 编译报错「调用可能挂起，请添加挂起标记 '!'」
+//
+// 缺陷背景（两处叠加，缺任一都能让本用例失败）：
+//   1. 挂起效果检查在实参解析之前执行，此时 Identifier.Value 仍是
+//      `sleepy<i64>`；fnAsts 的键是基础名，直接查必然落空。
+//   2. 文件私有函数的 fnAsts 键带文件哈希 `pkg._f<hash>_name`，
+//      后缀匹配 `".sleepy"` 永远落空。
+// 修复前：整条链查不到 → Run 被判「不会挂起」→ 漏写 '!' 编译通过。
+package main
+
+impt "fmt"
+impt "pkggensusp/lib"
+
+fn main() {
+    // 漏写 '!'：必须是编译错误
+    fmt.Println(fmt.ToString(lib.Run()))
+}

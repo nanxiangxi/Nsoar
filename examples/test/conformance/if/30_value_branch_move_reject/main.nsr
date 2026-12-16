@@ -1,0 +1,16 @@
+// 判定点: 值位置 if 与语句位置共用分支协议，分支内 move 后外层使用必须报错。
+package main
+fn main()
+{
+    val mut a := [1, 2, 3]
+    val n := if true
+    {
+        val b := a
+        y> 1
+    }
+    else
+    {
+        y> 2
+    }
+    a.push(4)
+}

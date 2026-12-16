@@ -1,0 +1,16 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = struct.new lib.Point
+    %p = val_decl i8*, %v40
+    %v41 = call void @p.Sum()
+    %v42 = call string @fmt.ToString_i64(<nil>)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    scope_end %fn_exit pops=0 vars=[p]
+    ret void
+}
+

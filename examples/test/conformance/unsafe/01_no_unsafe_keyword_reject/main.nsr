@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/19_unsafe.md §1（用户语法无 unsafe）
+// 设计要求: unsafe 关键字已从用户语法移除——底层能力下沉为编译器 IR 原语，
+//           由类型系统与 region 依赖树静态证明驱动自动生成
+// 判定点: 用户代码出现 unsafe 块 → 编译失败
+package main
+
+fn main()
+{
+    unsafe
+    {
+        val x := 1
+    }
+}

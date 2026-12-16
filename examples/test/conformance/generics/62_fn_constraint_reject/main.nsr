@@ -1,0 +1,27 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §9
+// 设计要求: 实参未实现约束接口时必须在**实例化处**报错（即使函数体根本
+//           没用到约束方法，也不能放过）
+// 判定点: 编译失败，诊断为「未实现约束接口」
+
+package main
+
+interface Display
+{
+    fn toString(self) : string
+}
+
+struct Bad
+{
+    x i64
+}
+
+fn tag<T: Display>(v T) : i64
+{
+    r> 1
+}
+
+fn main()
+{
+    val b := Bad { x: 1 }
+    val n := tag(b)
+}

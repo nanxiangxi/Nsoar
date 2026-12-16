@@ -1,0 +1,58 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 0, 字符串: 0
+
+define void @inner([]i64 %xs, i64 %v) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %xs
+    %v41 = val_ref %v
+    %v42 = arr.push %v40, %v41
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @middle([]i64 %xs, i64 %v) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v43 = val_ref %xs
+    %v44 = val_ref %v
+    %v45 = call void @inner(%v43, %v44)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @outer([]i64 %xs, i64 %v) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v46 = val_ref %xs
+    %v47 = val_ref %v
+    %v48 = call void @middle(%v46, %v47)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v49 = arr.new i64
+    %a = val_decl mut []i64, %v49
+    %v50 = val_ref %a
+    %v51 = call void @outer(%v50, 10)
+    %v52 = val_ref %a
+    %v53 = call void @outer(%v52, 20)
+    %v54 = val_ref %a
+    %v55 = call void @outer(%v54, 30)
+    %v56 = val_ref %a
+    %v57 = arr.len %v56
+    %v58 = call string @fmt.ToString_i64(%v57)
+    %v59 = call void @fmt.Println_string(%v58)
+    <nil> = call void @nsoar_string_release(%v58)
+    %v60 = val_ref %a
+    %v61 = arr.get %v60, 2
+    %v62 = call string @fmt.ToString_i64(%v61)
+    %v63 = call void @fmt.Println_string(%v62)
+    <nil> = call void @nsoar_string_release(%v62)
+    scope_end %fn_exit pops=1 vars=[a]
+    ret void
+}
+

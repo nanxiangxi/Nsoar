@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §4.4（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: struct 定义仅多行（用户文档 §5）
+// 判定点: struct Bad { x i64 } 单行定义必须被拒绝
+package main
+
+struct Bad { x i64 }
+
+fn main()
+{
+}

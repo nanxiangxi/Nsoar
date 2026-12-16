@@ -1,0 +1,39 @@
+// 判定点: 多返回值方法调用的接收者不是点号标识符链时（map 索引
+// `m["a"].Pair()`、调用结果 `Build().Pair()`），也要按方法名+接收者
+// 类型匹配到多返回值方法，而不是报「多值声明需要右侧是函数调用」。
+package main
+
+impt "fmt"
+
+enum Box
+{
+    Num(n i64)
+    Str(s string)
+}
+
+impl Box
+{
+    fn self Pair() : (i64, string)
+    {
+        match self
+        {
+            Box.Num(n) => { r> n, "num" }
+            Box.Str(s) => { r> i64(0), s }
+        }
+    }
+}
+
+fn Build() : Box
+{
+    r> Box.Num(9)
+}
+
+fn main()
+{
+    val mut m map[string]Box = {}
+    m.set("a", Box.Str("hi"))
+    val n, tag := m["a"].Pair()
+    fmt.Println(fmt.ToString(n) + " " + tag)
+    val n2, tag2 := Build().Pair()
+    fmt.Println(fmt.ToString(n2) + " " + tag2)
+}

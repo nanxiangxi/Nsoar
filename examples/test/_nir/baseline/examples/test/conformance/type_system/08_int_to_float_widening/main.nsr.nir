@@ -1,0 +1,37 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %i = val_decl i64, 42
+    %v40 = val_ref %i
+    %f = val_decl f64, %v40
+    %v41 = val_ref %f
+    %v42 = fptosi %v41 to i64
+    %v43 = call string @fmt.ToString_i64(%v42)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    %small = val_decl i8, 7
+    %v45 = val_ref %small
+    %h32 = val_decl f32, %v45
+    %v46 = val_ref %h32
+    %f64v = val_decl f64, %v46
+    %v47 = val_ref %f64v
+    %v48 = fptosi %v47 to i64
+    %v49 = call string @fmt.ToString_i64(%v48)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    %half = val_decl f32, 1.5
+    %v51 = val_ref %half
+    %wide = val_decl f64, %v51
+    %v52 = val_ref %wide
+    %v53 = mul %v52, 2
+    %v54 = fptosi %v53 to i64
+    %v55 = call string @fmt.ToString_i64(%v54)
+    %v56 = call void @fmt.Println_string(%v55)
+    <nil> = call void @nsoar_string_release(%v55)
+    scope_end %fn_exit pops=0 vars=[i f small h32 f64v half wide]
+    ret void
+}
+

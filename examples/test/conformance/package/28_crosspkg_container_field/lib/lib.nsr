@@ -1,0 +1,11 @@
+package lib
+
+struct Item
+{
+    n i64
+}
+
+fn Make(v i64) : Item
+{
+    r> Item { n: v }
+}

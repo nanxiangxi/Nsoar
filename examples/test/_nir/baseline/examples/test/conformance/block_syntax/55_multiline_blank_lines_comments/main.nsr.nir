@@ -1,0 +1,29 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    arr.set %v40, 0, 1
+    arr.set %v40, 1, 2
+    %a = val_decl []i64, %v40
+    %v41 = struct.new Pair
+    struct.set %v41, x, 1
+    struct.set %v41, y, 2
+    %p = val_decl i8*, %v41
+    %v42 = val_ref %a
+    %v43 = arr.get %v42, 1
+    %v44 = val_ref %p
+    %v45 = struct.get %v44, x
+    %v46 = add %v43, %v45
+    %v47 = val_ref %p
+    %v48 = struct.get %v47, y
+    %v49 = add %v46, %v48
+    %v50 = call string @fmt.ToString_i64(%v49)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    scope_end %fn_exit pops=1 vars=[a p]
+    ret void
+}
+

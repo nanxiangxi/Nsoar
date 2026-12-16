@@ -1,0 +1,41 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = call i64 @nsoar_chan_new(2, c"i8", c"")
+    %ch = val_decl Chan<[]i64>, %v40
+    %v41 = arr.new i64
+    arr.set %v41, 0, 1
+    arr.set %v41, 1, 2
+    arr.set %v41, 2, 3
+    %a = val_decl []i64, %v41
+    %m = val_decl i64, 0
+    br 0, label %bb1, label %bb2
+  bb1: [if.then]
+    %v42 = arr.get 0, 0
+    %v43 = call string @fmt.ToString_i64(%v42)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    %v45 = arr.get 0, 2
+    %v46 = call string @fmt.ToString_i64(%v45)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = call string @fmt.ToString_i64(0)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v50 = val_ref %ch
+    <nil> = call void @nsoar_chan_close(%v50)
+    %n = val_decl i64, 0
+    %v51 = call string @fmt.ToString_i64(0)
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    scope_end %fn_exit pops=1 vars=[ch a m n]
+    ret void
+}
+

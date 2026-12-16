@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2、05_naming.md §3
+// 设计要求: 全局导出枚举的选项不得包含下划线
+// 判定点: 编译失败，报告不符合命名规则
+
+package main
+
+enum Color
+{
+    Dark_Red
+}
+
+fn main()
+{
+}

@@ -1,0 +1,12 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: 未注解通道由首个 send 推断元素类型，后续 send 必须一致
+// 判定点: 先发送 string 再发送 i64，编译报错「通道元素类型不匹配」
+
+package main
+
+fn main()
+{
+    val ch := chan.new(4)
+    ch.send("x")!
+    ch.send(1)!
+}

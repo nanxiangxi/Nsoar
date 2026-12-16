@@ -1,0 +1,30 @@
+// 设计来源: docs/开发流程/内存管理/设计-S8编译期泄漏闭合证明.md（L1）
+// 设计要求: 容器字段（数组/Map 本体）被整体覆盖时，旧字段的拥有型令牌必须
+//           有归宿；语义层放行但 NIR 令牌失去归宿 → S8 泄漏闭合证明拒绝编译。
+// 判定点: 宿主字段被 `h = Holder{...}` 覆盖，旧 `h.xs` 的数组本体无归宿 →
+//         编译错误「编译期泄漏闭合证明失败（S8-A）」。
+package main
+impt "fmt"
+
+struct Holder
+{
+    xs []i64
+    s string
+}
+
+fn main()
+{
+    val mut h := Holder { xs: []i64{}, s: "" }
+    val mut t := i64(0)
+    for t < 3
+    {
+        if t == 1
+        {
+            val mut nx := []i64{}
+            nx.push(7)
+            h = Holder { xs: nx, s: "new" }
+        }
+        t = t + 1
+    }
+    fmt.Println(fmt.ToString(h.xs.len()) + " " + h.s)
+}

@@ -1,0 +1,34 @@
+package lib
+
+// 泛型库：跨包高阶函数（[[]T] 元素类型 + 闭包返回类型 U 推断）
+fn Map<T, U>(arr []T, f fn(T) : U) : []U {
+    val mut out := []U{}
+    val mut i := 0
+    for i < arr.len() {
+        out.push(f(arr[i]))
+        i = i + 1
+    }
+    r> out
+}
+
+fn Filter<T>(arr []T, f fn(T) : bool) : []T {
+    val mut out := []T{}
+    val mut i := 0
+    for i < arr.len() {
+        if f(arr[i]) {
+            out.push(arr[i])
+        }
+        i = i + 1
+    }
+    r> out
+}
+
+fn Total<T>(arr []T, weight fn(T) : i64) : i64 {
+    val mut sum := 0
+    val mut i := 0
+    for i < arr.len() {
+        sum = sum + weight(arr[i])
+        i = i + 1
+    }
+    r> sum
+}

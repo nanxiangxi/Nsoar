@@ -1,0 +1,25 @@
+// 设计来源: docs/开发流程/内存管理/设计-S8编译期泄漏闭合证明.md（L1）
+// 设计要求: Map 字段（Map 本体，无 ARC）被整体覆盖时，旧字段令牌失去归宿 →
+//           S8 泄漏闭合证明拒绝编译。与数组字段覆盖（memory/113）对称，
+//           但令牌来源不同（map.new vs arr.new），覆盖 Map 这条代码路径。
+// 判定点: `h = H{ m: nm }` 覆盖 Map 字段，旧 h.m 的本体无归宿 → S8-A 拒绝。
+package main
+impt "fmt"
+
+struct H
+{
+    m map[string]i64
+}
+
+fn main()
+{
+    val mut h := H { m: {} }
+    h.m["a"] = 1
+    if h.m["a"] > 0
+    {
+        val mut nm map[string]i64 = {}
+        nm["b"] = 2
+        h = H { m: nm }
+    }
+    fmt.Println(fmt.ToString(h.m["b"]))
+}

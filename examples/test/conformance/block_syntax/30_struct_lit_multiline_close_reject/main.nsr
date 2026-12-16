@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/12_block_syntax.md §3、§5.1（用户文档 docs/语言文档/01_语法/12_block_syntax.md）
+// 设计要求: 多行结构体字面量的 } 左边不能有内容（用户文档 §6.2）
+// 判定点: 最后一条字段与 } 同行必须被拒绝
+package main
+
+struct Point
+{
+    x i64
+    y i64
+}
+
+fn main()
+{
+    val p := Point
+    {
+        x: 1
+        y: 2 }
+}

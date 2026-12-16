@@ -1,0 +1,4 @@
+bits 1.5 ok
+bits -0 ok
+frombits 1.5 ok
+nan roundtrip ok

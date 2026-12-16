@@ -1,0 +1,35 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 3
+
+define string @two() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %s = val_decl string, @.str.0
+    %v40 = val_ref %s
+    scope_end %fn_exit pops=0 vars=[s]
+    ret %v40
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v41 = call string @two()
+    %x = val_decl string, %v41
+    %y = val_decl i64
+    %v42 = val_ref %x
+    %z = val_decl mut string, %v42
+    %v43 = val_ref %z
+    %v44 = str.concat %v43, @.str.1
+    %v45 = val_ref %z
+    <nil> = call void @nsoar_string_release(%v45)
+    write %z, %v44
+    %v47 = val_ref %z
+    %v48 = str.concat %v47, @.str.2
+    %v49 = val_ref %y
+    %v50 = str.concat %v48, %v49
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    scope_end %fn_exit pops=0 vars=[x y z]
+    ret void
+}
+

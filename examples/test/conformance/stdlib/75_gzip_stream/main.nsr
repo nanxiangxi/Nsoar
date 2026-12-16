@@ -1,0 +1,44 @@
+// 流式 gzip：分块 Feed + 增量 Read；错误码 3=超上限、4=校验失败。
+package main
+impt "compress"
+impt "fmt"
+impt "strlib"
+
+fn main()
+{
+    val packed := compress.Compress("hello hello hello world")
+    val mut rd := compress.GzipReader.New(1000)
+    val mut p := 0
+    for p < packed.len()
+    {
+        rd.Feed(strlib.SubStr(packed, p, 2))
+        p = p + 2
+    }
+    rd.Finish()
+    val mut out := ""
+    for !rd.Done() && rd.Err() == 0
+    {
+        val c := rd.Read(5)
+        if c.len() == 0
+        {
+            break
+        }
+        out = out + c
+    }
+    fmt.Println(fmt.ToString(out == "hello hello hello world"))
+    fmt.Println(fmt.ToString(rd.Err()))
+
+    val mut r2 := compress.GzipReader.New(4)
+    r2.Feed(packed)
+    r2.Finish()
+    val x := r2.Read(100)
+    fmt.Println(fmt.ToString(r2.Err()))
+
+    val n := packed.len()
+    val bad := strlib.SubStr(packed, 0, n - 8) + strlib.FromRune(0) + strlib.SubStr(packed, n - 7, 7)
+    val mut r3 := compress.GzipReader.New(100)
+    r3.Feed(bad)
+    r3.Finish()
+    val y := r3.Read(100)
+    fmt.Println(fmt.ToString(r3.Err()))
+}

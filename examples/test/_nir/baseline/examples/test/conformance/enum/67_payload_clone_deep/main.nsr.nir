@@ -1,0 +1,49 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = struct.new Drawing
+    %v41 = struct.new Shape
+    struct.set %v41, tag, 1
+    struct.set %v41, v1f0, 3
+    struct.set %v41, v1f1, 4
+    struct.set %v40, shape, %v41
+    %v42 = arr.new i64
+    struct.set %v40, tags, %v42
+    %d = val_decl mut i8*, %v40
+    %v43 = call void @d.clone()
+    %copy = val_decl mut i64
+    %v44 = call string @fmt.ToString_i64(0)
+    %v45 = call void @fmt.Println_string(%v44)
+    <nil> = call void @nsoar_string_release(%v44)
+    %v46 = call string @fmt.ToString_i64(0)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = val_ref %d
+    %v49 = struct.get %v48, shape
+    %v50 = struct.get %v49, tag
+    %v51 = icmp eq %v50, 1
+    br %v51, label %bb2, label %bb3
+  bb1: [match.merge]
+    scope_end %fn_exit pops=1 vars=[d copy]
+    ret void
+  bb2: [match.case.0]
+    %v52 = struct.get %v49, w
+    %__pat_1 = val_decl i64, %v52
+    %v53 = struct.get %v49, h
+    %__pat_2 = val_decl i64, %v53
+    %v54 = val_ref %__pat_1
+    %v55 = val_ref %__pat_2
+    %v56 = add %v54, %v55
+    %v57 = call string @fmt.ToString_i64(%v56)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    br label %bb1
+  bb3: [match.wildcard]
+    %v59 = call void @fmt.Println_string(@.str.0)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    br label %bb1
+}
+

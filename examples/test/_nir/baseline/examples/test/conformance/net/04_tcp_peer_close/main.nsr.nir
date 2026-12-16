@@ -1,0 +1,30 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define void @closeImmediately(i64 %l) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %c = val_decl i64, 0
+    %v40 = call void @c.Valid()
+    br <nil>, label %bb1, label %bb2
+  bb1: [if.then]
+    %v41 = call void @c.Close()
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    scope_end %fn_exit pops=0 vars=[c]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v42 = call void @net.Listen(0)
+    %l = val_decl i64
+    %v43 = call void @l.Port()
+    %port = val_decl i64
+    scope_end %fn_exit pops=0 vars=[l port]
+    ret void
+}
+

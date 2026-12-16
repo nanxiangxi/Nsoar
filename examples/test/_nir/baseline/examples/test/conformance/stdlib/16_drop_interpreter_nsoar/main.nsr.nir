@@ -1,0 +1,93 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 13
+
+define []i8* @buildChain(i64 %depth) {
+  bb0: [entry]
+    scope_begin %fn
+    %v48 = val_ref %depth
+    %v49 = icmp sle %v48, 0
+    br %v49, label %bb1, label %bb2
+  bb1: [if.then]
+    %v50 = arr.new i8*
+    scope_end %fn_exit pops=1 vars=[]
+    ret %v50
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v51 = arr.new Chain
+    %v52 = struct.new Chain
+    %v53 = val_ref %depth
+    %v54 = call string @fmt.ToString_i64(%v53)
+    %v55 = str.concat @.str.2, %v54
+    struct.set %v52, name, %v55
+    %v56 = val_ref %depth
+    %v57 = sub %v56, 1
+    %v58 = call []i8* @buildChain(%v57)
+    struct.set %v52, next, %v58
+    arr.set %v51, 0, %v52
+    scope_end %fn_exit pops=1 vars=[]
+    ret %v51
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v59 = arr.new Leaf
+    %v60 = struct.new Leaf
+    struct.set %v60, tag, @.str.3
+    arr.set %v59, 0, %v60
+    %v61 = struct.new Leaf
+    struct.set %v61, tag, @.str.4
+    arr.set %v59, 1, %v61
+    %leaves = val_decl []Leaf, %v59
+    %v62 = val_ref %leaves
+    %v63 = arr.len %v62
+    %v64 = call string @fmt.ToString_i64(%v63)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    %v66 = map.new string, i8*
+    %v67 = struct.new Leaf
+    struct.set %v67, tag, @.str.6
+    %v68 = alloca i64
+    store %v67, %v68
+    %v69 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v66, @.str.5, %v69, c"S1s", 8)
+    %v70 = struct.new Leaf
+    struct.set %v70, tag, @.str.8
+    %v71 = alloca i64
+    store %v70, %v71
+    %v72 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v66, @.str.7, %v72, c"S1s", 8)
+    %m = val_decl mut map[string]Leaf, %v66
+    %v73 = val_ref %m
+    %v74 = map.len %v73
+    %v75 = call string @fmt.ToString_i64(%v74)
+    %v76 = call void @fmt.Println_string(%v75)
+    <nil> = call void @nsoar_string_release(%v75)
+    %v77 = struct.new Chain
+    struct.set %v77, name, @.str.9
+    %v78 = call []i8* @buildChain(2)
+    struct.set %v77, next, %v78
+    %holder = val_decl i8*, %v77
+    %v79 = val_ref %holder
+    %v80 = struct.get %v79, name
+    %v81 = str.concat %v80, @.str.10
+    %v82 = call string @fmt.ToString_i64(0)
+    %v83 = str.concat %v81, %v82
+    %v84 = call void @fmt.Println_string(%v83)
+    <nil> = call void @nsoar_string_release(%v83)
+    %v85 = val_ref %m
+    %v86 = struct.new Leaf
+    struct.set %v86, tag, @.str.11
+    map.set %v85, @.str.5, %v86
+    %v87 = val_ref %m
+    %v88 = map.len %v87
+    %v89 = call string @fmt.ToString_i64(%v88)
+    %v90 = call void @fmt.Println_string(%v89)
+    <nil> = call void @nsoar_string_release(%v89)
+    %v91 = call void @fmt.Println_string(@.str.12)
+    <nil> = call void @nsoar_string_release(@.str.12)
+    scope_end %fn_exit pops=1 vars=[leaves m holder]
+    ret void
+}
+

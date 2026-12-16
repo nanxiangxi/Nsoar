@@ -1,0 +1,36 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v49 = call i8* @Counter.new(5)
+    %c = val_decl mut i8*, %v49
+    %get = val_decl i64, 0
+    %v50 = val_ref %get
+    %v51 = arr.get %v50, 0
+    %v52 = inttoptr %v51 to i8**
+    %v53 = call i64 %v52(%v50)
+    %v54 = call string @fmt.ToString_i64(%v53)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %bump = val_decl i64, 0
+    %v56 = val_ref %bump
+    %v57 = arr.get %v56, 0
+    %v58 = inttoptr %v57 to i8**
+    %v59 = call i64 %v58(%v56)
+    %v60 = val_ref %c
+    %v61 = call i64 @Counter.get(%v60)
+    %v62 = call string @fmt.ToString_i64(%v61)
+    %v63 = call void @fmt.Println_string(%v62)
+    <nil> = call void @nsoar_string_release(%v62)
+    %v64 = arr.new i64
+    arr.set %v64, 0, 0
+    %fs = val_decl []i64, %v64
+    %v65 = call string @fmt.ToString_i64(0)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    scope_end %fn_exit pops=1 vars=[c get bump fs]
+    ret void
+}
+

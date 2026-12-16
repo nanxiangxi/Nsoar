@@ -1,0 +1,7 @@
+package lib
+
+enum Maybe<T>
+{
+    None
+    Some(v T)
+}

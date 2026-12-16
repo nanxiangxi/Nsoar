@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4.4.3/§9
+// 设计要求: 同一类型参数在不同实参位置推断为不同类型时必须编译报错
+// 判定点: add(1, "s") 中 T 先推断 i64、后推断 string，编译报错指出冲突
+
+package main
+
+fn add<T>(a T, b T) : T
+{
+    r> a + b
+}
+
+fn main()
+{
+    val n := add(1, "s")
+}

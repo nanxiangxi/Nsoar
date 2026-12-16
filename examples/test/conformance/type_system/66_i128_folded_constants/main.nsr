@@ -1,0 +1,39 @@
+// i128 目标下的常量算术必须按 128 位计算（此前按 i64 回绕后符号扩展）。
+package main
+impt "fmt"
+
+struct S
+{
+    v i128
+}
+
+fn ident(x i128) : i128
+{
+    r> x
+}
+
+fn retBig() : i128
+{
+    r> 9223372036854775807 + 1
+}
+
+fn main()
+{
+    val a i128 = 9223372036854775807 + 1
+    fmt.Println(fmt.ToString(a))
+    val b i128 = 9223372036854775807 * 2
+    fmt.Println(fmt.ToString(b))
+    val xs []i128 = [9223372036854775807 + 1]
+    fmt.Println(fmt.ToString(xs[0]))
+    val xs2 []i128 = [1, 9223372036854775807 + 1]
+    fmt.Println(fmt.ToString(xs2[0]) + "," + fmt.ToString(xs2[1]))
+    val mut m map[string]i128 = {}
+    m.set("k", 9223372036854775807 + 1)
+    fmt.Println(fmt.ToString(m["k"]))
+    val s := S { v: 9223372036854775807 + 1 }
+    fmt.Println(fmt.ToString(s.v))
+    fmt.Println(fmt.ToString(ident(9223372036854775807 + 1)))
+    fmt.Println(fmt.ToString(retBig()))
+    val sh i128 = 1 << 64
+    fmt.Println(fmt.ToString(sh))
+}

@@ -1,0 +1,10 @@
+package source
+
+fn Read(ok bool) : i64 !ReadError
+{
+    if !ok
+    {
+        r> ReadError::Missing
+    }
+    r> 42
+}

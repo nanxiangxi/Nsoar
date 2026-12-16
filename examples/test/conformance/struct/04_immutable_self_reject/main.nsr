@@ -1,0 +1,24 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §3.1
+// 设计要求: `fn self` 是只读方法，禁止修改实例状态
+// 判定点: 在只读方法里给 self.x 赋值必须编译失败
+package main
+
+struct Point
+{
+    x i64
+}
+
+impl Point
+{
+    fn self get() : i64
+    {
+        self.x = 9
+        r> self.x
+    }
+}
+
+fn main()
+{
+    val p := Point { x: 1 }
+    val n := p.get()
+}

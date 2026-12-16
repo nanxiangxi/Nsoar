@@ -1,0 +1,40 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v46 = struct.new Acc
+    struct.set %v46, v, 3
+    %x = val_decl mut i8*, %v46
+    %step = val_decl mut i64, 7
+    %v47 = val_ref %x
+    %v48 = val_ref %step
+    %v49 = call void @Acc.add(%v47, %v48)
+    %v50 = val_ref %x
+    %v51 = struct.get %v50, v
+    %v52 = call string @fmt.ToString_i64(%v51)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    %v54 = struct.new Holder
+    %v55 = struct.new Acc
+    struct.set %v55, v, 10
+    struct.set %v54, a, %v55
+    %h = val_decl mut i8*, %v54
+    %five = val_decl mut i64, 5
+    %v56 = call string @fmt.ToString_i64(0)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    %v58 = arr.new i8*
+    %v59 = struct.new Acc
+    struct.set %v59, v, 15
+    arr.set %v58, 0, %v59
+    %xs = val_decl mut []i8*, %v58
+    %two = val_decl mut i64, 2
+    %v60 = call string @fmt.ToString_i64(0)
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    scope_end %fn_exit pops=1 vars=[x step h five xs two]
+    ret void
+}
+

@@ -1,0 +1,32 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 0
+
+define i64 @loadA() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    scope_end %fn_exit pops=0 vars=[]
+    ret 0
+}
+
+define i64 @loadB() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    scope_end %fn_exit pops=0 vars=[]
+    ret 0
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %a = val_decl i64, 0
+    %b = val_decl i64, 0
+    %v40 = val_ref %a
+    %v41 = val_ref %b
+    %v42 = add %v40, %v41
+    %v43 = call string @fmt.ToString_i64(%v42)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    scope_end %fn_exit pops=0 vars=[a b]
+    ret void
+}
+

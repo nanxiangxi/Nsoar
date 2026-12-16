@@ -1,0 +1,54 @@
+package lib
+
+// 本文件私有函数（小写开头）声明 `mut` 形参：实参是**可变借用**，
+// 所有权仍归调用方。曾经在包内以裸短名调用时查不到效果表（登记键是
+// 带文件哈希的 `pkg._f<hash>_name`）→ 实参被判为「转移所有权」→
+// 循环内调用直接报「不能在循环内转移循环外声明的变量」。
+fn bump(mut xs []i64, d i64)
+{
+    val n := xs.len()
+    val mut i := 0
+    for i < n
+    {
+        xs[i] = xs[i] + d
+        i = i + 1
+    }
+}
+
+// RepeatBump 在**循环里**反复调私有 mut 形参函数：xs 每轮都不能被 move。
+fn RepeatBump(mut xs []i64, rounds i64)
+{
+    val mut r := 0
+    for r < rounds
+    {
+        bump(xs, 1)
+        r = r + 1
+    }
+}
+
+// Touch 只读借用（不写）：私有函数 + 只读形参，验证只读判定同样走
+// 文件私有名的登记键。
+fn total(xs []i64) : i64
+{
+    val n := xs.len()
+    val mut s := 0
+    val mut i := 0
+    for i < n
+    {
+        s = s + xs[i]
+        i = i + 1
+    }
+    r> s
+}
+
+fn SumAll(xs []i64) : i64
+{
+    r> total(xs)
+}
+
+fn Run() : i64
+{
+    val mut a := []i64{1, 2, 3}
+    RepeatBump(a, 3)
+    r> SumAll(a)
+}

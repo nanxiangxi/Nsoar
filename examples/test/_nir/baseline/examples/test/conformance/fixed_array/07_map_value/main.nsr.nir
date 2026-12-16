@@ -1,0 +1,53 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = map.new string, i8*
+    %v41 = arr.new i64
+    arr.set %v41, 0, 1
+    arr.set %v41, 1, 2
+    %v42 = alloca i64
+    store %v41, %v42
+    %v43 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v40, @.str.0, %v43, c"ai", 8)
+    %m = val_decl mut map[string][2]i64, %v40
+    %v44 = arr.new i64
+    arr.set %v44, 0, 5
+    arr.set %v44, 1, 6
+    %a = val_decl mut [2]i64, %v44
+    %v45 = val_ref %a
+    %v46 = val_ref %m
+    %v47 = alloca i64
+    store %v45, %v47
+    %v48 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v46, @.str.0, %v48, c"ai", 8)
+    %v49 = val_ref %a
+    arr.set %v49, 0, 50
+    %v50 = val_ref %m
+    %v51 = map.get %v50, @.str.0
+    %v52 = arr.get %v51, 0
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    %v55 = val_ref %m
+    %v56 = map.get %v55, @.str.0
+    %v = val_decl mut [2]i64, %v56
+    %v57 = val_ref %v
+    arr.set %v57, 1, 99
+    %v58 = val_ref %m
+    %v59 = map.get %v58, @.str.0
+    %v60 = arr.get %v59, 1
+    %v61 = call string @fmt.ToString_i64(%v60)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    %v63 = val_ref %v
+    %v64 = arr.get %v63, 1
+    %v65 = call string @fmt.ToString_i64(%v64)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    scope_end %fn_exit pops=1 vars=[m a v]
+    ret void
+}
+

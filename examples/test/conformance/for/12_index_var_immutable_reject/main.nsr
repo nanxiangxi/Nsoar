@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: for-in 的索引变量同样是不可变绑定
+// 判定点: 给索引变量赋值必须编译失败
+package main
+
+fn main() {
+    val names := ["alice", "bob"]
+    for index, name in names
+    {
+        index = 0
+        if name == "" { break }
+    }
+}

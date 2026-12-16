@@ -1,0 +1,142 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 9
+
+define string @show(i8* %e) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %__match_result_40 = val_decl mut string
+    %v41 = val_ref %e
+    %v42 = struct.get %v41, tag
+    %v43 = icmp eq %v42, 0
+    br %v43, label %bb2, label %bb5
+  bb1: [match.merge]
+    %v63 = val_ref %__match_result_40
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v63
+  bb2: [match.case.0]
+    %v46 = struct.get %v41, v
+    %__pat_1 = val_decl i64, %v46
+    %v47 = val_ref %__pat_1
+    %v48 = call string @fmt.ToString_i64(%v47)
+    %v49 = str.concat @.str.0, %v48
+    write %__match_result_40, %v49
+    br label %bb1
+  bb3: [match.case.1]
+    %v50 = struct.get %v41, s
+    %__pat_2 = val_decl string, %v50
+    %v51 = val_ref %__pat_2
+    %v52 = str.concat @.str.1, %v51
+    write %__match_result_40, %v52
+    br label %bb1
+  bb4: [match.case.2]
+    %v53 = struct.get %v41, l
+    %__pat_3 = val_decl i8*, %v53
+    %v54 = struct.get %v41, r
+    %__pat_4 = val_decl i8*, %v54
+    %v55 = val_ref %__pat_3
+    %v56 = call string @show(%v55)
+    %v57 = str.concat @.str.2, %v56
+    %v58 = str.concat %v57, @.str.3
+    %v59 = val_ref %__pat_4
+    %v60 = call string @show(%v59)
+    %v61 = str.concat %v58, %v60
+    %v62 = str.concat %v61, @.str.4
+    write %__match_result_40, %v62
+    br label %bb1
+  bb5: [match.cmp.1]
+    %v44 = icmp eq %v42, 1
+    br %v44, label %bb3, label %bb6
+  bb6: [match.cmp.2]
+    %v45 = icmp eq %v42, 2
+    br %v45, label %bb4, label %bb1
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v64 = arr.new i64
+    %xs = val_decl mut []Expr, %v64
+    %v65 = val_ref %xs
+    %v66 = struct.new Expr
+    struct.set %v66, tag, 0
+    struct.set %v66, v0f0, 1
+    %v67 = arr.push %v65, %v66
+    %v68 = val_ref %xs
+    %v69 = struct.new Expr
+    struct.set %v69, tag, 1
+    struct.set %v69, v1f0, @.str.5
+    %v70 = arr.push %v68, %v69
+    %v71 = val_ref %xs
+    %v72 = struct.new Expr
+    struct.set %v72, tag, 2
+    %v73 = struct.new Expr
+    struct.set %v73, tag, 0
+    struct.set %v73, v0f0, 2
+    struct.set %v72, v2f0, %v73
+    %v74 = struct.new Expr
+    struct.set %v74, tag, 1
+    struct.set %v74, v1f0, @.str.6
+    struct.set %v72, v2f1, %v74
+    %v75 = arr.push %v71, %v72
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v76 = val_ref %i
+    %v77 = val_ref %xs
+    %v78 = arr.len %v77
+    %v79 = icmp slt %v76, %v78
+    br %v79, label %bb2, label %bb4
+  bb2: [for.body]
+    %v80 = val_ref %xs
+    %v81 = val_ref %i
+    %v82 = arr.get %v80, %v81
+    %v83 = call string @show(%v82)
+    %v84 = call void @fmt.Println_string(%v83)
+    <nil> = call void @nsoar_string_release(%v83)
+    %v85 = val_ref %i
+    %v86 = add %v85, 1
+    write %i, %v86
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v88 = val_ref %xs
+    %v89 = arr.len %v88
+    %v90 = call string @fmt.ToString_i64(%v89)
+    %v91 = call void @fmt.Println_string(%v90)
+    <nil> = call void @nsoar_string_release(%v90)
+    %__match_result_92 = val_decl mut i64, 0
+    %v93 = val_ref %xs
+    %v94 = arr.get %v93, 1
+    %v95 = icmp eq %v94, 1
+    br %v95, label %bb6, label %bb9
+  bb5: [match.merge]
+    %v102 = val_ref %__match_result_92
+    %s = val_decl i64, %v102
+    %v103 = val_ref %s
+    %v104 = call string @fmt.ToString_i64(%v103)
+    %v105 = call void @fmt.Println_string(%v104)
+    <nil> = call void @nsoar_string_release(%v104)
+    scope_end %fn_exit pops=1 vars=[xs i s]
+    ret void
+  bb6: [match.case.0]
+    %v98 = val_ref %t
+    %v99 = str.concat %v98, @.str.7
+    write %__match_result_92, %v99
+    br label %bb5
+  bb7: [match.case.1]
+    write %__match_result_92, @.str.8
+    br label %bb5
+  bb8: [match.case.2]
+    %v100 = val_ref %l
+    %v101 = call string @show(%v100)
+    write %__match_result_92, %v101
+    br label %bb5
+  bb9: [match.cmp.1]
+    %v96 = icmp eq %v94, 0
+    br %v96, label %bb7, label %bb10
+  bb10: [match.cmp.2]
+    %v97 = icmp eq %v94, 2
+    br %v97, label %bb8, label %bb5
+}
+

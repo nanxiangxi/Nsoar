@@ -1,0 +1,45 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v47 = struct.new Account
+    struct.set %v47, name, @.str.1
+    struct.set %v47, balance, 10
+    %acc = val_decl i8*, %v47
+    %v48 = val_ref %acc
+    %v49 = call void @fmt.Println_i8*(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    %v50 = val_ref %acc
+    %v51 = call void @fmt.Println_i8*(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v55 = val_ref %acc
+    %v56 = call void @show_string(%v55)
+    %v57 = val_ref %acc
+    %v58 = call void @show_string(%v57)
+    %v59 = val_ref %acc
+    %v60 = struct.get %v59, balance
+    %v61 = call string @fmt.ToString_i64(%v60)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    %v63 = val_ref %acc
+    %copied = val_decl i8*, %v63
+    %v64 = call string @fmt.ToString_i64(0)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    scope_end %fn_exit pops=0 vars=[acc copied]
+    ret void
+}
+
+define void @show_string(string %value) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v52 = call void @value.toString()
+    %v53 = call string @fmt.ToString_i64(<nil>)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

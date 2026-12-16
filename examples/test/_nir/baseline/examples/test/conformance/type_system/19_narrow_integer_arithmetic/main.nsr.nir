@@ -1,0 +1,62 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %a = val_decl i8, 100
+    %v40 = val_ref %a
+    %v41 = mul %v40, 3
+    %m = val_decl i8, %v41
+    %v42 = sub 0, 100
+    %q = val_decl i8, %v42
+    %v43 = val_ref %q
+    %v44 = div %v43, 3
+    %d = val_decl i8, %v44
+    %v45 = val_ref %q
+    %v46 = mod %v45, 3
+    %r = val_decl i8, %v46
+    %one = val_decl i8, 1
+    %v47 = val_ref %one
+    %sh = val_decl i8, 0
+    %ub = val_decl u8, 200
+    %v49 = val_ref %ub
+    %v50 = div %v49, 3
+    %ud = val_decl u8, %v50
+    %v51 = val_ref %ub
+    %v52 = mod %v51, 7
+    %ur = val_decl u8, %v52
+    %v53 = val_ref %m
+    %v54 = sext %v53
+    %v55 = call string @fmt.ToString_i64(%v54)
+    %v56 = call void @fmt.Println_string(%v55)
+    <nil> = call void @nsoar_string_release(%v55)
+    %v57 = val_ref %d
+    %v58 = sext %v57
+    %v59 = call string @fmt.ToString_i64(%v58)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    %v61 = val_ref %r
+    %v62 = sext %v61
+    %v63 = call string @fmt.ToString_i64(%v62)
+    %v64 = call void @fmt.Println_string(%v63)
+    <nil> = call void @nsoar_string_release(%v63)
+    %v65 = val_ref %sh
+    %v66 = sext %v65
+    %v67 = call string @fmt.ToString_i64(%v66)
+    %v68 = call void @fmt.Println_string(%v67)
+    <nil> = call void @nsoar_string_release(%v67)
+    %v69 = val_ref %ud
+    %v70 = zext %v69
+    %v71 = call string @fmt.ToString_i64(%v70)
+    %v72 = call void @fmt.Println_string(%v71)
+    <nil> = call void @nsoar_string_release(%v71)
+    %v73 = val_ref %ur
+    %v74 = zext %v73
+    %v75 = call string @fmt.ToString_i64(%v74)
+    %v76 = call void @fmt.Println_string(%v75)
+    <nil> = call void @nsoar_string_release(%v75)
+    scope_end %fn_exit pops=0 vars=[a m q d r one sh ub ud ur]
+    ret void
+}
+

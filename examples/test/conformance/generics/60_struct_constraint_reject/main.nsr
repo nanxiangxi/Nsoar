@@ -1,0 +1,19 @@
+// 判定点: 泛型结构体类型参数约束不满足（实参未实现接口）→ 拒绝
+package main
+
+interface Display {
+    fn toString(self) : string
+}
+
+struct Bad {
+    x i64
+}
+
+struct Wrap<T: Display> {
+    v T
+}
+
+fn main() {
+    val b := Bad { x: 1 }
+    val w := Wrap<Bad> { v: b }
+}

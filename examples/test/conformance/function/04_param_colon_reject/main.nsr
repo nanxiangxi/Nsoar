@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §1
+// 设计要求: 函数参数类型使用空格形式 `参数 类型`，禁止冒号
+// 判定点: fn add(a: i64, b: i64) 必须编译失败
+package main
+
+fn add(a: i64, b: i64) : i64
+{
+    r> a + b
+}
+
+fn main()
+{
+}

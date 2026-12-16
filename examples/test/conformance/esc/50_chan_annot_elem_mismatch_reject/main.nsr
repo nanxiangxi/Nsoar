@@ -1,0 +1,11 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: Chan<T> 注解确定元素类型，send 实参必须与 T 匹配
+// 判定点: Chan<string> 发送 i64，编译报错「通道元素类型不匹配」
+
+package main
+
+fn main()
+{
+    val ch Chan<string> = chan.new(4)
+    ch.send(1)!
+}

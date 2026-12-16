@@ -1,0 +1,50 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 1, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = arr.get 0, 1
+    %v41 = call string @fmt.ToString_i64(%v40)
+    %v42 = call void @fmt.Println_string(%v41)
+    <nil> = call void @nsoar_string_release(%v41)
+    %v43 = call string @fmt.ToString_i64(0)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_file__main_nsr() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v45 = struct.new Bag
+    %v46 = arr.new i64
+    arr.set %v46, 0, 4
+    arr.set %v46, 1, 5
+    struct.set %v45, items, %v46
+    %v47 = str.concat @.str.0, @.str.1
+    struct.set %v45, label, %v47
+    %v48 = global_load @g__main_nsr_B : Bag
+    <nil> = call void @nsoar_drop_desc(%v48, c"S2ais", c"")
+    global_store @g__main_nsr_B = %v45 : Bag
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_pkg_main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v49 = call void @nsr_init_file__main_nsr()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_globals() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v50 = call void @nsr_init_pkg_main()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

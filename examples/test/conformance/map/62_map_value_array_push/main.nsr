@@ -1,0 +1,57 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §3、08_array.md §4
+// 设计要求: Map 的值是数组时，`m[k].push(v)` 必须原地改到 Map 里的那个数组
+// 判定点: 回写必须落到 Map 项（nsoar_map_set_<键类型后缀>），不能退化成
+//         无后缀的 nsoar_map_set（运行时不导出该符号 → 链接期 undefined symbol）
+// 覆盖: string 键 / i64 键 / 结构体字段里的 Map / 嵌套 Map / 字符串元素 ARC
+package main
+impt "fmt"
+
+struct Bag
+{
+    items map[string][]i64
+}
+
+fn main()
+{
+    // 1) string 键，值 push 后读回
+    val mut m map[string][]i64 = {}
+    m["k"] = []i64{}
+    m["k"].push(7)
+    m["k"].push(8)
+    val a := m["k"]
+    assume(a.len() > 1)
+    fmt.Println(fmt.ToString(a[0]) + " " + fmt.ToString(a[1]))
+
+    // 2) i64 键
+    val mut n map[i64][]i64 = {}
+    n[3] = []i64{}
+    n[3].push(42)
+    val b := n[3]
+    assume(b.len() > 0)
+    fmt.Println(fmt.ToString(b[0]))
+
+    // 3) 结构体字段里的 Map
+    val mut g := Bag { items: {} }
+    g.items["z"] = []i64{}
+    g.items["z"].push(99)
+    val c := g.items["z"]
+    assume(c.len() > 0)
+    fmt.Println(fmt.ToString(c[0]))
+
+    // 4) 嵌套 Map：map[string]map[string][]i64
+    val mut mm map[string]map[string][]i64 = {}
+    mm["a"] = {}
+    mm["a"]["b"] = []i64{}
+    mm["a"]["b"].push(5)
+    val d := mm["a"]["b"]
+    assume(d.len() > 0)
+    fmt.Println(fmt.ToString(d[0]))
+
+    // 5) 字符串元素（ARC retain/release 路径）
+    val mut s map[string][]string = {}
+    s["q"] = []string{}
+    s["q"].push("hi")
+    val e := s["q"]
+    assume(e.len() > 0)
+    fmt.Println(e[0])
+}

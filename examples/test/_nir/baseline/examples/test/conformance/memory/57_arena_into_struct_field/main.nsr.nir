@@ -1,0 +1,62 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 6
+
+define i8* @mkPos(string %s) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = struct.new Pos
+    %v41 = val_ref %s
+    struct.set %v40, file, %v41
+    struct.set %v40, line, 1
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v40
+}
+
+define i8* @mkT(string %s) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v42 = struct.new T
+    %v43 = struct.new Pos
+    %v44 = val_ref %s
+    struct.set %v43, file, %v44
+    struct.set %v43, line, 2
+    struct.set %v42, pos, %v43
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v42
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v52 = struct.new Holder
+    %v53 = call i8* @mkT(@.str.1)
+    struct.set %v52, cur, %v53
+    %v54 = call i8* @mkT(@.str.2)
+    struct.set %v52, prev, %v54
+    %h = val_decl mut i8*, %v52
+    %v55 = str.concat 0, @.str.3
+    %v56 = str.concat %v55, 0
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    %v58 = val_ref %h
+    %v59 = call void @Holder.advance(%v58)
+    %v60 = str.concat 0, @.str.3
+    %v61 = str.concat %v60, 0
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    %v63 = call i8* @mkT(@.str.4)
+    %v64 = val_ref %h
+    struct.set %v64, cur, %v63
+    <nil> = call void @nsoar_string_retain(0)
+    %v66 = call void @fmt.Println_string(0)
+    <nil> = call void @nsoar_string_release(0)
+    %v67 = call i8* @mkT(@.str.5)
+    %v68 = val_ref %h
+    struct.set %v68, cur, %v67
+    <nil> = call void @nsoar_string_retain(0)
+    %v70 = call void @fmt.Println_string(0)
+    <nil> = call void @nsoar_string_release(0)
+    scope_end %fn_exit pops=0 vars=[h]
+    ret void
+}
+

@@ -1,0 +1,19 @@
+// 判定点: 实现方法返回类型与接口不符 → 拒绝
+package main
+
+interface Named {
+    fn name(self) : string
+}
+
+struct S {
+    v i64
+}
+
+impl S : Named {
+    fn self name() : i64 {
+        r> self.v
+    }
+}
+
+fn main() {
+}

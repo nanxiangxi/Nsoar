@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §6.1/§6.2
+// 设计要求: 枚举值必须属于对应枚举类型，不同枚举类型之间不能赋值
+// 判定点: 编译失败，报告类型不兼容并显示两个枚举名（不是 <unknown>）
+
+package main
+
+enum Color { Red, Green }
+enum Direction { Up, Down }
+
+fn main()
+{
+    val c Color = Direction.Up
+}

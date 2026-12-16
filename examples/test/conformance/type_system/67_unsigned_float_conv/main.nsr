@@ -1,0 +1,14 @@
+// 无符号与浮点互转必须用 uitofp/fptoui（此前按有符号：u64 最大值 → -1）。
+package main
+impt "fmt"
+
+fn main()
+{
+    val u u64 = 18446744073709551615
+    fmt.Println(fmt.ToString(f64(u)))
+    fmt.Println(fmt.ToString(f32(u)))
+    val half u64 = 9223372036854775808
+    fmt.Println(fmt.ToString(f64(half)))
+    fmt.Println(fmt.ToString(u64(1.0e19)))
+    fmt.Println(fmt.ToString(u64(9.0e18)))
+}

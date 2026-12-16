@@ -1,0 +1,64 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 3
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = struct.new Rec
+    struct.set %v40, id, 1
+    %r = val_decl i8*, %v40
+    %v41 = val_ref %r
+    %v42 = struct.get %v41, name
+    %v44 = call i64 @nsoar_string_eq(%v42, @.str.0)
+    %v43 = icmp ne %v44, 0
+    %v45 = call string @fmt.ToString_i1(%v43)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    %v47 = val_ref %r
+    %v48 = struct.get %v47, name
+    %v50 = call i64 @nsoar_string_eq(@.str.0, %v48)
+    %v49 = icmp ne %v50, 0
+    %v51 = call string @fmt.ToString_i1(%v49)
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    %v54 = call i64 @nsoar_string_cmp(@.str.0, @.str.1)
+    %v53 = icmp slt %v54, 0
+    %v55 = call string @fmt.ToString_i1(%v53)
+    %v56 = call void @fmt.Println_string(%v55)
+    <nil> = call void @nsoar_string_release(%v55)
+    %v57 = val_ref %r
+    %v58 = struct.get %v57, name
+    %v60 = call i64 @nsoar_string_cmp(%v58, @.str.1)
+    %v59 = icmp slt %v60, 0
+    %v61 = call string @fmt.ToString_i1(%v59)
+    %v62 = call void @fmt.Println_string(%v61)
+    <nil> = call void @nsoar_string_release(%v61)
+    %s = val_decl mut string
+    %v63 = val_ref %s
+    %v65 = call i64 @nsoar_string_eq(%v63, @.str.0)
+    %v64 = icmp ne %v65, 0
+    %v66 = call string @fmt.ToString_i1(%v64)
+    %v67 = call void @fmt.Println_string(%v66)
+    <nil> = call void @nsoar_string_release(%v66)
+    %v68 = struct.new Rec
+    struct.set %v68, name, @.str.2
+    struct.set %v68, id, 2
+    %r2 = val_decl i8*, %v68
+    %v69 = val_ref %r2
+    %v70 = struct.get %v69, name
+    %v72 = call i64 @nsoar_string_eq(%v70, @.str.2)
+    %v71 = icmp ne %v72, 0
+    %v73 = call string @fmt.ToString_i1(%v71)
+    %v74 = call void @fmt.Println_string(%v73)
+    <nil> = call void @nsoar_string_release(%v73)
+    %v75 = val_ref %r2
+    %v76 = struct.get %v75, name
+    %v78 = call i64 @nsoar_string_eq(%v76, @.str.0)
+    %v77 = icmp ne %v78, 0
+    %v79 = call string @fmt.ToString_i1(%v77)
+    %v80 = call void @fmt.Println_string(%v79)
+    <nil> = call void @nsoar_string_release(%v79)
+    scope_end %fn_exit pops=0 vars=[r s r2]
+    ret void
+}
+

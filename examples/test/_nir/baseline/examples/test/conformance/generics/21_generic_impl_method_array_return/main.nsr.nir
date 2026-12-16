@@ -1,0 +1,22 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v41 = struct.new Box<i64>
+    %a = val_decl i8*, %v41
+    %v42 = struct.new Box<string>
+    %b = val_decl i8*, %v42
+    %v43 = call void @a.dup2()
+    %v44 = arr.get <nil>, 1
+    %v45 = call string @fmt.ToString_i64(%v44)
+    %v46 = call void @b.dup2()
+    %v47 = arr.get <nil>, 1
+    %v48 = str.concat %v45, %v47
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    scope_end %fn_exit pops=0 vars=[a b]
+    ret void
+}
+

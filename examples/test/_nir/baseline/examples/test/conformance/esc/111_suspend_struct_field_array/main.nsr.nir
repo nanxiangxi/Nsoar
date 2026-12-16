@@ -1,0 +1,63 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 1
+
+define void @worker(i64 %inbox, i64 %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v40 = val_ref %i
+    %v41 = val_ref %n
+    %v42 = icmp slt %v40, %v41
+    br %v42, label %bb2, label %bb4
+  bb2: [for.body]
+    %j = val_decl i64, 0
+    %s = val_decl mut i64, 0
+    %__idx_43 = val_decl mut i64, 0
+    %v44 = arr.len 0
+    br label %bb5
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    scope_end %fn_exit pops=0 vars=[i j s]
+    ret void
+  bb5: [for.cond]
+    %v45 = val_ref %__idx_43
+    %v46 = icmp slt %v45, %v44
+    br %v46, label %bb6, label %bb8
+  bb6: [for.body]
+    %v47 = arr.get 0, %v45
+    %__x_48 = val_decl i64, %v47
+    %v49 = val_ref %s
+    %v50 = val_ref %__x_48
+    %v51 = add %v49, %v50
+    write %s, %v51
+    br label %bb7
+  bb7: [for.inc]
+    %v53 = val_ref %__idx_43
+    %v54 = add %v53, 1
+    write %__idx_43, %v54
+    br label %bb5
+  bb8: [for.exit]
+    %v55 = val_ref %s
+    %v56 = call string @fmt.ToString_i64(%v55)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    %v58 = val_ref %i
+    %v59 = add %v58, 1
+    write %i, %v59
+    br label %bb3
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v61 = call i64 @nsoar_chan_new(4, c"i8", c"")
+    %inbox = val_decl Chan<Job>, %v61
+    %v62 = call void @fmt.Println_string(@.str.0)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    scope_end %fn_exit pops=0 vars=[inbox]
+    ret void
+}
+

@@ -1,0 +1,82 @@
+package main
+impt (
+    "fmt"
+    "net"
+    "strlib"
+    "time"
+    "tls"
+)
+
+// TLS 客户端对「非 TLS 服务器」的真实失败路径自检，不依赖外部 openssl 子进程。
+//
+// 很多 TLS 用例靠 `openssl s_server/s_client` 搭对端，移动端沙箱没有进程模型
+// （编译期拒绝），因此 iOS 上一直只验证到 tls.Available()。本用例改用
+// 纯 Nsoar 的 net 服务端：在本地监听一个端口、接受 TCP 连接、回写非 TLS
+// 字节，再让 tls.Connect 去握手。握手必然失败——这正好验证 SecureTransport
+// 的握手错误路径：不崩溃、不挂死、返回明确失败与错误信息。
+//
+// 判定：
+//   listen=true     本地 TCP 服务端可用
+//   refused=true    握手未成功：Valid()==false 或首次读得到空串
+//                   （不同后端可在 Connect 内失败或先给句柄再在读时失败）
+//   error=true      失败原因非空，或读在握手阶段超时
+//   done=true       用例完整跑完（没有崩溃/挂死）
+//
+// 注意：不假设「Connect 一定返回句柄」——SChannel 在 Connect 返回前就完成
+// 握手并返回无效句柄，SecureTransport/OpenSSL 则先建句柄。断言只看最终
+// 「连接不可用 + 有明确失败原因」，这是所有后端共同的契约。
+fn serveOnce(l net.Listener)
+{
+    val c := l.Accept()!
+    if !c.Valid()
+    {
+        r>
+    }
+    // 回写一段明确的非 TLS 明文，让客户端握手解析失败。
+    c.Write("not-a-tls-server\r\n")!
+    c.Close()
+}
+
+fn main()
+{
+    if !tls.Available()
+    {
+        fmt.Println("tls=skip")
+        r>
+    }
+    val l := net.Listen(0)
+    val port := l.Port()
+    fmt.Println("listen=" + fmt.ToString(port > 0))
+    if port <= 0
+    {
+        r>
+    }
+    spawn serveOnce(l.clone())
+
+    // Connect 用默认验证（对非 TLS 对端必失败，与证书是否受信无关）。
+    val c := tls.Connect("127.0.0.1", port)!
+    val mut refused := false
+    val mut hadErr := false
+    if !c.Valid()
+    {
+        refused = true
+        hadErr = c.LastError() != ""
+    }
+    else
+    {
+        // 个别平台可能先建立句柄再在首次读时失败：读必须返回空串，
+        // 并且不得挂死（读超时兜底）。
+        c.SetReadTimeout(1500)
+        val s := c.Read(64)!
+        if s.len() == 0
+        {
+            refused = true
+            hadErr = c.TimedOut() || c.LastError() != ""
+        }
+        c.Close()
+    }
+    fmt.Println("refused=" + fmt.ToString(refused))
+    fmt.Println("error=" + fmt.ToString(hadErr))
+    l.Close()
+    fmt.Println("done=true")
+}

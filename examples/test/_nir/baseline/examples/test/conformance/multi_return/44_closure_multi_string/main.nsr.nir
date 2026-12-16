@@ -1,0 +1,34 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v42 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v43 = ptrtoint @closure_40 to i64
+    arr.set %v42, 0, %v43
+    %f = val_decl i8*, %v42
+    %v44 = val_ref %f
+    %v45 = arr.get %v44, 0
+    %v46 = inttoptr %v45 to i8**
+    %v47 = call i64 %v46(%v44, @.str.0)
+    %x = val_decl i64, %v47
+    %y = val_decl i64
+    %v48 = val_ref %x
+    %v49 = str.concat %v48, @.str.1
+    %v50 = val_ref %y
+    %v51 = str.concat %v49, %v50
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    scope_end %fn_exit pops=0 vars=[f x y]
+    ret void
+}
+
+define string @closure_40(i8* %__closure, string %a) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v41 = val_ref %a
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v41
+}
+

@@ -1,0 +1,65 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = sub 0, 5
+    %v41 = call void @math.Abs(%v40)
+    %v42 = call string @fmt.ToString_i64(<nil>)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = call void @math.Abs(7)
+    %v45 = call string @fmt.ToString_i64(<nil>)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    %v47 = call void @math.Abs(0)
+    %v48 = call string @fmt.ToString_i64(<nil>)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    %v50 = call void @math.Min(3, 9)
+    %v51 = call string @fmt.ToString_i64(<nil>)
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    %v53 = call void @math.Max(3, 9)
+    %v54 = call string @fmt.ToString_i64(<nil>)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = sub 0, 2
+    %v57 = sub 0, 8
+    %v58 = call void @math.Min(%v56, %v57)
+    %v59 = call string @fmt.ToString_i64(<nil>)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    %v61 = sub 0, 2
+    %v62 = sub 0, 8
+    %v63 = call void @math.Max(%v61, %v62)
+    %v64 = call string @fmt.ToString_i64(<nil>)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    %v66 = call void @math.Min(4, 4)
+    %v67 = call string @fmt.ToString_i64(<nil>)
+    %v68 = call void @fmt.Println_string(%v67)
+    <nil> = call void @nsoar_string_release(%v67)
+    %v69 = call void @math.Max(4, 4)
+    %v70 = call string @fmt.ToString_i64(<nil>)
+    %v71 = call void @fmt.Println_string(%v70)
+    <nil> = call void @nsoar_string_release(%v70)
+    %v72 = sub 0, 9223372036854775807
+    %minv = val_decl mut i64, %v72
+    %v73 = val_ref %minv
+    %v74 = sub %v73, 1
+    write %minv, %v74
+    %v76 = val_ref %minv
+    %v77 = call string @fmt.ToString_i64(%v76)
+    %v78 = call void @fmt.Println_string(%v77)
+    <nil> = call void @nsoar_string_release(%v77)
+    %v79 = val_ref %minv
+    %v80 = call void @math.Abs(%v79)
+    %v81 = call string @fmt.ToString_i64(<nil>)
+    %v82 = call void @fmt.Println_string(%v81)
+    <nil> = call void @nsoar_string_release(%v81)
+    scope_end %fn_exit pops=0 vars=[minv]
+    ret void
+}
+

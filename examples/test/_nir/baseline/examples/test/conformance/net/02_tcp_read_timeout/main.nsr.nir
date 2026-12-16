@@ -1,0 +1,84 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 6
+
+define void @serveQuiet(i64 %l) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %c = val_decl i64, 0
+    %v40 = call void @c.Valid()
+    %v41 = not <nil>
+    br %v41, label %bb1, label %bb2
+  bb1: [if.then]
+    scope_end %fn_exit pops=0 vars=[c]
+    ret void
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v42 = call void @c.Close()
+    scope_end %fn_exit pops=0 vars=[c]
+    ret void
+}
+
+define void @doRead(i64 %c) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %data = val_decl i64, 0
+    %v43 = val_ref %data
+    %v44 = arr.len %v43
+    %v45 = call string @fmt.ToString_i64(%v44)
+    %v46 = str.concat @.str.0, %v45
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = call void @c.TimedOut()
+    br <nil>, label %bb1, label %bb2
+  bb1: [if.then]
+    %v49 = call void @fmt.Println_string(@.str.1)
+    <nil> = call void @nsoar_string_release(@.str.1)
+    br label %bb3
+  bb2: [if.else]
+    %v50 = call void @fmt.Println_string(@.str.2)
+    <nil> = call void @nsoar_string_release(@.str.2)
+    br label %bb3
+  bb3: [if.merge]
+    %v51 = call void @c.Close()
+    scope_end %fn_exit pops=0 vars=[data]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v52 = call void @net.Listen(0)
+    %l = val_decl i64
+    %v53 = call void @l.Port()
+    %port = val_decl i64
+    %v54 = val_ref %port
+    %v55 = icmp sle %v54, 0
+    br %v55, label %bb1, label %bb2
+  bb1: [if.then]
+    %v56 = call void @fmt.Println_string(@.str.3)
+    <nil> = call void @nsoar_string_release(@.str.3)
+    scope_end %fn_exit pops=0 vars=[l port]
+    ret void
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %c = val_decl i64, 0
+    %v57 = call void @c.Valid()
+    %v58 = not <nil>
+    br %v58, label %bb4, label %bb5
+  bb4: [if.then]
+    %v59 = call void @fmt.Println_string(@.str.4)
+    <nil> = call void @nsoar_string_release(@.str.4)
+    scope_end %fn_exit pops=0 vars=[l port c]
+    ret void
+  bb5: [if.else]
+    br label %bb6
+  bb6: [if.merge]
+    %v60 = call void @c.SetReadTimeout(50)
+    %v61 = call void @fmt.Println_string(@.str.5)
+    <nil> = call void @nsoar_string_release(@.str.5)
+    scope_end %fn_exit pops=0 vars=[l port c]
+    ret void
+}
+

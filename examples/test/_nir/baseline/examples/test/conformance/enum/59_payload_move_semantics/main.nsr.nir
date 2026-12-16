@@ -1,0 +1,71 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 6
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v61 = struct.new Node
+    struct.set %v61, tag, 0
+    struct.set %v61, v0f0, 2
+    %a = val_decl i8*, %v61
+    %v62 = struct.new Node
+    struct.set %v62, tag, 1
+    %v63 = struct.new Node
+    struct.set %v63, tag, 0
+    struct.set %v63, v0f0, 3
+    struct.set %v62, v1f0, %v63
+    struct.set %v62, v1f1, @.str.3
+    %v64 = struct.new Node
+    struct.set %v64, tag, 0
+    struct.set %v64, v0f0, 4
+    struct.set %v62, v1f2, %v64
+    %inner = val_decl i8*, %v62
+    %v65 = struct.new Node
+    struct.set %v65, tag, 1
+    %v66 = val_ref %a
+    struct.set %v65, v1f0, %v66
+    struct.set %v65, v1f1, @.str.4
+    %v67 = val_ref %inner
+    struct.set %v65, v1f2, %v67
+    %tree = val_decl i8*, %v65
+    %v68 = val_ref %tree
+    %v69 = call string @Node.show(%v68)
+    %v70 = call string @fmt.ToString_i64(%v69)
+    %v71 = call void @fmt.Println_string(%v70)
+    <nil> = call void @nsoar_string_release(%v70)
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v72 = val_ref %i
+    %v73 = icmp slt %v72, 20
+    br %v73, label %bb2, label %bb4
+  bb2: [for.body]
+    %v74 = struct.new Node
+    struct.set %v74, tag, 1
+    %v75 = struct.new Node
+    struct.set %v75, tag, 0
+    %v76 = val_ref %i
+    struct.set %v75, v0f0, %v76
+    struct.set %v74, v1f0, %v75
+    struct.set %v74, v1f1, @.str.5
+    %v77 = struct.new Node
+    struct.set %v77, tag, 0
+    struct.set %v77, v0f0, 1
+    struct.set %v74, v1f2, %v77
+    %t = val_decl i8*, %v74
+    %v78 = val_ref %t
+    %v79 = call string @Node.show(%v78)
+    %v80 = call string @fmt.ToString_i64(%v79)
+    %v81 = call void @fmt.Println_string(%v80)
+    <nil> = call void @nsoar_string_release(%v80)
+    %v82 = val_ref %i
+    %v83 = add %v82, 1
+    write %i, %v83
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    scope_end %fn_exit pops=0 vars=[a inner tree i t]
+    ret void
+}
+

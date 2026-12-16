@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: for-in 只支持数组和 Map
+// 判定点: 遍历整数必须编译失败
+
+package main
+
+fn main()
+{
+    for x in 3
+    {
+    }
+}

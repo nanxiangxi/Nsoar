@@ -1,0 +1,65 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new []i64
+    %v41 = arr.new i64
+    arr.set %v41, 0, 1
+    arr.set %v41, 1, 2
+    arr.set %v40, 0, %v41
+    %v42 = arr.new i64
+    arr.set %v42, 0, 3
+    arr.set %v42, 1, 4
+    arr.set %v40, 1, %v42
+    %nested = val_decl [2][2]i64, %v40
+    %v43 = val_ref %nested
+    %v44 = arr.get %v43, 1
+    %v45 = arr.get %v44, 0
+    %v46 = call string @fmt.ToString_i64(%v45)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = val_ref %nested
+    %grid = val_decl mut [2][2]i64, %v48
+    %v49 = val_ref %grid
+    %v50 = arr.get %v49, 1
+    arr.set %v50, 0, 30
+    %v51 = val_ref %nested
+    %v52 = arr.get %v51, 1
+    %v53 = arr.get %v52, 0
+    %v54 = call string @fmt.ToString_i64(%v53)
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = val_ref %grid
+    %v57 = arr.get %v56, 1
+    %v58 = arr.get %v57, 0
+    %v59 = call string @fmt.ToString_i64(%v58)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    %v61 = arr.new i64
+    arr.set %v61, 0, 7
+    arr.set %v61, 1, 8
+    %row = val_decl mut [2]i64, %v61
+    %v62 = val_ref %row
+    %v63 = val_ref %grid
+    %v64 = arr.get %v63, 0
+    <nil> = call void @nsoar_drop_desc(%v64, c"ai", c"")
+    arr.set %v63, 0, %v62
+    %v65 = val_ref %row
+    arr.set %v65, 0, 70
+    %v66 = val_ref %grid
+    %v67 = arr.get %v66, 0
+    %v68 = arr.get %v67, 0
+    %v69 = call string @fmt.ToString_i64(%v68)
+    %v70 = call void @fmt.Println_string(%v69)
+    <nil> = call void @nsoar_string_release(%v69)
+    %v71 = val_ref %row
+    %v72 = arr.get %v71, 0
+    %v73 = call string @fmt.ToString_i64(%v72)
+    %v74 = call void @fmt.Println_string(%v73)
+    <nil> = call void @nsoar_string_release(%v73)
+    scope_end %fn_exit pops=1 vars=[nested grid row]
+    ret void
+}
+

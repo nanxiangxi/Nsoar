@@ -1,0 +1,19 @@
+// 判定点: 实现方法参数数量与接口不符 → 拒绝
+package main
+
+interface Shape {
+    fn area(self, k i64) : i64
+}
+
+struct Square {
+    side i64
+}
+
+impl Square : Shape {
+    fn self area() : i64 {
+        r> self.side
+    }
+}
+
+fn main() {
+}

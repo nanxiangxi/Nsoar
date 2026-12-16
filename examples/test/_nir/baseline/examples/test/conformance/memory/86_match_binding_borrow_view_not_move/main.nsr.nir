@@ -1,0 +1,80 @@
+; NIR 模块: main
+; 用户函数: 3, 全局变量: 0, 字符串: 1
+
+define i64 @describe(i8* %o) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %__match_result_40 = val_decl mut i64, 0
+    %v41 = val_ref %o
+    %v42 = struct.get %v41, tag
+    %v43 = icmp eq %v42, 0
+    br %v43, label %bb2, label %bb4
+  bb1: [match.merge]
+    %v47 = val_ref %__match_result_40
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v47
+  bb2: [match.case.0]
+    %v45 = struct.get %v41, x
+    %__pat_1 = val_decl i64, %v45
+    %v46 = val_ref %__pat_1
+    write %__match_result_40, %v46
+    br label %bb1
+  bb3: [match.case.1]
+    write %__match_result_40, 0
+    br label %bb1
+  bb4: [match.cmp.1]
+    %v44 = icmp eq %v42, 1
+    br %v44, label %bb3, label %bb1
+}
+
+define i64 @describeWithFallback(i8* %o) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %__match_result_48 = val_decl mut i64, 0
+    %v49 = val_ref %o
+    %v50 = struct.get %v49, tag
+    %v51 = icmp eq %v50, 0
+    br %v51, label %bb2, label %bb3
+  bb1: [match.merge]
+    %v56 = val_ref %__match_result_48
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v56
+  bb2: [match.case.0]
+    %v52 = struct.get %v49, x
+    %__pat_1 = val_decl i64, %v52
+    %v53 = val_ref %__pat_1
+    write %__match_result_48, %v53
+    br label %bb1
+  bb3: [match.wildcard]
+    %v54 = val_ref %o
+    %v55 = call i64 @describe(%v54)
+    write %__match_result_48, %v55
+    br label %bb1
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v57 = struct.new Op
+    struct.set %v57, tag, 0
+    struct.set %v57, v0f0, 7
+    %a = val_decl i8*, %v57
+    %v58 = val_ref %a
+    %v59 = call i64 @describe(%v58)
+    %v60 = call string @fmt.ToString_i64(%v59)
+    %v61 = str.concat %v60, @.str.0
+    %v62 = val_ref %a
+    %v63 = call i64 @describeWithFallback(%v62)
+    %v64 = call string @fmt.ToString_i64(%v63)
+    %v65 = str.concat %v61, %v64
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    %v67 = val_ref %a
+    %v68 = call i64 @describe(%v67)
+    %v69 = call string @fmt.ToString_i64(%v68)
+    %v70 = call void @fmt.Println_string(%v69)
+    <nil> = call void @nsoar_string_release(%v69)
+    scope_end %fn_exit pops=0 vars=[a]
+    ret void
+}
+

@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4/§6
+// 设计要求: 泛型 impl 声明的类型参数必须出现在 impl 类型或方法签名中
+// 判定点: impl<C> Pair<i64, i64> 的 C 未被使用，编译报错
+
+package main
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+impl<C> Pair<i64, i64>
+{
+    fn self sum() : i64
+    {
+        r> self.first + self.second
+    }
+}
+
+fn main()
+{
+}

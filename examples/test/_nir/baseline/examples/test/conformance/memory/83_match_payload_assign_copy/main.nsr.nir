@@ -1,0 +1,47 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 3
+
+define i64 @take(i8* %n) {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    %rs = val_decl mut []string, %v40
+    %v41 = val_ref %n
+    %v42 = struct.get %v41, tag
+    %v43 = icmp eq %v42, 0
+    br %v43, label %bb2, label %bb3
+  bb1: [match.merge]
+    %v47 = val_ref %rs
+    %v48 = arr.len %v47
+    scope_end %fn_exit pops=1 vars=[rs]
+    ret %v48
+  bb2: [match.case.0]
+    %v44 = struct.get %v41, xs
+    %__pat_1 = val_decl []string, %v44
+    %v45 = val_ref %__pat_1
+    write %rs, %v45
+    br label %bb1
+  bb3: [match.wildcard]
+    br label %bb1
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v49 = struct.new NodeK
+    struct.set %v49, tag, 0
+    %v50 = arr.new string
+    arr.set %v50, 0, @.str.0
+    arr.set %v50, 1, @.str.1
+    arr.set %v50, 2, @.str.2
+    struct.set %v49, v0f0, %v50
+    %a = val_decl i8*, %v49
+    %v51 = val_ref %a
+    %v52 = call i64 @take(%v51)
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    scope_end %fn_exit pops=1 vars=[a]
+    ret void
+}
+

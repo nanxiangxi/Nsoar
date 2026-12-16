@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/09_map.md §1
+// 设计要求: Map 的键类型在**写入**位置同样必须与声明一致，与读取位置同一判据。
+// 判定点: `map[string]i64` 里用整数键赋值必须编译错误；旧实现只检查读取
+//         （`m[1]` 取值报错）不检查写入（`m[1] = 2` 放行），整数键被当成
+//         字符串指针解引用 → 运行时段错误（rc=139）。
+package main
+impt "fmt"
+
+fn main()
+{
+    val mut m map[string]i64 = {}
+    m[1] = 2
+    fmt.Println(fmt.ToString(m.len()))
+}

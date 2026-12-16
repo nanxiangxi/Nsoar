@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §3
+// 设计要求: 无类型标注必须用 :=，带类型标注必须用 =
+// 判定点: val a, b = pair() 必须编译失败
+package main
+
+fn pair() : (i64, i64) { r> 1, 2 }
+
+fn main()
+{
+    val a, b = pair()
+}

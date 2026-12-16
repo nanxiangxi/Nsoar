@@ -1,0 +1,53 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define i1 @compare(i8* %a, i8* %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v51 = val_ref %a
+    %v52 = val_ref %b
+    %v53 = call i1 @D.equals(%v51, %v52)
+    br %v53, label %bb1, label %bb2
+  bb1: [if.then]
+    scope_end %fn_exit pops=0 vars=[]
+    ret true
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v54 = val_ref %b
+    %v55 = struct.get %v54, kind
+    %v56 = icmp sgt %v55, 0
+    br %v56, label %bb4, label %bb5
+  bb4: [if.then]
+    scope_end %fn_exit pops=0 vars=[]
+    ret true
+  bb5: [if.else]
+    br label %bb6
+  bb6: [if.merge]
+    scope_end %fn_exit pops=0 vars=[]
+    ret false
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v57 = struct.new D
+    struct.set %v57, kind, 1
+    %v58 = struct.new D
+    struct.set %v58, kind, 1
+    %v59 = call i1 @compare(%v57, %v58)
+    %v60 = call string @fmt.ToString_i1(%v59)
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    %v62 = struct.new D
+    struct.set %v62, kind, 0
+    %v63 = struct.new D
+    struct.set %v63, kind, 1
+    %v64 = call i1 @compare(%v62, %v63)
+    %v65 = call string @fmt.ToString_i1(%v64)
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

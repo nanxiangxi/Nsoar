@@ -1,0 +1,138 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 1
+
+define i64 @build(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %total = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v40 = val_ref %i
+    %v41 = val_ref %n
+    %v42 = icmp slt %v40, %v41
+    br %v42, label %bb2, label %bb4
+  bb2: [for.body]
+    %pts = val_decl mut []Point
+    %j = val_decl mut i64, 0
+    br label %bb5
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v62 = val_ref %total
+    scope_end %fn_exit pops=0 vars=[total i pts j]
+    ret %v62
+  bb5: [for.cond]
+    %v43 = val_ref %j
+    %v44 = icmp slt %v43, 20
+    br %v44, label %bb6, label %bb8
+  bb6: [for.body]
+    %v45 = val_ref %pts
+    %v46 = struct.new Point
+    %v47 = val_ref %i
+    struct.set %v46, x, %v47
+    %v48 = val_ref %j
+    struct.set %v46, y, %v48
+    %v49 = arr.push %v45, %v46
+    %v50 = val_ref %j
+    %v51 = add %v50, 1
+    write %j, %v51
+    br label %bb7
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %v53 = val_ref %total
+    %v54 = val_ref %pts
+    %v55 = arr.len %v54
+    %v56 = add %v53, %v55
+    %v57 = add %v56, 0
+    write %total, %v57
+    %v59 = val_ref %i
+    %v60 = add %v59, 1
+    write %i, %v60
+    br label %bb3
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %acc = val_decl mut i64, 0
+    %round = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v63 = val_ref %round
+    %v64 = icmp slt %v63, 2000
+    br %v64, label %bb2, label %bb4
+  bb2: [for.body]
+    %v65 = val_ref %acc
+    %v66 = call i64 @build(5)
+    %v67 = add %v65, %v66
+    write %acc, %v67
+    %v69 = val_ref %round
+    %v70 = add %v69, 1
+    write %round, %v70
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v72 = val_ref %acc
+    %v73 = call string @fmt.ToString_i64(%v72)
+    %v74 = call void @fmt.Println_string(%v73)
+    <nil> = call void @nsoar_string_release(%v73)
+    %v75 = arr.new i64
+    arr.set %v75, 0, 1
+    arr.set %v75, 1, 2
+    arr.set %v75, 2, 3
+    %outer = val_decl []i64, %v75
+    %v76 = val_ref %outer
+    %v77 = arr.len %v76
+    %v78 = call string @fmt.ToString_i64(%v77)
+    %v79 = str.concat %v78, @.str.0
+    %v80 = val_ref %outer
+    %v81 = arr.get %v80, 2
+    %v82 = call string @fmt.ToString_i64(%v81)
+    %v83 = str.concat %v79, %v82
+    %v84 = call void @fmt.Println_string(%v83)
+    <nil> = call void @nsoar_string_release(%v83)
+    %a = val_decl mut []i64
+    %k = val_decl mut i64, 0
+    br label %bb5
+  bb5: [for.cond]
+    %v85 = val_ref %k
+    %v86 = icmp slt %v85, 100
+    br %v86, label %bb6, label %bb8
+  bb6: [for.body]
+    %v87 = val_ref %a
+    %v88 = val_ref %k
+    %v89 = mul %v88, 2
+    %v90 = arr.push %v87, %v89
+    %v91 = val_ref %k
+    %v92 = add %v91, 1
+    write %k, %v92
+    br label %bb7
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %v94 = val_ref %a
+    %v95 = arr.len %v94
+    %v96 = call string @fmt.ToString_i64(%v95)
+    %v97 = str.concat %v96, @.str.0
+    %v98 = val_ref %a
+    %v99 = arr.get %v98, 99
+    %v100 = call string @fmt.ToString_i64(%v99)
+    %v101 = str.concat %v97, %v100
+    %v102 = str.concat %v101, @.str.0
+    %v103 = val_ref %a
+    %v104 = arr.get %v103, 0
+    %v105 = call string @fmt.ToString_i64(%v104)
+    %v106 = str.concat %v102, %v105
+    %v107 = call void @fmt.Println_string(%v106)
+    <nil> = call void @nsoar_string_release(%v106)
+    %v108 = call i64 @build(3)
+    %v109 = call string @fmt.ToString_i64(%v108)
+    %v110 = call void @fmt.Println_string(%v109)
+    <nil> = call void @nsoar_string_release(%v109)
+    scope_end %fn_exit pops=1 vars=[acc round outer a k]
+    ret void
+}
+

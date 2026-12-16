@@ -1,0 +1,220 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 3
+
+define i64 @bv(i8* %b) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %__match_result_40 = val_decl mut i64, 0
+    %v41 = val_ref %b
+    %v42 = struct.get %v41, tag
+    %v43 = icmp eq %v42, 1
+    br %v43, label %bb2, label %bb4
+  bb1: [match.merge]
+    %v47 = val_ref %__match_result_40
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v47
+  bb2: [match.case.0]
+    %v45 = struct.get %v41, v
+    %__pat_1 = val_decl i64, %v45
+    %v46 = val_ref %__pat_1
+    write %__match_result_40, %v46
+    br label %bb1
+  bb3: [match.case.1]
+    write %__match_result_40, 0
+    br label %bb1
+  bb4: [match.cmp.1]
+    %v44 = icmp eq %v42, 0
+    br %v44, label %bb3, label %bb1
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v48 = arr.new i64
+    %v49 = struct.new Box
+    struct.set %v49, tag, 1
+    struct.set %v49, v1f0, 1
+    arr.set %v48, 0, %v49
+    arr.set %v48, 1, 0
+    %v50 = struct.new Box
+    struct.set %v50, tag, 1
+    struct.set %v50, v1f0, 3
+    arr.set %v48, 2, %v50
+    %xs = val_decl []Box<i64>, %v48
+    %s1 = val_decl mut i64, 0
+    %__idx_51 = val_decl mut i64, 0
+    %v52 = val_ref %xs
+    %v53 = arr.len %v52
+    br label %bb1
+  bb1: [for.cond]
+    %v54 = val_ref %__idx_51
+    %v55 = icmp slt %v54, %v53
+    br %v55, label %bb2, label %bb4
+  bb2: [for.body]
+    %v56 = arr.get %v52, %v54
+    %__b_57 = val_decl Box<i64>, %v56
+    %v58 = val_ref %s1
+    %v59 = val_ref %__b_57
+    %v60 = call i64 @bv(%v59)
+    %v61 = add %v58, %v60
+    write %s1, %v61
+    br label %bb3
+  bb3: [for.inc]
+    %v63 = val_ref %__idx_51
+    %v64 = add %v63, 1
+    write %__idx_51, %v64
+    br label %bb1
+  bb4: [for.exit]
+    %v65 = val_ref %s1
+    %v66 = call string @fmt.ToString_i64(%v65)
+    %v67 = call void @fmt.Println_string(%v66)
+    <nil> = call void @nsoar_string_release(%v66)
+    %v68 = map.new string, i8*
+    %v69 = struct.new Box
+    struct.set %v69, tag, 1
+    struct.set %v69, v1f0, 10
+    %v70 = alloca i64
+    store %v69, %v70
+    %v71 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v68, @.str.0, %v71, c"i", 8)
+    %v72 = alloca i64
+    store 0, %v72
+    %v73 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v68, @.str.1, %v73, c"i", 8)
+    %v74 = struct.new Box
+    struct.set %v74, tag, 1
+    struct.set %v74, v1f0, 30
+    %v75 = alloca i64
+    store %v74, %v75
+    %v76 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v68, @.str.2, %v76, c"i", 8)
+    %m = val_decl map[string]Box<i64>, %v68
+    %s2 = val_decl mut i64, 0
+    %__idx_77 = val_decl mut i64, 0
+    %v78 = val_ref %m
+    %v80 = map.keys %v78
+    %v79 = arr.len %v80
+    br label %bb5
+  bb5: [for.cond]
+    %v81 = val_ref %__idx_77
+    %v82 = icmp slt %v81, %v79
+    br %v82, label %bb6, label %bb8
+  bb6: [for.body]
+    %v83 = arr.get %v80, %v81
+    %__k_84 = val_decl string, %v83
+    %v85 = val_ref %s2
+    %v86 = val_ref %m
+    %v87 = val_ref %__k_84
+    %v88 = map.get %v86, %v87
+    %v89 = call i64 @bv(%v88)
+    %v90 = add %v85, %v89
+    write %s2, %v90
+    br label %bb7
+  bb7: [for.inc]
+    %v92 = val_ref %__idx_77
+    %v93 = add %v92, 1
+    write %__idx_77, %v93
+    br label %bb5
+  bb8: [for.exit]
+    %v94 = val_ref %s2
+    %v95 = call string @fmt.ToString_i64(%v94)
+    %v96 = call void @fmt.Println_string(%v95)
+    <nil> = call void @nsoar_string_release(%v95)
+    %v97 = arr.new i64
+    %v98 = struct.new Box
+    struct.set %v98, tag, 1
+    struct.set %v98, v1f0, 5
+    %v99 = call void @Option.Some(%v98)
+    arr.set %v97, 0, <nil>
+    arr.set %v97, 1, 0
+    %v100 = struct.new Box
+    struct.set %v100, tag, 1
+    struct.set %v100, v1f0, 7
+    %v101 = call void @Option.Some(%v100)
+    arr.set %v97, 2, <nil>
+    %opts = val_decl []Option<Box<i64>>, %v97
+    %s3 = val_decl mut i64, 0
+    %__idx_102 = val_decl mut i64, 0
+    %v103 = val_ref %opts
+    %v104 = arr.len %v103
+    br label %bb9
+  bb9: [for.cond]
+    %v105 = val_ref %__idx_102
+    %v106 = icmp slt %v105, %v104
+    br %v106, label %bb10, label %bb12
+  bb10: [for.body]
+    %v107 = arr.get %v103, %v105
+    %__o_108 = val_decl Option<Box<i64>>, %v107
+    br 0, label %bb13, label %bb14
+  bb11: [for.inc]
+    %v113 = val_ref %__idx_102
+    %v114 = add %v113, 1
+    write %__idx_102, %v114
+    br label %bb9
+  bb12: [for.exit]
+    %v115 = val_ref %s3
+    %v116 = call string @fmt.ToString_i64(%v115)
+    %v117 = call void @fmt.Println_string(%v116)
+    <nil> = call void @nsoar_string_release(%v116)
+    %v118 = struct.new Holder<i64>
+    %v119 = struct.new Box
+    struct.set %v119, tag, 1
+    struct.set %v119, v1f0, 10
+    %h = val_decl Holder<i64>, %v118
+    %v120 = call i64 @bv(0)
+    %v121 = add 0, %v120
+    %v122 = call string @fmt.ToString_i64(%v121)
+    %v123 = call void @fmt.Println_string(%v122)
+    <nil> = call void @nsoar_string_release(%v122)
+    %v124 = arr.new Pair
+    %v125 = struct.new Pair
+    %v126 = struct.new Box
+    struct.set %v126, tag, 1
+    struct.set %v126, v1f0, 1
+    struct.set %v125, boxed, %v126
+    arr.set %v124, 0, %v125
+    %v127 = struct.new Pair
+    struct.set %v127, boxed, 0
+    arr.set %v124, 1, %v127
+    %ps = val_decl []Pair, %v124
+    %s5 = val_decl mut i64, 0
+    %__idx_128 = val_decl mut i64, 0
+    %v129 = val_ref %ps
+    %v130 = arr.len %v129
+    br label %bb16
+  bb13: [if.then]
+    %v109 = val_ref %s3
+    %v110 = call i64 @bv(0)
+    %v111 = add %v109, %v110
+    write %s3, %v111
+    br label %bb15
+  bb14: [if.else]
+    br label %bb15
+  bb15: [if.merge]
+    br label %bb11
+  bb16: [for.cond]
+    %v131 = val_ref %__idx_128
+    %v132 = icmp slt %v131, %v130
+    br %v132, label %bb17, label %bb19
+  bb17: [for.body]
+    %v133 = arr.get %v129, %v131
+    %__p_134 = val_decl Pair, %v133
+    %v135 = val_ref %s5
+    %v136 = call i64 @bv(0)
+    %v137 = add %v135, %v136
+    write %s5, %v137
+    br label %bb18
+  bb18: [for.inc]
+    %v139 = val_ref %__idx_128
+    %v140 = add %v139, 1
+    write %__idx_128, %v140
+    br label %bb16
+  bb19: [for.exit]
+    %v141 = val_ref %s5
+    %v142 = call string @fmt.ToString_i64(%v141)
+    %v143 = call void @fmt.Println_string(%v142)
+    <nil> = call void @nsoar_string_release(%v142)
+    scope_end %fn_exit pops=1 vars=[xs s1 m s2 opts s3 h ps s5]
+    ret void
+}
+

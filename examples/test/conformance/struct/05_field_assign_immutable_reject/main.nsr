@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1；struct.md §1
+// 设计要求: 不可变绑定的字段也不能修改（val p 的 p.x 只读）
+// 判定点: 给 val 变量的字段赋值必须编译失败
+package main
+
+struct Point
+{
+    x i64
+}
+
+fn main()
+{
+    val p := Point { x: 1 }
+    p.x = 2
+}

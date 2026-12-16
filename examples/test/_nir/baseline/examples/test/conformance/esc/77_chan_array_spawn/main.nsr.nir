@@ -1,0 +1,25 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 2
+
+define void @produce(i64 %ch) {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new string
+    arr.set %v40, 0, @.str.0
+    arr.set %v40, 1, @.str.1
+    %a = val_decl []string, %v40
+    %v41 = val_ref %ch
+    <nil> = call void @nsoar_chan_close(%v41)
+    scope_end %fn_exit pops=1 vars=[a]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v42 = call i64 @nsoar_chan_new(1, c"i8", c"")
+    %ch = val_decl Chan<[]string>, %v42
+    scope_end %fn_exit pops=0 vars=[ch]
+    ret void
+}
+

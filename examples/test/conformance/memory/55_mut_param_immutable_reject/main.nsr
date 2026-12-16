@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/05_内存管理/README.md §2.4（D309）
+// 设计要求: mut 参数按引用传递，实参必须是**可写变量**——`val`（常量）不行
+// 判定点: 编译报错
+
+package main
+
+fn bump(mut xs []i64)
+{
+    xs.push(1)
+}
+
+fn main()
+{
+    val a []i64 = []
+    bump(a)
+}

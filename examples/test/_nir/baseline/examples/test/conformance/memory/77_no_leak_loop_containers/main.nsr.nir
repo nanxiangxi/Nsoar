@@ -1,0 +1,93 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 1
+
+define i64 @round(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i8*
+    %items = val_decl mut []i8*, %v40
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v41 = val_ref %i
+    %v42 = val_ref %n
+    %v43 = icmp slt %v41, %v42
+    br %v43, label %bb2, label %bb4
+  bb2: [for.body]
+    %v44 = val_ref %items
+    %v45 = struct.new Item
+    struct.set %v45, name, @.str.0
+    %v46 = arr.new i64
+    %v47 = val_ref %i
+    arr.set %v46, 0, %v47
+    %v48 = val_ref %i
+    %v49 = add %v48, 1
+    arr.set %v46, 1, %v49
+    %v50 = val_ref %i
+    %v51 = add %v50, 2
+    arr.set %v46, 2, %v51
+    struct.set %v45, tags, %v46
+    %v52 = arr.push %v44, %v45
+    %v53 = val_ref %i
+    %v54 = add %v53, 1
+    write %i, %v54
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %s = val_decl mut i64, 0
+    %k = val_decl mut i64, 0
+    br label %bb5
+  bb5: [for.cond]
+    %v56 = val_ref %k
+    %v57 = val_ref %items
+    %v58 = arr.len %v57
+    %v59 = icmp slt %v56, %v58
+    br %v59, label %bb6, label %bb8
+  bb6: [for.body]
+    %v60 = val_ref %s
+    %v61 = arr.get 0, 0
+    %v62 = add %v60, %v61
+    write %s, %v62
+    %v64 = val_ref %k
+    %v65 = add %v64, 1
+    write %k, %v65
+    br label %bb7
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %v67 = val_ref %s
+    scope_end %fn_exit pops=1 vars=[items i s k]
+    ret %v67
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %total = val_decl mut i64, 0
+    %r = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v68 = val_ref %r
+    %v69 = icmp slt %v68, 200
+    br %v69, label %bb2, label %bb4
+  bb2: [for.body]
+    %v70 = val_ref %total
+    %v71 = call i64 @round(100)
+    %v72 = add %v70, %v71
+    write %total, %v72
+    %v74 = val_ref %r
+    %v75 = add %v74, 1
+    write %r, %v75
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v77 = val_ref %total
+    %v78 = call string @fmt.ToString_i64(%v77)
+    %v79 = call void @fmt.Println_string(%v78)
+    <nil> = call void @nsoar_string_release(%v78)
+    scope_end %fn_exit pops=0 vars=[total r]
+    ret void
+}
+

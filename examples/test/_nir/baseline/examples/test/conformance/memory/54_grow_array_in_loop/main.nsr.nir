@@ -1,0 +1,86 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 1
+
+define i64 @build(i64 %n) {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    %a = val_decl mut []i64, %v40
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v41 = val_ref %i
+    %v42 = val_ref %n
+    %v43 = icmp slt %v41, %v42
+    br %v43, label %bb2, label %bb4
+  bb2: [for.body]
+    %v44 = val_ref %a
+    %v45 = val_ref %i
+    %v46 = mul %v45, 3
+    %v47 = arr.push %v44, %v46
+    %v48 = val_ref %i
+    %v49 = add %v48, 1
+    write %i, %v49
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %sum = val_decl mut i64, 0
+    %k = val_decl mut i64, 0
+    br label %bb5
+  bb5: [for.cond]
+    %v51 = val_ref %k
+    %v52 = val_ref %a
+    %v53 = arr.len %v52
+    %v54 = icmp slt %v51, %v53
+    br %v54, label %bb6, label %bb8
+  bb6: [for.body]
+    %v55 = val_ref %sum
+    %v56 = val_ref %a
+    %v57 = val_ref %k
+    %v58 = arr.get %v56, %v57
+    %v59 = add %v55, %v58
+    write %sum, %v59
+    %v61 = val_ref %k
+    %v62 = add %v61, 1
+    write %k, %v62
+    br label %bb7
+  bb7: [for.update]
+    br label %bb5
+  bb8: [for.exit]
+    %v64 = val_ref %sum
+    scope_end %fn_exit pops=1 vars=[a i sum k]
+    ret %v64
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %total = val_decl mut i64, 0
+    %r = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v65 = val_ref %r
+    %v66 = icmp slt %v65, 50
+    br %v66, label %bb2, label %bb4
+  bb2: [for.body]
+    %v67 = val_ref %total
+    %v68 = call i64 @build(200)
+    %v69 = add %v67, %v68
+    write %total, %v69
+    %v71 = val_ref %r
+    %v72 = add %v71, 1
+    write %r, %v72
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v74 = val_ref %total
+    %v75 = call void @fmt.Sprintf(@.str.0, %v74)
+    %v76 = call string @fmt.ToString_i64(<nil>)
+    %v77 = call void @fmt.Println_string(%v76)
+    <nil> = call void @nsoar_string_release(%v76)
+    scope_end %fn_exit pops=0 vars=[total r]
+    ret void
+}
+

@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §2.1
+// 设计要求: extern 函数参数位置的 string 是借用 char*（合法）；**返回值**
+//           不能是 string——C 的 char* 不归 Nsoar ARC 管理，按 string 读
+//           会解释 rc/len 头 → 未定义行为。需返回 ptr 并在 Nsoar 侧构造。
+// 判定点: extern fn 返回 string 编译失败
+package main
+
+extern fn c_str() : string
+
+fn main()
+{
+}

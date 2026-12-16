@@ -1,0 +1,65 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 1, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = global_load @g__main_nsr_xs : []i64
+    %v41 = call i8* @nsoar_clone_desc(%v40, c"ai", c"")
+    %local = val_decl []i64, %v41
+    %v42 = global_load @g__main_nsr_xs : []i64
+    arr.set %v42, 0, 9
+    %v43 = global_load @g__main_nsr_xs : []i64
+    %v44 = arr.push %v43, 4
+    global_store @g__main_nsr_xs = %v44 : []i64
+    %v45 = global_load @g__main_nsr_xs : []i64
+    %v46 = call i8* @nsoar_clone_desc(%v45, c"ai", c"")
+    %v47 = arr.get %v46, 0
+    %v48 = call string @fmt.ToString_i64(%v47)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    %v50 = global_load @g__main_nsr_xs : []i64
+    %v51 = call i8* @nsoar_clone_desc(%v50, c"ai", c"")
+    %v52 = arr.len %v51
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = call void @fmt.Println_string(%v53)
+    <nil> = call void @nsoar_string_release(%v53)
+    %v55 = val_ref %local
+    %v56 = arr.get %v55, 0
+    %v57 = call string @fmt.ToString_i64(%v56)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    scope_end %fn_exit pops=0 vars=[local]
+    ret void
+}
+
+define void @nsr_init_file__main_nsr() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v59 = arr.new i64
+    arr.set %v59, 0, 1
+    arr.set %v59, 1, 2
+    arr.set %v59, 2, 3
+    %v60 = global_load @g__main_nsr_xs : []i64
+    <nil> = call void @nsoar_drop_desc(%v60, c"ai", c"")
+    global_store @g__main_nsr_xs = %v59 : []i64
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_pkg_main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v61 = call void @nsr_init_file__main_nsr()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_globals() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v62 = call void @nsr_init_pkg_main()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

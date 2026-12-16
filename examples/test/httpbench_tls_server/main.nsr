@@ -1,0 +1,59 @@
+// httpbench 冒烟用最小 HTTPS 服务器（tls.Listen；Windows 走 PFX）。
+package main
+
+impt "flag"
+impt "fmt"
+impt "os"
+impt "strlib"
+impt "tls"
+
+fn handle(c tls.TLSConn)
+{
+    if !c.Valid()
+    {
+        r>
+    }
+    for true
+    {
+        val req := c.Read(65536)!
+        if req.len() == 0
+        {
+            c.Close()
+            r>
+        }
+        if strlib.Contains(strlib.ToLower(req), "connection: close")
+        {
+            c.Write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")!
+            c.Close()
+            r>
+        }
+        c.Write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")!
+    }
+}
+
+fn main()
+{
+    val a := flag.Parse(os.Argv())
+    val port := a.Int("port", 18472)
+    val cert := a.Get("cert")
+    val key := a.Get("key")
+    val pfx := a.Get("pfx")
+    val l := if pfx.len() > 0
+    {
+        y> tls.ListenPFX(port, pfx, "")
+    }
+    else
+    {
+        y> tls.Listen(port, cert, key)
+    }
+    if !l.Valid()
+    {
+        fmt.Println("tls-listen-error=" + tls.ListenError())
+        os.Exit(1)
+    }
+    for true
+    {
+        val c := l.Accept()!
+        spawn handle(c.clone())
+    }
+}

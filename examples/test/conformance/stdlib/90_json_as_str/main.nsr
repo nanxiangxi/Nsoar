@@ -1,0 +1,36 @@
+// 判定点: json.Value.AsStr / json.AsStr 对字符串返回 (s,true)，
+// 对数字/数组等非字符串返回 ("",false)；实例方法与包级别名行为一致。
+package main
+
+impt "fmt"
+impt "json"
+
+fn main()
+{
+    val v, ok := json.Parse("{\"s\":\"hi\",\"n\":3,\"arr\":[1,2]}")
+    if !ok
+    {
+        fmt.Println("parse fail")
+        r>
+    }
+    match v
+    {
+        json.Value.Obj(fields) => {
+            val s, ok1 := json.AsStr(fields["s"])
+            val n, ok2 := json.AsStr(fields["n"])
+            val a, ok3 := json.AsStr(fields["arr"])
+            fmt.Println(s)
+            fmt.Println(fmt.ToString(ok1))
+            fmt.Println(fmt.ToString(ok2))
+            fmt.Println(fmt.ToString(ok3))
+            fmt.Println(fmt.ToString(a.len()))
+            val s2, ok4 := fields["s"].AsStr()
+            fmt.Println(s2)
+            fmt.Println(fmt.ToString(ok4))
+            val iv, iok := json.AsInt(fields["n"])
+            fmt.Println(fmt.ToString(iv))
+            fmt.Println(fmt.ToString(iok))
+        }
+        _ => { fmt.Println("not obj") }
+    }
+}

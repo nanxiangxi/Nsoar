@@ -1,0 +1,46 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 3
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new string
+    arr.set %v40, 0, @.str.0
+    arr.set %v40, 1, @.str.1
+    arr.set %v40, 2, @.str.2
+    %names = val_decl []string, %v40
+    %__idx_41 = val_decl mut i64, 0
+    %v42 = val_ref %names
+    %v43 = arr.len %v42
+    br label %bb1
+  bb1: [for.cond]
+    %v44 = val_ref %__idx_41
+    %v45 = icmp slt %v44, %v43
+    br %v45, label %bb2, label %bb4
+  bb2: [for.body]
+    %v46 = arr.get %v42, %v44
+    %__name_47 = val_decl string, %v46
+    %v48 = val_ref %__name_47
+    %v50 = call i64 @nsoar_string_eq(%v48, @.str.1)
+    %v49 = icmp ne %v50, 0
+    br %v49, label %bb5, label %bb6
+  bb3: [for.inc]
+    %v54 = val_ref %__idx_41
+    %v55 = add %v54, 1
+    write %__idx_41, %v55
+    br label %bb1
+  bb4: [for.exit]
+    scope_end %fn_exit pops=1 vars=[names]
+    ret void
+  bb5: [if.then]
+    br label %bb3
+  bb6: [if.else]
+    br label %bb7
+  bb7: [if.merge]
+    %v51 = val_ref %__name_47
+    %v52 = call string @fmt.ToString_i64(%v51)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    br label %bb3
+}
+

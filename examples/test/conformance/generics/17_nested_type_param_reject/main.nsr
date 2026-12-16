@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §8.2
+// 设计要求: 类型参数不能嵌套声明（T<U>）
+// 判定点: fn foo<T<U>>(...) 编译报错「类型参数不能嵌套」
+
+package main
+
+fn foo<T<U>>(x T, y U) : i64
+{
+    r> 0
+}
+
+fn main()
+{
+}

@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1（D331）
+// 设计要求: 带载荷变体构造时实参数量必须与声明一致
+// 判定点: 少给/多给实参都拒绝，并指明变体与数量
+
+package main
+
+enum Shape
+{
+    Circle(radius i64)
+}
+
+fn main()
+{
+    val a := Shape.Circle()
+}

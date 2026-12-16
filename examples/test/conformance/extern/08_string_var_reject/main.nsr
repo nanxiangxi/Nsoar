@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §9.2
+// 设计要求: extern 变量白名单不含 string（裸符号没有 Nsoar 字符串的
+//           rc/len 头）；请声明 ptr 再在 Nsoar 侧构造字符串。
+// 判定点: extern val x string 编译失败
+package main
+
+extern val x string
+
+fn main()
+{
+}

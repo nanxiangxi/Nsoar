@@ -1,0 +1,44 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %max = val_decl i32, 2147483647
+    %v40 = val_ref %max
+    %v41 = add %v40, 1
+    %w = val_decl i32, %v41
+    %ua = val_decl u32, 4294967295
+    %ub = val_decl u32, 1
+    %v42 = val_ref %ua
+    %v43 = val_ref %ub
+    %v44 = icmp sgt %v42, %v43
+    br %v44, label %bb1, label %bb2
+  bb1: [if.then]
+    %v45 = call void @fmt.Println_string(@.str.0)
+    <nil> = call void @nsoar_string_release(@.str.0)
+    br label %bb3
+  bb2: [if.else]
+    br label %bb3
+  bb3: [if.merge]
+    %v46 = val_ref %w
+    %v47 = sext %v46
+    %v48 = call string @fmt.ToString_i64(%v47)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    %v50 = sub 0, 1
+    %neg = val_decl i32, %v50
+    %v51 = val_ref %neg
+    %v52 = icmp slt %v51, 0
+    br %v52, label %bb4, label %bb5
+  bb4: [if.then]
+    %v53 = call void @fmt.Println_string(@.str.1)
+    <nil> = call void @nsoar_string_release(@.str.1)
+    br label %bb6
+  bb5: [if.else]
+    br label %bb6
+  bb6: [if.merge]
+    scope_end %fn_exit pops=0 vars=[max w ua ub neg]
+    ret void
+}
+

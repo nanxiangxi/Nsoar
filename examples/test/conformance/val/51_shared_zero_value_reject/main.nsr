@@ -1,0 +1,9 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1
+// 设计要求: Shared 句柄没有零值，必须由 .share() 产生
+// 判定点: val s Shared<i64> 必须编译失败
+
+package main
+
+fn main() {
+    val s Shared<i64>
+}

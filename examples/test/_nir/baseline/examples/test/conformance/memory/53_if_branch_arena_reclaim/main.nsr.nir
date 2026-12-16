@@ -1,0 +1,88 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %acc = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v40 = val_ref %i
+    %v41 = icmp slt %v40, 100
+    br %v41, label %bb2, label %bb4
+  bb2: [for.body]
+    %v42 = val_ref %i
+    %v43 = mod %v42, 2
+    %v44 = icmp eq %v43, 0
+    br %v44, label %bb5, label %bb6
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v77 = val_ref %acc
+    %v78 = call void @fmt.Sprintf(@.str.0, %v77)
+    %v79 = call string @fmt.ToString_i64(<nil>)
+    %v80 = call void @fmt.Println_string(%v79)
+    <nil> = call void @nsoar_string_release(%v79)
+    scope_end %fn_exit pops=1 vars=[acc i a j b]
+    ret void
+  bb5: [if.then]
+    %v45 = arr.new i64
+    %a = val_decl mut []i64, %v45
+    %j = val_decl mut i64, 0
+    br label %bb7
+  bb6: [if.else]
+    %v59 = arr.new i64
+    %b = val_decl mut []i64, %v59
+    %j = val_decl mut i64, 0
+    br label %bb11
+  bb7: [for.cond]
+    %v46 = val_ref %j
+    %v47 = icmp slt %v46, 64
+    br %v47, label %bb8, label %bb10
+  bb8: [for.body]
+    %v48 = val_ref %a
+    %v49 = val_ref %j
+    %v50 = arr.push %v48, %v49
+    %v51 = val_ref %j
+    %v52 = add %v51, 1
+    write %j, %v52
+    br label %bb9
+  bb9: [for.update]
+    br label %bb7
+  bb10: [for.exit]
+    %v54 = val_ref %acc
+    %v55 = val_ref %a
+    %v56 = arr.len %v55
+    %v57 = add %v54, %v56
+    write %acc, %v57
+    br label %bb15
+  bb11: [for.cond]
+    %v60 = val_ref %j
+    %v61 = icmp slt %v60, 32
+    br %v61, label %bb12, label %bb14
+  bb12: [for.body]
+    %v62 = val_ref %b
+    %v63 = val_ref %j
+    %v64 = mul %v63, 2
+    %v65 = arr.push %v62, %v64
+    %v66 = val_ref %j
+    %v67 = add %v66, 1
+    write %j, %v67
+    br label %bb13
+  bb13: [for.update]
+    br label %bb11
+  bb14: [for.exit]
+    %v69 = val_ref %acc
+    %v70 = val_ref %b
+    %v71 = arr.len %v70
+    %v72 = add %v69, %v71
+    write %acc, %v72
+    br label %bb15
+  bb15: [if.merge]
+    %v74 = val_ref %i
+    %v75 = add %v74, 1
+    write %i, %v75
+    br label %bb3
+}
+

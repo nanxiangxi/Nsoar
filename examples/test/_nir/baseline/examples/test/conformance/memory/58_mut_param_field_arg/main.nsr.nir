@@ -1,0 +1,52 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 1
+
+define void @bump(i8* %s, i64 %k) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %s
+    %v41 = struct.get %v40, n
+    %v42 = val_ref %k
+    %v43 = add %v41, %v42
+    %v44 = val_ref %s
+    struct.set %v44, n, %v43
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v46 = struct.new Outer
+    %v47 = struct.new Inner
+    struct.set %v47, n, 1
+    struct.set %v46, a, %v47
+    %v48 = struct.new Inner
+    struct.set %v48, n, 2
+    struct.set %v46, b, %v48
+    %o = val_decl mut i8*, %v46
+    %v49 = val_ref %o
+    %v50 = struct.get %v49, a
+    %v51 = call void @bump(%v50, 10)
+    %v52 = call string @fmt.ToString_i64(0)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    %v54 = val_ref %o
+    %v55 = struct.get %v54, a
+    %v56 = call void @bump(%v55, 5)
+    %v57 = call string @fmt.ToString_i64(0)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    %v59 = val_ref %o
+    %v60 = struct.get %v59, b
+    %v61 = call void @bump(%v60, 20)
+    %v62 = call string @fmt.ToString_i64(0)
+    %v63 = str.concat %v62, @.str.0
+    %v64 = call string @fmt.ToString_i64(0)
+    %v65 = str.concat %v63, %v64
+    %v66 = call void @fmt.Println_string(%v65)
+    <nil> = call void @nsoar_string_release(%v65)
+    scope_end %fn_exit pops=0 vars=[o]
+    ret void
+}
+

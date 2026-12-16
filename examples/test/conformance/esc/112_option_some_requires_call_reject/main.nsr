@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/04_并发/README.md §5（D303）
+// 设计要求: Option.Some 是构造器，必须被调用；裸写不是值
+// 判定点: 编译报错「Option.Some 是构造器，必须调用」
+
+package main
+
+fn main()
+{
+    val f := Option.Some
+}

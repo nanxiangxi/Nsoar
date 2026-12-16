@@ -1,0 +1,106 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 26
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call void @fmt.Sprintf(@.str.1, @.str.2)
+    %v41 = str.concat @.str.0, <nil>
+    %v42 = str.concat %v41, @.str.3
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = call void @fmt.Sprintf2(@.str.4, @.str.5, @.str.6)
+    %v45 = str.concat @.str.0, <nil>
+    %v46 = str.concat %v45, @.str.3
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    %v48 = call void @fmt.Sprintf3(@.str.7, @.str.5, @.str.6, @.str.8)
+    %v49 = str.concat @.str.0, <nil>
+    %v50 = str.concat %v49, @.str.3
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = call void @fmt.Sprintf2(@.str.9, @.str.5, @.str.6)
+    %v53 = str.concat @.str.0, <nil>
+    %v54 = str.concat %v53, @.str.3
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    %v56 = call void @fmt.Sprintf(@.str.10, @.str.11)
+    %v57 = str.concat @.str.0, <nil>
+    %v58 = str.concat %v57, @.str.3
+    %v59 = call void @fmt.Println_string(%v58)
+    <nil> = call void @nsoar_string_release(%v58)
+    %v60 = call void @fmt.Sprintf(@.str.12, @.str.11)
+    %v61 = str.concat @.str.0, <nil>
+    %v62 = str.concat %v61, @.str.3
+    %v63 = call void @fmt.Println_string(%v62)
+    <nil> = call void @nsoar_string_release(%v62)
+    %v64 = call void @fmt.Sprintf(@.str.13, @.str.14)
+    %v65 = str.concat @.str.0, <nil>
+    %v66 = str.concat %v65, @.str.3
+    %v67 = call void @fmt.Println_string(%v66)
+    <nil> = call void @nsoar_string_release(%v66)
+    %v68 = call void @fmt.Sprintf3(@.str.14, @.str.5, @.str.6, @.str.8)
+    %v69 = str.concat @.str.0, <nil>
+    %v70 = str.concat %v69, @.str.3
+    %v71 = call void @fmt.Println_string(%v70)
+    <nil> = call void @nsoar_string_release(%v70)
+    %v72 = call void @fmt.Sprintf(@.str.15, @.str.5)
+    %v73 = str.concat @.str.0, <nil>
+    %v74 = str.concat %v73, @.str.3
+    %v75 = call void @fmt.Println_string(%v74)
+    <nil> = call void @nsoar_string_release(%v74)
+    %v76 = call void @fmt.Sprintf(@.str.16, @.str.5)
+    %v77 = str.concat @.str.0, <nil>
+    %v78 = str.concat %v77, @.str.3
+    %v79 = call void @fmt.Println_string(%v78)
+    <nil> = call void @nsoar_string_release(%v78)
+    %v80 = call void @fmt.Sprintf2(@.str.17, @.str.18, @.str.19)
+    %v81 = str.concat @.str.0, <nil>
+    %v82 = str.concat %v81, @.str.3
+    %v83 = call void @fmt.Println_string(%v82)
+    <nil> = call void @nsoar_string_release(%v82)
+    %v84 = call void @fmt.Sprintf2(@.str.20, @.str.21, @.str.22)
+    %v85 = str.concat @.str.0, <nil>
+    %v86 = str.concat %v85, @.str.3
+    %v87 = call void @fmt.Println_string(%v86)
+    <nil> = call void @nsoar_string_release(%v86)
+    %f = val_decl string, @.str.23
+    %v88 = call void @time.NowMs()
+    %t0 = val_decl i64
+    %n = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v89 = val_ref %i
+    %v90 = icmp slt %v89, 50000
+    br %v90, label %bb2, label %bb4
+  bb2: [for.body]
+    %v91 = val_ref %n
+    %v92 = add %v91, 0
+    write %n, %v92
+    %v94 = val_ref %i
+    %v95 = add %v94, 1
+    write %i, %v95
+    br label %bb3
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v97 = call void @time.NowMs()
+    %t1 = val_decl i64
+    %v98 = val_ref %n
+    %v99 = icmp sgt %v98, 0
+    %v100 = call string @fmt.ToString_i1(%v99)
+    %v101 = str.concat %v100, @.str.24
+    %v102 = val_ref %t1
+    %v103 = val_ref %t0
+    %v104 = sub %v102, %v103
+    %v105 = icmp slt %v104, 300
+    %v106 = call string @fmt.ToString_i1(%v105)
+    %v107 = str.concat %v101, %v106
+    %v108 = str.concat %v107, @.str.25
+    %v109 = call void @fmt.Println_string(%v108)
+    <nil> = call void @nsoar_string_release(%v108)
+    scope_end %fn_exit pops=0 vars=[f t0 n i t1]
+    ret void
+}
+

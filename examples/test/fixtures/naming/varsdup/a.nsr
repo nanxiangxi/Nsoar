@@ -1,0 +1,8 @@
+package varsdup
+
+val helper := 1
+
+fn GetA() : i64
+{
+    r> helper
+}

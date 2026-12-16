@@ -1,0 +1,17 @@
+// Zip64 读取：EOCD locator、Zip64 EOCD、扩展字段补齐尺寸/偏移。
+package main
+impt "compress"
+impt "fmt"
+impt "hex"
+fn main()
+{
+    val z, ok := hex.Decode("504b03041400000000000000000086a61036ffffffffffffffff05001400612e747874010010000500000000000000050000000000000068656c6c6f504b01022d002d00000000000000000086a61036ffffffffffffffff05001c0000000000000000000000ffffffff612e74787401001800050000000000000005000000000000000000000000000000504b06062c000000000000002d002d000000000000000000010000000000000001000000000000004f000000000000003c00000000000000504b0607000000008b0000000000000001000000504b050600000000ffffffffffffffffffffffff0000")
+    fmt.Println(fmt.ToString(compress.ZipCount(z) !> { r> -1 }))
+    val es := compress.ZipEntries(z) !> { r> [] }
+    fmt.Println(fmt.ToString(es.len()))
+    if es.len() > 0
+    {
+        fmt.Println(es[0].name + " " + fmt.ToString(es[0].uncompSize) + " " + fmt.ToString(es[0].compSize))
+        fmt.Println(compress.ZipExtract(z, "a.txt", 100) !> { r> "E:" + error })
+    }
+}

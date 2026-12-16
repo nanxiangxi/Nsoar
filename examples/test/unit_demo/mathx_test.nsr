@@ -1,0 +1,14 @@
+package main
+
+impt "testing"
+
+fn TestAdd() : bool
+{
+    r> testing.EqInt("1+2", Add(1, 2), 3) && testing.EqInt("0+0", Add(0, 0), 0)
+}
+
+fn TestRepeat() : bool
+{
+    r> testing.EqStr("repeat3", Repeat("ab", 3), "ababab") &&
+        testing.True("empty", Repeat("x", 0) == "")
+}

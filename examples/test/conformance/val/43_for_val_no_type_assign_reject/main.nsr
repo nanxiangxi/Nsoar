@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1 + 04_for.md §2.3
+// 设计要求: for 头部的 val 声明同样遵守推断/显式类型规则
+// 判定点: for val i = 0, ... 必须编译失败
+
+package main
+
+fn main() {
+    for val index = 0, index < 3, index = index + 1
+    {
+    }
+}

@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §3
+// 设计要求: 多返回值只能通过 val 解包；不能把多值调用直接转交给 r>
+// 判定点: fn forward(...) : (i64,i64) { r> swap(a, b) } 必须编译失败
+package main
+
+fn swap(a i64, b i64) : (i64, i64) { r> b, a }
+
+fn forward(a i64, b i64) : (i64, i64)
+{
+    r> swap(a, b)
+}
+
+fn main()
+{
+    val x, y := forward(1, 2)
+}

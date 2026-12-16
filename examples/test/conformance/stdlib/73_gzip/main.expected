@@ -1,0 +1,7 @@
+nsoar gzip fixture: hello hello hello world
+
+true
+E:GzipError.TooLarge
+true
+E:GzipError.BadHeader
+E:GzipError.Checksum

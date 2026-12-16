@@ -1,0 +1,50 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 3
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = struct.new Outer
+    %v41 = struct.new Inner
+    %v42 = arr.new i64
+    arr.set %v42, 0, 1
+    arr.set %v42, 1, 2
+    struct.set %v41, xs, %v42
+    %v43 = map.new string, i8*
+    %v44 = alloca i64
+    store 3, %v44
+    %v45 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v43, @.str.0, %v45, c"i", 8)
+    struct.set %v41, m, %v43
+    struct.set %v41, s, @.str.1
+    struct.set %v40, inner, %v41
+    %o = val_decl i8*, %v40
+    %v46 = call void @o.clone()
+    %c = val_decl mut i64
+    arr.set 0, 0, 9
+    %v47 = str.concat 0, @.str.2
+    struct.set 0, s, %v47
+    %v48 = arr.get 0, 0
+    %v49 = call string @fmt.ToString_i64(%v48)
+    %v50 = call void @fmt.Println_string(%v49)
+    <nil> = call void @nsoar_string_release(%v49)
+    %v51 = call string @fmt.ToString_i64(0)
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    <nil> = call void @nsoar_string_retain(0)
+    %v53 = call void @fmt.Println_string(0)
+    <nil> = call void @nsoar_string_release(0)
+    %v54 = arr.get 0, 0
+    %v55 = call string @fmt.ToString_i64(%v54)
+    %v56 = call void @fmt.Println_string(%v55)
+    <nil> = call void @nsoar_string_release(%v55)
+    %v57 = call string @fmt.ToString_i64(0)
+    %v58 = call void @fmt.Println_string(%v57)
+    <nil> = call void @nsoar_string_release(%v57)
+    %v59 = call string @fmt.ToString_i64(0)
+    %v60 = call void @fmt.Println_string(%v59)
+    <nil> = call void @nsoar_string_release(%v59)
+    scope_end %fn_exit pops=1 vars=[o c]
+    ret void
+}
+

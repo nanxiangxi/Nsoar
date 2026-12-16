@@ -1,0 +1,287 @@
+// cfg —— INI/TOML-lite 配置解析 CLI（真实项目验证用例）。
+//
+// 支持：`#`/`;` 注释、`[section]`、`key = value`、带引号字符串（\n \t \\
+// \" 转义）、整数、true/false。section 内的键以 `section.key` 暴露。
+//
+// 用法:
+//   cfg list FILE [-json]      # 排序输出所有键值
+//   cfg get FILE KEY           # 输出单个值；不存在退出码 1
+//   cfg keys FILE              # 只输出键
+package main
+
+impt "flag"
+impt "fmt"
+impt "io"
+impt "json"
+impt "os"
+impt "sort"
+impt "strlib"
+
+enum Val
+{
+    Str(s string)
+    Int(n i64)
+    Bool(b bool)
+}
+
+fn IsIntText(s string) : bool
+{
+    if s.len() == 0
+    {
+        r> false
+    }
+    val mut i := i64(0)
+    val c0 := strlib.ByteAt(s, 0)
+    if c0 == 45 || c0 == 43
+    {
+        i = 1
+    }
+    if i >= s.len()
+    {
+        r> false
+    }
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if c < 48 || c > 57
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+fn Unquote(s string) : string
+{
+    if s.len() < 2
+    {
+        r> s
+    }
+    if strlib.ByteAt(s, 0) != 34 || strlib.ByteAt(s, s.len() - 1) != 34
+    {
+        r> s
+    }
+    val body := strlib.SubStr(s, 1, s.len() - 2)
+    val mut out := ""
+    val mut i := i64(0)
+    for i < body.len()
+    {
+        val c := strlib.ByteAt(body, i)
+        if c == 92 && i + 1 < body.len()
+        {
+            val n := strlib.ByteAt(body, i + 1)
+            if n == 110
+            {
+                out = out + "\n"
+            }
+            else if n == 116
+            {
+                out = out + "\t"
+            }
+            else if n == 114
+            {
+                out = out + "\r"
+            }
+            else if n == 34
+            {
+                out = out + "\""
+            }
+            else if n == 92
+            {
+                out = out + "\\"
+            }
+            else
+            {
+                out = out + strlib.SubStr(body, i, 2)
+            }
+            i = i + 2
+            continue
+        }
+        out = out + strlib.SubStr(body, i, 1)
+        i = i + 1
+    }
+    r> out
+}
+
+fn ParseVal(raw string) : Val
+{
+    val t := strlib.TrimSpace(raw)
+    if t.len() >= 2
+    {
+        if strlib.ByteAt(t, 0) == 34 && strlib.ByteAt(t, t.len() - 1) == 34
+        {
+            r> Val.Str(Unquote(t))
+        }
+    }
+    if t == "true"
+    {
+        r> Val.Bool(true)
+    }
+    if t == "false"
+    {
+        r> Val.Bool(false)
+    }
+    if IsIntText(t)
+    {
+        r> Val.Int(strlib.ToInt(t))
+    }
+    r> Val.Str(Unquote(t))
+}
+
+fn ValText(v Val) : string
+{
+    match v
+    {
+        Val.Str(s) => { r> s }
+        Val.Int(n) => { r> fmt.ToString(n) }
+        Val.Bool(b) => {
+            if b
+            {
+                r> "true"
+            }
+            r> "false"
+        }
+    }
+}
+
+fn SortedKeys(m map[string]Val) : []string
+{
+    val mut keys []string = []
+    for k, v in m
+    {
+        keys.push(k)
+    }
+    r> sort.Strings(keys)
+}
+
+// Parse 返回 (配置, 空) 或 (空, 诊断)；遇到第一处错误即停止。
+fn Parse(path string) : (map[string]Val, string)
+{
+    val mut cfg map[string]Val = {}
+    if !os.FileExists(path)
+    {
+        r> cfg, "找不到文件: " + path
+    }
+    val text := os.ReadFile(path)
+    val lines := strlib.Split(text, "\n")
+    val mut section := ""
+    val mut lineno := i64(0)
+    for raw in lines
+    {
+        lineno = lineno + 1
+        val line := strlib.TrimSpace(raw)
+        if line.len() == 0
+        {
+            continue
+        }
+        val c0 := strlib.ByteAt(line, 0)
+        if c0 == 35 || c0 == 59
+        {
+            continue
+        }
+        val where := path + ":" + fmt.ToString(lineno) + ": "
+        if c0 == 91
+        {
+            if strlib.ByteAt(line, line.len() - 1) != 93
+            {
+                r> cfg, where + "section 必须以 ] 结尾"
+            }
+            section = strlib.TrimSpace(strlib.SubStr(line, 1, line.len() - 2))
+            if section.len() == 0
+            {
+                r> cfg, where + "section 名不能为空"
+            }
+            continue
+        }
+        val eq := strlib.Index(line, "=")
+        if eq < 0
+        {
+            r> cfg, where + "缺少 '='"
+        }
+        val key := strlib.TrimSpace(strlib.SubStr(line, 0, eq))
+        if key.len() == 0
+        {
+            r> cfg, where + "键不能为空"
+        }
+        val rawVal := strlib.SubStr(line, eq + 1, line.len() - eq - 1)
+        if strlib.TrimSpace(rawVal).len() == 0
+        {
+            r> cfg, where + "值不能为空"
+        }
+        val mut full := key
+        if section.len() > 0
+        {
+            full = section + "." + key
+        }
+        cfg.set(full, ParseVal(rawVal).clone())
+    }
+    r> cfg, ""
+}
+
+fn main()
+{
+    val a := flag.Parse(os.Argv())
+    val cmd := a.Pos(0)
+    val path := a.Pos(1)
+    if cmd.len() == 0 || path.len() == 0
+    {
+        io.Eprintln("用法: cfg list|get|keys FILE ...")
+        os.Exit(2)
+    }
+    val cfg, err := Parse(path)
+    if err.len() > 0
+    {
+        io.Eprintln(err)
+        os.Exit(1)
+    }
+    val keys := SortedKeys(cfg)
+    if cmd == "list"
+    {
+        if a.Has("json")
+        {
+            val mut obj map[string]json.Value = {}
+            for k in keys
+            {
+                match cfg[k]
+                {
+                    Val.Str(s) => { obj.set(k, json.Value.Str(s.clone())) }
+                    Val.Int(n) => { obj.set(k, json.Value.Int(n)) }
+                    Val.Bool(b) => { obj.set(k, json.Value.Bool(b)) }
+                }
+            }
+            fmt.Println(json.Stringify(json.Value.Obj(obj)))
+            r>
+        }
+        for k in keys
+        {
+            fmt.Println(k + "=" + ValText(cfg[k]))
+        }
+        r>
+    }
+    if cmd == "keys"
+    {
+        for k in keys
+        {
+            fmt.Println(k)
+        }
+        r>
+    }
+    if cmd == "get"
+    {
+        val key := a.Pos(2)
+        if key.len() == 0
+        {
+            io.Eprintln("get 需要键")
+            os.Exit(2)
+        }
+        if !cfg.has(key)
+        {
+            os.Exit(1)
+        }
+        fmt.Println(ValText(cfg[key]))
+        r>
+    }
+    io.Eprintln("未知命令: " + cmd)
+    os.Exit(2)
+}

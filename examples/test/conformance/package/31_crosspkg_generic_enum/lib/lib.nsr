@@ -1,0 +1,39 @@
+package lib
+
+enum Maybe<T>
+{
+    None
+    Some(v T)
+}
+
+enum Tree<T>
+{
+    Leaf(v T)
+    Node(l Tree<T>, r Tree<T>)
+}
+
+fn Some2<T>(x T) : Maybe<T>
+{
+    r> Maybe<T>.Some(x)
+}
+
+fn TreeSum(t Tree<i64>) : i64
+{
+    r> match t
+    {
+        Tree.Leaf(v) => v
+        Tree.Node(l, r) => TreeSum(l) + TreeSum(r)
+    }
+}
+
+impl<T> Maybe<T>
+{
+    fn self isSome() : bool
+    {
+        r> match self
+        {
+            Maybe.Some(v) => true
+            Maybe.None => false
+        }
+    }
+}

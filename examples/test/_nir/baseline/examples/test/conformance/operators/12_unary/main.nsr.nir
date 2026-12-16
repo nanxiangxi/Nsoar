@@ -1,0 +1,31 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = sub 0, 3
+    %v41 = add %v40, 5
+    %v42 = call string @fmt.ToString_i64(%v41)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v45 = call string @fmt.ToString_i1(4)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    %v47 = sub 0, 1.5
+    %v48 = call string @fmt.ToString_i1(%v47)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    %v50 = not true
+    %v51 = call string @fmt.ToString_i1(%v50)
+    %v52 = call void @fmt.Println_string(%v51)
+    <nil> = call void @nsoar_string_release(%v51)
+    %v53 = icmp eq 1, 2
+    %v54 = not %v53
+    %v55 = call string @fmt.ToString_i1(%v54)
+    %v56 = call void @fmt.Println_string(%v55)
+    <nil> = call void @nsoar_string_release(%v55)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

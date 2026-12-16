@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: 禁止 impl<A> Pair<A, A> 这类重复使用同一类型参数的部分特化
+// 判定点: impl<A> Pair<A, A> 编译报错（类型参数数量与模板不一致）
+
+package main
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+impl<A> Pair<A, A>
+{
+    fn self both() : A
+    {
+        r> self.first
+    }
+}
+
+fn main()
+{
+}

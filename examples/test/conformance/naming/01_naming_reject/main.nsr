@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/05_naming.md §2、§4
+// 设计要求: 导出/包共享名不得包含下划线；函数/结构体/变量都参与命名判定
+// 判定点: Fetch_data / User_info / MAX_RETRIES 都必须编译失败
+package main
+
+fn Fetch_data() : i64
+{
+    r> 1
+}
+
+struct User_info
+{
+    id i64
+}
+
+val MAX_RETRIES := 3
+
+fn main()
+{
+}

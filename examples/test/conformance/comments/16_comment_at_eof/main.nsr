@@ -1,0 +1,9 @@
+// 设计来源: docs/语言文档/01_语法/13_comments.md §2
+// 设计要求: 文件末尾没有换行时，行尾注释也能正确结束
+// 判定点: 编译运行成功，无输出
+
+package main
+
+fn main()
+{
+} // no newline after this

@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §2
+// 设计要求: 错误值 `组名::标签` 的类型必须与函数声明的错误组一致
+// 判定点: 未声明 `!AppError` 的函数返回 `AppError::Bad` 必须编译失败
+package main
+
+fn f(ok bool) : i64
+{
+    if !ok
+    {
+        r> AppError::Bad
+    }
+    r> 1
+}
+
+fn main()
+{
+    f(true)
+}

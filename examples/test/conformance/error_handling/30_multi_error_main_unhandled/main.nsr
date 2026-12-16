@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/03_错误处理/README.md §4.2、§7.1
+// 设计要求: 错误离开 main 时打印 `unhandled error: 组名.标签` 并以非零码退出
+// 判定点: 运行失败且 stderr 含带标签的 unhandled error
+
+package main
+
+fn f() : (i64, string) !E
+{
+    r> E::Bad
+}
+
+fn main()
+{
+    val a, b := f() !>
+}

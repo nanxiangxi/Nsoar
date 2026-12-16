@@ -1,0 +1,21 @@
+package typeb
+
+// 与 typea 同名但变体顺序不同、别名目标不同（i64）
+enum Color
+{
+    Blue
+    Red
+    Green
+}
+
+type Alias i64
+
+fn Get() : Color
+{
+    r> Color.Green
+}
+
+fn GetAlias() : Alias
+{
+    r> 5
+}

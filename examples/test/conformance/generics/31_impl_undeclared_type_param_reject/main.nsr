@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §4
+// 设计要求: impl 目标类型 `Pair<A, B>` 引用的类型参数必须在该 impl 中声明
+// 判定点: impl<A> Pair<A, B> 中的 B 未声明，编译报错
+
+package main
+
+struct Pair<A, B>
+{
+    first A
+    second B
+}
+
+impl<A> Pair<A, B>
+{
+    fn self get() : B
+    {
+        r> self.second
+    }
+}
+
+fn main()
+{
+}

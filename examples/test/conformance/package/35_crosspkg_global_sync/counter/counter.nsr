@@ -1,0 +1,13 @@
+package counter
+
+val mut G i64 = 0
+
+fn Inc()
+{
+    G = G + 1
+}
+
+fn Get() : i64
+{
+    r> G
+}

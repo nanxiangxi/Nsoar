@@ -1,0 +1,10 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.1
+// 设计要求: scope/try_scope 只支持多行布局，单行块是编译错误
+// 判定点: try_scope { y> 1 } 报错「try_scope 块的 '{' 后必须换行」
+
+package main
+
+fn main()
+{
+    val x := try_scope { y> 1 }
+}

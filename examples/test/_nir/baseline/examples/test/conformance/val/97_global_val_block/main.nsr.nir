@@ -1,0 +1,55 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 4, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = global_load @g__main_nsr_A : i64
+    %v41 = global_load @g__main_nsr_B : i64
+    %v42 = add %v40, %v41
+    %v43 = call string @fmt.ToString_i64(%v42)
+    %v44 = str.concat %v43, @.str.0
+    %v45 = global_load @g__main_nsr_C : i64
+    %v46 = call string @fmt.ToString_i64(%v45)
+    %v47 = str.concat %v44, %v46
+    %v48 = str.concat %v47, @.str.0
+    %v49 = global_load @g__main_nsr_D : string
+    %v50 = str.concat %v48, %v49
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_file__main_nsr() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v52 = global_load @g__main_nsr_A : i64
+    global_store @g__main_nsr_A = 1 : i64
+    %v53 = global_load @g__main_nsr_B : i64
+    global_store @g__main_nsr_B = 2 : i64
+    %v54 = global_load @g__main_nsr_C : i64
+    global_store @g__main_nsr_C = 7 : i64
+    %v55 = global_load @g__main_nsr_D : string
+    <nil> = call void @nsoar_string_release(%v55)
+    global_store @g__main_nsr_D = @.str.1 : string
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_pkg_main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v56 = call void @nsr_init_file__main_nsr()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_globals() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v57 = call void @nsr_init_pkg_main()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

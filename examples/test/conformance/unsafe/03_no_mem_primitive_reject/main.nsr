@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/19_unsafe.md §1（mem.* 已下沉）
+// 设计要求: mem.* 内存原语是编译器内部实现细节（__bump_alloc / __memcpy /
+//           __watermark_reset 的源码形态）；用户层没有手工分配/释放的概念——
+//           分配位置与回收时机全部由编译器推导
+// 判定点: 用户调用 mem.alloc → 编译失败
+package main
+
+fn main()
+{
+    val p := mem.alloc(8)
+}

@@ -1,0 +1,70 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 11
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v81 = arr.new i64
+    %ds = val_decl mut []Diag, %v81
+    %v82 = val_ref %ds
+    %v83 = struct.new Diag
+    struct.set %v83, tag, 0
+    struct.set %v83, v0f0, @.str.5
+    struct.set %v83, v0f1, 12
+    struct.set %v83, v0f2, @.str.6
+    %v84 = arr.push %v82, %v83
+    %v85 = val_ref %ds
+    %v86 = struct.new Diag
+    struct.set %v86, tag, 1
+    struct.set %v86, v1f0, @.str.7
+    struct.set %v86, v1f1, @.str.8
+    %v87 = arr.push %v85, %v86
+    %v88 = val_ref %ds
+    %v89 = struct.new Diag
+    struct.set %v89, tag, 2
+    struct.set %v89, v2f0, @.str.9
+    %v90 = arr.push %v88, %v89
+    %errs = val_decl mut i64, 0
+    %i = val_decl mut i64, 0
+    br label %bb1
+  bb1: [for.cond]
+    %v91 = val_ref %i
+    %v92 = val_ref %ds
+    %v93 = arr.len %v92
+    %v94 = icmp slt %v91, %v93
+    br %v94, label %bb2, label %bb4
+  bb2: [for.body]
+    %v95 = val_ref %ds
+    %v96 = val_ref %i
+    %v97 = arr.get %v95, %v96
+    %d = val_decl i8*, %v97
+    %v98 = call void @d.isError()
+    br <nil>, label %bb5, label %bb6
+  bb3: [for.update]
+    br label %bb1
+  bb4: [for.exit]
+    %v108 = val_ref %errs
+    %v109 = call string @fmt.ToString_i64(%v108)
+    %v110 = str.concat @.str.10, %v109
+    %v111 = call void @fmt.Println_string(%v110)
+    <nil> = call void @nsoar_string_release(%v110)
+    scope_end %fn_exit pops=1 vars=[ds errs i d]
+    ret void
+  bb5: [if.then]
+    %v99 = val_ref %errs
+    %v100 = add %v99, 1
+    write %errs, %v100
+    br label %bb7
+  bb6: [if.else]
+    br label %bb7
+  bb7: [if.merge]
+    %v102 = call void @d.render()
+    %v103 = call string @fmt.ToString_i64(<nil>)
+    %v104 = call void @fmt.Println_string(%v103)
+    <nil> = call void @nsoar_string_release(%v103)
+    %v105 = val_ref %i
+    %v106 = add %v105, 1
+    write %i, %v106
+    br label %bb3
+}
+

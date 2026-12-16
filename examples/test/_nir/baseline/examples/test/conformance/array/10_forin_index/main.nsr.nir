@@ -1,0 +1,42 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new i64
+    arr.set %v40, 0, 10
+    arr.set %v40, 1, 20
+    arr.set %v40, 2, 30
+    %a = val_decl []i64, %v40
+    %__idx_41 = val_decl mut i64, 0
+    %v42 = val_ref %a
+    %v43 = arr.len %v42
+    br label %bb1
+  bb1: [for.cond]
+    %v44 = val_ref %__idx_41
+    %v45 = icmp slt %v44, %v43
+    br %v45, label %bb2, label %bb4
+  bb2: [for.body]
+    %v46 = arr.get %v42, %v44
+    %__v_47 = val_decl i64, %v46
+    %__i_48 = val_decl i64, %v44
+    %v49 = val_ref %__i_48
+    %v50 = call string @fmt.ToString_i64(%v49)
+    %v51 = str.concat %v50, @.str.0
+    %v52 = val_ref %__v_47
+    %v53 = call string @fmt.ToString_i64(%v52)
+    %v54 = str.concat %v51, %v53
+    %v55 = call void @fmt.Println_string(%v54)
+    <nil> = call void @nsoar_string_release(%v54)
+    br label %bb3
+  bb3: [for.inc]
+    %v56 = val_ref %__idx_41
+    %v57 = add %v56, 1
+    write %__idx_41, %v57
+    br label %bb1
+  bb4: [for.exit]
+    scope_end %fn_exit pops=1 vars=[a]
+    ret void
+}
+

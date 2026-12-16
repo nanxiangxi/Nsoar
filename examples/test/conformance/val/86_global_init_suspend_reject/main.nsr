@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局初始化禁止可能挂起的调用
+// 判定点: 调用含 recv! 的函数必须编译失败
+
+package main
+
+fn block() : i64
+{
+    val ch Chan<i64> = chan.new(1)
+    val m := ch.recv()!
+    r> 1
+}
+
+val mut Y := block()
+
+fn main()
+{
+}

@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §1
+// 设计要求: 调用参数数量必须与声明一致
+// 判定点: add(1) 缺少第二个参数，编译失败
+
+package main
+
+fn add(a i64, b i64) : i64
+{
+    r> a + b
+}
+
+fn main()
+{
+    val x := add(1)
+}

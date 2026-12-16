@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §3
+// 设计要求: + 两侧必须都是 string
+// 判定点: string + bool 与 string + f64 都必须编译失败
+
+package main
+
+fn main()
+{
+    val a := "x" + true
+    val b := "y" + 1.5
+}

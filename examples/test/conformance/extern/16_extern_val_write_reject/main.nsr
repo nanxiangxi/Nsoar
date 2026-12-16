@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §9.3
+// 设计要求: extern val 只读，写入是编译错误
+// 判定点: 报「外部变量 'g' 是只读的」
+package main
+
+extern val g i64
+
+fn main()
+{
+    g = 1
+}

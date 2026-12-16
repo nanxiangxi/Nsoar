@@ -1,0 +1,9 @@
+package lib
+
+// 与主包重复声明同一个 C 全局符号（签名一致）
+extern val g_shared_ext i64
+
+fn ReadShared() : i64
+{
+    r> g_shared_ext
+}

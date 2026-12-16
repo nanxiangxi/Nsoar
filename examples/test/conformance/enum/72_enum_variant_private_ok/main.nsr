@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2、05_naming.md §3
+// 设计要求: 本文件私有枚举（全小写）的选项也全小写，可含下划线
+// 判定点: 编译运行通过
+
+package main
+impt "fmt"
+
+enum color
+{
+    red
+    dark_blue
+}
+
+fn main()
+{
+    val c := color.dark_blue
+    if c == color.dark_blue { fmt.Println("ok") }
+}

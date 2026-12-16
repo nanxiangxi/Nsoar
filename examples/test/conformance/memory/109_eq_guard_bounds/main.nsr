@@ -1,0 +1,32 @@
+// 等值守卫：len == C 与早退 len != C 都要能证明常量下标。
+package main
+impt "fmt"
+impt "strlib"
+
+fn third(parts []string) : string
+{
+    if parts.len() == 3
+    {
+        r> parts[2]
+    }
+    r> ""
+}
+
+fn thirdEarly(parts []string) : string
+{
+    if parts.len() != 3
+    {
+        r> ""
+    }
+    r> parts[2]
+}
+
+fn main()
+{
+    val a := strlib.Split("a|b|c", "|")
+    fmt.Println(third(a))
+    fmt.Println(thirdEarly(a))
+    val b := strlib.Split("a|b", "|")
+    fmt.Println(third(b))
+    fmt.Println(thirdEarly(b))
+}

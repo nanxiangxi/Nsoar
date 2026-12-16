@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §5（2026-10-27 用户决定）
+// 设计要求: 进入括号即代表多返回值语法，至少需要 2 个返回类型
+// 判定点: fn f() : (i64) 必须编译失败
+package main
+
+fn f() : (i64) { r> 7 }
+
+fn main()
+{
+    fmt.Println(fmt.ToString(f()))
+}

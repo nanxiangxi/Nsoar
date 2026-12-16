@@ -1,0 +1,225 @@
+// 设计来源: docs/语言文档/06_标准库/README.md §sort
+//          + docs/开发流程/性能门禁.md（一致性套件里的计时断言：铁律一~五）
+// 设计要求: sort.Ints / Floats / Strings / By 的复杂度必须是 O(n log n)，
+//           不能退化成 O(n²)。原实现是插入排序，10 万元素实测 8.6 秒
+//           （Go 的 sort 是 8ms）。标准库排序不该有这种规模悬崖。
+//
+// 判定方式（严格按「铁律一：判据用规模增长率，不用绝对毫秒」）：
+//   比较两个规模档的耗时之比。O(n log n) 放大 4 倍 → 约 4.6 倍；
+//   O(n²) 放大 4 倍 → 约 16 倍。取阈值 8x，两者分得很开，且与平台快慢无关。
+//
+// 为什么必须「同轮交错 + 奇偶反转」（铁律四）：两档若分两段测，中间隔着
+// 数百毫秒，CI/模拟器的负载漂移会让小档在空闲基线、大档在满载，比值被
+// 单向抬高。同一轮内交错采样让两档共享同一段负载环境，漂移对两侧同向。
+//
+// 为什么次数要自适应（铁律二之二）：固定次数无法同时满足原生（窗口要够大
+// 才不被毫秒量化吃掉）与 TCG 模拟器（总耗时不能撞 120s 单例超时）。
+// 先标定单次耗时，再据此选规模。
+package main
+impt "fmt"
+impt "sort"
+impt "time"
+
+val mut globalSink i64 = 0
+
+fn main()
+{
+    // 标定：让「小档」的排序耗时落在 ~60ms。
+    val base := pickBaseSort()
+    val small := base
+    val large := base * 4
+
+    val c1, c2, n1, n2 := minPairSort(small, large, 3)
+
+    // 铁律五：测不出来就如实标注，不假装通过。
+    val mut scaled := false
+    val mut verdict := "unmeasurable"
+    if c1 >= 10
+    {
+        if c2 <= c1 * 8
+        {
+            scaled = true
+        }
+        verdict = "measured"
+    }
+    fmt.Println(fmt.ToString(n1 > 0) + " " + fmt.ToString(n2 > n1) + " " + fmt.ToString(scaled) + " sort-ok " + verdict)
+
+    // 正确性：结果必须真的有序（防止用「什么都没做」骗过性能断言）。
+    fmt.Println(fmt.ToString(verifyAll()))
+}
+
+// pickBaseSort 选出让单次排序耗时约 60ms 的规模。
+fn pickBaseSort() : i64
+{
+    val targetUs i64 = 60000
+    val budgetUs i64 = 600000
+    // 起点 500：TCG 上也只有几十毫秒，标定不会自己触发超时。
+    val mut count i64 = 500
+    val mut i := 0
+    for i < 12
+    {
+        val t0 := time.NowUs()
+        val n := sortWork(count)
+        val t1 := time.NowUs()
+        globalSink = globalSink + n
+        val d := t1 - t0
+        if d >= targetUs || d >= budgetUs
+        {
+            break
+        }
+        count = count * 4
+        i = i + 1
+    }
+    r> count
+}
+
+// minPairSort 同一轮内交错测量两档，奇偶轮反转顺序。
+fn minPairSort(small i64, large i64, rounds i64) : (i64, i64, i64, i64)
+{
+    val mut best1 i64 = -1
+    val mut best2 i64 = -1
+    val mut last1 i64 = 0
+    val mut last2 i64 = 0
+    val mut r := 0
+    for r < rounds
+    {
+        if r % 2 == 0
+        {
+            val d1, m1 := timedSort(small)
+            val d2, m2 := timedSort(large)
+            if best1 < 0 || d1 < best1 { best1 = d1 }
+            if best2 < 0 || d2 < best2 { best2 = d2 }
+            last1 = m1
+            last2 = m2
+        }
+        else
+        {
+            val d2, m2 := timedSort(large)
+            val d1, m1 := timedSort(small)
+            if best1 < 0 || d1 < best1 { best1 = d1 }
+            if best2 < 0 || d2 < best2 { best2 = d2 }
+            last1 = m1
+            last2 = m2
+        }
+        r = r + 1
+    }
+    r> best1, best2, last1, last2
+}
+
+fn timedSort(count i64) : (i64, i64)
+{
+    val t0 := time.NowMs()
+    val n := sortWork(count)
+    val t1 := time.NowMs()
+    globalSink = globalSink + n
+    r> t1 - t0, n
+}
+
+// sortWork 构造 count 个元素的数组并排序，返回校验和（防止被优化掉）。
+//
+// 数据是伪随机排列（不是已排序/逆序）：这两个极端在 introsort 上都有特殊
+// 路径（三数取中、堆排兜底），用它们测不出典型复杂度。
+fn sortWork(count i64) : i64
+{
+    val mut a []i64 = []
+    a.reserve(count)
+    val mut i := 0
+    for i < count
+    {
+        // 线性同余伪随机：与规模无关的固定乘子
+        a.push((i * 7919 + 104729) % count)
+        i = i + 1
+    }
+    val b := sort.Ints(a)
+    val mut s := 0
+    val mut k := 0
+    for k < b.len()
+    {
+        if k < b.len()
+        {
+            s = s + b[k]
+        }
+        k = k + 1
+    }
+    r> s
+}
+
+// verifyAll 检查四种排序的结果确实有序（性能断言之外的正确性兜底）。
+// 返回 1 表示全部正确。
+fn verifyAll() : i64
+{
+    val mut ok := true
+
+    val si := sort.Ints([5, 3, 8, 1, 9, 2, 7, 4, 6, 0])
+    ok = ok && orderedInts(si)
+
+    val sf := sort.Floats([2.5, 1.5, 3.5, 0.5, 4.5])
+    ok = ok && orderedFloats(sf)
+
+    val ss := sort.Strings(["pear", "apple", "fig", "banana"])
+    ok = ok && orderedStrings(ss)
+
+    val sb := sort.By([5, 3, 8, 1], fn(x i64, y i64) : bool { r> x < y })
+    ok = ok && orderedInts(sb)
+
+    // 大量重复键（三路划分的关键路径）
+    val dup := sort.Ints([3, 1, 3, 1, 3, 1, 3, 1])
+    ok = ok && orderedInts(dup)
+
+    if ok
+    {
+        r> 1
+    }
+    r> 0
+}
+
+fn orderedInts(a []i64) : bool
+{
+    val mut i := 0
+    for i + 1 < a.len()
+    {
+        if i + 1 < a.len()
+        {
+            if a[i] > a[i + 1]
+            {
+                r> false
+            }
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+fn orderedFloats(a []f64) : bool
+{
+    val mut i := 0
+    for i + 1 < a.len()
+    {
+        if i + 1 < a.len()
+        {
+            if a[i] > a[i + 1]
+            {
+                r> false
+            }
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+fn orderedStrings(a []string) : bool
+{
+    val mut i := 0
+    for i + 1 < a.len()
+    {
+        if i + 1 < a.len()
+        {
+            if a[i] > a[i + 1]
+            {
+                r> false
+            }
+        }
+        i = i + 1
+    }
+    r> true
+}

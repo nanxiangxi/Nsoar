@@ -1,0 +1,14 @@
+package a
+
+struct Conn
+{
+    x i64
+}
+
+impl Conn
+{
+    fn self Write() : i64
+    {
+        r> self.x
+    }
+}

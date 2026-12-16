@@ -1,0 +1,10 @@
+package pb
+
+// 同一 C 符号的签名不一致（i32 vs i64）→ ABI 取决于声明顺序，
+// 属未定义行为，必须编译期拒绝。
+extern fn abs(x i32) : i64
+
+fn AbsB(x i32) : i64
+{
+    r> abs(x)
+}

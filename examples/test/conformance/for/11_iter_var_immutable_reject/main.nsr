@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §5
+// 设计要求: 遍历变量是不可变绑定；需要修改时另声明 mut 变量
+// 判定点: 给遍历变量赋值必须编译失败（不能生成非法 IR）
+package main
+
+fn main() {
+    val names := ["alice", "bob"]
+    for name in names
+    {
+        name = "carol"
+    }
+}

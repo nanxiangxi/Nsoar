@@ -1,0 +1,50 @@
+; NIR 模块: main
+; 用户函数: 4, 全局变量: 1, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = global_load @g__main_nsr_P : i8*
+    %copy = val_decl mut i8*, %v40
+    %v41 = global_load @g__main_nsr_P : i8*
+    struct.set %v41, x, 10
+    %v42 = val_ref %copy
+    struct.set %v42, x, 99
+    %v43 = call string @fmt.ToString_i64(0)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    %v45 = call string @fmt.ToString_i64(0)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    scope_end %fn_exit pops=0 vars=[copy]
+    ret void
+}
+
+define void @nsr_init_file__main_nsr() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v47 = struct.new Point
+    struct.set %v47, x, 1
+    struct.set %v47, y, 2
+    %v48 = global_load @g__main_nsr_P : i8*
+    global_store @g__main_nsr_P = %v47 : i8*
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_pkg_main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v49 = call void @nsr_init_file__main_nsr()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @nsr_init_globals() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v50 = call void @nsr_init_pkg_main()
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

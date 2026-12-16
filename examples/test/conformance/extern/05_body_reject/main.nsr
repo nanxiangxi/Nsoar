@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §2
+// 设计要求: extern 与函数体互斥——有实现就不该说它是外部的
+// 判定点: extern 函数带函数体编译失败
+package main
+
+extern fn f(x i64) : i64 { r> x }
+
+fn main()
+{
+}

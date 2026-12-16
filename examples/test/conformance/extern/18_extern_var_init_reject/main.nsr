@@ -1,0 +1,8 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §9.1
+// 设计要求: extern 变量不能有初始化器（外部符号由 C 定义）
+// 判定点: 报「extern 变量不能有初始化器」
+package main
+
+extern val g i64 = 0
+
+fn main() {}

@@ -1,0 +1,33 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 3
+
+define string @label(i64 %c) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = val_ref %c
+    %v41 = icmp eq %v40, 0
+    br %v41, label %bb2, label %bb4
+  bb1: [match.merge]
+    scope_end %fn_exit pops=0 vars=[]
+    ret @.str.2
+  bb2: [match.case.0]
+    scope_end %fn_exit pops=0 vars=[]
+    ret @.str.0
+  bb3: [match.case.1]
+    scope_end %fn_exit pops=0 vars=[]
+    ret @.str.1
+  bb4: [match.cmp.1]
+    %v42 = icmp eq %v40, 1
+    br %v42, label %bb3, label %bb1
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v43 = call string @label(0)
+    %v44 = call void @fmt.Println_string(%v43)
+    <nil> = call void @nsoar_string_release(%v43)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+

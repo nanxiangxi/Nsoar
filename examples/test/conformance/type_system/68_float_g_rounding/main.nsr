@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/02_类型系统/README.md（f64 格式化 = printf %g）
+// 设计要求: f64 的 ToString 与 C printf("%.6g") 逐位一致——6 位有效数字、
+//           十进制恰好 .5 的临界值按精确十进制舍入（不是浮点缩放误差）。
+// 判定点: D437 修复——floatToString 委托 C 的 snprintf("%.*g", 6)。
+//         修复前 1.234575 → 1.23458（错），修复后 → 1.23457（对）。
+package main
+impt "fmt"
+
+fn main()
+{
+    // 十进制临界值（修复前会因归一化浮点误差舍错）
+    fmt.Println(fmt.ToString(1.234575))
+    fmt.Println(fmt.ToString(0.0001234565))
+    fmt.Println(fmt.ToString(0.1000105))
+    // 常规值
+    fmt.Println(fmt.ToString(1.5))
+    fmt.Println(fmt.ToString(1.0 / 3.0))
+    fmt.Println(fmt.ToString(0.0))
+    fmt.Println(fmt.ToString(0.0 - 0.0))
+    // inf / nan（小写，与 C %g 一致）
+    fmt.Println(fmt.ToString(1e300 * 1e300))
+    fmt.Println(fmt.ToString(0.0 - 1.0 / 0.0))
+    fmt.Println(fmt.ToString(0.0 / 0.0))
+    // 科学计数法阈值
+    fmt.Println(fmt.ToString(1234565.0))
+    fmt.Println(fmt.ToString(1e308))
+    fmt.Println(fmt.ToString(1e-308))
+}

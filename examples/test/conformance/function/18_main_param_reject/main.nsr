@@ -1,0 +1,9 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md §1（程序入口）
+// 设计要求: main 必须无参数
+// 判定点: fn main(argc i64) 编译失败
+
+package main
+
+fn main(argc i64)
+{
+}

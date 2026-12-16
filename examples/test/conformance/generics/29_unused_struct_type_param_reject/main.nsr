@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §6
+// 设计要求: 泛型结构体的类型参数必须用于字段类型
+// 判定点: Bad<T> 的 T 未出现在任何字段中，编译报错
+
+package main
+
+struct Bad<T>
+{
+    a i64
+}
+
+fn main()
+{
+}

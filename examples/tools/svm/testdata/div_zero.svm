@@ -1,0 +1,5 @@
+# 除零：运行期报错
+push 1
+push 0
+div
+halt

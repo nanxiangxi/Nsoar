@@ -1,0 +1,12 @@
+package fileok
+
+fn UseShared() : i64
+{
+    r> sharedHelper()
+}
+
+// 同包跨文件使用「本包共享」类型（应允许）
+fn UseTyped(value packageType) : i64
+{
+    r> value.value
+}

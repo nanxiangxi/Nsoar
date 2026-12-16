@@ -1,0 +1,101 @@
+// 判定点：http.Client 在同一 origin 上复用一条 TCP 连接完成两次请求。
+// 服务端只应 accept 一次；响应分别带 Content-Length 与 chunked 定界。
+package main
+impt "fmt"
+impt "http"
+impt "net"
+impt "strlib"
+impt "sync"
+impt "time"
+
+fn resp(status string, headers string, body string) : string
+{
+    r> "HTTP/1.1 " + status + "\r\n" + headers + "\r\n" + body
+}
+
+// serveConn 在同一连接上循环处理请求（HTTP/1.1 keep-alive）。
+fn serveConn(c net.Conn, served sync.Atomic)
+{
+    val mut buf := ""
+    val mut n := i64(0)
+    for true
+    {
+        for strlib.Index(buf, "\r\n\r\n") < 0
+        {
+            val chunk := c.Read(4096)!
+            if chunk.len() == 0
+            {
+                c.Close()
+                r>
+            }
+            buf = buf + chunk
+        }
+        val sep := strlib.Index(buf, "\r\n\r\n")
+        buf = strlib.SubStr(buf, sep + 4, strlib.Len(buf) - sep - 4)
+        if n == 0
+        {
+            c.Write(resp("200 OK", "Content-Length: 5\r\nConnection: keep-alive\r\n", "first"))!
+        }
+        else
+        {
+            c.Write(resp("200 OK", "Transfer-Encoding: chunked\r\nConnection: keep-alive\r\n", "3\r\nsec\r\n0\r\n\r\n"))!
+        }
+        n = n + 1
+        served.Add(1)
+    }
+}
+
+fn serve(l net.Listener, accepts sync.Atomic, served sync.Atomic)
+{
+    val mut n := i64(0)
+    for true
+    {
+        val c := l.Accept()!
+        if !c.Valid()
+        {
+            r>
+        }
+        n = n + 1
+        accepts.Store(n)
+        spawn serveConn(c.clone(), served.clone())
+    }
+}
+
+fn main()
+{
+    val l := net.Listen(0)
+    val port := l.Port()
+    val mut accepts := sync.Atomic.New(0)
+    val mut served := sync.Atomic.New(0)
+    scope
+    {
+        spawn serve(l.clone(), accepts.clone(), served.clone())
+        val base := "http://127.0.0.1:" + fmt.ToString(port)
+        val id, cerr := http.DialKeepAlive(base, false)!
+        if cerr.len() > 0
+        {
+            fmt.Println("dial=" + cerr)
+            r>
+        }
+        val r1, e1 := http.KeepAliveGet(id, base, base + "/one")!
+        if e1.len() > 0
+        {
+            fmt.Println("err1=" + e1)
+            r>
+        }
+        val r2, e2 := http.KeepAliveGet(id, base, base + "/two")!
+        if e2.len() > 0
+        {
+            fmt.Println("err2=" + e2)
+            r>
+        }
+        fmt.Println(r1.Body())
+        fmt.Println(r2.Body())
+        // 等两轮服务端记账完成
+        time.Sleep(50)!
+        fmt.Println(fmt.ToString(accepts.Load()))
+        fmt.Println(fmt.ToString(served.Load()))
+        http.KeepAliveClose(id)
+        l.Close()
+    }
+}

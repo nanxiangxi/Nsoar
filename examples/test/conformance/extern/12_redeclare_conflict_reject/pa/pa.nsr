@@ -1,0 +1,8 @@
+package pa
+
+extern fn abs(x i64) : i64
+
+fn AbsA(x i64) : i64
+{
+    r> abs(x)
+}

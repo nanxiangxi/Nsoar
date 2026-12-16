@@ -1,0 +1,27 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 2
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = struct.new Item
+    struct.set %v40, x, 1
+    %it = val_decl i8*, %v40
+    %v43 = val_ref %it
+    %v44 = call string @describe_string(%v43)
+    %v45 = call string @fmt.ToString_i64(%v44)
+    %v46 = call void @fmt.Println_string(%v45)
+    <nil> = call void @nsoar_string_release(%v45)
+    scope_end %fn_exit pops=0 vars=[it]
+    ret void
+}
+
+define string @describe_string(string %v) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v41 = call void @v.toString()
+    %v42 = str.concat @.str.1, <nil>
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v42
+}
+

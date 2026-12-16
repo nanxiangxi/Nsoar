@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2、05_naming.md §3
+// 设计要求: 枚举选项的命名级别必须与所属枚举一致（全局导出枚举 → 选项 PascalCase）
+// 判定点: 全局导出枚举下的全小写选项必须编译失败
+
+package main
+impt "fmt"
+
+enum Color
+{
+    red
+    green
+}
+
+fn main()
+{
+    val c := Color.green
+    if c == Color.green { fmt.Println("ok") }
+}

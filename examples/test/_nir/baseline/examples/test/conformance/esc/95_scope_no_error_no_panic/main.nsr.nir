@@ -1,0 +1,31 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 0
+
+define void @worker(i64 %ch, i64 %id) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    scope_end %fn_exit pops=0 vars=[]
+    ret void
+}
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = call i64 @nsoar_chan_new(10, c"i8", c"")
+    %ch = val_decl Chan<i64>, %v40
+    %total = val_decl mut i64, 0
+    %v41 = val_ref %total
+    %v42 = call string @fmt.ToString_i64(%v41)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = call i64 @nsoar_chan_new(4, c"i8", c"")
+    %ch2 = val_decl Chan<i64>, %v44
+    %t2 = val_decl mut i64, 0
+    %v45 = val_ref %t2
+    %v46 = call string @fmt.ToString_i64(%v45)
+    %v47 = call void @fmt.Println_string(%v46)
+    <nil> = call void @nsoar_string_release(%v46)
+    scope_end %fn_exit pops=0 vars=[ch total ch2 t2]
+    ret void
+}
+

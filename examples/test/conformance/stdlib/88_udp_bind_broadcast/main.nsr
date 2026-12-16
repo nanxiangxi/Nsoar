@@ -1,0 +1,33 @@
+// 判定点：ListenUDPOn 绑定指定本地地址；SO_BROADCAST 可开启；
+// 读超时可用；指定地址上的数据报可收发。
+package main
+impt "fmt"
+impt "net"
+impt "time"
+
+fn main()
+{
+    val rx := net.ListenUDPOn("127.0.0.1", 0)
+    fmt.Println(fmt.ToString(rx.Port() > 0))
+    fmt.Println(fmt.ToString(rx.SetBroadcast(true)))
+    rx.SetReadTimeout(100)
+    val _, e1 := rx.ReadFrom(64)!
+    fmt.Println(fmt.ToString(rx.TimedOut()))
+    val tx := net.ListenUDP(0)
+    time.Sleep(10)!
+    tx.SendTo("127.0.0.1", rx.Port(), "udp-on")!
+    rx.SetReadTimeout(1000)
+    val data, ok := rx.ReadFrom(64)!
+    if ok
+    {
+        fmt.Println(data)
+        fmt.Println(rx.PeerAddr())
+    }
+    else
+    {
+        fmt.Println("recv-failed")
+    }
+    fmt.Println(fmt.ToString(ok))
+    tx.Close()
+    rx.Close()
+}

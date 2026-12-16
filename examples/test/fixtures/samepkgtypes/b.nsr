@@ -1,0 +1,16 @@
+package samepkgtypes
+
+// 同包跨文件使用 a.nsr 的枚举与类型别名（本包共享/全局导出）
+fn Toggle(m Mode) : Mode
+{
+    match m
+    {
+        Mode.Off => { r> Mode.On }
+        Mode.On => { r> Mode.Off }
+    }
+}
+
+fn NextSharedID(id SharedID) : SharedID
+{
+    r> id + 1
+}

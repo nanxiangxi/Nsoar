@@ -1,0 +1,14 @@
+package a
+
+struct Box<T>
+{
+    v T
+}
+
+impl<T> Box<T>
+{
+    fn self Get() : T
+    {
+        r> self.v
+    }
+}

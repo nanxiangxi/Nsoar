@@ -1,0 +1,97 @@
+; NIR 模块: main
+; 用户函数: 5, 全局变量: 0, 字符串: 3
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v40 = arr.new i64
+    arr.set %v40, 0, 1
+    arr.set %v40, 1, 2
+    arr.set %v40, 2, 3
+    %nums = val_decl []i64, %v40
+    %v41 = val_ref %nums
+    %v45 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v46 = ptrtoint @closure_42 to i64
+    arr.set %v45, 0, %v46
+    %v47 = call void @lib.Map(%v41, %v45)
+    %doubled = val_decl i64
+    %v48 = val_ref %doubled
+    %v49 = arr.get %v48, 1
+    %v50 = call string @fmt.ToString_i64(%v49)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    %v52 = arr.new string
+    arr.set %v52, 0, @.str.0
+    arr.set %v52, 1, @.str.1
+    arr.set %v52, 2, @.str.2
+    %words = val_decl []string, %v52
+    %v53 = val_ref %words
+    %v57 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v58 = ptrtoint @closure_54 to i64
+    arr.set %v57, 0, %v58
+    %v59 = call void @lib.Map(%v53, %v57)
+    %lens = val_decl i64
+    %v60 = val_ref %lens
+    %v61 = arr.get %v60, 2
+    %v62 = call string @fmt.ToString_i64(%v61)
+    %v63 = call void @fmt.Println_string(%v62)
+    <nil> = call void @nsoar_string_release(%v62)
+    %v64 = val_ref %lens
+    %v67 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v68 = ptrtoint @closure_65 to i64
+    arr.set %v67, 0, %v68
+    %v69 = call void @lib.Total(%v64, %v67)
+    %v70 = call string @fmt.ToString_i64(<nil>)
+    %v71 = call void @fmt.Println_string(%v70)
+    <nil> = call void @nsoar_string_release(%v70)
+    %v72 = val_ref %words
+    %v77 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v78 = ptrtoint @closure_73 to i64
+    arr.set %v77, 0, %v78
+    %v79 = call void @lib.Filter(%v72, %v77)
+    %long = val_decl i64
+    %v80 = val_ref %long
+    %v81 = arr.len %v80
+    %v82 = call string @fmt.ToString_i64(%v81)
+    %v83 = call void @fmt.Println_string(%v82)
+    <nil> = call void @nsoar_string_release(%v82)
+    scope_end %fn_exit pops=0 vars=[nums doubled words lens long]
+    ret void
+}
+
+define i64 @closure_42(i8* %__closure, i64 %x) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v43 = val_ref %x
+    %v44 = mul %v43, 2
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v44
+}
+
+define i64 @closure_54(i8* %__closure, string %s) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v55 = val_ref %s
+    %v56 = str.len %v55
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v56
+}
+
+define i64 @closure_65(i8* %__closure, i64 %n) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v66 = val_ref %n
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v66
+}
+
+define i1 @closure_73(i8* %__closure, string %s) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v74 = val_ref %s
+    %v75 = str.len %v74
+    %v76 = icmp sgt %v75, 1
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v76
+}
+

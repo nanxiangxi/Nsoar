@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/07_struct.md §8
+// 设计要求: 结构体不提供内置 == / != 比较（需显式实现 equals 方法）
+// 判定点: 两种比较都必须编译失败（不能退化为指针比较）
+package main
+
+struct Point
+{
+    x i64
+}
+
+fn main()
+{
+    val a := Point { x: 1 }
+    val b := Point { x: 1 }
+    if a == b { }
+    if a != b { }
+}

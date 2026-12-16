@@ -1,0 +1,38 @@
+// 设计来源: docs/语言文档/01_语法/08_array.md（数组 push 值语义）
+// 设计要求: 全局结构体数组以空字面量初始化（val mut L []PM = []），
+//           被多个调用点 push 结构体——元素槽宽必须按声明类型 PM（16 字节），
+//           不能因空字面量无元素可推断而退回默认 8 字节。
+// 判定点: D439-② 修复前，全局空字面量按 i64（8 字节/槽）建数组，push 16 字节
+//         结构体写穿数据段，破坏相邻静态块头 → 退出释放时段错误（ASan 报
+//         staticFreePtr WRITE 违例）。修复后数组本体 elem=16，输出正确。
+package main
+impt "fmt"
+
+struct PM
+{
+    a string
+    b string
+}
+
+val mut L []PM = []
+
+fn addTwo(tag string)
+{
+    val mut i := i64(0)
+    for i < 2
+    {
+        L.push(PM { a: tag, b: "y" })
+        i = i + 1
+    }
+}
+
+fn main()
+{
+    addTwo("k")
+    addTwo("m")
+    fmt.Println("len=" + fmt.ToString(L.len()))
+    for p in L
+    {
+        fmt.Println("item=" + p.a + "/" + p.b)
+    }
+}

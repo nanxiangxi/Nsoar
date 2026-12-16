@@ -1,0 +1,249 @@
+// manifest —— 目录内容清单：递归遍历、SHA-256、JSON 清单、校验漂移。
+//
+// 用法:
+//   manifest -dir DIR -out FILE          # 生成清单
+//   manifest -dir DIR verify FILE        # 校验（退出码 1 表示有漂移）
+//   manifest ... -json                   # 机器可读输出
+package main
+
+impt "flag"
+impt "fmt"
+impt "hash"
+impt "io"
+impt "json"
+impt "os"
+impt "sort"
+
+fn ShouldSkip(name string) : bool
+{
+    r> name == ".git"
+}
+
+fn Walk(dir string, prefix string, mut hashes map[string]string, mut sizes map[string]i64)
+{
+    val names := os.ListDir(dir)
+    for name in names
+    {
+        if ShouldSkip(name)
+        {
+            continue
+        }
+        val full := os.JoinPath(dir, name)
+        val mut rel := name
+        if prefix.len() > 0
+        {
+            rel = prefix + "/" + name
+        }
+        if os.IsDir(full)
+        {
+            Walk(full, rel, hashes, sizes)
+            continue
+        }
+        if !os.IsFile(full)
+        {
+            continue
+        }
+        hashes.set(rel, hash.Sha256Hex(os.ReadFile(full)))
+        sizes.set(rel, os.FileSize(full))
+    }
+}
+
+fn LoadTree(dir string) : (map[string]string, map[string]i64)
+{
+    val mut hashes map[string]string = {}
+    val mut sizes map[string]i64 = {}
+    Walk(dir, "", hashes, sizes)
+    r> hashes, sizes
+}
+
+fn SortedKeys(m map[string]string) : []string
+{
+    val mut keys []string = []
+    for k, v in m
+    {
+        keys.push(k)
+    }
+    r> sort.Strings(keys)
+}
+
+fn BuildJSON(dir string, hashes map[string]string, sizes map[string]i64) : string
+{
+    val mut arr []json.Value = []
+    for p in SortedKeys(hashes)
+    {
+        val mut obj map[string]json.Value = {}
+        obj.set("path", json.Value.Str(p))
+        obj.set("size", json.Value.Int(sizes[p]))
+        obj.set("sha256", json.Value.Str(hashes[p]))
+        arr.push(json.Value.Obj(obj))
+    }
+    val mut root map[string]json.Value = {}
+    root.set("root", json.Value.Str(dir))
+    root.set("files", json.Value.Arr(arr))
+    r> json.Stringify(json.Value.Obj(root))
+}
+
+// LoadManifest 解析清单 JSON，返回 path -> sha256；ok=false 表示格式不认识。
+fn LoadManifest(path string) : (map[string]string, bool)
+{
+    val mut out map[string]string = {}
+    if !os.FileExists(path)
+    {
+        r> out, false
+    }
+    val v, parsed := json.Parse(os.ReadFile(path))
+    if !parsed
+    {
+        r> out, false
+    }
+    match v
+    {
+        json.Value.Obj(fields) => {
+            if !fields.has("files")
+            {
+                r> out, false
+            }
+            match fields["files"]
+            {
+                json.Value.Arr(items) => {
+                    for item in items
+                    {
+                        match item
+                        {
+                            json.Value.Obj(o) => {
+                                if !o.has("path") || !o.has("sha256")
+                                {
+                                    continue
+                                }
+                                val p, ok1 := json.AsStr(o["path"])
+                                val h, ok2 := json.AsStr(o["sha256"])
+                                if ok1 && ok2
+                                {
+                                    out.set(p, h)
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    r> out, true
+                }
+                _ => { r> out, false }
+            }
+        }
+        _ => { r> out, false }
+    }
+}
+
+fn Verify(dir string, manifestPath string, asJSON bool) : i64
+{
+    val old, ok := LoadManifest(manifestPath)
+    if !ok
+    {
+        io.Eprintln("清单格式错误或不存在: " + manifestPath)
+        r> 2
+    }
+    val hashes, sizes := LoadTree(dir)
+    val mut changed []string = []
+    val mut missing []string = []
+    for k in SortedKeys(old)
+    {
+        if !hashes.has(k)
+        {
+            missing.push(k)
+        }
+        else if hashes[k] != old[k]
+        {
+            changed.push(k)
+        }
+    }
+    val mut added []string = []
+    for k in SortedKeys(hashes)
+    {
+        if !old.has(k)
+        {
+            added.push(k)
+        }
+    }
+    val drift := changed.len() + missing.len() + added.len()
+    if asJSON
+    {
+        val mut obj map[string]json.Value = {}
+        obj.set("ok", json.Value.Bool(drift == 0))
+        obj.set("checked", json.Value.Int(hashes.len()))
+        obj.set("changed", json.Value.Int(changed.len()))
+        obj.set("missing", json.Value.Int(missing.len()))
+        obj.set("added", json.Value.Int(added.len()))
+        fmt.Println(json.Stringify(json.Value.Obj(obj)))
+    }
+    else
+    {
+        for p in changed
+        {
+            fmt.Println("changed: " + p)
+        }
+        for p in missing
+        {
+            fmt.Println("missing: " + p)
+        }
+        for p in added
+        {
+            fmt.Println("added: " + p)
+        }
+        fmt.Println("checked: " + fmt.ToString(hashes.len()) +
+            " changed: " + fmt.ToString(changed.len()) +
+            " missing: " + fmt.ToString(missing.len()) +
+            " added: " + fmt.ToString(added.len()))
+    }
+    if drift == 0
+    {
+        r> 0
+    }
+    r> 1
+}
+
+fn main()
+{
+    val a := flag.Parse(os.Argv())
+    val dir := a.Get("dir")
+    val out := a.Get("out")
+    val jsonOut := a.Has("json")
+    if dir.len() == 0
+    {
+        io.Eprintln("用法: manifest -dir DIR [-out FILE] [verify FILE] [-json]")
+        os.Exit(2)
+    }
+    if !os.IsDir(dir)
+    {
+        io.Eprintln("不是目录: " + dir)
+        os.Exit(2)
+    }
+    if a.Pos(0) == "verify"
+    {
+        if a.PosCount() < 2
+        {
+            io.Eprintln("verify 需要清单文件")
+            os.Exit(2)
+        }
+        os.Exit(Verify(dir, a.Pos(1), jsonOut))
+    }
+    val hashes, sizes := LoadTree(dir)
+    val text := BuildJSON(dir, hashes, sizes)
+    if out.len() > 0
+    {
+        if !os.WriteFile(out, text)
+        {
+            io.Eprintln("写清单失败: " + out)
+            os.Exit(1)
+        }
+    }
+    if jsonOut
+    {
+        fmt.Println(text)
+        r>
+    }
+    fmt.Println("files: " + fmt.ToString(hashes.len()))
+    for p in SortedKeys(hashes)
+    {
+        fmt.Println(hashes[p] + "  " + fmt.ToString(sizes[p]) + "  " + p)
+    }
+}

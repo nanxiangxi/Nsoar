@@ -1,0 +1,23 @@
+# 10!
+push 1
+store 0
+push 1
+store 1
+loop:
+load 1
+push 11
+lt
+jz done
+load 0
+load 1
+mul
+store 0
+load 1
+push 1
+add
+store 1
+jmp loop
+done:
+load 0
+print
+halt

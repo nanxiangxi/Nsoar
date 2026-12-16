@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/14_multi_return.md §5
+// 设计要求: 泛型函数单态化后同样检查返回值类型
+// 判定点: T=i64 时第二个返回值写字符串必须编译失败
+package main
+
+fn pair<T>(a T, b T) : (T, T)
+{
+    r> a, "x"
+}
+
+fn main()
+{
+    val x, y := pair(1, 2)
+}

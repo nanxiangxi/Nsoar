@@ -1,0 +1,52 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3/§4
+// 设计要求: 泛型实例字段作为方法接收者时，返回类型推断不得退化成 i64（链式接收者特化）
+// 判定点: nested.value.label() / show() 都按 string 调 fmt.Println（不是把字符串指针当整数打印）
+
+package main
+impt "fmt"
+
+struct Box<T>
+{
+    value T
+}
+
+impl<T> Box<T>
+{
+    fn self label() : string
+    {
+        r> "hi"
+    }
+}
+
+impl<T: fmt.Display> Box<T>
+{
+    fn self show() : string
+    {
+        r> fmt.ToString(self.value)
+    }
+}
+
+struct Wrap<T>
+{
+    inner Box<T>
+}
+
+impl<T: fmt.Display> Wrap<T>
+{
+    fn self show() : string
+    {
+        r> fmt.ToString(self.inner.value)
+    }
+}
+
+fn main()
+{
+    val b := Box<i64> { value: 7 }
+    fmt.Println(b.label())
+    fmt.Println(b.show())
+    val nested := Box<Box<i64>> { value: Box<i64> { value: 7 } }
+    fmt.Println(nested.value.label())
+    fmt.Println(nested.value.show())
+    val w := Wrap<i64> { inner: Box<i64> { value: 9 } }
+    fmt.Println(w.show())
+}

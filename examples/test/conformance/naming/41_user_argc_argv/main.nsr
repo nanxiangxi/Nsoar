@@ -1,0 +1,10 @@
+// 用户局部变量 argv/argc 与 main 的隐藏 ABI 参数同名时不得冲突
+package main
+impt "fmt"
+fn main()
+{
+    val argv := [10, 20]
+    val argc := argv.len()
+    fmt.Println(fmt.ToString(argc))
+    fmt.Println(fmt.ToString(argv[1]))
+}

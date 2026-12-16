@@ -1,0 +1,97 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 3
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %v40 = arr.new []i64
+    %v41 = arr.new i64
+    arr.set %v41, 0, 1
+    arr.set %v41, 1, 2
+    arr.set %v40, 0, %v41
+    %v42 = arr.new i64
+    arr.set %v42, 0, 3
+    arr.set %v42, 1, 4
+    arr.set %v40, 1, %v42
+    %grid = val_decl [][]i64, %v40
+    %v43 = map.new string, i8*
+    %v44 = arr.new i64
+    arr.set %v44, 0, 10
+    arr.set %v44, 1, 20
+    %v45 = alloca i64
+    store %v44, %v45
+    %v46 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v43, @.str.0, %v46, c"ai", 8)
+    %m = val_decl map[string][]i64, %v43
+    %v47 = map.new string, i8*
+    %v48 = map.new string, i8*
+    %v49 = alloca i64
+    store 7, %v49
+    %v50 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v48, @.str.2, %v50, c"i", 8)
+    %v51 = alloca i64
+    store %v48, %v51
+    %v52 = bitcast i64* to i8*
+    <nil> = call void @nsoar_map_set_desc_s(%v47, @.str.1, %v52, c"msi", 8)
+    %nested = val_decl map[string]map[string]i64, %v47
+    %sum = val_decl mut i64, 0
+    %__idx_53 = val_decl mut i64, 0
+    %v54 = val_ref %grid
+    %v55 = arr.len %v54
+    br label %bb1
+  bb1: [for.cond]
+    %v56 = val_ref %__idx_53
+    %v57 = icmp slt %v56, %v55
+    br %v57, label %bb2, label %bb4
+  bb2: [for.body]
+    %v58 = arr.get %v54, %v56
+    %__row_59 = val_decl []i64, %v58
+    %__idx_60 = val_decl mut i64, 0
+    %v61 = val_ref %__row_59
+    %v62 = arr.len %v61
+    br label %bb5
+  bb3: [for.inc]
+    %v73 = val_ref %__idx_53
+    %v74 = add %v73, 1
+    write %__idx_53, %v74
+    br label %bb1
+  bb4: [for.exit]
+    %v75 = val_ref %sum
+    %v76 = call string @fmt.ToString_i64(%v75)
+    %v77 = call void @fmt.Println_string(%v76)
+    <nil> = call void @nsoar_string_release(%v76)
+    %v78 = val_ref %m
+    %v79 = map.get %v78, @.str.0
+    %v80 = arr.get %v79, 1
+    %v81 = call string @fmt.ToString_i64(%v80)
+    %v82 = call void @fmt.Println_string(%v81)
+    <nil> = call void @nsoar_string_release(%v81)
+    %v83 = val_ref %nested
+    %v84 = map.get %v83, @.str.1
+    %v85 = map.get %v84, @.str.2
+    %v86 = call string @fmt.ToString_i64(%v85)
+    %v87 = call void @fmt.Println_string(%v86)
+    <nil> = call void @nsoar_string_release(%v86)
+    scope_end %fn_exit pops=1 vars=[grid m nested sum]
+    ret void
+  bb5: [for.cond]
+    %v63 = val_ref %__idx_60
+    %v64 = icmp slt %v63, %v62
+    br %v64, label %bb6, label %bb8
+  bb6: [for.body]
+    %v65 = arr.get %v61, %v63
+    %__v_66 = val_decl i64, %v65
+    %v67 = val_ref %sum
+    %v68 = val_ref %__v_66
+    %v69 = add %v67, %v68
+    write %sum, %v69
+    br label %bb7
+  bb7: [for.inc]
+    %v71 = val_ref %__idx_60
+    %v72 = add %v71, 1
+    write %__idx_60, %v72
+    br label %bb5
+  bb8: [for.exit]
+    br label %bb3
+}
+

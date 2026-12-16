@@ -1,0 +1,83 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %i8v = val_decl i8
+    %i16v = val_decl i16
+    %i32v = val_decl i32
+    %i64v = val_decl i64
+    %f32v = val_decl f32
+    %f64v = val_decl f64
+    %bv = val_decl bool
+    %sv = val_decl string
+    %pv = val_decl ptr<i64>
+    %v40 = struct.new Small
+    struct.set %v40, a, 1
+    struct.set %v40, b, 2
+    %small = val_decl i8*, %v40
+    %v41 = struct.new Triple
+    struct.set %v41, x, 1
+    struct.set %v41, y, 2
+    struct.set %v41, z, 3
+    %triple = val_decl i8*, %v41
+    %v42 = val_ref %i8v
+    %v43 = call void @mem.sizeOf(%v42)
+    %v44 = call string @fmt.ToString_i64(<nil>)
+    %v45 = call void @fmt.Println_string(%v44)
+    <nil> = call void @nsoar_string_release(%v44)
+    %v46 = val_ref %i16v
+    %v47 = call void @mem.sizeOf(%v46)
+    %v48 = call string @fmt.ToString_i64(<nil>)
+    %v49 = call void @fmt.Println_string(%v48)
+    <nil> = call void @nsoar_string_release(%v48)
+    %v50 = val_ref %i32v
+    %v51 = call void @mem.sizeOf(%v50)
+    %v52 = call string @fmt.ToString_i64(<nil>)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    %v54 = val_ref %i64v
+    %v55 = call void @mem.sizeOf(%v54)
+    %v56 = call string @fmt.ToString_i64(<nil>)
+    %v57 = call void @fmt.Println_string(%v56)
+    <nil> = call void @nsoar_string_release(%v56)
+    %v58 = val_ref %f32v
+    %v59 = call void @mem.sizeOf(%v58)
+    %v60 = call string @fmt.ToString_i64(<nil>)
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    %v62 = val_ref %f64v
+    %v63 = call void @mem.sizeOf(%v62)
+    %v64 = call string @fmt.ToString_i64(<nil>)
+    %v65 = call void @fmt.Println_string(%v64)
+    <nil> = call void @nsoar_string_release(%v64)
+    %v66 = val_ref %bv
+    %v67 = call void @mem.sizeOf(%v66)
+    %v68 = call string @fmt.ToString_i64(<nil>)
+    %v69 = call void @fmt.Println_string(%v68)
+    <nil> = call void @nsoar_string_release(%v68)
+    %v70 = val_ref %sv
+    %v71 = call void @mem.sizeOf(%v70)
+    %v72 = call string @fmt.ToString_i64(<nil>)
+    %v73 = call void @fmt.Println_string(%v72)
+    <nil> = call void @nsoar_string_release(%v72)
+    %v74 = val_ref %pv
+    %v75 = call void @mem.sizeOf(%v74)
+    %v76 = call string @fmt.ToString_i64(<nil>)
+    %v77 = call void @fmt.Println_string(%v76)
+    <nil> = call void @nsoar_string_release(%v76)
+    %v78 = val_ref %small
+    %v79 = call void @mem.sizeOf(%v78)
+    %v80 = call string @fmt.ToString_i64(<nil>)
+    %v81 = call void @fmt.Println_string(%v80)
+    <nil> = call void @nsoar_string_release(%v80)
+    %v82 = val_ref %triple
+    %v83 = call void @mem.sizeOf(%v82)
+    %v84 = call string @fmt.ToString_i64(<nil>)
+    %v85 = call void @fmt.Println_string(%v84)
+    <nil> = call void @nsoar_string_release(%v84)
+    scope_end %fn_exit pops=0 vars=[i8v i16v i32v i64v f32v f64v bv sv pv small triple]
+    ret void
+}
+

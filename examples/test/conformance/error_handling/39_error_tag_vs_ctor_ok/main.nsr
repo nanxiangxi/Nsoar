@@ -1,0 +1,51 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §2.1、03_错误处理/README.md §1
+// 设计要求: 带载荷枚举用 `Enum.Variant(payload)` 构造；错误标签用
+//           `Group::Tag` 仅作 `r>` 的错误返回值。两种写法并存时语义互不干扰。
+// 判定点: 同一枚举名既可作错误组（`E::Bad` 经 `r>` 返回），也可作普通枚举
+//         （`Box.Wrap(x)` 构造并 match），两者都得到正确结果。
+package main
+impt "fmt"
+
+enum Box { Wrap(n i64), Empty }
+enum E { Bad }
+
+fn mk(x i64) : Box
+{
+    if x < 0
+    {
+        r> Box.Empty
+    }
+    r> Box.Wrap(x)
+}
+
+fn risky(x i64) : i64 !E
+{
+    if x == 0
+    {
+        r> E::Bad
+    }
+    r> x
+}
+
+fn main()
+{
+    val a := mk(7)
+    match a
+    {
+        Box.Wrap(n) => { fmt.Println(fmt.ToString(n)) }
+        Box.Empty => { fmt.Println("empty") }
+    }
+    val b := mk(0 - 1)
+    match b
+    {
+        Box.Wrap(n) => { fmt.Println(fmt.ToString(n)) }
+        Box.Empty => { fmt.Println("empty") }
+    }
+    val c := risky(5) !> { r> -1 }
+    fmt.Println(fmt.ToString(c))
+    val d := risky(0) !> {
+        fmt.Println("E:" + error)
+        r> -1
+    }
+    fmt.Println(fmt.ToString(d))
+}

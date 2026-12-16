@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §4/§6.2
+// 设计要求: match 的模式必须属于被匹配的枚举类型
+// 判定点: 编译失败，报告模式类型不匹配（其他枚举的同名选项不能顶替）
+
+package main
+
+enum Color { Red, Green }
+enum Direction { Up, Down }
+
+fn main()
+{
+    val c := Color.Red
+    match c
+    {
+        Direction.Up => { }
+        Direction.Down => { }
+    }
+}

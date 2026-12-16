@@ -1,0 +1,10 @@
+// 设计来源: docs/语言文档/01_语法/04_for.md §6
+// 设计要求: continue 只能出现在循环内
+// 判定点: 函数体中裸 continue 必须编译失败
+
+package main
+
+fn main()
+{
+    continue
+}

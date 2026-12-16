@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 全局变量初始化循环依赖是编译错误
+// 判定点: A := B + 1 / B := A + 1 报循环依赖
+
+package main
+
+val mut A := B + 1
+val mut B := A + 1
+
+fn main()
+{
+}

@@ -1,0 +1,21 @@
+// zip 写入：local header / 中央目录 / EOCD；用自身的只读 API 回读。
+package main
+impt "compress"
+impt "fmt"
+fn main()
+{
+    val mut files []compress.ZipFile = []
+    files.push(compress.ZipFile { name: "a.txt", data: "hello hello hello\n" })
+    files.push(compress.ZipFile { name: "b.bin", data: "short" })
+    val z := compress.ZipCreate(files)
+    val es := compress.ZipEntries(z) !> { r> [] }
+    fmt.Println(fmt.ToString(es.len()))
+    val mut i := 0
+    for i < es.len()
+    {
+        fmt.Println(es[i].name + " " + fmt.ToString(es[i].uncompSize) + " m=" + fmt.ToString(es[i].method))
+        i = i + 1
+    }
+    fmt.Println(compress.ZipExtract(z, "a.txt", 100) !> { r> "E" })
+    fmt.Println(compress.ZipExtract(z, "b.bin", 100) !> { r> "E" })
+}

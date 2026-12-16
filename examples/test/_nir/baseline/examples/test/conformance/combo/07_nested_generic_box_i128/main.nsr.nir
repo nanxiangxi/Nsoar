@@ -1,0 +1,27 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn
+    %big = val_decl i128, -1
+    %v40 = struct.new Box<i128>
+    %v41 = val_ref %big
+    %b = val_decl i8*, %v40
+    %v42 = call string @fmt.ToString_i64(0)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = arr.new i64
+    %arr = val_decl mut []Box<i128>, %v44
+    %v45 = val_ref %arr
+    %v46 = struct.new Box<i128>
+    %v47 = val_ref %big
+    %v48 = sub %v47, 5
+    %v49 = arr.push %v45, %v46
+    %v50 = call string @fmt.ToString_i64(0)
+    %v51 = call void @fmt.Println_string(%v50)
+    <nil> = call void @nsoar_string_release(%v50)
+    scope_end %fn_exit pops=1 vars=[big b arr]
+    ret void
+}
+

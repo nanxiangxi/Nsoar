@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §4
+// 设计要求: 符号只能作用于数值字面量，不能作用于 bool
+// 判定点: val X := -true 必须编译失败
+
+package main
+
+val X := -true
+
+fn main()
+{
+}

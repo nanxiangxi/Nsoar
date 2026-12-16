@@ -1,0 +1,44 @@
+// 设计来源: docs/语言文档/01_语法/10_string.md §9（字符串拼接不消费操作数）
+// 设计要求: 循环内多个分支各自声明局部字符串、拼接后 continue——每个分支的
+//           局部字符串在块结束被 drop 是合法的（拼接不消费、drop 自己的值）。
+// 判定点: D438 修复前 S8 误报「令牌在消费后被再次使用/双重释放」拒绝编译；
+//         修复后编译通过、输出正确。
+package main
+impt "fmt"
+impt "strlib"
+
+fn esc(s string) : string
+{
+    r> "[" + s + "]"
+}
+
+fn f(s string) : string
+{
+    val mut out := ""
+    val mut i := i64(0)
+    for i < s.len()
+    {
+        val ch := strlib.At(s, i)
+        if ch == "a"
+        {
+            val e := esc(ch)
+            out = out + "<x>" + e + "</x>"
+            i = i + 1
+            continue
+        }
+        if ch == "b"
+        {
+            out = out + "<y>" + ch + "</y>"
+            i = i + 1
+            continue
+        }
+        out = out + ch
+        i = i + 1
+    }
+    r> out
+}
+
+fn main()
+{
+    fmt.Println(f("abc"))
+}

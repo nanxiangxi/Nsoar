@@ -1,0 +1,28 @@
+; NIR 模块: main
+; 用户函数: 1, 全局变量: 0, 字符串: 0
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %z = val_decl f64, 0
+    %v40 = val_ref %z
+    %v41 = div 1, %v40
+    %v42 = call string @fmt.ToString_f64(%v41)
+    %v43 = call void @fmt.Println_string(%v42)
+    <nil> = call void @nsoar_string_release(%v42)
+    %v44 = sub 0, 1
+    %v45 = val_ref %z
+    %v46 = div %v44, %v45
+    %v47 = call string @fmt.ToString_f64(%v46)
+    %v48 = call void @fmt.Println_string(%v47)
+    <nil> = call void @nsoar_string_release(%v47)
+    %v49 = val_ref %z
+    %v50 = val_ref %z
+    %v51 = div %v49, %v50
+    %v52 = call string @fmt.ToString_f64(%v51)
+    %v53 = call void @fmt.Println_string(%v52)
+    <nil> = call void @nsoar_string_release(%v52)
+    scope_end %fn_exit pops=0 vars=[z]
+    ret void
+}
+

@@ -1,0 +1,225 @@
+package main
+
+impt "flag"
+impt "fmt"
+impt "json"
+impt "os"
+impt "sort"
+impt "strlib"
+impt "time"
+
+// BaseOf 从完整 URL 取出 scheme://host:port 前缀。
+fn BaseOf(u string) : string
+{
+    val scheme := strlib.Index(u, "://")
+    if scheme < 0
+    {
+        r> u
+    }
+    val rest := strlib.SubStr(u, scheme + 3, u.len() - scheme - 3)
+    val slash := strlib.IndexByte(rest, 47)
+    if slash < 0
+    {
+        r> u
+    }
+    r> strlib.SubStr(u, 0, scheme + 3 + slash)
+}
+
+// Percentile 已排序延迟数组的分位数（微秒）。
+fn Percentile(sorted []i64, p i64) : i64
+{
+    if sorted.len() == 0
+    {
+        r> 0
+    }
+    val mut idx := (sorted.len() - 1) * p / 100
+    if idx < 0
+    {
+        idx = 0
+    }
+    if idx >= sorted.len()
+    {
+        idx = sorted.len() - 1
+    }
+    val mut cnt := i64(0)
+    for v in sorted
+    {
+        if cnt == idx
+        {
+            r> v
+        }
+        cnt = cnt + 1
+    }
+    r> 0
+}
+
+fn PrintUsage()
+{
+    fmt.Println("用法: httpbench -url <URL> [-n 1000] [-c 20] [-timeout 2000] [-insecure] [-proxy URL] [-json]")
+}
+
+fn main()
+{
+    val a := flag.Parse(os.Argv())
+    val url := a.Get("url")
+    if url.len() == 0
+    {
+        PrintUsage()
+        r>
+    }
+    val mut n := a.Int("n", 1000)
+    val mut c := a.Int("c", 20)
+    if n <= 0
+    {
+        n = 1
+    }
+    if c <= 0
+    {
+        c = 1
+    }
+    if c > n
+    {
+        c = n
+    }
+    val cfg := Config {
+        base: BaseOf(url)
+        url: url
+        proxy: a.Get("proxy")
+        insecure: a.Has("insecure")
+        timeoutMs: a.Int("timeout", 2000)
+    }
+    val ch Chan<Result> = chan.new(c)
+    val t0 := time.NowUs()
+    val mut w := i64(0)
+    val baseCount := n / c
+    val rem := n % c
+    for w < c
+    {
+        val mut extra := i64(0)
+        if w < rem
+        {
+            extra = 1
+        }
+        spawn Worker(cfg.clone(), baseCount + extra, ch.clone())
+        w = w + 1
+    }
+    val mut ok := i64(0)
+    val mut failed := i64(0)
+    val mut lat []i64 = []
+    val mut statuses map[string]i64 = {}
+    val mut errSample := ""
+    val mut got := i64(0)
+    for got < c
+    {
+        val res := ch.recv()!
+        ok = ok + res.value.ok
+        failed = failed + res.value.failed
+        for v in res.value.lat
+        {
+            lat.push(v)
+        }
+        for k, v in res.value.statuses
+        {
+            if statuses.has(k)
+            {
+                statuses.set(k, statuses[k] + v)
+            }
+            else
+            {
+                statuses.set(k, v)
+            }
+        }
+        if errSample.len() == 0
+        {
+            errSample = res.value.err
+        }
+        got = got + 1
+    }
+    val mut elapsedUs := time.NowUs() - t0
+    if elapsedUs <= 0
+    {
+        elapsedUs = 1
+    }
+    lat = sort.Ints(lat)
+    val mut sum := i64(0)
+    val mut li := i64(0)
+    for li < lat.len()
+    {
+        sum = sum + lat[li]
+        li = li + 1
+    }
+    val mut avgUs := i64(0)
+    if ok > 0
+    {
+        avgUs = sum / ok
+    }
+    val rps := f64(ok) * 1000000.0 / f64(elapsedUs)
+    if a.Has("json")
+    {
+        val mut statusObj map[string]json.Value = {}
+        for k, v in statuses
+        {
+            statusObj.set(k, json.Value.Int(v))
+        }
+        val mut latObj map[string]json.Value = {}
+        latObj.set("min", json.Value.Num(f64(Percentile(lat, 0)) / 1000.0))
+        latObj.set("avg", json.Value.Num(f64(avgUs) / 1000.0))
+        latObj.set("p50", json.Value.Num(f64(Percentile(lat, 50)) / 1000.0))
+        latObj.set("p95", json.Value.Num(f64(Percentile(lat, 95)) / 1000.0))
+        latObj.set("p99", json.Value.Num(f64(Percentile(lat, 99)) / 1000.0))
+        latObj.set("max", json.Value.Num(f64(Percentile(lat, 100)) / 1000.0))
+        val mut obj map[string]json.Value = {}
+        obj.set("requests", json.Value.Int(n))
+        obj.set("ok", json.Value.Int(ok))
+        obj.set("failed", json.Value.Int(failed))
+        obj.set("elapsed_ms", json.Value.Int(elapsedUs / 1000))
+        obj.set("rps", json.Value.Num(rps))
+        obj.set("latency_ms", json.Value.Obj(latObj))
+        obj.set("status", json.Value.Obj(statusObj))
+        if errSample.len() > 0
+        {
+            obj.set("error", json.Value.Str(errSample))
+        }
+        fmt.Println(json.Stringify(json.Value.Obj(obj)))
+        r>
+    }
+    fmt.Println("requests: " + fmt.ToString(n))
+    fmt.Println("ok: " + fmt.ToString(ok))
+    fmt.Println("failed: " + fmt.ToString(failed))
+    fmt.Println("elapsed_ms: " + fmt.ToString(elapsedUs / 1000))
+    fmt.Println("rps: " + fmt.ToString(i64(rps)))
+    fmt.Println("latency_ms: min=" + fmt.ToStringPrec(f64(Percentile(lat, 0)) / 1000.0, 3) +
+        " avg=" + fmt.ToStringPrec(f64(avgUs) / 1000.0, 3) +
+        " p50=" + fmt.ToStringPrec(f64(Percentile(lat, 50)) / 1000.0, 3) +
+        " p95=" + fmt.ToStringPrec(f64(Percentile(lat, 95)) / 1000.0, 3) +
+        " p99=" + fmt.ToStringPrec(f64(Percentile(lat, 99)) / 1000.0, 3) +
+        " max=" + fmt.ToStringPrec(f64(Percentile(lat, 100)) / 1000.0, 3))
+    val mut keys []string = []
+    for k, v in statuses
+    {
+        keys.push(k)
+    }
+    keys = sort.Strings(keys)
+    val mut stext := ""
+    val mut kk := i64(0)
+    for kk < keys.len()
+    {
+        if kk >= 0
+        {
+            if kk < keys.len()
+            {
+                if kk > 0
+                {
+                    stext = stext + " "
+                }
+                stext = stext + keys[kk] + "=" + fmt.ToString(statuses[keys[kk]])
+            }
+        }
+        kk = kk + 1
+    }
+    fmt.Println("status: " + stext)
+    if errSample.len() > 0
+    {
+        fmt.Println("error: " + errSample)
+    }
+}

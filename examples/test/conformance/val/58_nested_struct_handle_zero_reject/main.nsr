@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/01_val.md §1
+// 设计要求: 句柄检测递归到嵌套结构体字段
+// 判定点: Outer 内含含 Task 字段的 Inner 时，val o Outer 必须编译失败
+
+package main
+
+struct Inner
+{
+    t Task<i64>
+}
+
+struct Outer
+{
+    inner Inner
+}
+
+fn main() {
+    val o Outer
+}

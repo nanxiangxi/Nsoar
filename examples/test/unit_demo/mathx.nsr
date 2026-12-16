@@ -1,0 +1,19 @@
+package main
+
+// 示例：被单元测试调用的导出函数（小写函数在本文件外不可见）。
+fn Add(a i64, b i64) : i64
+{
+    r> a + b
+}
+
+fn Repeat(s string, n i64) : string
+{
+    val mut out := ""
+    val mut i := 0
+    for i < n
+    {
+        out = out + s
+        i = i + 1
+    }
+    r> out
+}

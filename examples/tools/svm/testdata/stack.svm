@@ -1,0 +1,22 @@
+# 栈操作与算术
+push 17
+push 5
+mod
+print
+push 3
+dup
+mul
+print
+push 10
+push 4
+swap
+sub
+print
+push 7
+neg
+print
+push 2
+push 2
+eq
+print
+halt

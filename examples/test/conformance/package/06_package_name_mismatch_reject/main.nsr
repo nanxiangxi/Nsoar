@@ -1,0 +1,8 @@
+package main
+impt "fmt"
+impt "pkgdemo/wrongname"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(wrongname.V()))
+}

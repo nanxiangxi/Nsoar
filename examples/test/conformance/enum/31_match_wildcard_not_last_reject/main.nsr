@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/01_语法/16_enum.md §5.2
+// 设计要求: 通配分支 _ 必须放在最后
+// 判定点: _ 后还有具体分支必须编译失败
+
+package main
+
+enum Color
+{
+    Red
+    Green
+}
+
+fn main()
+{
+    val c := Color.Red
+    match c
+    {
+        _ => { }
+        Color.Red => { }
+    }
+}

@@ -1,0 +1,16 @@
+package fileok
+
+struct packageType
+{
+    value i64
+}
+
+fn sharedHelper() : i64
+{
+    r> 7
+}
+
+fn only_a() : i64
+{
+    r> 9
+}

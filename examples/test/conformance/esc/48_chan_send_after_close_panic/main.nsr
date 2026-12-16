@@ -1,0 +1,12 @@
+// 设计来源: docs/语言设计/并发/ESC语法与语义.md §2.5
+// 设计要求: 对已关闭通道 send 是运行时 panic
+// 判定点: close 后 send 触发 panic「向已关闭的通道发送」
+
+package main
+
+fn main()
+{
+    val ch Chan<i64> = chan.new(2)
+    ch.close()
+    ch.send(1)!
+}

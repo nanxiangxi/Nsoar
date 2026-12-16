@@ -1,0 +1,46 @@
+; NIR 模块: main
+; 用户函数: 2, 全局变量: 0, 字符串: 1
+
+define void @main() {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %base = val_decl i64, 10
+    %v48 = call i8* @nsoar_closure_new(1, 0, 8)
+    %v49 = ptrtoint @closure_40 to i64
+    arr.set %v48, 0, %v49
+    %v50 = val_ref %base
+    arr.set %v48, 1, %v50
+    %f = val_decl i8*, %v48
+    %v51 = val_ref %f
+    %v52 = arr.get %v51, 0
+    %v53 = inttoptr %v52 to i8**
+    %v54 = call i64 %v53(%v51, 3)
+    %x = val_decl i64, %v54
+    %y = val_decl i64
+    %v55 = val_ref %x
+    %v56 = call string @fmt.ToString_i64(%v55)
+    %v57 = str.concat %v56, @.str.0
+    %v58 = val_ref %y
+    %v59 = call string @fmt.ToString_i64(%v58)
+    %v60 = str.concat %v57, %v59
+    %v61 = call void @fmt.Println_string(%v60)
+    <nil> = call void @nsoar_string_release(%v60)
+    scope_end %fn_exit pops=0 vars=[base f x y]
+    ret void
+}
+
+define i64 @closure_40(i8* %__closure, i64 %a) {
+  bb0: [entry]
+    scope_begin %fn (no-arena)
+    %v41 = val_ref %__closure
+    %v42 = arr.get %v41, 1
+    %v43 = inttoptr %v42 to i64*
+    %v44 = load i64, %v43
+    %base = val_decl i64, %v44
+    %v45 = val_ref %base
+    %v46 = val_ref %a
+    %v47 = add %v45, %v46
+    scope_end %fn_exit pops=0 vars=[]
+    ret %v47
+}
+
