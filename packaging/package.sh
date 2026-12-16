@@ -29,26 +29,21 @@ GO=${GO:-go}
 PLATFORMS="windows-amd64 windows-arm64 macos-amd64 macos-arm64 linux-amd64 linux-arm64"
 
 mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
+
+# 用 Go 写的小工具打包：三个平台产出一致，并保留 Unix 权限位（bin/ 可执行）。
+ZIPPER="$OUT/.zipdir"
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) ZIPPER="$ZIPPER.exe" ;;
+esac
+( cd "$ROOT/packaging" && "$GO" build -o "$ZIPPER" zipdir.go )
+trap 'rm -f "$ZIPPER"' EXIT
 
 zip_dir() { # <srcdir> <zipfile>
-    local src=$1 dst=$2
-    if command -v zip >/dev/null 2>&1; then
-        rm -f "$dst"
-        ( cd "$src" && zip -qr "$dst" . )
-    elif command -v powershell >/dev/null 2>&1; then
-        local wsrc=$src wdst=$dst
-        if command -v cygpath >/dev/null 2>&1; then
-            wsrc=$(cygpath -w "$src")
-            wdst=$(cygpath -w "$dst")
-        fi
-        rm -f "$dst"
-        powershell -NoProfile -ExecutionPolicy Bypass -File "$ROOT/packaging/zipdir.ps1" -Src "$wsrc" -Dst "$wdst"
-    else
-        echo "错误: 需要 zip 或 powershell 来创建 zip" >&2
-        exit 1
-    fi
-    if [ ! -f "$dst" ]; then
-        echo "错误: 创建 zip 失败: $dst" >&2
+    rm -f "$2"
+    "$ZIPPER" -src "$1" -dst "$2"
+    if [ ! -f "$2" ]; then
+        echo "错误: 创建 zip 失败: $2" >&2
         exit 1
     fi
 }

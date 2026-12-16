@@ -12,11 +12,39 @@ set -eu
 REPO="nanxiangxi/Nsoar"
 VERSION="${NSOAR_VERSION:-}"
 
-if [ -z "$VERSION" ]; then
-    TAG=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
+# 取最新 release 的 tag：先走 GitHub API（可能触发匿名速率限制），
+# 失败时读 releases/latest 的 302 Location。
+fetch_latest_tag() {
+    tag=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
         | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+    if [ -z "$tag" ]; then
+        tag=$(curl -fsSI "https://github.com/$REPO/releases/latest" 2>/dev/null \
+            | tr -d '\r' \
+            | sed -n 's|^[Ll]ocation:.*/tag/\([^[:space:]]*\).*|\1|p' | head -n 1)
+    fi
+    printf '%s' "$tag"
+}
+
+# 解压 zip：不同发行版可用的工具不同（unzip 不一定有）。
+extract_zip() { # <zipfile> <destdir>
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -qo "$1" -d "$2"
+    elif command -v busybox >/dev/null 2>&1; then
+        busybox unzip -qo "$1" -d "$2"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -m zipfile -e "$1" "$2"
+    elif command -v bsdtar >/dev/null 2>&1; then
+        bsdtar -xf "$1" -C "$2"
+    else
+        echo "错误: 解压 $1 需要 unzip、busybox、python3 或 bsdtar 之一" >&2
+        return 1
+    fi
+}
+
+if [ -z "$VERSION" ]; then
+    TAG=$(fetch_latest_tag)
     if [ -z "$TAG" ]; then
-        echo "错误: 无法从 GitHub API 获取最新版本，请用 NSOAR_VERSION 指定版本" >&2
+        echo "错误: 无法获取最新版本，请用 NSOAR_VERSION 指定版本" >&2
         exit 1
     fi
     VERSION=${TAG#v}
@@ -49,10 +77,6 @@ if ! command -v curl >/dev/null 2>&1; then
     echo "错误: 需要 curl" >&2
     exit 1
 fi
-if ! command -v unzip >/dev/null 2>&1; then
-    echo "错误: 需要 unzip" >&2
-    exit 1
-fi
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -62,7 +86,11 @@ curl -fsSL "$URL" -o "$TMP/$ASSET"
 
 echo "解压到 $HOME_DIR ..."
 mkdir -p "$HOME_DIR"
-unzip -qo "$TMP/$ASSET" -d "$HOME_DIR"
+extract_zip "$TMP/$ASSET" "$HOME_DIR"
+# 兜底：有的解压工具（如 python3 -m zipfile）不恢复权限位。
+if [ -f "$HOME_DIR/bin/nsoar" ]; then
+    chmod +x "$HOME_DIR/bin/nsoar" 2>/dev/null || true
+fi
 
 BIN_DIR="$HOME_DIR/bin"
 case ":${PATH}:" in

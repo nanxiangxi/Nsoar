@@ -22,6 +22,8 @@ Run it:
 nsoar run main.nsr
 ```
 
+The first `nsoar run` compiles the runtime once and caches it in the user cache directory (about a minute, depending on the machine); later builds with the same compiler version take seconds.
+
 ## Next
 
 - [Download](../download.html)

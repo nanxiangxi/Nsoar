@@ -9,7 +9,7 @@
 | `package.sh` | 构建六个平台的发布 zip：`nsoar-v<version>-<platform>.zip` |
 | `install.sh` | macOS / Linux 一键安装脚本（对应下载页的 `curl … \| sh`） |
 | `install.ps1` | Windows 一键安装脚本（对应下载页的 PowerShell 命令） |
-| `zipdir.ps1` | Windows 下无 `zip` 时的打包辅助（zip 条目统一用 `/` 分隔） |
+| `zipdir.go` | 打包用的小工具（Go 标准库）：zip 条目用 `/` 分隔并保留 Unix 权限位 |
 
 ## 打包
 
@@ -41,7 +41,7 @@ lib/runtime/...        运行时 C 源码（构建用户程序时随程序编译
 - 编译器按平台用 Go 交叉编译：`GOOS`/`GOARCH` 与目标平台对应。
 - `lib/runtime/` 来自 `src/runtime/`（`runtime.c`、`rt_*.inc`、`plat/`）；编译器会从 `<安装根>/lib/runtime/runtime.c` 找到它。
 - 可选随附工具链：设置 `NSOAR_LLVM_DIR=<该平台可用的 LLVM 工具链目录>` 会把该目录打成 zip 内的 `llvm/`（安装后编译器优先使用它）。`NSOAR_SKIP_LLVM=1` 可强制跳过。
-- 打包需要 `zip`；Windows 上没有 `zip` 时回退到 `powershell` + `zipdir.ps1`（保证 zip 条目用 `/` 分隔，跨平台可解压）。
+- 打包用 `packaging/zipdir.go`（Go 标准库）：条目用 `/` 分隔，`bin/` 下文件带 0755 权限位（手动解压后 `nsoar` 直接可执行）。
 
 ## 发布到 GitHub Releases
 
