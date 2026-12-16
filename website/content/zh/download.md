@@ -35,7 +35,7 @@ nsoar doctor
 
 ## 前置条件：LLVM 工具链
 
-编译用户程序需要本机的 LLVM 工具链（`clang`、`lld`、`llvm-ar`）。发布压缩包里**不包含** LLVM，只含编译器与标准库（运行时内嵌在编译器里）。
+编译用户程序需要本机的 LLVM 工具链（`clang`、`lld`、`llvm-ar`）。发布压缩包里**不包含** LLVM，含编译器、标准库与预编译运行时（`lib/runtime/<triple>/`）；运行时源码也内嵌在编译器里，作为没有匹配预编译包时的回退。
 
 安装脚本装好编译器后会先运行 `nsoar toolchain verify`：
 
@@ -71,7 +71,7 @@ nsoar toolchain bundle --from <LLVM 根目录>   # 复制到 <安装根>/llvm/
 | Linux | x64 | [nsoar-v0.0.1-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip) |
 | Linux | ARM64 | [nsoar-v0.0.1-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-arm64.zip) |
 
-每个压缩包的布局：编译器（`bin/`）、标准库源码（`pkg/std/`）。运行时（C 侧与 Nsoar 侧）都已内嵌进编译器，安装目录里没有运行时文件。解压后把 `bin/` 加入 PATH 即可；LLVM 工具链需另行提供（见上一节）。
+每个压缩包的布局：编译器（`bin/`）、标准库源码（`pkg/std/`）、预编译运行时（`lib/runtime/<triple>/`，含 `runtime.o` / `plat.a` / `nsr-runtime.o` / `manifest.txt`）。构建用户程序时直接链接这份预编译运行时，首次构建也是秒级；交叉编译、调试、ASan 或 clang 主版本不匹配时回退到内嵌源码按需编译。解压后把 `bin/` 加入 PATH 即可；LLVM 工具链需另行提供（见上一节）。
 
 ## 平台支持
 

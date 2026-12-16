@@ -9,6 +9,7 @@ import (
 	"Nsoar/cmd/mod"
 	"Nsoar/cmd/registry"
 	runCmd "Nsoar/cmd/run"
+	runtimecmd "Nsoar/cmd/runtime"
 	"Nsoar/cmd/std"
 	"Nsoar/cmd/test"
 	toolchaincmd "Nsoar/cmd/toolchain"
@@ -26,6 +27,7 @@ func main() {
 	r.Register(&mod.Command{})
 	r.Register(&test.Command{})
 	r.Register(&toolchaincmd.Command{})
+	r.Register(&runtimecmd.Command{})
 	r.Register(&envcmd.Command{})
 	r.Register(&lsp.Command{})
 	r.Register(&doctorcmd.Command{})

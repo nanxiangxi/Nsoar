@@ -35,7 +35,7 @@ nsoar doctor
 
 ## Prerequisite: LLVM toolchain
 
-Compiling user programs needs a local LLVM toolchain (`clang`, `lld`, `llvm-ar`). The release archives do **not** include LLVM — they contain the compiler and standard library only (the runtime is embedded in the compiler).
+Compiling user programs needs a local LLVM toolchain (`clang`, `lld`, `llvm-ar`). The release archives do **not** include LLVM — they contain the compiler, the standard library and a prebuilt runtime (`lib/runtime/<triple>/`); the runtime sources are also embedded in the compiler as a fallback.
 
 After installing the compiler, the script runs `nsoar toolchain verify`:
 
@@ -71,7 +71,7 @@ Toolchain lookup order: `NSOAR_TOOLCHAIN` → bundled dir (`<install root>/llvm/
 | Linux | x64 | [nsoar-v0.0.1-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip) |
 | Linux | ARM64 | [nsoar-v0.0.1-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-arm64.zip) |
 
-Each archive contains the compiler (`bin/`) and standard library sources (`pkg/std/`); the runtime is embedded in the compiler, so no runtime files are left in the install directory. Add `bin/` to PATH after extracting; the LLVM toolchain must be provided separately (see above).
+Each archive contains the compiler (`bin/`), standard library sources (`pkg/std/`) and a prebuilt runtime (`lib/runtime/<triple>/`: `runtime.o`, `plat.a`, `nsr-runtime.o`, `manifest.txt`). Builds link that prebuilt runtime directly, so even the first build takes seconds; cross builds, debug, ASan or a different clang major version fall back to compiling the embedded sources. Add `bin/` to PATH after extracting; the LLVM toolchain must be provided separately (see above).
 
 ## Platform support
 

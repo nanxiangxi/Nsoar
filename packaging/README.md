@@ -33,12 +33,15 @@ nsoar-v0.0.1-linux-arm64.zip
 ```
 bin/nsoar(.exe)        编译器（Go 交叉编译）
 pkg/std/...            标准库（28 个包）
+lib/runtime/<triple>/  预编译运行时（Rust 风格 sysroot：runtime.o / plat.a /
+                       nsr-runtime.o / manifest.txt）——随包分发，构建直接链接
 ```
 
-默认**不**包含 `llvm/`：发布压缩包只含编译器与标准库；构建用户程序所需的 LLVM 工具链由用户自备（见官网下载页）。
+默认**不**包含 `llvm/`：发布压缩包含编译器、标准库与预编译运行时（`lib/runtime/<triple>/`）；构建用户程序所需的 LLVM 工具链由用户自备（见官网下载页）。
 
 - 编译器按平台用 Go 交叉编译：`GOOS`/`GOARCH` 与目标平台对应。
-- C 运行时源码（`src/runtime/runtime.c`、`rt_*.inc`、`plat/*.c`）经 `go:embed` 内嵌进编译器（`Nsoar/runtime`），发布包**不带** `lib/runtime/`；首次构建时按内容哈希落到用户缓存目录再编译。
+- 预编译运行时：用 `nsoar runtime bundle --out <dir>/<triple>` 生成；设置 `NSOAR_RUNTIME_BUNDLES=<dir>` 后 `package.sh` 按 triple 拷进对应平台 zip 的 `lib/runtime/<triple>/`。编译器构建用户程序时命中就直接链接（首次构建秒级）；不匹配（交叉编译 / 调试 / ASan / clang 主版本不同）时回退到内嵌源码按需编译。
+- 运行时源码（`src/runtime/csrc/data/`、`src/runtime/nsr/`）经 `go:embed` 内嵌在编译器里（`Nsoar/runtime/csrc`、`Nsoar/runtime/nsr`），作为回退路径；`lib/runtime/` 里不放源码。
 - 可选随附工具链：设置 `NSOAR_LLVM_DIR=<该平台可用的 LLVM 工具链目录>` 会把该目录打成 zip 内的 `llvm/`（安装后编译器优先使用它）。`NSOAR_SKIP_LLVM=1` 可强制跳过。
 - 打包用 `packaging/zipdir.go`（Go 标准库）：条目用 `/` 分隔，`bin/` 下文件带 0755 权限位（手动解压后 `nsoar` 直接可执行）。
 

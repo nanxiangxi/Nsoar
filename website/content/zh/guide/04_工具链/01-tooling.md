@@ -228,7 +228,11 @@ nsoar toolchain verify   # 校验可用性（随附 VERSION 不一致时退出�
 nsoar toolchain path     # 仅打印将被使用的 clang 路径
 nsoar toolchain bundle --from <工具链根|zip> [--to <目录>] [--force] [--archive <zip>]
                          # 复制为随附布局（默认目标 <安装根>/llvm/）；--archive 直接出 zip
+nsoar runtime bundle --out <dir> [--target <platform>] [--sysroot <dir>]
+                         # 生成预编译运行时包（打包用：runtime.o / plat.a / nsr-runtime.o / manifest.txt）
 ```
+
+发布包在 `<安装根>/lib/runtime/<triple>/` 里带一份**预编译运行时**（Rust 风格 sysroot：`runtime.o` / `plat.a` / `nsr-runtime.o` / `manifest.txt`）。普通构建命中就直接链接（首次构建也是秒级）；交叉编译、`--debug`、`--asan` 或 clang 主版本与 manifest 不符时回退到编译器内嵌的运行时源码按需编译。
 
 LLVM 工具链解析顺序（先命中先用）：
 

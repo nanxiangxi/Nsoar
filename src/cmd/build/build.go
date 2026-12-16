@@ -1922,7 +1922,13 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	sanitizeArgs := sanitizeCompileFlags(cfg.sanitize)
 
 	runtimeFromCache := false
-	if runtimeC != "" {
+	prebuilt := findPrebuiltRuntime(platform, cfg, clangPath)
+	if prebuilt != nil {
+		// 预编译运行时包（<安装根>/lib/runtime/<triple>/）：直接链接，跳过编译。
+		progressf("  预编译运行时: %s\n", filepath.Dir(prebuilt.cObj))
+		runtimeO = prebuilt.cObj
+		runtimeFromCache = true
+	} else if runtimeC != "" {
 		progressf("  运行时源码: %s\n", runtimeC)
 		rtOpt := "-O2"
 		if debugInfo || cfg.sanitize != "" {
@@ -1989,7 +1995,9 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	var asmObjs []string
 	var asmCleanup []string
 	var extraCleanup []string
-	if runtimeC != "" {
+	if prebuilt != nil && prebuilt.platA != "" {
+		asmObjs = []string{prebuilt.platA}
+	} else if runtimeC != "" {
 		asmSrcs := findRuntimeStubs(runtimeC, platform)
 		for _, asmSrc := range asmSrcs {
 			progressf("  平台桩: %s\n", asmSrc)
@@ -2065,11 +2073,11 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 		// 它提供与 runtime.o 同名的 ABI 符号；C 侧对应实现已删除，因此
 		// 必须链接进来（D218）。
 		//
-		// **运行时源码内嵌在编译器里**（D246，与 Go 的 runtime 同思路）：
-		// 首次使用时编译成目标文件并按内容哈希缓存，之后直接命中。这样
-		// nsoar.exe 自包含，不依赖安装目录里预先构建的 libruntime.a，
-		// 也不可能出现「exe 与运行时版本不一致」的错配。
-		if rtObj := compileEmbeddedRuntime(clangPath, platform, sysroot, cfg); rtObj != "" {
+		// 优先用安装目录里的预编译运行时包（<安装根>/lib/runtime/<triple>/）；
+		// 没有匹配的（交叉/调试/ASan/clang 版本不符）则编译内嵌源码（D246）。
+		if prebuilt != nil {
+			clangArgs = append(clangArgs, prebuilt.nsrObj)
+		} else if rtObj := compileEmbeddedRuntime(clangPath, platform, sysroot, cfg); rtObj != "" {
 			clangArgs = append(clangArgs, rtObj)
 		}
 	}
