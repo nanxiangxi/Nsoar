@@ -14,8 +14,27 @@ $ErrorActionPreference = "Stop"
 $repo = "nanxiangxi/Nsoar"
 $version = $env:NSOAR_VERSION
 if (-not $version) {
-    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers @{ "User-Agent" = "nsoar-install" }
-    $version = $rel.tag_name.TrimStart("v")
+    try {
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers @{ "User-Agent" = "nsoar-install" }
+        $version = $rel.tag_name.TrimStart("v")
+    } catch {
+        $version = $null
+    }
+}
+if (-not $version) {
+    # The anonymous GitHub API is rate limited on shared IPs; fall back to the
+    # /releases/latest redirect, which does not use the API.
+    try {
+        $req = [System.Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
+        $req.AllowAutoRedirect = $false
+        $req.UserAgent = "nsoar-install"
+        $req.Timeout = 30000
+        $resp = $req.GetResponse()
+        try { $loc = $resp.Headers["Location"] } finally { $resp.Close() }
+        if ($loc -match '/tag/([^/?#]+)') { $version = $Matches[1].TrimStart("v") }
+    } catch {
+        $version = $null
+    }
 }
 if (-not $version) {
     throw "Could not resolve the latest version; set NSOAR_VERSION explicitly."
