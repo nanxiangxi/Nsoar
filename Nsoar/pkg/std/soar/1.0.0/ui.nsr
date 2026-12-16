@@ -1,0 +1,24 @@
+package soar
+
+// ============================================================================
+// ui.nsr —— 立即模式 Ui 上下文
+//
+// 计划提供：
+//   struct Ui
+//     // 布局
+//     BeginVertical() / EndVertical() / BeginHorizontal() / EndHorizontal()
+//     AddSpace(n) / Separator() / AvailableSize() / UsedSize()
+//     // 绘制
+//     Canvas() : Canvas（当前帧画布，自定义绘制用）
+//     // 输入
+//     Input() : Input
+//     // 状态与 ID
+//     PushId(i i64) / PopId() / MakeId(s string) : i64
+//     // 主题
+//     SetTheme(t Theme) / Theme() : Theme
+//     // 通用交互辅助
+//     Hovered() / Clicked() / Focused() / RequestFocus(id i64)
+//     RequestRepaint() / RequestRepaintAfter(ms i64)
+//   状态：按 ID 保存的控件状态（文本输入缓冲/光标/选区、滚动偏移、展开等）存在
+//         Ui 内部 Map，跨帧保留；销毁随 Window。
+// ============================================================================

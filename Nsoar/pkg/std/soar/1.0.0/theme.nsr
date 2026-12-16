@@ -1,0 +1,13 @@
+package soar
+
+// ============================================================================
+// theme.nsr —— 主题
+//
+// 计划提供：
+//   struct Theme
+//     颜色：WindowBg / PanelBg / Border / Text / TextMuted / Accent /
+//           Hover / Pressed / Selected / Disabled / FocusRing / Error ...
+//     度量：Radius i64 / BorderWidth i64 / Spacing i64 / FontSize i64
+//   Theme.Light() / Theme.Dark() / 默认
+//   用户可改单个字段后传给 Ui（ui.SetTheme(theme)）。
+// ============================================================================

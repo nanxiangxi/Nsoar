@@ -1,0 +1,12 @@
+package soar
+
+// ============================================================================
+// layout.nsr —— 布局
+//
+// 计划：
+//   - Ui 内维护当前可用区域与方向（Vertical / Horizontal）、间距。
+//   - BeginVertical / EndVertical / BeginHorizontal / EndHorizontal 成组使用
+//     （不用闭包回调：Nsoar 闭包捕获只读，且闭包不能跨 FFI）。
+//   - 控件按约束分配：Fixed / Fill / Shrink；对齐 Align；Spacing / Padding。
+//   - 后续：Grid、Split、自适应换行、文本换行测量。
+// ============================================================================

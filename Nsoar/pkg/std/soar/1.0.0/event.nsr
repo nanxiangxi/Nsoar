@@ -1,0 +1,26 @@
+package soar
+
+// ============================================================================
+// event.nsr —— 事件与输入枚举
+//
+// 计划提供：
+//   enum Event
+//   {
+//       MouseMove(x f64, y f64)
+//       MouseDown(button MouseButton, x f64, y f64)
+//       MouseUp(button MouseButton, x f64, y f64)
+//       Wheel(dy f64, dx f64, x f64, y f64)
+//       KeyDown(key Key, mods Modifiers)
+//       KeyUp(key Key, mods Modifiers)
+//       TextInput(text string)
+//       Resized(w i64, h i64)
+//       FocusChanged(focused bool)
+//       CloseRequested
+//       Redraw        // 需要重绘（首次/请求）
+//   }
+//   enum MouseButton { Left; Right; Middle; Back; Forward }
+//   enum Key { ... }（A-Z、0-9、F1-F12、方向键、Home/End/PageUp/PageDown/
+//                    Enter/Esc/Tab/Backspace/Delete/Insert、修饰键 ...）
+//   struct Modifiers { Shift bool; Ctrl bool; Alt bool; Super bool }
+//   enum CursorShape { Arrow; IBeam; Hand; Crosshair; ResizeNS; ResizeEW; ... }
+// ============================================================================

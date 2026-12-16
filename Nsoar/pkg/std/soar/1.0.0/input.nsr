@@ -1,0 +1,11 @@
+package soar
+
+// ============================================================================
+// input.nsr —— 每帧输入状态
+//
+// 计划：
+//   struct Input（由 Ui 在每帧开始时根据事件填充）
+//     MousePos() (f64, f64) / MouseDelta() / MouseDown(btn) / MouseClicked(btn) /
+//     MouseReleased(btn) / WheelDelta() / KeyPressed(key) / KeyDown(key) /
+//     Text() string（本帧输入的文本） / Modifiers()
+// ============================================================================

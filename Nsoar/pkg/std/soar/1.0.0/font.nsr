@@ -1,0 +1,13 @@
+package soar
+
+// ============================================================================
+// font.nsr —— 字体与字形
+//
+// 计划：
+//   struct Glyph { W i64; H i64; Advance i64; Bitmap []u8 }  // 1-bit 或 8-bit 覆盖率
+//   struct Font { ... }
+//   Font.Default() / Font.Builtin()          // 内置点阵字体（ASCII 先行）
+//   后续里程碑：Font.LoadTTF(path)（自有 TTF 解析 + 字形光栅化，跨平台一致）、
+//               字号缩放、Unicode、字形缓存
+//   struct TextStyle { Font Font; Size i64; Color Color; ... }
+// ============================================================================

@@ -1,0 +1,28 @@
+package soar
+
+// ============================================================================
+// platform.nsr —— 平台层（私有）
+//
+// 包内 intrinsic 声明（编译后对应 C 运行时 nsoar_soar_* 函数），由运行时按平台
+// 实现（Win32 / X11 / Cocoa）。只暴露给 soar 包内部使用，不写入用户文档。
+//
+// 计划中的原语（草案，实现阶段按需收敛）：
+//   __soar_window_create(title string, w i64, h i64, flags i64) : i64
+//   __soar_window_destroy(id i64)
+//   __soar_window_show(id i64, show bool)
+//   __soar_window_set_title(id i64, title string)
+//   __soar_window_size(id i64) : i64          // 宽高打包，或拆成 _width/_height
+//   __soar_window_pixels(id i64) : ptr         // RGBA8888 帧缓冲首地址（C 侧持有）
+//   __soar_window_present(id i64)              // 提交帧缓冲到窗口
+//   __soar_window_poll_event(id i64, out ptr) : bool   // 取一个事件写入定长结构
+//   __soar_window_wait_event(id i64, timeout_ms i64) : bool
+//   __soar_window_set_cursor(id i64, shape i64)
+//   __soar_window_dpi_scale(id i64) : f64
+//   __soar_clipboard_get() : string
+//   __soar_clipboard_set(s string) : bool
+//
+// 平台后端（C 运行时）：
+//   Windows : Win32（RegisterClass/CreateWindowEx/消息循环；GDI StretchDIBits 提交）
+//   Linux   : X11（dlopen("libX11.so.6") 动态解析，避免编译期链接依赖；XPutImage 提交）
+//   macOS   : Cocoa（NSApplication/NSWindow/NSView；CGImage 提交）
+// ============================================================================

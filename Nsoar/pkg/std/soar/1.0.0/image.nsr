@@ -1,0 +1,11 @@
+package soar
+
+// ============================================================================
+// image.nsr —— 位图 Image
+//
+// 计划提供：
+//   struct Image { Width i64; Height i64; Pixels []u8 }   // RGBA8888 行优先
+//   Image.New(w, h) / Image.FromRGBA(w, h, pixels)
+//   Image.Get(x,y) / Image.Set(x,y,color) / Image.Fill(color)
+//   后续：Image.LoadPNG / LoadBMP、缩放（最近邻/双线性）、九宫格绘制
+// ============================================================================

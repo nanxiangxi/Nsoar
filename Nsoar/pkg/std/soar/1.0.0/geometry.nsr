@@ -1,0 +1,13 @@
+package soar
+
+// ============================================================================
+// geometry.nsr —— 几何类型
+//
+// 计划提供：
+//   struct Point { X f64; Y f64 }      （或 i64/f32，待定；渲染用 f64 或定点）
+//   struct Size  { W f64; H f64 }
+//   struct Rect  { X f64; Y f64; W f64; H f64 }
+//   struct Insets { Left, Top, Right, Bottom f64 }   // padding / margin
+//   enum Align { Start, Center, End, Stretch }
+//   Rect 方法：Right/Bottom/Contains/Intersect/Union/Inset/Offset/Clip...
+// ============================================================================

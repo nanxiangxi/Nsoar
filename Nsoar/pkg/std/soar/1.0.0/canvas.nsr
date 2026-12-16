@@ -1,0 +1,18 @@
+package soar
+
+// ============================================================================
+// canvas.nsr —— 2D 自绘光栅化（纯 Nsoar）
+//
+// 计划提供：
+//   struct Canvas（绑定帧缓冲/Image 的一块区域，带 clip 栈与当前颜色）
+//   Canvas.Clear(color)
+//   FillRect / StrokeRect / FillRoundRect / StrokeRoundRect
+//   Line / Polyline / FillTriangle / FillPolygon
+//   FillCircle / StrokeCircle / FillEllipse
+//   FillPath / StrokePath（路径 = 点序列 + 闭合标志）
+//   DrawImage / DrawImageRect（alpha 混合）
+//   DrawText / DrawTextRun（经 font.nsr；返回绘制尺寸）
+//   PushClip(rect) / PopClip()
+//   （后续：变换、抗锯齿策略开关、灰度/覆盖率蒙版）
+//   抗锯齿：解析覆盖率（圆角矩形/圆用 SDF；多边形用扫描线覆盖率）。
+// ============================================================================

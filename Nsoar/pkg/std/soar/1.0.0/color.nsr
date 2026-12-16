@@ -1,0 +1,12 @@
+package soar
+
+// ============================================================================
+// color.nsr —— 颜色
+//
+// 计划提供：
+//   struct Color { R u8; G u8; B u8; A u8 }    // sRGB，非预乘
+//   构造函数 / 常量：Color.RGB(r,g,b)、Color.RGBA(r,g,b,a)、Color.HEX(0xRRGGBB)、
+//                   Color.White / Black / Transparent ...
+//   运算：WithAlpha(a)、Lighten/Darken、Lerp、Blend（alpha 混合）
+//   内部：预乘 RGBA 写帧缓冲
+// ============================================================================

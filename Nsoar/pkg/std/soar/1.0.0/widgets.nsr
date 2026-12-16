@@ -1,0 +1,19 @@
+package soar
+
+// ============================================================================
+// widgets.nsr —— 基础控件（自绘）
+//
+// 计划提供（每帧调用、立即返回交互结果）：
+//   ui.Label(text string)
+//   ui.LabelColored(text string, color Color)
+//   ui.Button(text string) : bool
+//   ui.Checkbox(label string, mut checked bool) : bool       // 返回是否变化
+//   ui.Radio(label string, value i64, mut selected i64) : bool
+//   ui.TextInput(id string, mut text string) : bool          // 单行，支持光标/选区/剪贴板
+//   ui.Slider(mut value f64, min f64, max f64) : bool
+//   ui.ProgressBar(progress f64)                              // 0..1
+//   ui.ComboBox(text string, items []string, mut selected i64) : bool
+//   ui.SpinBox(mut value i64, min i64, max i64) : bool
+//   ui.Image(img Image) / ui.ImageSized(img Image, w i64, h i64)
+//   交互反馈：Hover / Pressed / Focus / Disabled 状态由 Theme 着色。
+// ============================================================================

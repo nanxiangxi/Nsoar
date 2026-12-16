@@ -1,0 +1,31 @@
+package soar
+
+// ============================================================================
+// window.nsr —— 窗口与帧循环
+//
+// 计划提供：
+//   struct WindowOptions
+//     Title string, Width i64, Height i64, Resizable bool,
+//     MinWidth/MinHeight i64（0 = 不限）, HighDPI bool
+//   struct Window（持有平台句柄与帧缓冲；Close/Destroy 释放）
+//     NewWindow(opts) : !Window            // 失败返回错误
+//     Title() / SetTitle(s) / Size() / SetSize(w,h)
+//     IsOpen() : bool / Close()
+//     BeginFrame() : Ui                    // 等待/处理事件并开始一帧
+//     EndFrame(ui) / Present()             // 提交绘制到屏幕
+//     SetCursor(shape) / SetClipboard / Clipboard()
+//     RequestRepaint()
+//
+//   典型用法（显式主循环，避免闭包可变捕获限制）：
+//     fn main() {
+//         val mut win := soar.NewWindow(soar.WindowOptions{ Title: "Demo", Width: 800, Height: 600 })
+//         val mut count := 0
+//         while win.IsOpen() {
+//             val mut ui := win.BeginFrame()
+//             if ui.Button("++") { count = count + 1 }
+//             ui.Label(fmt.ToString(count))
+//             win.EndFrame(ui)
+//         }
+//         win.Close()
+//     }
+// ============================================================================

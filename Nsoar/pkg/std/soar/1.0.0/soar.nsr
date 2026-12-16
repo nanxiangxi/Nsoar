@@ -1,0 +1,33 @@
+package soar
+
+// ============================================================================
+// soar —— Nsoar 自绘 GUI 标准库（框架骨架 · 设计阶段）
+//
+// 设计原则：
+//   - 自绘：所有控件由库绘制到 RGBA 帧缓冲；平台层只负责窗口、输入与提交像素。
+//   - 跨平台：Windows(Win32) / Linux(X11) / macOS(Cocoa) 共用同一套 Nsoar 渲染与控件。
+//   - 公开 API 纯值：公开接口不使用 ptr / mem.*；平台原语封装在 platform.nsr 的
+//     包内私有 intrinsic（std 为特权源）。
+//   - 立即模式：每帧用户代码声明 UI（Ui 上下文 + 控件函数）；状态保存在用户变量
+//     与 Ui 的 ID 表里。不依赖闭包可变捕获（Nsoar 闭包捕获只读），也不把 Nsoar
+//     回调穿过 FFI 边界。
+//
+// 文件划分（同包多文件；标准库预编译把同目录全部 .nsr 合并为包 soar）：
+//   platform.nsr    平台 intrinsic 声明（私有：窗口/事件/剪贴板/像素提交）
+//   geometry.nsr    Point / Size / Rect / Insets / Alignment
+//   color.nsr       Color / Paint
+//   image.nsr       Image 位图与像素操作
+//   font.nsr        内置位图字体、字形度量（TTF 后续）
+//   canvas.nsr      Canvas 2D 光栅化（矩形/圆角/圆/线/多边形/路径/文本/图像/裁剪）
+//   event.nsr       Event / Key / MouseButton / Modifiers / CursorShape
+//   input.nsr       每帧输入状态（鼠标/键盘/文本）
+//   window.nsr      Window / WindowOptions / 帧循环
+//   layout.nsr      布局区域分配
+//   theme.nsr       Theme（浅色 / 暗色 / 自定义）
+//   ui.nsr          立即模式 Ui 上下文（ID、焦点、状态表、布局、绘制）
+//   widgets.nsr     基础控件（Label / Button / Checkbox / Radio / TextInput / Slider ...）
+//   containers.nsr  容器与滚动（Panel / ScrollArea / Tabs ...）
+//   dialog.nsr      对话框（后续）
+//
+// 详细设计见 docs/开发流程/GUI/soar-GUI标准库设计.md
+// ============================================================================

@@ -1,0 +1,14 @@
+package soar
+
+// ============================================================================
+// containers.nsr —— 容器
+//
+// 计划提供：
+//   ui.Panel() / ui.EndPanel()
+//   ui.GroupBox(title string) / ui.EndGroupBox()
+//   ui.ScrollArea(id string, contentSize Size) / ui.EndScrollArea()   // 裁剪 + 滚动条
+//   ui.Collapsing(id string, title string) : bool                     // 返回是否展开
+//   ui.Tabs(id string, labels []string, mut selected i64) : bool
+//   ui.Separator() / ui.Spacer()
+//   后续：SplitPane、ListBox / Table（虚拟滚动）、MenuBar / Menu、Tooltip。
+// ============================================================================
