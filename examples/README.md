@@ -7,6 +7,7 @@
 examples/
   bench/       # 性能基准（Nsoar / Go / Rust 同题对照）
   demo/        # 可运行示例项目
+  soar/        # soar GUI 标准库示例（当前为设计预览）
   test/        # 测试（不参与编译器构建）
     conformance/   # 设计符合性测试（手写，期望值来自 docs/语言文档/）
     fixtures/      # 被用例 impt 的包夹具（非测试，见 fixtures/README.md）
@@ -26,5 +27,6 @@ examples/
 
 - `bench/`：trees / mandel / net / concurrency 等基准与报告
 - `demo/`：todo、echoserver 等示例项目
+- `soar/`：soar GUI 标准库示例（设计预览，尚未可编译）
 - `test/conformance/`：语法符合性测试（见 `test/conformance/README.md`）
 - `test/fixtures/`：包夹具（见 `test/fixtures/README.md`）

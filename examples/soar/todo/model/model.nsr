@@ -1,0 +1,92 @@
+package model
+
+// ============================================================================
+// model.nsr —— 应用的 state / 消息 / update（纯数据逻辑，不依赖 GUI）
+// ============================================================================
+
+struct Todo
+{
+    id i64
+    text string
+    done bool
+}
+
+enum Filter
+{
+    All
+    Active
+    Done
+}
+
+enum Msg
+{
+    Add
+    Remove(id i64)
+    Toggle(id i64)
+    SetDraft(s string)
+    SetFilter(f Filter)
+    ToggleAbout
+    CloseAbout
+}
+
+struct State
+{
+    draft string
+    items []Todo
+    filter Filter
+    next_id i64
+    about_open bool
+}
+
+// Update 唯一修改 state 的地方：收到 Msg → 改 state（下一帧由 view 重新描述界面）
+fn Update(mut s State, msg Msg)
+{
+    match msg
+    {
+        Msg.Add => { addTodo(s) }
+        Msg.Remove(id) => { removeTodo(s, id) }
+        Msg.Toggle(id) => { toggleTodo(s, id) }
+        Msg.SetDraft(text) => { s.draft = text }
+        Msg.SetFilter(f) => { s.filter = f }
+        Msg.ToggleAbout => { s.about_open = !s.about_open }
+        Msg.CloseAbout => { s.about_open = false }
+    }
+}
+
+fn addTodo(mut s State)
+{
+    if s.draft != ""
+    {
+        s.items.push(Todo { id: s.next_id, text: s.draft, done: false })
+        s.next_id = s.next_id + 1
+        s.draft = ""
+    }
+}
+
+fn removeTodo(mut s State, id i64)
+{
+    val mut i := 0
+    val mut found := false
+    for i < s.items.len()
+    {
+        if !found && s.items[i].id == id
+        {
+            s.items.remove(i)
+            found = true
+        }
+        i = i + 1
+    }
+}
+
+fn toggleTodo(mut s State, id i64)
+{
+    val mut i := 0
+    for i < s.items.len()
+    {
+        if s.items[i].id == id
+        {
+            s.items[i].done = !s.items[i].done
+        }
+        i = i + 1
+    }
+}

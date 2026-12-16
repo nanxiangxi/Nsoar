@@ -1,0 +1,98 @@
+package main
+
+// ============================================================================
+// view.nsr —— 纯函数 view(state) → View<Msg>
+//
+// 视图声明：
+//   - 顶层可以有多个 <window>（多窗口：main + about）；
+//   - 布局/外观交给 app.css（class + CSS 变量）；
+//   - 事件属性是 model.Msg 值（on_input={model.Msg.SetDraft} 走带载荷构造器简写）。
+// ============================================================================
+
+impt "fmt"
+impt "soar"
+impt "todo/model"
+impt "todo/components"
+
+fn view(state model.State) : soar.View<model.Msg>
+{
+    r> view! {
+        <window id="main" title="Nsoar Todo" width={720} height={520}>
+            <div class="app">
+                <header class="app-header">
+                    <Heading level={1}>Todo</Heading>
+                    <Button variant="ghost" on_click={model.Msg.ToggleAbout}>About</Button>
+                </header>
+
+                <row class="input-row">
+                    <TextField value={state.draft}
+                               placeholder="What needs to be done?"
+                               on_input={model.Msg.SetDraft} />
+                    <Button variant="primary"
+                            disabled={state.draft == ""}
+                            on_click={model.Msg.Add}>Add</Button>
+                </row>
+
+                <FilterTabs value={state.filter} on_change={model.Msg.SetFilter} />
+
+                <scroll class="todo-list">
+                    { for item in visibleItems(state) {
+                        <TodoRow todo={item}
+                                 on_toggle={model.Msg.Toggle}
+                                 on_remove={model.Msg.Remove} />
+                    } }
+                    { if visibleItems(state).len() == 0 {
+                        <Empty text="Nothing here yet" />
+                    } }
+                </scroll>
+
+                <footer class="statusbar">
+                    <label class="muted">{stats(state)}</label>
+                </footer>
+            </div>
+        </window>
+
+        { if state.about_open {
+            <window id="about" title="About" width={360} height={220}
+                    owner="main" modal={true}
+                    on_window_close={model.Msg.CloseAbout}>
+                <div class="about">
+                    <Heading level={2}>Nsoar Todo</Heading>
+                    <label>Built with the soar GUI standard library.</label>
+                    <Button variant="primary" on_click={model.Msg.CloseAbout}>Close</Button>
+                </div>
+            </window>
+        } }
+    }
+}
+
+// visibleItems 按当前筛选返回可见条目（view 是纯函数，派生值直接算）
+fn visibleItems(state model.State) : []model.Todo
+{
+    val mut out []model.Todo = []
+    for item in state.items
+    {
+        val mut keep := false
+        if state.filter == model.Filter.All { keep = true }
+        if state.filter == model.Filter.Active && !item.done { keep = true }
+        if state.filter == model.Filter.Done && item.done { keep = true }
+        if keep
+        {
+            out.push(item)
+        }
+    }
+    r> out
+}
+
+fn stats(state model.State) : string
+{
+    val mut done := 0
+    for item in state.items
+    {
+        if item.done
+        {
+            done = done + 1
+        }
+    }
+    r> fmt.Sprintf2("{} of {} done", done, state.items.len())
+}

@@ -1,0 +1,39 @@
+package components
+
+// ============================================================================
+// FilterTabs —— 用户组件：全部 / 未完成 / 已完成 三态切换
+//
+// 组件 = 函数（可泛型 M）；props = 结构体；view! 里用 <FilterTabs ... /> 调用。
+// ============================================================================
+
+impt "soar"
+impt "todo/model"
+
+struct FilterTabsProps<M>
+{
+    value model.Filter
+    on_change fn(model.Filter) : M
+}
+
+fn FilterTabs<M>(props FilterTabsProps<M>) : soar.Node<M>
+{
+    r> view! {
+        <row class="filter-tabs">
+            <button class={tabClass(props.value, model.Filter.All)}
+                    on_click={props.on_change(model.Filter.All)}>All</button>
+            <button class={tabClass(props.value, model.Filter.Active)}
+                    on_click={props.on_change(model.Filter.Active)}>Active</button>
+            <button class={tabClass(props.value, model.Filter.Done)}
+                    on_click={props.on_change(model.Filter.Done)}>Done</button>
+        </row>
+    }
+}
+
+fn tabClass(current model.Filter, mine model.Filter) : string
+{
+    if current == mine
+    {
+        r> "filter-tab active"
+    }
+    r> "filter-tab"
+}

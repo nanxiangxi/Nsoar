@@ -1,0 +1,36 @@
+package components
+
+// ============================================================================
+// TodoRow —— 用户组件：一行待办（勾选 + 文本 + 删除）
+// ============================================================================
+
+impt "soar"
+impt "todo/model"
+
+struct TodoRowProps<M>
+{
+    todo model.Todo
+    on_toggle fn(i64) : M
+    on_remove fn(i64) : M
+}
+
+fn TodoRow<M>(props TodoRowProps<M>) : soar.Node<M>
+{
+    r> view! {
+        <row class={rowClass(props.todo.done)}>
+            <Checkbox checked={props.todo.done}
+                      on_change={fn(done bool) : M { r> props.on_toggle(props.todo.id) }} />
+            <label class="todo-text">{props.todo.text}</label>
+            <button class="icon-btn" on_click={props.on_remove(props.todo.id)}>×</button>
+        </row>
+    }
+}
+
+fn rowClass(done bool) : string
+{
+    if done
+    {
+        r> "todo-item done"
+    }
+    r> "todo-item"
+}

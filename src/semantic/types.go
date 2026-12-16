@@ -232,7 +232,7 @@ func ResolveTypeName(name string, st *SymbolTable) *core.Type {
 			// 无返回类型的函数值类型被当成 `fn(int64): int64`，与真正
 			// `fn(int): void` 的函数值不兼容（结构体字段/Map 值放不进去）。
 			retType = core.VoidType
-		} else if rt := core.ResolveTypeName(retTypeName); rt != nil {
+		} else if rt := ResolveTypeName(retTypeName, st); rt != nil {
 			retType = rt
 		}
 		// 创建函数类型：有 `__p` 段就按声明解析每个参数类型，

@@ -1,0 +1,154 @@
+/* ============================================================================
+   app.css —— Todo 应用的样式表（design preview）
+   - CSS 子集：选择器 / 变量 / 伪类 / flex / 媒体查询（暗色跟随系统）
+   - 变量 = 主题 token；组件（soar-* 类）与原生标签都可被覆盖
+   ============================================================================ */
+
+:root {
+    --bg: #f4f5f7;
+    --panel: #ffffff;
+    --text: #1f2328;
+    --muted: #6b7280;
+    --border: #d8dce3;
+    --primary: #3b82f6;
+    --primary-hover: #2f6fe0;
+    --danger: #e5484d;
+    --radius: 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #111318;
+        --panel: #1a1e26;
+        --text: #e6e8ec;
+        --muted: #8b93a1;
+        --border: #2b3240;
+    }
+}
+
+window {
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+}
+
+.app {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    height: 100%;
+}
+
+.app-header {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.input-row {
+    display: flex;
+    flex-direction: row;
+    gap: 8px;
+}
+
+.input-row input {
+    flex-grow: 1;
+}
+
+/* ---- 输入 / 按钮（组件库基础样式可以被用户 CSS 覆盖） ---- */
+
+input {
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--text);
+}
+
+input:focus {
+    border-color: var(--primary);
+    outline: 2px solid #3b82f633;
+}
+
+button {
+    padding: 6px 14px;
+    border-radius: 6px;
+    border: none;
+    background: #e8ebf0;
+    color: var(--text);
+    cursor: pointer;
+}
+
+button:hover { background: #dde1e8; }
+button:active { background: #d0d5dd; }
+button:disabled { opacity: 0.5; cursor: default; }
+
+button.primary { background: var(--primary); color: #ffffff; }
+button.primary:hover { background: var(--primary-hover); }
+
+/* ---- 筛选标签 ---- */
+
+.filter-tabs {
+    display: flex;
+    flex-direction: row;
+    gap: 4px;
+}
+
+.filter-tab {
+    background: transparent;
+    color: var(--muted);
+}
+
+.filter-tab:hover { background: #00000010; }
+.filter-tab.active { background: var(--primary); color: #ffffff; }
+
+/* ---- 待办列表 ---- */
+
+.todo-list {
+    flex-grow: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.todo-item {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+
+.todo-item .todo-text { flex-grow: 1; }
+.todo-item.done .todo-text { color: var(--muted); text-decoration: line-through; }
+
+.icon-btn {
+    padding: 2px 8px;
+    background: transparent;
+    color: var(--muted);
+}
+
+.icon-btn:hover { color: var(--danger); background: transparent; }
+
+/* ---- 状态栏 / 关于窗口 ---- */
+
+.statusbar {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+}
+
+.muted { color: var(--muted); }
+
+.about {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+}

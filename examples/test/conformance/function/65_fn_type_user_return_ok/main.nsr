@@ -1,0 +1,35 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md（函数类型 fn(...) : T）
+// 设计要求: 函数类型注解的返回类型可以是用户定义类型（结构体/枚举）——
+//           `fn(string) : Msg` 的返回类型不能被误解析成 i64
+// 判定点: 通过函数值调用返回枚举/结构体，match/字段访问正确
+package main
+
+impt "fmt"
+
+enum Msg
+{
+    Inc
+    SetName(s string)
+}
+
+struct P
+{
+    x i64
+}
+
+fn mkMsg(s string) : Msg { r> Msg.SetName(s) }
+fn mkP() : P { r> P { x: 7 } }
+
+fn main()
+{
+    val f fn(string) : Msg = mkMsg
+    val m := f("hi")
+    match m
+    {
+        Msg.SetName(s) => { fmt.Println(s) }
+        Msg.Inc => { fmt.Println("inc") }
+    }
+    val g fn() : P = mkP
+    val p := g()
+    fmt.Println(fmt.ToString(p.x))
+}

@@ -1,0 +1,31 @@
+package main
+
+// ============================================================================
+// main.nsr —— 入口：创建 App、初始 state、启动事件循环
+//
+//   app.Run(mut state, view, update)
+//     事件 → 命中元素的事件属性产生 Msg → update(mut state, msg)
+//     → 状态变化 → view(state) → diff → 样式/布局/绘制 → 屏幕
+// ============================================================================
+
+impt "soar"
+impt "todo/model"
+
+embed("app.css")
+val appCss string = ""
+
+fn main()
+{
+    val mut app := soar.NewApp(soar.AppOptions{
+        Id: "nsoar.todo.demo",
+        Style: appCss,
+    })
+    val mut state := model.State {
+        draft: "",
+        items: [],
+        filter: model.Filter.All,
+        next_id: 1,
+        about_open: false,
+    }
+    app.Run(mut state, view, model.Update)
+}
