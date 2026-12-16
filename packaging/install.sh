@@ -97,12 +97,45 @@ case ":${PATH}:" in
     *":$BIN_DIR:"*)
         ;;
     *)
+        changed=0
+        # 已存在的常见配置文件都加上（用户可能切换 shell）。
         for f in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
             if [ -f "$f" ] && ! grep -qF "$BIN_DIR" "$f" 2>/dev/null; then
                 printf '\n# nsoar\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$f"
+                changed=1
             fi
         done
-        echo "已把 $BIN_DIR 加入 PATH（重新打开终端或 source 配置文件后生效）"
+        # 当前 shell 一定会读的配置文件：全新账号可能一个都没有，按 shell 补齐。
+        sh_name=$(basename "${SHELL:-sh}")
+        case "$sh_name" in
+            zsh)  primary="$HOME/.zshrc" ;;
+            bash)
+                if [ "$(uname -s)" = "Darwin" ]; then
+                    primary="$HOME/.bash_profile"
+                else
+                    primary="$HOME/.bashrc"
+                fi
+                ;;
+            fish) primary="$HOME/.config/fish/config.fish" ;;
+            *)    primary="$HOME/.profile" ;;
+        esac
+        if [ "$sh_name" = "fish" ]; then
+            mkdir -p "$(dirname "$primary")"
+            if ! grep -qF "$BIN_DIR" "$primary" 2>/dev/null; then
+                printf '\n# nsoar\nfish_add_path "%s"\n' "$BIN_DIR" >> "$primary"
+                changed=1
+            fi
+        else
+            if ! grep -qF "$BIN_DIR" "$primary" 2>/dev/null; then
+                printf '\n# nsoar\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$primary"
+                changed=1
+            fi
+        fi
+        if [ "$changed" = "1" ]; then
+            echo "已把 $BIN_DIR 加入 PATH（重新打开终端后生效；当前终端可先 source $primary）"
+        else
+            echo "$BIN_DIR 已在 PATH 配置中（重新打开终端后生效）"
+        fi
         ;;
 esac
 
