@@ -46,3 +46,7 @@ bash website/build.sh
 ```
 
 生成结果在 `website/dist/`。
+
+## 相关仓库
+
+- IntelliJ IDEA 插件：[nanxiangxi/Nsoar-idea-plugin](https://github.com/nanxiangxi/Nsoar-idea-plugin)
