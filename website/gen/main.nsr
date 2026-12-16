@@ -62,7 +62,7 @@ fn main()
     }
 
     // 共享静态资源（置站点根；各语言页面用相对前缀引用）
-    val assets := []string{"logo.svg", "logo-square.svg", "logo-dark.svg", "search.js", "theme.js", "style.css", "highlight.js", "install.js"}
+    val assets := []string{"logo.svg", "logo-square.svg", "logo-dark.svg", "search.js", "theme.js", "style.css", "highlight.js", "install.js", "CNAME"}
     for a in assets
     {
         val src := os.PathJoin("..", a)

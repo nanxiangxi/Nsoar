@@ -43,7 +43,7 @@ Then follow the [Quick start](guide/00-quickstart.html).
 | Linux | x64 | [nsoar-v0.0.1-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip) |
 | Linux | ARM64 | [nsoar-v0.0.1-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-arm64.zip) |
 
-Each archive contains the compiler (`bin/`) and the standard library (`pkg/`).
+Each archive contains the compiler (`bin/`), the standard library (`pkg/`), the runtime (`lib/runtime/`) and the bundled toolchain (`llvm/`).
 
 ## Platform support
 

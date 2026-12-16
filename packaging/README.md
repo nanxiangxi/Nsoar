@@ -1,0 +1,66 @@
+# 发布打包
+
+本目录放发布相关的脚本：平台压缩包的打包、以及官网下载页引用的一键安装脚本。
+
+## 内容
+
+| 文件 | 作用 |
+|---|---|
+| `package.sh` | 构建六个平台的发布 zip：`nsoar-v<version>-<platform>.zip` |
+| `install.sh` | macOS / Linux 一键安装脚本（对应下载页的 `curl … \| sh`） |
+| `install.ps1` | Windows 一键安装脚本（对应下载页的 PowerShell 命令） |
+
+## 打包
+
+```bash
+bash packaging/package.sh 0.0.1 dist/release
+```
+
+产物（`dist/release/`）：
+
+```
+nsoar-v0.0.1-windows-amd64.zip
+nsoar-v0.0.1-windows-arm64.zip
+nsoar-v0.0.1-macos-amd64.zip
+nsoar-v0.0.1-macos-arm64.zip
+nsoar-v0.0.1-linux-amd64.zip
+nsoar-v0.0.1-linux-arm64.zip
+```
+
+每个 zip 的布局（解压到安装目录即用，例如 `~/.nsoar`）：
+
+```
+bin/nsoar(.exe)        编译器（Go 交叉编译）
+pkg/std/...            标准库（28 个包）
+lib/runtime/...        运行时 C 源码（构建用户程序时随程序编译）
+llvm/...               随附 LLVM 工具链（发布时提供）
+```
+
+- 编译器按平台用 Go 交叉编译：`GOOS`/`GOARCH` 与目标平台对应。
+- `lib/runtime/` 来自 `src/runtime/`（`runtime.c`、`rt_*.inc`、`plat/`）；编译器会从 `<安装根>/lib/runtime/runtime.c` 找到它。
+- `llvm/`：设置 `NSOAR_LLVM_DIR=<该平台 LLVM 工具链目录>`；Windows 平台缺省使用仓库的 `Nsoar/llvm/`。`NSOAR_SKIP_LLVM=1` 可跳过。各平台工具链需用对应平台的 LLVM（参见 `docs/语言文档/08_工具链` 的「跨平台说明」）。
+- 打包需要 `zip`（或 Windows 上的 `powershell`，脚本会回退到 `ZipFile::CreateFromDirectory`）。
+
+## 发布到 GitHub Releases
+
+一次发布要上传：六个 zip + `install.sh` + `install.ps1`。
+
+```bash
+gh release create v0.0.1 dist/release/*.zip packaging/install.sh packaging/install.ps1 \
+  --title "v0.0.1" --notes-file website/content/zh/changelog.md
+```
+
+注意：
+
+- 版本 tag 用 `v<version>`（`install.sh` / `install.ps1` 按 `releases/download/v<version>/` 拼 URL）。
+- 官网下载页的手动下载链接用 `releases/latest/download/nsoar-v<version>-<platform>.zip`；
+  发布新版本时同步更新 `website/content/*/download.md` 里的版本号与文件名。
+- `install.sh` / `install.ps1` 通过 GitHub API 取最新 release 的 `tag_name`，再下载对应平台的 zip。
+
+## 官网部署
+
+```bash
+bash website/build.sh
+```
+
+把 `website/dist/` 发布到静态托管（GitHub Pages）。`website/CNAME`（`www.nsaor.cc`）会随构建复制为 `dist/CNAME`。

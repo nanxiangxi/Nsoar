@@ -43,7 +43,7 @@ nsoar version
 | Linux | x64 | [nsoar-v0.0.1-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip) |
 | Linux | ARM64 | [nsoar-v0.0.1-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-arm64.zip) |
 
-每个压缩包含编译器（`bin/`）与标准库（`pkg/`）；解压后把 `bin/` 加入 PATH 即可。
+每个压缩包含编译器（`bin/`）、标准库（`pkg/`）、运行时（`lib/runtime/`）与随附工具链（`llvm/`）；解压后把 `bin/` 加入 PATH 即可。
 
 ## 平台支持
 

@@ -3044,6 +3044,7 @@ func findRuntimeC() string {
 			filepath.Join(exeDir, "src", "runtime", "runtime.c"),
 			filepath.Join(exeDir, "..", "..", "src", "runtime", "runtime.c"),
 			filepath.Join(exeDir, "..", "runtime", "runtime.c"),
+			filepath.Join(exeDir, "..", "lib", "runtime", "runtime.c"), // 发布包布局：<根>/lib/runtime/
 		}
 		for _, c := range cands {
 			if _, err := os.Stat(c); err == nil {
