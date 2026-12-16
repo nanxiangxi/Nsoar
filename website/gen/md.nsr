@@ -1,0 +1,664 @@
+package main
+
+// ============================================================================
+// Markdown → HTML（子集：标题 / 段落 / 代码块 / 列表 / 表格 / 行内）
+//
+// 只支持本站文档实际用到的语法。故意不做完整 CommonMark——够用即可。
+// ============================================================================
+
+// htmlEscape 转义 HTML 特殊字符（& < > " '）。
+fn htmlEscape(s string) : string
+{
+    val mut out := ""
+    val mut i := i64(0)
+    for i < s.len()
+    {
+        val ch := strlib.At(s, i)
+        if ch == "&"
+        {
+            out = out + "&amp;"
+        }
+        else if ch == "<"
+        {
+            out = out + "&lt;"
+        }
+        else if ch == ">"
+        {
+            out = out + "&gt;"
+        }
+        else if ch == "\""
+        {
+            out = out + "&quot;"
+        }
+        else
+        {
+            out = out + ch
+        }
+        i = i + ch.len()
+    }
+    r> out
+}
+
+// inline 处理行内语法：`code`、**bold**、[text](url)、*italic*。
+// inlineSimple 处理行内语法：`code`、[text](url)。不处理粗体（避免递归）。
+// 先转义 HTML，再套行内标记（标记本身不被转义）。
+// inlineSimple 处理行内语法：`code`、[text](url)。不处理粗体。
+//
+// D439 规避：无 continue（改用 advanced 标志 + if/else-if），循环内字符串
+// 变量全部提升到函数级。
+fn inlineSimple(s string) : string
+{
+    val mut out := ""
+    val mut i := i64(0)
+    val mut rest := ""
+    val mut closeIdx := i64(-1)
+    val mut closeBracket := i64(-1)
+    val mut closeParen := i64(-1)
+    val mut textPart := ""
+    val mut urlPart := ""
+    val mut label := ""
+    val mut esc := ""
+    val mut ch := ""
+    val mut advanced := false
+    for i < s.len()
+    {
+        rest = strlib.SubStr(s, i, s.len() - i)
+        advanced = false
+        // 行内代码 `...`
+        if strlib.StartsWith(rest, "`") && rest.len() > 1
+        {
+            closeIdx = strlib.Index(strlib.SubStr(rest, 1, rest.len() - 1), "`")
+            if closeIdx >= 0
+            {
+                esc = htmlEscape(strlib.SubStr(rest, 1, closeIdx))
+                out = out + "<code>" + esc + "</code>"
+                i = i + closeIdx + 2
+                advanced = true
+            }
+        }
+        else if strlib.StartsWith(rest, "[")
+        {
+            closeBracket = strlib.Index(rest, "](")
+            if closeBracket >= 0 && rest.len() > closeBracket + 2
+            {
+                closeParen = strlib.Index(strlib.SubStr(rest, closeBracket + 2, rest.len() - closeBracket - 2), ")")
+                if closeParen >= 0
+                {
+                    textPart = strlib.SubStr(rest, 1, closeBracket - 1)
+                    urlPart = strlib.SubStr(rest, closeBracket + 2, closeParen)
+                    label = inlineSimple(textPart)
+                    esc = htmlEscape(urlPart)
+                    out = out + "<a href=\"" + esc + "\">" + label + "</a>"
+                    i = i + closeBracket + closeParen + 3
+                    advanced = true
+                }
+            }
+        }
+        else if strlib.StartsWith(rest, "*") && rest.len() > 1
+        {
+            // 斜体 *text*
+            closeIdx = strlib.Index(strlib.SubStr(rest, 1, rest.len() - 1), "*")
+            if closeIdx >= 0
+            {
+                esc = inlineSimple(strlib.SubStr(rest, 1, closeIdx))
+                out = out + "<em>" + esc + "</em>"
+                i = i + closeIdx + 2
+                advanced = true
+            }
+        }
+        if !advanced
+        {
+            ch = strlib.At(s, i)
+            esc = htmlEscape(ch)
+            out = out + esc
+            i = i + ch.len()
+        }
+    }
+    r> out
+}
+
+// inline 处理行内语法：**bold** 优先，其余交给 inlineSimple。
+fn inline(s string) : string
+{
+    val mut out := ""
+    val mut i := i64(0)
+    val mut rest := ""
+    val mut closeIdx := i64(-1)
+    val mut bold := ""
+    val mut inner := ""
+    val mut nextBold := i64(-1)
+    val mut seg := ""
+    val mut segHtml := ""
+    for i < s.len()
+    {
+        rest = strlib.SubStr(s, i, s.len() - i)
+        if strlib.StartsWith(rest, "**")
+        {
+            closeIdx = -1
+            if rest.len() > 2
+            {
+                closeIdx = strlib.Index(strlib.SubStr(rest, 2, rest.len() - 2), "**")
+            }
+            if closeIdx >= 0
+            {
+                bold = strlib.SubStr(rest, 2, closeIdx)
+                inner = inline(bold)
+                out = out + "<strong>" + inner + "</strong>"
+                i = i + closeIdx + 4
+            }
+            else
+            {
+                // 未闭合 **：按字面量输出（否则原地踏步死循环）
+                out = out + "**"
+                i = i + 2
+            }
+        }
+        else
+        {
+            nextBold = strlib.Index(rest, "**")
+            if nextBold < 0
+            {
+                seg = inlineSimple(rest)
+                out = out + seg
+                i = s.len()
+            }
+            else
+            {
+                seg = strlib.SubStr(rest, 0, nextBold)
+                segHtml = inlineSimple(seg)
+                out = out + segHtml
+                i = i + nextBold
+            }
+        }
+    }
+    r> out
+}
+
+// headingLevelOf 判断一行（已 Trim）是否为标题，返回级别 1..6；不是返回 0。
+// renderMarkdown 与本文件之外的目录生成共用同一判据，保证锚点编号一致。
+fn headingLevelOf(trimmed string) : i64
+{
+    val mut level := i64(0)
+    for level < trimmed.len() && strlib.At(trimmed, level) == "#"
+    {
+        level = level + 1
+    }
+    if level >= 1 && level <= 6 && level < trimmed.len() && strlib.At(trimmed, level) == " "
+    {
+        r> level
+    }
+    r> 0
+}
+
+// tocHTML 扫描标题行，生成页内目录（锚点与 renderMarkdown 的 id 同序同号）。
+fn tocHTML(src string, lang string) : string
+{
+    val lines := strlib.Split(src, "\n")
+    val mut out := ""
+    val mut count := i64(0)
+    val mut trimmedLine := ""
+    val mut level := i64(0)
+    val mut htext := ""
+    val mut inner := ""
+    val mut cls := ""
+    for line in lines
+    {
+        trimmedLine = strlib.Trim(line)
+        level = headingLevelOf(trimmedLine)
+        if level > 0
+        {
+            count = count + 1
+            htext = strlib.Trim(strlib.SubStr(trimmedLine, level + 1, trimmedLine.len() - level - 1))
+            inner = inline(htext)
+            cls = ""
+            if level >= 3
+            {
+                cls = " class=\"toc-h3\""
+            }
+            out = out + "<li" + cls + "><a href=\"#sec-" + fmt.ToString(count) + "\">" + inner + "</a></li>\n"
+        }
+    }
+    if out.len() == 0
+    {
+        r> ""
+    }
+    // 目录默认展开（不折叠）
+    r> "<details class=\"toc\" open><summary>" + htmlEscape(UiText(lang, "toc.title")) + "</summary>\n<ul>\n" + out + "</ul>\n</details>\n"
+}
+
+// renderMarkdown 把 Markdown 文本转成 HTML 正文。
+//
+// D439 规避：不使用 continue（循环内 continue 会与作用域清理重复释放），
+// 全部改为单条 if/else-if 链；循环内字符串变量一律提升到函数级声明。
+fn renderMarkdown(src string) : string
+{
+    val lines := strlib.Split(src, "\n")
+    val mut out := ""
+    val mut i := i64(0)
+    val mut inCode := false
+    val mut inList := false
+    val mut listOrdered := false
+    val mut inTable := false
+    val mut tableHeaderDone := false
+    val mut hcount := i64(0)
+    val mut para := ""
+
+    // 循环内变量（提升到函数级）
+    val mut line := ""
+    val mut trimmed := ""
+    val mut lang := ""
+    val mut cls := ""
+    val mut j := i64(0)
+    val mut ch := ""
+    val mut level := i64(0)
+    val mut htext := ""
+    val mut hinner := ""
+    val mut hlevel := ""
+    val mut cells := []string{}
+    val mut cellHTML := ""
+    val mut liText := ""
+    val mut liBuf := ""
+    val mut bqBuf := ""
+    val mut bqLine := ""
+    val mut dot := i64(0)
+
+    for i < lines.len()
+    {
+        line = strlib.TrimSuffix(lines[i], "\r")
+        trimmed = strlib.Trim(line)
+        i = i + 1
+
+        // 列表项遇到「非续行」→ 先把 <li> 落盘（空行/标题/表格/围栏/普通行）
+        if inList && liBuf.len() > 0
+        {
+            if trimmed.len() == 0 || strlib.StartsWith(trimmed, "#") || strlib.StartsWith(trimmed, "```") || strlib.StartsWith(trimmed, "|") || (!strlib.StartsWith(line, " ") && !strlib.StartsWith(trimmed, "- ") && !strlib.StartsWith(trimmed, "* ") && !strlib.StartsWith(trimmed, "+ ") && !isOrderedItem(trimmed))
+            {
+                hinner = inline(liBuf)
+                out = out + "<li>" + hinner + "</li>\n"
+                liBuf = ""
+            }
+        }
+
+        // 引用块结束（遇到非 '>' 行）→ 落盘
+        if bqBuf.len() > 0 && !strlib.StartsWith(trimmed, ">")
+        {
+            hinner = inline(bqBuf)
+            out = out + "<blockquote><p>" + hinner + "</p></blockquote>\n"
+            bqBuf = ""
+        }
+
+        if strlib.StartsWith(trimmed, "```")
+        {
+            if inCode
+            {
+                out = out + "</code></pre>\n"
+                inCode = false
+            }
+            else
+            {
+                lang = strlib.Trim(strlib.TrimPrefix(trimmed, "```"))
+                cls = ""
+                if lang.len() > 0
+                {
+                    cls = " class=\"language-" + lang + "\""
+                }
+                out = out + "<pre><code" + cls + ">"
+                inCode = true
+            }
+        }
+        else if inCode
+        {
+            j = 0
+            for j < line.len()
+            {
+                ch = strlib.At(line, j)
+                if ch == "<"
+                {
+                    out = out + "&lt;"
+                }
+                else if ch == ">"
+                {
+                    out = out + "&gt;"
+                }
+                else if ch == "&"
+                {
+                    out = out + "&amp;"
+                }
+                else
+                {
+                    out = out + ch
+                }
+                j = j + ch.len()
+            }
+            out = out + "\n"
+        }
+        else if trimmed.len() == 0
+        {
+            if inList
+            {
+                if liBuf.len() > 0
+                {
+                    hinner = inline(liBuf)
+                    out = out + "<li>" + hinner + "</li>\n"
+                    liBuf = ""
+                }
+                if listOrdered
+                {
+                    out = out + "</ol>\n"
+                }
+                else
+                {
+                    out = out + "</ul>\n"
+                }
+                inList = false
+            }
+            if inTable
+            {
+                out = out + "</tbody></table>\n"
+                inTable = false
+                tableHeaderDone = false
+            }
+            if para.len() > 0
+            {
+                hinner = inline(para)
+                out = out + "<p>" + hinner + "</p>\n"
+                para = ""
+            }
+        }
+        else if strlib.StartsWith(trimmed, "#")
+        {
+            level = headingLevelOf(trimmed)
+            if level > 0
+            {
+                hcount = hcount + 1
+                htext = strlib.Trim(strlib.SubStr(trimmed, level + 1, trimmed.len() - level - 1))
+                hinner = inline(htext)
+                hlevel = fmt.ToString(level)
+                out = out + "<h" + hlevel + " id=\"sec-" + fmt.ToString(hcount) + "\">" + hinner + "</h" + hlevel + ">\n"
+            }
+            else
+            {
+                if para.len() > 0
+                {
+                    para = para + " " + trimmed
+                }
+                else
+                {
+                    para = trimmed
+                }
+            }
+        }
+        else if strlib.StartsWith(trimmed, "|") && strlib.EndsWith(trimmed, "|")
+        {
+            if isTableSep(trimmed)
+            {
+                tableHeaderDone = true
+            }
+            else
+            {
+                cells = splitTableRow(trimmed)
+                if !inTable
+                {
+                    inTable = true
+                    out = out + "<table><thead><tr>"
+                    for c in cells
+                    {
+                        cellHTML = inline(c)
+                        out = out + "<th>" + cellHTML + "</th>"
+                    }
+                    out = out + "</tr></thead><tbody>\n"
+                }
+                else
+                {
+                    out = out + "<tr>"
+                    for c in cells
+                    {
+                        cellHTML = inline(c)
+                        out = out + "<td>" + cellHTML + "</td>"
+                    }
+                    out = out + "</tr>\n"
+                }
+            }
+        }
+        else if strlib.StartsWith(trimmed, "- ") || strlib.StartsWith(trimmed, "* ") || strlib.StartsWith(trimmed, "+ ")
+        {
+            if liBuf.len() > 0
+            {
+                hinner = inline(liBuf)
+                out = out + "<li>" + hinner + "</li>\n"
+                liBuf = ""
+            }
+            if inList && listOrdered
+            {
+                out = out + "</ol>\n"
+                inList = false
+            }
+            if !inList
+            {
+                out = out + "<ul>\n"
+                inList = true
+                listOrdered = false
+            }
+            liText = strlib.Trim(strlib.SubStr(trimmed, 2, trimmed.len() - 2))
+            liBuf = liText
+        }
+        else if isOrderedItem(trimmed)
+        {
+            if liBuf.len() > 0
+            {
+                hinner = inline(liBuf)
+                out = out + "<li>" + hinner + "</li>\n"
+                liBuf = ""
+            }
+            if inList && !listOrdered
+            {
+                out = out + "</ul>\n"
+                inList = false
+            }
+            if !inList
+            {
+                out = out + "<ol>\n"
+                inList = true
+                listOrdered = true
+            }
+            dot = strlib.Index(trimmed, ". ")
+            liText = strlib.Trim(strlib.SubStr(trimmed, dot + 2, trimmed.len() - dot - 2))
+            liBuf = liText
+        }
+        else if strlib.StartsWith(trimmed, ">")
+        {
+            // 引用块：连续 '>' 行合并到 bqBuf，遇到非 '>' 行时落盘
+            bqLine = strlib.Trim(strlib.TrimPrefix(trimmed, ">"))
+            if bqBuf.len() > 0
+            {
+                bqBuf = bqBuf + " " + bqLine
+            }
+            else
+            {
+                bqBuf = bqLine
+            }
+        }
+        else if strlib.StartsWith(trimmed, "<")
+        {
+            // 原始 HTML 块：原样透传（首页 hero、卡片、下载按钮等站点页用）
+            out = out + line + "\n"
+        }
+        else
+        {
+            // 列表项续行（缩进且不是新列表项）：并入当前列表项
+            if inList && strlib.StartsWith(line, " ")
+            {
+                liBuf = liBuf + " " + trimmed
+            }
+            else if para.len() > 0
+            {
+                para = para + " " + trimmed
+            }
+            else
+            {
+                para = trimmed
+            }
+        }
+    }
+
+    // 收尾
+    if bqBuf.len() > 0
+    {
+        hinner = inline(bqBuf)
+        out = out + "<blockquote><p>" + hinner + "</p></blockquote>\n"
+        bqBuf = ""
+    }
+    if inCode
+    {
+        out = out + "</code></pre>\n"
+    }
+    if inList
+    {
+        if liBuf.len() > 0
+        {
+            hinner = inline(liBuf)
+            out = out + "<li>" + hinner + "</li>\n"
+            liBuf = ""
+        }
+        if listOrdered
+        {
+            out = out + "</ol>\n"
+        }
+        else
+        {
+            out = out + "</ul>\n"
+        }
+    }
+    if inTable
+    {
+        out = out + "</tbody></table>\n"
+    }
+    if para.len() > 0
+    {
+        hinner = inline(para)
+        out = out + "<p>" + hinner + "</p>\n"
+    }
+    r> out
+}
+// splitTableRow 拆分表格行 | a | b | → ["a", "b"]
+fn splitTableRow(line string) : []string
+{
+    val inner := strlib.SubStr(line, 1, line.len() - 2)
+    val parts := strlib.Split(inner, "|")
+    val mut out := []string{}
+    for p in parts
+    {
+        out.push(strlib.Trim(p))
+    }
+    r> out
+}
+
+// isTableSep 判断是否表格分隔行 |---|---|
+fn isTableSep(line string) : bool
+{
+    val mut hasDash := false
+    val mut i := i64(0)
+    for i < line.len()
+    {
+        val ch := strlib.At(line, i)
+        if ch == "-"
+        {
+            hasDash = true
+        }
+        else if ch != "|" && ch != ":" && ch != " "
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    r> hasDash
+}
+
+// isOrderedItem 判断是否有序列表项 "1. xxx"
+fn isOrderedItem(line string) : bool
+{
+    val dot := strlib.Index(line, ". ")
+    if dot <= 0
+    {
+        r> false
+    }
+    val mut i := i64(0)
+    for i < dot
+    {
+        val ch := strlib.At(line, i)
+        if ch < "0" || ch > "9"
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// excerptOf 取正文纯文本摘要（去代码围栏/表格/标题与列表标记/行内标记），
+// 用于搜索索引。按整行累积到 limit 字节后停，不切半个 UTF-8 字符。
+fn excerptOf(src string, limit i64) : string
+{
+    val lines := strlib.Split(src, "\n")
+    val mut out := ""
+    val mut trimmedLine := ""
+    val mut fence := false
+    val mut plain := ""
+    val mut i := i64(0)
+    val mut leadCh := ""
+    val mut stop := false
+    for line in lines
+    {
+        if stop
+        {
+            continue
+        }
+        trimmedLine = strlib.Trim(line)
+        if strlib.StartsWith(trimmedLine, "```")
+        {
+            fence = !fence
+            continue
+        }
+        if fence
+        {
+            continue
+        }
+        if trimmedLine.len() == 0
+        {
+            continue
+        }
+        if strlib.StartsWith(trimmedLine, "|")
+        {
+            continue
+        }
+        plain = plainText(trimmedLine)
+        i = 0
+        leadCh = ""
+        for i < plain.len()
+        {
+            leadCh = strlib.At(plain, i)
+            if leadCh == "#" || leadCh == "-" || leadCh == "*" || leadCh == " " || leadCh == ">"
+            {
+                i = i + leadCh.len()
+            }
+            else
+            {
+                break
+            }
+        }
+        if i < plain.len()
+        {
+            plain = strlib.SubStr(plain, i, plain.len() - i)
+            if out.len() > 0
+            {
+                out = out + " "
+            }
+            out = out + plain
+        }
+        if out.len() >= limit
+        {
+            stop = true
+        }
+    }
+    r> out
+}

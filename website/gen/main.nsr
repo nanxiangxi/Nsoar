@@ -1,0 +1,601 @@
+package main
+impt "fmt"
+impt "json"
+impt "os"
+impt "sort"
+impt "strlib"
+
+// ============================================================================
+// sitegen —— Nsoar 网站静态生成器（用 Nsoar 编写，自举验证）
+//
+// 用法：nsoar run . <content 根目录> <输出目录>
+//
+// content 目录布局（每种语言一个子目录，由 website/site.conf 的 langs 决定）：
+//   content/zh/index.md  download.md  guide/...  stdlib/...
+//   content/en/index.md  download.md  ...
+//
+// 生成结果：
+//   dist/<lang>/...            每语言独立站点（导航/搜索/统计都按语言）
+//   dist/search-index-<lang>.js
+//   dist/index.html            根跳转页（→ 默认语言）
+//   dist/style.css 等          共享静态资源
+// ============================================================================
+
+fn main()
+{
+    val argc := os.ArgCount()
+    val mut contentRoot := "../content"
+    val mut outRoot := "../dist"
+    if argc >= 2
+    {
+        contentRoot = os.Arg(1)
+    }
+    if argc >= 3
+    {
+        outRoot = os.Arg(2)
+    }
+    if !os.IsDir(contentRoot)
+    {
+        val msg := "错误: 找不到内容目录 " + contentRoot
+        fmt.Println(msg)
+        os.Exit(1)
+    }
+
+    val confPath := os.PathJoin("..", "site.conf")
+    if !loadSiteConf(confPath)
+    {
+        val msg := "警告: 未找到 site.conf（" + confPath + "），按单语言处理"
+        fmt.Println(msg)
+    }
+    val line1 := "[sitegen] content=" + contentRoot + " langs=" + fmt.ToString(Langs.len())
+    fmt.Println(line1)
+
+    if os.IsDir(outRoot)
+    {
+        os.RemoveAll(outRoot)
+    }
+    if !os.MkdirAll(outRoot)
+    {
+        val msg := "错误: 无法创建输出目录 " + outRoot
+        fmt.Println(msg)
+        os.Exit(1)
+    }
+
+    // 共享静态资源（置站点根；各语言页面用相对前缀引用）
+    val assets := []string{"logo.svg", "logo-square.svg", "logo-dark.svg", "search.js", "theme.js", "style.css", "highlight.js", "install.js"}
+    for a in assets
+    {
+        val src := os.PathJoin("..", a)
+        if os.IsFile(src)
+        {
+            val dst := os.PathJoin(outRoot, a)
+            os.CopyFile(src, dst)
+        }
+    }
+
+    // 每语言分别生成
+    for li, lang in Langs
+    {
+        genLang(contentRoot, outRoot, lang, li)
+    }
+
+    // 根跳转页 → 默认语言
+    val redir := rootRedirectHTML()
+    os.WriteFile(os.PathJoin(outRoot, "index.html"), redir)
+
+    val done := "[sitegen] 完成: " + outRoot + "/index.html"
+    fmt.Println(done)
+}
+
+// genLang 生成单语言站点（content/<lang>/** → dist/<lang>/**）。
+fn genLang(contentRoot string, outRoot string, lang string, langIdx i64)
+{
+    val docsDir := os.PathJoin(contentRoot, lang)
+    if !os.IsDir(docsDir)
+    {
+        val msg := "[sitegen] 跳过（无内容目录）: " + docsDir
+        fmt.Println(msg)
+        r>
+    }
+    resetPages()
+    currentDocs = docsDir
+    currentContentRoot = contentRoot
+    collectDir(docsDir, "")
+
+    val n := fmt.ToString(PagePaths.len())
+    val line := "[sitegen] " + lang + ": " + n + " 页"
+    fmt.Println(line)
+
+    val langOut := os.PathJoin(outRoot, lang)
+    if !os.MkdirAll(langOut)
+    {
+        val msg := "错误: 无法创建语言目录 " + langOut
+        fmt.Println(msg)
+        r>
+    }
+
+    // 搜索索引（每语言一份，置站点根：dist/search-index-<lang>.js）
+    val searchJS := searchIndexJS(docsDir)
+    val sp := os.PathJoin(outRoot, "search-index-" + lang + ".js")
+    os.WriteFile(sp, searchJS)
+
+    // 各内容页
+    for idx, p in PagePaths
+    {
+        val up := os.LocalToUtf8(p)
+        val srcPath := os.PathJoin(docsDir, p)
+        val content := os.ReadFile(srcPath)
+        val fm := splitFrontMatter(content)
+        val mut body := renderMarkdown(fm.body)
+        // 页面标题作为 H1（home 布局自带 hero；正文已有 # 标题时不重复）
+        if fm.layout != "home"
+        {
+            if !hasTopHeading(fm.body)
+            {
+                body = "<h1>" + htmlEscape(pageTitleAt(idx, up)) + "</h1>\n" + body
+            }
+        }
+        val outRel := hrefOf(up)
+        val rootPrefix := prefixFor(lang + "/" + outRel)
+        val section := topDirOf(up)
+        val mut toc := ""
+        val mut pager := ""
+        if !isStandaloneLayout(fm.layout)
+        {
+            toc = tocHTML(fm.body, lang)
+            pager = pagerHTML(idx, rootPrefix, lang, section)
+        }
+        val title := pageTitleAt(idx, up)
+        val html := pageHTML(lang, rootPrefix, outRel, title, body, toc, pager, fm.layout, section)
+        // D440：写盘路径用**本地编码**（PagePaths 原样），HTML 里的链接用 UTF-8
+        val nativeRel := hrefOf(p)
+        val outPath := os.PathJoin(langOut, nativeRel)
+        val outDir := os.PathDir(outPath)
+        if !os.IsDir(outDir)
+        {
+            os.MkdirAll(outDir)
+        }
+        os.WriteFile(outPath, html)
+    }
+}
+
+// resetPages 清空单语言收集状态（多语言循环用）。
+fn resetPages()
+{
+    PagePaths = []string{}
+    PageTitles = []string{}
+    PageHrefs = []string{}
+    PageLayouts = []string{}
+    PageSections = []string{}
+}
+
+// pageTitleAt 取第 idx 页标题（越界由守卫挡住，回退到文件名）。
+fn pageTitleAt(idx i64, up string) : string
+{
+    if idx >= 0
+    {
+        if idx < PageTitles.len()
+        {
+            r> PageTitles[idx]
+        }
+    }
+    r> strlib.TrimSuffix(pathBaseOf(up), ".md")
+}
+
+// rootRedirectHTML 站点根 index.html：跳转到默认语言。
+fn rootRedirectHTML() : string
+{
+    val mut target := DefaultLang
+    if target.len() == 0
+    {
+        if Langs.len() > 0
+        {
+            target = Langs[0]
+        }
+    }
+    val url := target + "/index.html"
+    val mut h := ""
+    h = h + "<!DOCTYPE html>\n<html lang=\"" + htmlLang(target) + "\">\n<head>\n"
+    h = h + "<meta charset=\"utf-8\">\n"
+    h = h + "<meta http-equiv=\"refresh\" content=\"0; url=" + url + "\">\n"
+    h = h + "<title>" + escapeAttr(SiteName) + "</title>\n"
+    h = h + "</head>\n<body>\n"
+    h = h + "<p><a href=\"" + url + "\">" + escapeAttr(SiteName) + " →</a></p>\n"
+    h = h + "</body>\n</html>\n"
+    r> h
+}
+
+// escapeAttr 属性转义（与 htmlEscape 同源，语义上用于 title/href 等）
+fn escapeAttr(s string) : string
+{
+    r> htmlEscape(s)
+}
+
+// dirLabel 目录段名 → 可读标题（01_语法 → 语法；guide → 指南/Guide）
+fn dirLabel(seg string, lang string) : string
+{
+    if seg == "guide"
+    {
+        if lang == "en"
+        {
+            r> "Guide"
+        }
+        r> "指南"
+    }
+    val idx := strlib.Index(seg, "_")
+    if idx >= 0 && idx < seg.len() - 1
+    {
+        val t := strlib.SubStr(seg, idx + 1, seg.len() - idx - 1)
+        r> t
+    }
+    r> seg
+}
+
+// sectionAt 第 idx 页所属的文档分区（越界回退 ""）。
+fn sectionAt(idx i64) : string
+{
+    if idx >= 0
+    {
+        if idx < PageSections.len()
+        {
+            r> PageSections[idx]
+        }
+    }
+    r> ""
+}
+
+// sidebarNav 侧边栏（按语言、按分区）：只列当前分区（section = 顶层目录）的页面。
+// 分区内按子目录分组（组标题取子目录名）；直接放在分区根目录的页面不分一组。
+// 链接前缀 = rootPrefix + lang + "/"，因为页面输出在 dist/<lang>/ 下。
+fn sidebarNav(rootPrefix string, lang string, section string) : string
+{
+    val mut h := ""
+    val mut label := ""
+    val mut title := ""
+    val mut href := ""
+    val mut depth := i64(1)
+    val mut lastDir := ""
+    val mut d := ""
+    val base := rootPrefix + lang + "/"
+    for idx, p in PagePaths
+    {
+        // 独立页（layout: home / page）不进侧栏导航
+        if idx >= 0
+        {
+            if idx < PageLayouts.len()
+            {
+                if isStandaloneLayout(PageLayouts[idx])
+                {
+                    continue
+                }
+            }
+        }
+        val up := os.LocalToUtf8(p)
+        if topDirOf(up) != section
+        {
+            continue
+        }
+        d = pathDirOf(up)
+        if d != lastDir
+        {
+            if d != section && d.len() > 0
+            {
+                label = dirLabel(pathBaseOf(d), lang)
+                h = h + "<li class=\"group\">" + htmlEscape(label) + "</li>\n"
+            }
+            lastDir = d
+        }
+        depth = pathDepth(up)
+        if idx >= 0
+        {
+            if idx < PageTitles.len()
+            {
+                if idx < PageHrefs.len()
+                {
+                    title = PageTitles[idx]
+                    href = PageHrefs[idx]
+                    if depth > 1
+                    {
+                        h = h + "<li class=\"sub\"><a href=\"" + base + href + "\">" + htmlEscape(title) + "</a></li>\n"
+                    }
+                    else
+                    {
+                        h = h + "<li><a href=\"" + base + href + "\">" + htmlEscape(title) + "</a></li>\n"
+                    }
+                }
+            }
+        }
+    }
+    r> h
+}
+
+// langSwitchHTML 语言切换器（顶栏右侧）。
+// 目标：同一页面在其它语言下的路径；该语言无此页 → 落到该语言首页。
+fn langSwitchHTML(rootPrefix string, lang string, outRel string) : string
+{
+    if Langs.len() <= 1
+    {
+        r> ""
+    }
+    val mut h := ""
+    h = h + "<details class=\"langmenu\">\n"
+    h = h + "<summary>" + htmlEscape(langLabel(lang)) + "</summary>\n"
+    h = h + "<ul>\n"
+    val mut targetMd := ""
+    val mut exists := false
+    for idx, l in Langs
+    {
+        if l == lang
+        {
+            h = h + "<li><span class=\"lang-current\">" + htmlEscape(langLabel(l)) + "</span></li>\n"
+            continue
+        }
+        targetMd = strlib.TrimSuffix(outRel, ".html") + ".md"
+        exists = false
+        if currentContentRoot.len() > 0
+        {
+            val altPath := os.PathJoin(os.PathJoin(currentContentRoot, l), targetMd)
+            exists = os.IsFile(altPath)
+        }
+        if exists
+        {
+            h = h + "<li><a href=\"" + rootPrefix + l + "/" + outRel + "\">" + htmlEscape(langLabel(l)) + "</a></li>\n"
+        }
+        else
+        {
+            h = h + "<li><a href=\"" + rootPrefix + l + "/index.html\">" + htmlEscape(langLabel(l)) + "</a></li>\n"
+        }
+    }
+    h = h + "</ul>\n</details>\n"
+    r> h
+}
+
+// prefixFor 页面到站点根的相对路径前缀（'/' 个数 = 层级数）。
+fn prefixFor(outRel string) : string
+{
+    val mut prefix := ""
+    for chByte in outRel
+    {
+        if chByte == 47
+        {
+            prefix = prefix + "../"
+        }
+    }
+    r> prefix
+}
+
+// pageHTML 生成一页完整 HTML。
+// rootPrefix: 到 dist 根的相对前缀；outRel: 相对本语言根的输出路径（.html）；
+// section: 当前文档分区（侧栏只列本分区页面）。
+fn pageHTML(lang string, rootPrefix string, outRel string, title string, bodyHTML string, toc string, pager string, layout string, section string) : string
+{
+    val langBar := langSwitchHTML(rootPrefix, lang, outRel)
+    val mut h := ""
+    h = h + "<!DOCTYPE html>\n<html lang=\"" + htmlLang(lang) + "\">\n<head>\n"
+    h = h + "<meta charset=\"utf-8\">\n"
+    h = h + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+    val tEsc := htmlEscape(title)
+    val mut pageTitle := tEsc + " - " + escapeAttr(SiteName)
+    if title == SiteName
+    {
+        pageTitle = escapeAttr(SiteName)
+    }
+    h = h + "<title>" + pageTitle + "</title>\n"
+    h = h + "<link rel=\"icon\" href=\"" + rootPrefix + "logo-square.svg\">\n"
+    h = h + "<link rel=\"stylesheet\" href=\"" + rootPrefix + "style.css\">\n"
+    h = h + "<script>try{if(localStorage.getItem('nsoar-theme')==='dark')document.documentElement.classList.add('dark')}catch(e){}</script>\n"
+    h = h + "</head>\n<body data-root=\"" + rootPrefix + lang + "/\">\n"
+    val ann := announceFor(lang)
+    if ann.len() > 0
+    {
+        h = h + "<div class=\"announce\">" + htmlEscape(ann) + "</div>\n"
+    }
+    h = h + "<header class=\"topbar\">\n"
+    h = h + "<a class=\"brand\" href=\"" + rootPrefix + lang + "/index.html\">"
+    h = h + "<img src=\"" + rootPrefix + "logo.svg\" alt=\"" + escapeAttr(SiteName) + "\" width=\"30\" height=\"30\">"
+    h = h + "<span>" + escapeAttr(SiteName) + "</span></a>\n"
+    h = h + "<div class=\"search\">\n<input id=\"q\" type=\"search\" placeholder=\"" + htmlEscape(UiText(lang, "search.ph")) + "\" autocomplete=\"off\">\n<div id=\"results\" class=\"results\"></div>\n</div>\n"
+    h = h + topNavHTML(rootPrefix, lang)
+    h = h + "<button id=\"theme\" type=\"button\" data-dark=\"" + htmlEscape(UiText(lang, "theme.dark")) + "\" data-light=\"" + htmlEscape(UiText(lang, "theme.light")) + "\">" + htmlEscape(UiText(lang, "theme.btn")) + "</button>\n"
+    h = h + langBar
+    h = h + "</header>\n"
+    if layout == "home"
+    {
+        h = h + "<main class=\"home\">\n" + bodyHTML + "</main>\n"
+    }
+    else if layout == "page"
+    {
+        h = h + "<main class=\"page\">\n<article>\n" + bodyHTML + "</article>\n</main>\n"
+    }
+    else
+    {
+        h = h + "<div class=\"layout\">\n"
+        h = h + "<nav class=\"sidebar\">\n<ul class=\"nav\">\n"
+        h = h + sidebarNav(rootPrefix, lang, section)
+        h = h + "</ul>\n</nav>\n"
+        h = h + "<main class=\"content\">\n<article>\n" + bodyHTML + "</article>\n" + pager + "</main>\n"
+        if toc.len() > 0
+        {
+            h = h + "<aside class=\"toc-col\">\n" + toc + "</aside>\n"
+        }
+        h = h + "</div>\n"
+    }
+    h = h + "<footer class=\"footer\">" + htmlEscape(UiText(lang, "footer")) + "</footer>\n"
+    h = h + "<script src=\"" + rootPrefix + "search-index-" + lang + ".js\"></script>\n"
+    h = h + "<script src=\"" + rootPrefix + "search.js\"></script>\n"
+    h = h + "<script src=\"" + rootPrefix + "theme.js\"></script>\n"
+    h = h + "<script src=\"" + rootPrefix + "highlight.js\"></script>\n"
+    h = h + "<script src=\"" + rootPrefix + "install.js\"></script>\n"
+    h = h + "</body>\n</html>\n"
+    r> h
+}
+
+// topNavHTML 顶栏右侧的站点导航（来自 site.conf 的 nav / nav.<lang>）+ GitHub 图标。
+fn topNavHTML(rootPrefix string, lang string) : string
+{
+    val mut h := ""
+    val mut label := ""
+    val mut url := ""
+    val links := parseNavLinks(navRawFor(lang))
+    if links.len() > 0 || GithubURL.len() > 0
+    {
+        h = h + "<nav class=\"topnav\">\n"
+        for entry in links
+        {
+            label = navLabelOf(entry)
+            url = navUrlOf(entry)
+            if url.len() > 0
+            {
+                h = h + "<a href=\"" + rootPrefix + lang + "/" + url + "\">" + htmlEscape(label) + "</a>\n"
+            }
+        }
+        h = h + "</nav>\n"
+        if GithubURL.len() > 0
+        {
+            h = h + "<a class=\"gh\" href=\"" + escapeAttr(GithubURL) + "\" target=\"_blank\" rel=\"noopener\" aria-label=\"GitHub\">"
+            h = h + "<svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"currentColor\" aria-hidden=\"true\">"
+            h = h + "<path d=\"M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z\"/></svg>"
+            h = h + "</a>\n"
+        }
+    }
+    r> h
+}
+
+// pagerHTML 生成上一页 / 下一页导航（只在本文档分区内串联）。
+fn pagerHTML(idx i64, rootPrefix string, lang string, section string) : string
+{
+    val mut prevTitle := ""
+    val mut prevHref := ""
+    val mut nextTitle := ""
+    val mut nextHref := ""
+    val mut pi := idx - 1
+    val mut ni := idx + 1
+    // 跳过独立页（layout: home / page）与其他分区的页——上下页只在本分区内串联
+    val mut step := i64(0)
+    for step < PageLayouts.len()
+    {
+        if pi >= 0
+        {
+            if pi < PageLayouts.len()
+            {
+                if !isStandaloneLayout(PageLayouts[pi])
+                {
+                    if sectionAt(pi) == section
+                    {
+                        break
+                    }
+                }
+            }
+        }
+        pi = pi - 1
+        step = step + 1
+    }
+    step = 0
+    for step < PageLayouts.len()
+    {
+        if ni >= 0
+        {
+            if ni < PageLayouts.len()
+            {
+                if !isStandaloneLayout(PageLayouts[ni])
+                {
+                    if sectionAt(ni) == section
+                    {
+                        break
+                    }
+                }
+            }
+        }
+        ni = ni + 1
+        step = step + 1
+    }
+    if pi >= 0
+    {
+        if pi < PageTitles.len()
+        {
+            if pi < PageHrefs.len()
+            {
+                prevTitle = PageTitles[pi]
+                prevHref = PageHrefs[pi]
+            }
+        }
+    }
+    if ni >= 0
+    {
+        if ni < PageTitles.len()
+        {
+            if ni < PageHrefs.len()
+            {
+                nextTitle = PageTitles[ni]
+                nextHref = PageHrefs[ni]
+            }
+        }
+    }
+    val base := rootPrefix + lang + "/"
+    val mut h := ""
+    if prevHref.len() > 0 || nextHref.len() > 0
+    {
+        h = h + "<nav class=\"pager\">\n"
+        if prevHref.len() > 0
+        {
+            h = h + "<a class=\"pager-prev\" href=\"" + base + prevHref + "\"><span class=\"pager-label\">" + htmlEscape(UiText(lang, "pager.prev")) + "</span><span class=\"pager-title\">" + htmlEscape(prevTitle) + "</span></a>\n"
+        }
+        if nextHref.len() > 0
+        {
+            h = h + "<a class=\"pager-next\" href=\"" + base + nextHref + "\"><span class=\"pager-label\">" + htmlEscape(UiText(lang, "pager.next")) + "</span><span class=\"pager-title\">" + htmlEscape(nextTitle) + "</span></a>\n"
+        }
+        h = h + "</nav>\n"
+    }
+    r> h
+}
+
+// searchIndexJS 生成客户端搜索索引（window.NSOAR_SEARCH = [...]）。
+// 用 std json 构造——顺带压测 json.Stringify 的转义与 UTF-8 处理。
+fn searchIndexJS(docsRoot string) : string
+{
+    val mut items []json.Value = []
+    val mut content := ""
+    val mut x := ""
+    val mut t := ""
+    val mut u := ""
+    val mut guarded := false
+    for idx, p in PagePaths
+    {
+        guarded = false
+        if idx >= 0
+        {
+            if idx < PageTitles.len()
+            {
+                if idx < PageHrefs.len()
+                {
+                    t = PageTitles[idx]
+                    u = PageHrefs[idx]
+                    guarded = true
+                }
+            }
+        }
+        if guarded
+        {
+            content = os.ReadFile(os.PathJoin(docsRoot, p))
+            x = excerptOf(splitFrontMatter(content).body, 240)
+            val fields map[string]json.Value = {"t": json.Value.Str(t), "u": json.Value.Str(u), "x": json.Value.Str(x)}
+            items.push(json.Value.Obj(fields))
+        }
+    }
+    val arr := json.Value.Arr(items)
+    r> "window.NSOAR_SEARCH = " + json.Stringify(arr) + ";\n"
+}
+
+// hasTopHeading 正文里是否已有 H1（`# ...`）——有则不再自动补页面标题。
+fn hasTopHeading(src string) : bool
+{
+    val lines := strlib.Split(src, "\n")
+    for line in lines
+    {
+        if headingLevelOf(strlib.Trim(line)) == 1
+        {
+            r> true
+        }
+    }
+    r> false
+}

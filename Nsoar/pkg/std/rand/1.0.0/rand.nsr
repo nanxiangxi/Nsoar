@@ -1,0 +1,128 @@
+package rand
+
+// ============================================================================
+// rand —— 伪随机数（xorshift64*，纯 Nsoar）
+//
+//   val r := rand.New(seed)      // 独立实例，适合并发/可复现实验
+//   r.Int()                      // [0, 2^63)
+//   r.Intn(100)                  // [0, n)
+//   r.Float()                    // [0, 1)
+//
+//   rand.Seed(s)                 // 包级默认实例
+//   rand.Int() / rand.Intn(n) / rand.Float() / rand.Bool()
+//
+// 算法与状态：单个 u64 xorshift64*，周期 2^64-1。**不是密码学安全**；
+// 安全场景请用平台 TLS/加密库的随机源。
+// ============================================================================
+
+// 非零初始种子（xorshift 状态 0 会永远产出 0）。
+val DefaultSeed u64 = u64(88172645463325252)
+
+struct Rng
+{
+    state u64
+}
+
+impl Rng
+{
+    fn New(seed i64) : Rng
+    {
+        val mut s := u64(seed)
+        if s == u64(0)
+        {
+            s = DefaultSeed
+        }
+        r> Rng { state: s }
+    }
+
+    // NextU64 返回下一个 64 位随机值。
+    fn self mut NextU64() : u64
+    {
+        val mut x := self.state
+        x = x ^ (x >> 12)
+        x = x ^ (x << 25)
+        x = x ^ (x >> 27)
+        self.state = x
+        r> x * u64(2685821657736338717)
+    }
+
+    // Int 返回 [0, 2^63) 的随机整数。
+    fn self mut Int() : i64
+    {
+        r> i64(self.NextU64() >> 1)
+    }
+
+    // Intn 返回 [0, n) 的随机整数；n <= 0 时返回 0。
+    fn self mut Intn(n i64) : i64
+    {
+        if n <= 0
+        {
+            r> 0
+        }
+        r> i64(self.NextU64() % u64(n))
+    }
+
+    // Float 返回 [0, 1) 的随机浮点。
+    fn self mut Float() : f64
+    {
+        r> f64(self.NextU64() >> 11) / 9007199254740992.0
+    }
+
+    // Bool 返回随机布尔值。
+    fn self mut Bool() : bool
+    {
+        r> (self.NextU64() & u64(1)) == u64(1)
+    }
+}
+
+// 包级默认实例的状态。全局共享写入由编译器插入隐藏锁（数据竞争证明）。
+val mut defaultState u64 = DefaultSeed
+
+fn nextDefault() : u64
+{
+    val mut x := defaultState
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    defaultState = x
+    r> x * u64(2685821657736338717)
+}
+
+// Seed 重置包级默认实例。
+fn Seed(seed i64)
+{
+    val mut s := u64(seed)
+    if s == u64(0)
+    {
+        s = DefaultSeed
+    }
+    defaultState = s
+}
+
+// Int 返回 [0, 2^63) 的随机整数（包级默认实例）。
+fn Int() : i64
+{
+    r> i64(nextDefault() >> 1)
+}
+
+// Intn 返回 [0, n) 的随机整数（包级默认实例）。
+fn Intn(n i64) : i64
+{
+    if n <= 0
+    {
+        r> 0
+    }
+    r> i64(nextDefault() % u64(n))
+}
+
+// Float 返回 [0, 1) 的随机浮点（包级默认实例）。
+fn Float() : f64
+{
+    r> f64(nextDefault() >> 11) / 9007199254740992.0
+}
+
+// Bool 返回随机布尔值（包级默认实例）。
+fn Bool() : bool
+{
+    r> (nextDefault() & u64(1)) == u64(1)
+}

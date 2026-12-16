@@ -1,0 +1,1261 @@
+package strlib
+
+// ============================================================================
+// string 标准库 — 字符串操作
+//
+// 设计原则：
+//   1. 编译器内置支持：所有操作直接调用运行时
+//   2. 泛型约束：Display 接口用于类型转换
+//   3. 零运行时开销：单态化生成特化代码
+// ============================================================================
+
+// 内部指令声明（由运行时实现）
+intrinsic fn __string_len(s string) : i64
+intrinsic fn __string_at(s string, index i64) : string
+intrinsic fn __string_byte_at(s string, index i64) : i64
+intrinsic fn __string_substr(s string, start i64, len i64) : string
+intrinsic fn __string_index(s string, substr string) : i64
+intrinsic fn __string_cmp(a string, b string) : i64
+intrinsic fn __string_eq(a string, b string) : bool
+intrinsic fn __string_to_float(s string) : f64
+
+// ============================================================================
+// 字符串操作函数
+// ============================================================================
+
+// Len 返回字符串长度
+fn Len(s string) : i64 {
+    r> __string_len(s)
+}
+
+// At 返回指定位置的字符（作为单字符字符串）
+fn At(s string, index i64) : string {
+    r> __string_at(s, index)
+}
+
+// ByteAt 返回指定位置字节的数值（0–255；越界 panic）
+fn ByteAt(s string, index i64) : i64 {
+    r> __string_byte_at(s, index)
+}
+
+// SubStr 返回子串
+fn SubStr(s string, start i64, len i64) : string {
+    r> __string_substr(s, start, len)
+}
+
+// Index 返回子串首次出现的位置（未找到返回 -1）
+fn Index(s string, substr string) : i64 {
+    r> __string_index(s, substr)
+}
+
+// Compare 比较字符串（-1: a<b, 0: a==b, 1: a>b）
+fn Compare(a string, b string) : i64 {
+    r> __string_cmp(a, b)
+}
+
+// Equal 判断字符串是否相等
+fn Equal(a string, b string) : bool {
+    r> __string_eq(a, b)
+}
+
+// ============================================================================
+// 以下函数为 Nsoar 实现（运行时自举，D211）——算法不依赖 C 运行时。
+//
+// 性能要求：与 C 版同为 O(n)。**不能用 `out = out + c` 逐字节拼接**
+// （每轮重新分配并拷贝整串 → O(n^2)，20KB 字符串实测 16ms）；正确做法是
+// 累积到 []string 后一次性 Join（实测 0ms）。
+// ============================================================================
+
+// Contains 判断是否包含子串
+fn Contains(s string, substr string) : bool {
+    r> Index(s, substr) >= 0
+}
+
+// StartsWith 判断是否以指定前缀开头
+fn StartsWith(s string, prefix string) : bool {
+    val plen := prefix.len()
+    if plen > s.len()
+    {
+        r> false
+    }
+    r> SubStr(s, 0, plen) == prefix
+}
+
+// EndsWith 判断是否以指定后缀结尾
+fn EndsWith(s string, suffix string) : bool {
+    val slen := s.len()
+    val xlen := suffix.len()
+    if xlen > slen
+    {
+        r> false
+    }
+    r> SubStr(s, slen - xlen, xlen) == suffix
+}
+
+// ToLower 转换为小写（ASCII 字母；非 ASCII 字节原样保留）。
+// Nsoar 实现（运行时自举 D213/D216）：与 C 版同构——一次分配 + 逐字节
+// 就地改写 + mem.stringFrom。此前的 `SubStr + Join` 写法每个字节都要
+// 新建字符串对象，比缓冲版慢 69 倍（40KB：320ms → 4.6ms）。
+fn ToLower(s string) : string {
+    val n := s.len()
+    if n == 0
+    {
+        r> ""
+    }
+    val buf := mem.alloc(n + 1)
+    val mut i := 0
+    for i < n
+    {
+        val b := ByteAt(s, i)
+        val slot := buf.offset(i).cast<i8>()
+        if b >= 0x41 && b <= 0x5A
+        {
+            slot.store(i8(b + 32))
+        }
+        else
+        {
+            slot.store(i8(b))
+        }
+        i = i + 1
+    }
+    val out := mem.stringFrom(buf, n)
+    mem.free(buf)
+    r> out
+}
+
+// ToUpper 转换为大写（ASCII 字母；非 ASCII 字节原样保留）。实现同 ToLower。
+fn ToUpper(s string) : string {
+    val n := s.len()
+    if n == 0
+    {
+        r> ""
+    }
+    val buf := mem.alloc(n + 1)
+    val mut i := 0
+    for i < n
+    {
+        val b := ByteAt(s, i)
+        val slot := buf.offset(i).cast<i8>()
+        if b >= 0x61 && b <= 0x7A
+        {
+            slot.store(i8(b - 32))
+        }
+        else
+        {
+            slot.store(i8(b))
+        }
+        i = i + 1
+    }
+    val out := mem.stringFrom(buf, n)
+    mem.free(buf)
+    r> out
+}
+
+// byteRaw 读取字节值（0–255），**零调用**：mem.dataOf + load i8 展开为
+// 纯 gep + load。ByteAt 是一次运行时函数调用，在逐字节扫描（Trim/Split）
+// 的热点里慢一个数量级（D216）。
+fn byteRaw(s string, i i64) : i64 {
+    r> i64(mem.dataOf(s).offset(i).cast<i8>().load()) & 0xFF
+}
+
+// utf8Decode 从 pos 起解码一个 UTF-8 码点，返回 (字节宽度, 码点)。
+// 非法序列或剩余字节不足时返回 (0, 0)。
+fn utf8Decode(s string, pos i64, remain i64) : (i64, i64)
+{
+    if remain <= 0
+    {
+        r> 0, 0
+    }
+    val b := byteRaw(s, pos)
+    if b < 0x80
+    {
+        r> 1, b
+    }
+    val mut w := 0
+    val mut v := 0
+    if (b & 0xE0) == 0xC0
+    {
+        w = 2
+        v = b & 0x1F
+    }
+    else if (b & 0xF0) == 0xE0
+    {
+        w = 3
+        v = b & 0x0F
+    }
+    else if (b & 0xF8) == 0xF0
+    {
+        w = 4
+        v = b & 0x07
+    }
+    else
+    {
+        r> 0, 0
+    }
+    if remain < w
+    {
+        r> 0, 0
+    }
+    val mut i := 1
+    for i < w
+    {
+        val c := byteRaw(s, pos + i)
+        if (c & 0xC0) != 0x80
+        {
+            r> 0, 0
+        }
+        v = (v << 6) | (c & 0x3F)
+        i = i + 1
+    }
+    r> w, v
+}
+
+// RuneAt 解码 s 中从字节下标 i 起的一个 UTF-8 码点，返回 (字节宽度, 码点)。
+//
+// 这是 utf8Decode 的**公开版本**：编译器自举时扫描源码需要按码点前进，
+// 而逐字节判断前导位在调用方重复实现容易出错。非法序列/越界返回 (0, 0)，
+// 调用方应自行决定如何恢复（编译器选择按单字节吞掉并替换为 U+FFFD）。
+//
+// 用法：
+//
+//	val w, cp := strlib.RuneAt(src, i)
+//	if w <= 0 { /* 非法字节，前进 1 字节 */ }
+fn RuneAt(s string, i i64) : (i64, i64) {
+    if i < 0 || i >= s.len()
+    {
+        r> 0, 0
+    }
+    val w, cp := utf8Decode(s, i, s.len() - i)
+    r> w, cp
+}
+// FromRune 把 Unicode 码点编码为 UTF-8 字符串。
+//
+// 与 RuneAt 互为逆运算。编译器自举扫描源码时用它把码点还原成字符串
+// （字符串字面量内容、ILLEGAL token 等）。
+//
+// 实现：按 UTF-8 前导位分段，逐字节写进 mem.alloc 的缓冲区，
+// 再交给 mem.stringFrom 建字符串（与 ToLower 同一套底层原语）。
+fn FromRune(cp i64) : string {
+    if cp < 0
+    {
+        cp = 0xFFFD // 非法码点按替换字符处理
+    }
+    val w := runeWidth(cp)
+    val buf := mem.alloc(w + 1)
+    if w == 1
+    {
+        buf.offset(0).cast<i8>().store(i8(cp))
+    }
+    else if w == 2
+    {
+        buf.offset(0).cast<i8>().store(i8(0xC0 | (cp >> 6)))
+        buf.offset(1).cast<i8>().store(i8(0x80 | (cp & 0x3F)))
+    }
+    else if w == 3
+    {
+        buf.offset(0).cast<i8>().store(i8(0xE0 | (cp >> 12)))
+        buf.offset(1).cast<i8>().store(i8(0x80 | ((cp >> 6) & 0x3F)))
+        buf.offset(2).cast<i8>().store(i8(0x80 | (cp & 0x3F)))
+    }
+    else
+    {
+        buf.offset(0).cast<i8>().store(i8(0xF0 | (cp >> 18)))
+        buf.offset(1).cast<i8>().store(i8(0x80 | ((cp >> 12) & 0x3F)))
+        buf.offset(2).cast<i8>().store(i8(0x80 | ((cp >> 6) & 0x3F)))
+        buf.offset(3).cast<i8>().store(i8(0x80 | (cp & 0x3F)))
+    }
+    val out := mem.stringFrom(buf, w)
+    mem.free(buf)
+    r> out
+}
+
+// runeWidth 返回码点编码为 UTF-8 所需的字节数。
+fn runeWidth(cp i64) : i64 {
+    if cp < 0x80
+    {
+        r> 1
+    }
+    if cp < 0x800
+    {
+        r> 2
+    }
+    if cp < 0x10000
+    {
+        r> 3
+    }
+    r> 4
+}
+
+// RuneCount 返回字符串的 Unicode 码点个数（不是字节数）。
+fn RuneCount(s string) : i64 {
+    val mut n := 0
+    val mut i := 0
+    val total := s.len()
+    for i < total
+    {
+        val w, cp := utf8Decode(s, i, total - i)
+        if w <= 0
+        {
+            i = i + 1
+        }
+        else
+        {
+            i = i + w
+        }
+        n = n + 1
+    }
+    r> n
+}
+
+// isUnicodeSpace 判断码点是否属于空白集合（ASCII + 常见全角/窄空格）。
+fn isUnicodeSpace(cp i64) : bool
+{
+    if cp == 0x09 || cp == 0x0A || cp == 0x0B || cp == 0x0C || cp == 0x0D || cp == 0x20
+    {
+        r> true
+    }
+    if cp == 0x85 || cp == 0xA0 || cp == 0x1680
+    {
+        r> true
+    }
+    if cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000
+    {
+        r> true
+    }
+    r> cp >= 0x2000 && cp <= 0x200A
+}
+
+// Trim 去除首尾 Unicode 空白（Nsoar 实现，运行时自举 D211）。
+// 逐码点判定：先正向跳过前导空白，再从末尾回退到码点起点跳过尾随空白。
+fn Trim(s string) : string {
+    val total := s.len()
+    val mut start := 0
+    val mut end := total
+    for start < end
+    {
+        val w, cp := utf8Decode(s, start, end - start)
+        if w == 0 || !isUnicodeSpace(cp)
+        {
+            break
+        }
+        start = start + w
+    }
+    for end > start
+    {
+        val mut cpStart := end - 1
+        for cpStart > start
+        {
+            if (byteRaw(s, cpStart) & 0xC0) != 0x80
+            {
+                break
+            }
+            cpStart = cpStart - 1
+        }
+        val w, cp := utf8Decode(s, cpStart, end - cpStart)
+        if w == 0 || cpStart + w != end || !isUnicodeSpace(cp)
+        {
+            break
+        }
+        end = cpStart
+    }
+    r> SubStr(s, start, end - start)
+}
+
+// matchAt 判断 s 从 pos 起是否与 pat 逐字节相同（不分配字符串）。
+// 用于 Split/Replace 的内部匹配——用 SubStr 逐位比较会每步分配一个新串，
+// 实测比逐字节比较慢 4 倍。
+fn matchAt(s string, pos i64, pat string) : bool {
+    val plen := pat.len()
+    // mem.dataOf + load 是**零调用**的字节读取（纯 gep + load i8），
+    // 而 ByteAt 每次都是一次运行时函数调用——在多字节前缀匹配里
+    // 后者慢一个数量级（Split/Replace 的热点，D216）。
+    val sp := mem.dataOf(s)
+    val pp := mem.dataOf(pat)
+    val mut i := 0
+    for i < plen
+    {
+        if sp.offset(pos + i).cast<i8>().load() != pp.offset(i).cast<i8>().load()
+        {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// Split 按分隔符分割为字符串数组（每片独立 rc=1；sep 为空按字节分割；保留空尾片）
+// Nsoar 实现（运行时自举 D211）：O(n+m)，实测吞吐高于原 C 版。
+fn Split(s string, sep string) : []string {
+    val slen := s.len()
+    val seplen := sep.len()
+    if seplen == 0
+    {
+        val mut all := []string{}
+        val mut i := 0
+        for i < slen
+        {
+            all.push(SubStr(s, i, 1))
+            i = i + 1
+        }
+        r> all
+    }
+    val mut out := []string{}
+    val mut start := 0
+    val mut pos := 0
+    for pos + seplen <= slen
+    {
+        if matchAt(s, pos, sep)
+        {
+            out.push(SubStr(s, start, pos - start))
+            start = pos + seplen
+            pos = start
+        }
+        else
+        {
+            pos = pos + 1
+        }
+    }
+    out.push(SubStr(s, start, slen - start))
+    r> out
+}
+
+// Join 用 sep 拼接字符串数组为新字符串（Nsoar 实现，运行时自举 D213/D216）。
+//
+// 与 C 版同构：算总长 → 一次 mem.alloc → 逐元素 mem.copy → mem.stringFrom。
+// 性能要点（实测 500 轮 × 1000 元素，快于原 C 版）：
+//   ① 分隔符指针在循环外取一次（`mem.dataOf` 每次调用都会新建字面量对象，
+//      即便字面量已是静态对象，gep 也在循环里重复）；
+//   ② 长度 1 的分隔符走专门分支——常量长度 1 的 mem.copy 会被编译器内联成
+//      单条 load/store，运行期长度则走真实函数调用（约 29ns/次）。
+fn Join(arr []string, sep string) : string {
+    val n := arr.len()
+    if n == 0
+    {
+        r> ""
+    }
+    val sl := sep.len()
+    val mut total := 0
+    for e in arr
+    {
+        total = total + e.len()
+    }
+    if n > 1
+    {
+        total = total + sl * (n - 1)
+    }
+    val buf := mem.alloc(total + 1)
+    val sepp := mem.dataOf(sep)
+    val mut w := 0
+    val mut cnt := 0
+    if sl == 1
+    {
+        for e in arr
+        {
+            if cnt > 0
+            {
+                mem.copy(buf.offset(w), sepp, 1)
+                w = w + 1
+            }
+            val el := e.len()
+            if el > 0
+            {
+                mem.copy(buf.offset(w), mem.dataOf(e), el)
+                w = w + el
+            }
+            cnt = cnt + 1
+        }
+    }
+    else
+    {
+        for e in arr
+        {
+            if cnt > 0 && sl > 0
+            {
+                mem.copy(buf.offset(w), sepp, sl)
+                w = w + sl
+            }
+            val el := e.len()
+            if el > 0
+            {
+                mem.copy(buf.offset(w), mem.dataOf(e), el)
+                w = w + el
+            }
+            cnt = cnt + 1
+        }
+    }
+    val out := mem.stringFrom(buf, w)
+    mem.free(buf)
+    r> out
+}
+
+// replaceImpl 替换实现：limit < 0 全部替换，limit > 0 只换前 limit 个。
+// Nsoar 实现（运行时自举 D211）：累积到 []string 后一次 Join（O(n)）；
+// 逐次 `out = out + piece` 会退化为 O(n^2)（见 §10.3）。
+
+// replaceByte 单字节模式的替换实现（old 长度为 1，最常见）。
+//
+// 通用实现每组位置都要跑一遍「按 old 长度循环」的内层匹配，单字节模式下
+// 那套循环进出开销占了大头（实测每输入字节约 14 条指令）。这里直接按字节
+// 比较：两遍扫描各只剩「取字节 + 比较 + 自增」。
+fn replaceByte(s string, old string, neu string, limit i64) : string {
+    val slen := s.len()
+    val nlen := neu.len()
+    val sp := mem.dataOf(s)
+    val np := mem.dataOf(neu)
+    val needle := mem.dataOf(old).cast<u8>().load()
+
+    val mut hits := 0
+    val mut scan := 0
+    for scan < slen
+    {
+        if sp.offset(scan).cast<u8>().load() == needle
+        {
+            hits = hits + 1
+        }
+        scan = scan + 1
+    }
+    if hits == 0
+    {
+        r> s
+    }
+    val total := slen + hits * (nlen - 1)
+    val bufStr := mem.allocString(total)
+    val buf := mem.dataOf(bufStr)
+    val mut r := 0
+    val mut pos := 0
+    val mut w := 0
+    val mut done := 0
+    for pos < slen
+    {
+        if (limit < 0 || done < limit) && sp.offset(pos).cast<u8>().load() == needle
+        {
+            val segLen := pos - r
+            if segLen > 0
+            {
+                mem.copy(buf.offset(w), sp.offset(r), segLen)
+                w = w + segLen
+            }
+            if nlen > 0
+            {
+                mem.copy(buf.offset(w), np, nlen)
+                w = w + nlen
+            }
+            r = pos + 1
+            pos = r
+            done = done + 1
+        }
+        else
+        {
+            pos = pos + 1
+        }
+    }
+    val tailLen := slen - r
+    if tailLen > 0
+    {
+        mem.copy(buf.offset(w), sp.offset(r), tailLen)
+    }
+    r> bufStr
+}
+
+fn replaceImpl(s string, old string, neu string, limit i64) : string {
+    val olen := old.len()
+    if olen == 0
+    {
+        r> s
+    }
+    val slen := s.len()
+    val nlen := neu.len()
+    // **两遍扫描 + 一次分配**（与 Go 的 strings.ReplaceAll 同构）。
+    //
+    // 原实现用 `parts []string` + `SubStr` + `Join`：每段替换都创建一个
+    // 独立字符串对象（rc=1，各一次 malloc），再由 Join 拼接一次——共 3 次
+    // 分配 + 多次拷贝。实测 strings 基准（10 万次 replace）慢于 Go 3x。
+    //
+    // 现在：第一遍只统计命中次数（纯比较，不分配），第二遍一次性分配
+    // 最终长度的 buffer 并直接写入。
+    val mut hits := 0
+    val mut scan := 0
+    for scan + olen <= slen
+    {
+        if (limit < 0 || hits < limit) && matchAt(s, scan, old)
+        {
+            hits = hits + 1
+            scan = scan + olen
+        }
+        else
+        {
+            scan = scan + 1
+        }
+    }
+    if hits == 0
+    {
+        r> s
+    }
+    val total := slen + hits * (nlen - olen)
+    // **一次分配直接构造最终字符串**（rc=1 + len + 数据段）。
+    //
+    // 不走 mem.stringFrom：它是「复制」语义（内部再分配一块并拷进去），
+    // 那样每次 replace 要分配两次并多拷一遍——实测比 Go 慢 1.6x。
+    // 这里按字符串布局 [rc:8][len:8][bytes...] 自己写头，数据段直接
+    // 作为写入目标，零多余拷贝。
+    val bufStr := mem.allocString(total)
+    val buf := mem.dataOf(bufStr)
+    val sp := mem.dataOf(s)
+    val op := mem.dataOf(old)
+    val np := mem.dataOf(neu)
+    val mut r := 0
+    val mut pos := 0
+    val mut w := 0
+    val mut done := 0
+    for pos + olen <= slen
+    {
+        if (limit < 0 || done < limit) && matchAt(s, pos, old)
+        {
+            // 复制 [r, pos) 段
+            val segLen := pos - r
+            if segLen > 0
+            {
+                mem.copy(buf.offset(w), sp.offset(r), segLen)
+                w = w + segLen
+            }
+            // 写入替换串
+            if nlen > 0
+            {
+                mem.copy(buf.offset(w), np, nlen)
+                w = w + nlen
+            }
+            r = pos + olen
+            pos = r
+            done = done + 1
+        }
+        else
+        {
+            pos = pos + 1
+        }
+    }
+    // 尾部剩余
+    val tailLen := slen - r
+    if tailLen > 0
+    {
+        mem.copy(buf.offset(w), sp.offset(r), tailLen)
+        w = w + tailLen
+    }
+    // mem.allocString 已写好 NUL 终止；bufStr 就是最终字符串
+    r> bufStr
+}
+
+// Replace 将所有出现的 old 替换为 neu（old 为空返回原串）
+fn Replace(s string, old string, neu string) : string {
+    // 单字节 old 走专用实现：省掉一层调用与通用内层匹配循环（最常见形态）。
+    if old.len() == 1
+    {
+        r> replaceByte(s, old, neu, -1)
+    }
+    r> replaceImpl(s, old, neu, -1)
+}
+
+// ReplaceFirst 仅替换首个出现的 old（old 为空返回原串）
+fn ReplaceFirst(s string, old string, neu string) : string {
+    if old.len() == 1
+    {
+        r> replaceByte(s, old, neu, 1)
+    }
+    r> replaceImpl(s, old, neu, 1)
+}
+
+// ToInt 字符串转整数（整串严格解析；非法或溢出返回 0）。
+// Nsoar 实现（运行时自举 D211）：用 u64 累加，溢出与 INT64_MIN 特例
+// 与 C 版逐项一致。
+fn ToInt(s string) : i64 {
+    val n := s.len()
+    if n == 0
+    {
+        r> 0
+    }
+    val mut i := 0
+    val mut negative := false
+    val c0 := ByteAt(s, 0)
+    if c0 == 0x2D
+    {
+        negative = true
+        i = 1
+    }
+    else if c0 == 0x2B
+    {
+        i = 1
+    }
+    if i >= n
+    {
+        r> 0
+    }
+    // 上限：负数允许 2^63（INT64_MIN），正数为 2^63 - 1
+    // 2^63 无法写成字面量（源码字面量上限是 i64），用移位构造。
+    val mut limit u64 = (u64(1) << 63) - 1
+    if negative
+    {
+        limit = u64(1) << 63
+    }
+    val mut result u64 = 0
+    for i < n
+    {
+        val b := ByteAt(s, i)
+        if b < 0x30 || b > 0x39
+        {
+            r> 0
+        }
+        val digit := u64(b - 0x30)
+        if result > (limit - digit) / 10
+        {
+            r> 0
+        }
+        result = result * 10 + digit
+        i = i + 1
+    }
+    if negative
+    {
+        // -(i64)result；result == 2^63 时取负回绕为 INT64_MIN（与 C 一致）
+        r> 0 - i64(result)
+    }
+    r> i64(result)
+}
+
+// ToFloat 字符串转浮点数（严格整串解析；非法返回 0）
+fn ToFloat(s string) : f64 {
+    r> __string_to_float(s)
+}
+
+// ============================================================================
+// StringBuilder：增量拼接字符串（D310）
+//
+// 为什么需要：`s = s + x` 每次都要分配 + 拷贝整个前缀 → O(n²)。
+// 实测 10 万次拼接 81 秒（`out = out + "define i64 @f"` 这类代码生成模式），
+// 而「收集到 []string 再 Join」是 O(n)，同样工作量 0ms——**8 万倍差距**。
+// 编译器/序列化/日志这类「循环里不断追加」的场景必须用它。
+//
+//   val mut sb := strlib.NewBuilder()
+//   sb.Push("define i64 @f")
+//   sb.Push(fmt.ToString(i))
+//   sb.Push("(i64 %a) {\n")
+//   val text := sb.Build()
+//
+// 内部只做 append 到 []string，Build 时一次性分配 + 拷贝。
+// ============================================================================
+struct Builder {
+    parts []string
+}
+
+// NewBuilder 创建空构建器
+fn NewBuilder() : Builder {
+    r> Builder { parts: [] }
+}
+
+impl Builder {
+    // Push 追加一段（不做拷贝：字符串是 ARC，转移一份引用即可）
+    fn self mut Push(s string) {
+        self.parts.push(s)
+    }
+
+    // Len 已追加的段数
+    fn self Len() : i64 {
+        r> self.parts.len()
+    }
+
+    // Size 已追加内容的总字节数（不含分隔符）
+    fn self Size() : i64 {
+        val mut n := 0
+        val mut i := 0
+        for i < self.parts.len() {
+            n = n + self.parts[i].len()
+            i = i + 1
+        }
+        r> n
+    }
+
+    // Build 拼成一个字符串（O(n)）；构建器本身可继续使用
+    fn self Build() : string {
+        r> Join(self.parts, "")
+    }
+
+    // BuildSep 用分隔符拼成一个字符串
+    fn self BuildSep(sep string) : string {
+        r> Join(self.parts, sep)
+    }
+
+    // Reset 清空（保留已分配的段数组容量）
+    fn self mut Reset() {
+        self.parts = []
+    }
+}
+
+// Fields 按空白（空格/制表/换行）拆分字符串，忽略连续空白与首尾空白。
+// 等价 Go 的 strings.Fields。
+fn Fields(s string) : []string {
+    val mut out []string = []
+    val mut start := 0 - 1
+    val mut i := 0
+    for i < s.len()
+    {
+        val c := ByteAt(s, i)
+        val isSpace := c == 32 || c == 9 || c == 10 || c == 13
+        if isSpace
+        {
+            if start >= 0
+            {
+                out.push(SubStr(s, start, i - start))
+                start = 0 - 1
+            }
+        }
+        else
+        {
+            if start < 0
+            {
+                start = i
+            }
+        }
+        i = i + 1
+    }
+    if start >= 0
+    {
+        out.push(SubStr(s, start, s.len() - start))
+    }
+    r> out
+}
+
+// LastIndex 子串最后一次出现的下标（未找到返回 -1）。对应 Go 的 strings.LastIndex。
+fn LastIndex(s string, substr string) : i64 {
+    if substr == ""
+    {
+        r> s.len()
+    }
+    val mut best := 0 - 1
+    val mut i := 0
+    for i + substr.len() <= s.len()
+    {
+        if SubStr(s, i, substr.len()) == substr
+        {
+            best = i
+        }
+        i = i + 1
+    }
+    r> best
+}
+
+// LastIndexByte 字节 b 最后一次出现的下标（未找到返回 -1）。
+fn LastIndexByte(s string, b i64) : i64 {
+    val mut i := s.len() - 1
+    for i >= 0
+    {
+        if ByteAt(s, i) == b
+        {
+            r> i
+        }
+        i = i - 1
+    }
+    r> 0 - 1
+}
+
+// IndexByte 字节 b 第一次出现的下标（未找到返回 -1）。
+fn IndexByte(s string, b i64) : i64 {
+    val mut i := 0
+    for i < s.len()
+    {
+        if ByteAt(s, i) == b
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> 0 - 1
+}
+
+// TrimPrefix 去掉前缀（不存在时原样返回）。
+fn TrimPrefix(s string, prefix string) : string {
+    if StartsWith(s, prefix)
+    {
+        r> SubStr(s, prefix.len(), s.len() - prefix.len())
+    }
+    r> s
+}
+
+// TrimSuffix 去掉后缀（不存在时原样返回）。
+fn TrimSuffix(s string, suffix string) : string {
+    if EndsWith(s, suffix)
+    {
+        r> SubStr(s, 0, s.len() - suffix.len())
+    }
+    r> s
+}
+
+// Count 子串出现次数（非重叠）。对应 Go 的 strings.Count。
+fn Count(s string, substr string) : i64 {
+    if substr == ""
+    {
+        r> RuneCount(s) + 1
+    }
+    val mut n := 0
+    val mut i := 0
+    for i + substr.len() <= s.len()
+    {
+        if SubStr(s, i, substr.len()) == substr
+        {
+            n = n + 1
+            i = i + substr.len()
+        }
+        else
+        {
+            i = i + 1
+        }
+    }
+    r> n
+}
+
+// Repeat s 重复 n 次。对应 Go 的 strings.Repeat。
+fn Repeat(s string, n i64) : string {
+    val mut out := ""
+    val mut i := 0
+    for i < n
+    {
+        out = out + s
+        i = i + 1
+    }
+    r> out
+}
+
+// SplitN 按 sep 拆分，最多 n 段（n<0 不限）。对应 Go 的 strings.SplitN。
+fn SplitN(s string, sep string, n i64) : []string {
+    val mut out []string = []
+    if n == 1
+    {
+        out.push(s)
+        r> out
+    }
+    if sep == ""
+    {
+        out.push(s)
+        r> out
+    }
+    val mut start := 0
+    val mut i := 0
+    for i + sep.len() <= s.len()
+    {
+        if n > 0 && out.len() == n - 1
+        {
+            break
+        }
+        if SubStr(s, i, sep.len()) == sep
+        {
+            out.push(SubStr(s, start, i - start))
+            i = i + sep.len()
+            start = i
+        }
+        else
+        {
+            i = i + 1
+        }
+    }
+    out.push(SubStr(s, start, s.len() - start))
+    r> out
+}
+
+// ToUpperFirst 首字符大写（其余不动）。
+fn ToUpperFirst(s string) : string {
+    if s == ""
+    {
+        r> s
+    }
+    r> ToUpper(SubStr(s, 0, 1)) + SubStr(s, 1, s.len() - 1)
+}
+
+// ToLowerFirst 首字符小写（其余不动）。
+fn ToLowerFirst(s string) : string {
+    if s == ""
+    {
+        r> s
+    }
+    r> ToLower(SubStr(s, 0, 1)) + SubStr(s, 1, s.len() - 1)
+}
+
+
+
+// ============================================================================
+// 补充字符串 API（2026-11-30）
+// ============================================================================
+
+// TrimSpace 去除首尾 Unicode 空白（等价 Trim，保留 Go 习惯名）。
+fn TrimSpace(s string) : string {
+    r> Trim(s)
+}
+
+// TrimLeft 去除开头属于 cutset 的字节。
+fn TrimLeft(s string, cutset string) : string {
+    val n := s.len()
+    val mut i := 0
+    for i < n
+    {
+        if IndexByte(cutset, ByteAt(s, i)) < 0
+        {
+            break
+        }
+        i = i + 1
+    }
+    if i == 0
+    {
+        r> s
+    }
+    r> SubStr(s, i, n - i)
+}
+
+// TrimRight 去除末尾属于 cutset 的字节。
+fn TrimRight(s string, cutset string) : string {
+    val mut end := s.len()
+    for end > 0
+    {
+        if IndexByte(cutset, ByteAt(s, end - 1)) < 0
+        {
+            break
+        }
+        end = end - 1
+    }
+    if end == s.len()
+    {
+        r> s
+    }
+    r> SubStr(s, 0, end)
+}
+
+// ContainsAny 是否包含 chars 中的任意一个字节。
+fn ContainsAny(s string, chars string) : bool {
+    if chars.len() == 0
+    {
+        r> false
+    }
+    val mut i := 0
+    for i < s.len()
+    {
+        if IndexByte(chars, ByteAt(s, i)) >= 0
+        {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// SplitAfter 与 Split 相同，但分隔符保留在每个子串末尾。
+// sep 为空时按字节切分（每个子串一个字节），与 Split 的约定一致。
+fn SplitAfter(s string, sep string) : []string {
+    val mut out []string = []
+    val slen := s.len()
+    val seplen := sep.len()
+    if seplen == 0
+    {
+        val mut i := 0
+        for i < slen
+        {
+            out.push(SubStr(s, i, 1))
+            i = i + 1
+        }
+        r> out
+    }
+    val mut start := 0
+    val mut pos := 0
+    for pos + seplen <= slen
+    {
+        if matchAt(s, pos, sep)
+        {
+            out.push(SubStr(s, start, pos - start + seplen))
+            pos = pos + seplen
+            start = pos
+        }
+        else
+        {
+            pos = pos + 1
+        }
+    }
+    out.push(SubStr(s, start, slen - start))
+    r> out
+}
+
+// SplitAfterN 最多保留 n 个结果（n<=0 表示不限）；最后一段包含剩余全部。
+fn SplitAfterN(s string, sep string, n i64) : []string {
+    val mut out []string = []
+    if n == 1
+    {
+        out.push(s)
+        r> out
+    }
+    if sep == ""
+    {
+        out.push(s)
+        r> out
+    }
+    val mut start := 0
+    val mut i := 0
+    for i + sep.len() <= s.len()
+    {
+        if n > 0 && out.len() == n - 1
+        {
+            break
+        }
+        if matchAt(s, i, sep)
+        {
+            out.push(SubStr(s, start, i - start + sep.len()))
+            i = i + sep.len()
+            start = i
+        }
+        else
+        {
+            i = i + 1
+        }
+    }
+    out.push(SubStr(s, start, s.len() - start))
+    r> out
+}
+
+// ReplaceAll 替换全部出现（等价 Replace；保留 Go 习惯名）。
+fn ReplaceAll(s string, old string, neu string) : string {
+    r> Replace(s, old, neu)
+}
+
+// ============================================================================
+// Unicode 码点补充（2026-11-30）
+// ============================================================================
+
+// SplitRunes 按 UTF-8 码点切分；非法字节按单字节片段保留。
+fn SplitRunes(s string) : []string
+{
+    val mut out []string = []
+    val mut i := 0
+    for i < s.len()
+    {
+        val w, _ := utf8Decode(s, i, s.len() - i)
+        if w <= 0
+        {
+            out.push(SubStr(s, i, 1))
+            i = i + 1
+        }
+        else
+        {
+            out.push(SubStr(s, i, w))
+            i = i + w
+        }
+    }
+    r> out
+}
+
+// CountRune 统计码点 cp 出现次数。
+fn CountRune(s string, cp i64) : i64
+{
+    val mut count := i64(0)
+    val mut i := 0
+    for i < s.len()
+    {
+        val w, c := utf8Decode(s, i, s.len() - i)
+        if w <= 0
+        {
+            i = i + 1
+        }
+        else
+        {
+            if c == cp
+            {
+                count = count + 1
+            }
+            i = i + w
+        }
+    }
+    r> count
+}
+
+// IndexRune 返回码点 cp 首次出现的字节下标；未找到 -1。
+fn IndexRune(s string, cp i64) : i64
+{
+    val mut i := 0
+    for i < s.len()
+    {
+        val w, c := utf8Decode(s, i, s.len() - i)
+        if w <= 0
+        {
+            i = i + 1
+        }
+        else
+        {
+            if c == cp
+            {
+                r> i
+            }
+            i = i + w
+        }
+    }
+    r> 0 - 1
+}
+
+// ContainsRune 是否包含码点 cp。
+fn ContainsRune(s string, cp i64) : bool
+{
+    r> IndexRune(s, cp) >= 0
+}
+
+// ReverseRunes 按码点反转字符串（非法字节按单字节反转）。
+fn ReverseRunes(s string) : string
+{
+    val parts := SplitRunes(s)
+    val mut b := NewBuilder()
+    val mut i := parts.len() - 1
+    for i >= 0
+    {
+        b.Push(parts[i])
+        i = i - 1
+    }
+    r> b.Build()
+}
+
+// TrimLeftSpace 去掉开头的 Unicode 空白。
+fn TrimLeftSpace(s string) : string
+{
+    val n := s.len()
+    val mut i := 0
+    for i < n
+    {
+        val w, cp := utf8Decode(s, i, n - i)
+        if w <= 0 || !isUnicodeSpace(cp)
+        {
+            break
+        }
+        i = i + w
+    }
+    if i == 0
+    {
+        r> s
+    }
+    r> SubStr(s, i, n - i)
+}
+
+// TrimRightSpace 去掉末尾的 Unicode 空白。
+fn TrimRightSpace(s string) : string
+{
+    val mut end := s.len()
+    for end > 0
+    {
+        val mut start := end - 1
+        for start > 0
+        {
+            if (byteRaw(s, start) & 0xC0) != 0x80
+            {
+                break
+            }
+            start = start - 1
+        }
+        val w, cp := utf8Decode(s, start, end - start)
+        if w <= 0 || start + w != end || !isUnicodeSpace(cp)
+        {
+            break
+        }
+        end = start
+    }
+    if end == s.len()
+    {
+        r> s
+    }
+    r> SubStr(s, 0, end)
+}

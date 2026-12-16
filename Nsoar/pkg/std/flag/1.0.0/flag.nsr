@@ -1,0 +1,154 @@
+package flag
+
+impt "strlib"
+
+// ============================================================================
+// flag —— 命令行参数解析（无反射、纯 Nsoar）
+//
+//   val a := flag.Parse(os.Argv())
+//   val port := a.Int("port", 8080)
+//   if a.Has("verbose") { ... }
+//   val first := a.Pos(0)
+//
+// 支持形式：
+//   --name=value   --name value   --flag        （布尔开关）
+//   -n=value       -n value       -v
+//   --                                           （其后全部按位置参数）
+// 未知选项按字符串/布尔接受；类型转换失败时回落默认值。
+// ============================================================================
+
+struct Args
+{
+    flags map[string]string
+    pos []string
+}
+
+fn Parse(argv []string) : Args
+{
+    val mut flags map[string]string = {}
+    val mut pos []string = []
+    val mut i := 1 // argv[0] 是程序名
+    val mut stopped := false
+    for i < argv.len()
+    {
+        val a := argv[i]
+        if !stopped && a == "--"
+        {
+            stopped = true
+            i = i + 1
+        }
+        else if !stopped && strlib.StartsWith(a, "--")
+        {
+            val body := strlib.SubStr(a, 2, a.len() - 2)
+            val eq := strlib.Index(body, "=")
+            if eq >= 0
+            {
+                flags.set(strlib.SubStr(body, 0, eq), strlib.SubStr(body, eq + 1, body.len() - eq - 1))
+                i = i + 1
+            }
+            else if i + 1 < argv.len() && !strlib.StartsWith(argv[i + 1], "-")
+            {
+                flags.set(body, argv[i + 1])
+                i = i + 2
+            }
+            else
+            {
+                flags.set(body, "true")
+                i = i + 1
+            }
+        }
+        else if !stopped && a.len() > 1 && strlib.StartsWith(a, "-")
+        {
+            val body := strlib.SubStr(a, 1, a.len() - 1)
+            val eq := strlib.Index(body, "=")
+            if eq >= 0
+            {
+                flags.set(strlib.SubStr(body, 0, eq), strlib.SubStr(body, eq + 1, body.len() - eq - 1))
+                i = i + 1
+            }
+            else if i + 1 < argv.len() && !strlib.StartsWith(argv[i + 1], "-")
+            {
+                flags.set(body, argv[i + 1])
+                i = i + 2
+            }
+            else
+            {
+                flags.set(body, "true")
+                i = i + 1
+            }
+        }
+        else
+        {
+            pos.push(a)
+            i = i + 1
+        }
+    }
+    r> Args { flags: flags, pos: pos }
+}
+
+impl Args
+{
+    // Get 返回选项值；不存在返回空串。
+    fn self Get(name string) : string
+    {
+        r> self.flags[name]
+    }
+
+    // Has 判断选项是否存在。
+    fn self Has(name string) : bool
+    {
+        val k := name
+        r> self.flags.has(k)
+    }
+
+    // Int 返回整数选项值；不存在或解析失败返回 def。
+    fn self Int(name string, def i64) : i64
+    {
+        val v := self.flags[name]
+        if v == ""
+        {
+            r> def
+        }
+        val n := strlib.ToInt(v)
+        if n == 0 && v != "0"
+        {
+            r> def
+        }
+        r> n
+    }
+
+    // Bool 判断布尔开关：存在即 true（也接受 =false/0）。
+    fn self Bool(name string) : bool
+    {
+        val v := self.flags[name]
+        if v == ""
+        {
+            r> false
+        }
+        if v == "false" || v == "0"
+        {
+            r> false
+        }
+        r> true
+    }
+
+    // PosCount 返回位置参数个数。
+    fn self PosCount() : i64
+    {
+        r> self.pos.len()
+    }
+
+    // Pos 返回第 i 个位置参数；越界返回空串。
+    fn self Pos(i i64) : string
+    {
+        if i < 0
+        {
+            r> ""
+        }
+        if i >= self.pos.len()
+        {
+            r> ""
+        }
+        r> self.pos[i]
+    }
+}

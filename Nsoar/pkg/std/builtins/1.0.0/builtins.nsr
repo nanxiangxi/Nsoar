@@ -1,0 +1,107 @@
+package builtins
+
+// ============================================
+// 字符串操作内置函数（内部实现）
+// ============================================
+
+intrinsic fn __string_eq(a string, b string) : bool
+intrinsic fn __string_cmp(a string, b string) : i64
+intrinsic fn __string_at(s string, index i64) : string
+intrinsic fn __string_byte_at(s string, index i64) : i64
+intrinsic fn __string_substr(s string, start i64, len i64) : string
+intrinsic fn __string_index(haystack string, needle string) : i64
+intrinsic fn __int_to_string(value i64) : string
+
+// ============================================
+// 数组操作内置函数（内部实现）
+// ============================================
+
+intrinsic fn __array_push(arr ptr, val ptr, elem_size i64)
+intrinsic fn __array_remove(arr ptr, index i64, elem_size i64)
+
+// ============================================
+// 公开 API（用户应该使用这些函数）
+// ============================================
+
+// StringEq 字符串比较：相等返回 true
+fn StringEq(a string, b string) : bool {
+    r> __string_eq(a, b)
+}
+
+// StringCmp 字符串比较：返回 -1/0/1
+fn StringCmp(a string, b string) : i64 {
+    r> __string_cmp(a, b)
+}
+
+// StringAt 获取字符串指定位置的字符
+fn StringAt(s string, index i64) : string {
+    r> __string_at(s, index)
+}
+
+// Substr 子串截取
+fn Substr(s string, start i64, len i64) : string {
+    r> __string_substr(s, start, len)
+}
+
+// StringIndex 查找子串位置，未找到返回 -1
+fn StringIndex(haystack string, needle string) : i64 {
+    r> __string_index(haystack, needle)
+}
+
+// StringToInt 字符串转整数（整串严格解析；非法或溢出返回 0）
+// Nsoar 实现（运行时自举 D211，与 strlib.ToInt 同一算法）。
+fn StringToInt(s string) : i64 {
+    val n := s.len()
+    if n == 0
+    {
+        r> 0
+    }
+    val mut i := 0
+    val mut negative := false
+    val b0 := __string_byte_at(s, 0)
+    if b0 == 0x2D
+    {
+        negative = true
+        i = 1
+    }
+    else if b0 == 0x2B
+    {
+        i = 1
+    }
+    if i >= n
+    {
+        r> 0
+    }
+    // 2^63 用移位构造（源码字面量上限是 i64）
+    val mut limit u64 = (u64(1) << 63) - 1
+    if negative
+    {
+        limit = u64(1) << 63
+    }
+    val mut result u64 = 0
+    for i < n
+    {
+        val b := __string_byte_at(s, i)
+        if b < 0x30 || b > 0x39
+        {
+            r> 0
+        }
+        val digit := u64(b - 0x30)
+        if result > (limit - digit) / 10
+        {
+            r> 0
+        }
+        result = result * 10 + digit
+        i = i + 1
+    }
+    if negative
+    {
+        r> 0 - i64(result)
+    }
+    r> i64(result)
+}
+
+// IntToString 整数转字符串
+fn IntToString(value i64) : string {
+    r> __int_to_string(value)
+}

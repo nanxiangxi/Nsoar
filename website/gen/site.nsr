@@ -1,0 +1,612 @@
+package main
+
+// ============================================================================
+// 站点扫描：配置 / 多语言 / front matter / 页面收集
+// ============================================================================
+
+val mut PagePaths []string = []
+val mut PageTitles []string = []
+val mut PageHrefs []string = []
+val mut PageLayouts []string = []
+val mut PageSections []string = []   // 页面所属文档分区（顶层目录，UTF-8）
+val mut currentDocs string = ""
+val mut currentContentRoot string = ""
+
+// 站点配置（website/site.conf）
+val mut SiteName string = "Nsoar"
+val mut Langs []string = []
+val mut LangLabels []string = []
+val mut DefaultLang string = "zh"
+val mut Announcement string = ""
+val mut NavLinks []string = []      // "label|url"（url 相对语言根）
+val mut GithubURL string = ""
+val mut NavRaw string = ""                       // nav 的原始串（默认语言用）
+val mut NavRawByLang map[string]string = {}      // nav.<lang> = "..."
+val mut AnnounceByLang map[string]string = {}    // announcement.<lang> = "..."
+
+// loadSiteConf 读取 site.conf（key = value，逐行；# 开头为注释）。
+//   name = Nsoar
+//   default_lang = zh
+//   langs = zh,en
+//   lang_label.zh = 简体中文
+//   lang_label.en = English
+fn loadSiteConf(path string) : bool
+{
+    if !os.IsFile(path)
+    {
+        r> false
+    }
+    val text := os.ReadFile(path)
+    val lines := strlib.Split(text, "\n")
+    val mut line := ""
+    val mut eq := i64(0)
+    val mut k := ""
+    val mut v := ""
+    val mut sawLangs := false
+    for raw in lines
+    {
+        line = strlib.Trim(raw)
+        if line.len() == 0 || strlib.StartsWith(line, "#")
+        {
+            continue
+        }
+        eq = strlib.Index(line, "=")
+        if eq < 0
+        {
+            continue
+        }
+        k = strlib.Trim(strlib.SubStr(line, 0, eq))
+        v = strlib.Trim(strlib.SubStr(line, eq + 1, line.len() - eq - 1))
+        if k == "name"
+        {
+            SiteName = v
+        }
+        else if k == "default_lang"
+        {
+            DefaultLang = v
+        }
+        else if k == "announcement"
+        {
+            Announcement = v
+        }
+        else if strlib.StartsWith(k, "announcement.")
+        {
+            val langKey := strlib.Trim(strlib.SubStr(k, 13, k.len() - 13))
+            AnnounceByLang[langKey] = v
+        }
+        else if k == "github"
+        {
+            GithubURL = v
+        }
+        else if k == "nav"
+        {
+            NavRaw = v
+            NavLinks = parseNavLinks(v)
+        }
+        else if strlib.StartsWith(k, "nav.")
+        {
+            val langKey := strlib.Trim(strlib.SubStr(k, 4, k.len() - 4))
+            NavRawByLang[langKey] = v
+        }
+        else if k == "langs"
+        {
+            sawLangs = true
+            Langs = strlib.Split(v, ",")
+            // 去空白
+            val mut clean := []string{}
+            for x in Langs
+            {
+                val t := strlib.Trim(x)
+                if t.len() > 0
+                {
+                    clean.push(t)
+                }
+            }
+            Langs = clean
+        }
+        else if strlib.StartsWith(k, "lang_label.")
+        {
+            // 语言标签按 langs 顺序收集：先记到 LangLabels（与 Langs 对齐）
+            val code := strlib.Trim(strlib.SubStr(k, 11, k.len() - 11))
+            if code.len() > 0
+            {
+                // 记录到临时表：用 LangLabels 时需按 Langs 顺序；这里直接 append，
+                // 但需要与 Langs 顺序一致——见 resolveLangLabels 的兜底。
+                LangLabelRaw.push(code + "\t" + v)
+            }
+        }
+    }
+    if !sawLangs
+    {
+        Langs = []string{DefaultLang}
+    }
+    resolveLangLabels()
+    r> true
+}
+
+// LangLabelRaw "code\tlabel" 的原始键值对（lang_label.* 行）
+val mut LangLabelRaw []string = []
+
+// resolveLangLabels 把 lang_label.* 按 Langs 顺序排成 LangLabels（缺失用 code 兜底）。
+fn resolveLangLabels()
+{
+    LangLabels = []string{}
+    val mut found := ""
+    for code in Langs
+    {
+        found = ""
+        for pair in LangLabelRaw
+        {
+            val tab := strlib.Index(pair, "\t")
+            if tab > 0
+            {
+                val c := strlib.SubStr(pair, 0, tab)
+                if c == code
+                {
+                    found = strlib.SubStr(pair, tab + 1, pair.len() - tab - 1)
+                }
+            }
+        }
+        if found.len() == 0
+        {
+            found = code
+        }
+        LangLabels.push(found)
+    }
+}
+
+// langIndex 语言在 Langs 中的下标（-1 未找到）
+fn langIndex(lang string) : i64
+{
+    for idx, l in Langs
+    {
+        if l == lang
+        {
+            r> idx
+        }
+    }
+    r> -1
+}
+
+// langLabel 语言的显示名
+fn langLabel(lang string) : string
+{
+    val i := langIndex(lang)
+    if i >= 0
+    {
+        if i < LangLabels.len()
+        {
+            r> LangLabels[i]
+        }
+    }
+    r> lang
+}
+
+// htmlLang <html lang="..."> 用的语言标签
+fn htmlLang(lang string) : string
+{
+    if lang == "zh"
+    {
+        r> "zh-CN"
+    }
+    r> lang
+}
+
+// t 界面文案（i18n）。key 见各处调用。
+fn UiText(lang string, key string) : string
+{
+    if lang == "en"
+    {
+        if key == "search.ph"
+        {
+            r> "Search docs…"
+        }
+        if key == "theme.btn" || key == "theme.dark"
+        {
+            r> "Dark"
+        }
+        if key == "theme.light"
+        {
+            r> "Light"
+        }
+        if key == "toc.title"
+        {
+            r> "On this page"
+        }
+        if key == "pager.prev"
+        {
+            r> "← Previous"
+        }
+        if key == "pager.next"
+        {
+            r> "Next →"
+        }
+        if key == "footer"
+        {
+            r> "Nsoar docs · built by the Nsoar site generator (website/gen)"
+        }
+        r> key
+    }
+    if key == "search.ph"
+    {
+        r> "搜索文档…"
+    }
+    if key == "theme.btn" || key == "theme.dark"
+    {
+        r> "暗色"
+    }
+    if key == "theme.light"
+    {
+        r> "亮色"
+    }
+    if key == "toc.title"
+    {
+        r> "本页目录"
+    }
+    if key == "pager.prev"
+    {
+        r> "← 上一页"
+    }
+    if key == "pager.next"
+    {
+        r> "下一页 →"
+    }
+    if key == "footer"
+    {
+        r> "Nsoar 文档站 · 由 Nsoar 自举生成器（website/gen）构建"
+    }
+    r> key
+}
+
+// ---------------------------- front matter ----------------------------
+
+struct FrontMatter
+{
+    title string
+    draft bool
+    layout string
+    body string
+}
+
+// splitFrontMatter 拆分 front matter（文件首部的 --- 块）与正文。
+//
+//	---
+//	title: 下载
+//	draft: false
+//	---
+//	正文…
+//
+// 无 front matter 时原样返回 body。
+fn splitFrontMatter(content string) : FrontMatter
+{
+    val mut fm := FrontMatter { title: "", draft: false, layout: "", body: content }
+    val lines := strlib.Split(content, "\n")
+    if lines.len() == 0
+    {
+        r> fm
+    }
+    if lines.len() > 0
+    {
+        if strlib.Trim(lines[0]) != "---"
+        {
+            r> fm
+        }
+    }
+    val mut closeIdx := i64(-1)
+    val mut i := i64(1)
+    for i < lines.len()
+    {
+        if i >= 0
+        {
+            if i < lines.len()
+            {
+                if strlib.Trim(lines[i]) == "---"
+                {
+                    closeIdx = i
+                    break
+                }
+            }
+        }
+        i = i + 1
+    }
+    if closeIdx < 0
+    {
+        r> fm
+    }
+    val mut line := ""
+    val mut k := ""
+    val mut v := ""
+    val mut j := i64(1)
+    for j < closeIdx
+    {
+        if j >= 0
+        {
+            if j < lines.len()
+            {
+                line = strlib.Trim(lines[j])
+                if line.len() > 0 && !strlib.StartsWith(line, "#")
+                {
+                    val colon := strlib.Index(line, ":")
+                    if colon > 0
+                    {
+                        k = strlib.Trim(strlib.SubStr(line, 0, colon))
+                        v = strlib.Trim(strlib.SubStr(line, colon + 1, line.len() - colon - 1))
+                        if k == "title"
+                        {
+                            fm.title = v
+                        }
+                        else if k == "draft"
+                        {
+                            fm.draft = (v == "true")
+                        }
+                        else if k == "layout"
+                        {
+                            fm.layout = v
+                        }
+                    }
+                }
+            }
+        }
+        j = j + 1
+    }
+    // 正文：closeIdx 之后的行重新拼回
+    val mut body := ""
+    val mut m := closeIdx + 1
+    for m < lines.len()
+    {
+        if m >= 0
+        {
+            if m < lines.len()
+            {
+                if body.len() > 0 || m > closeIdx + 1
+                {
+                    body = body + "\n"
+                }
+                body = body + lines[m]
+            }
+        }
+        m = m + 1
+    }
+    fm.body = body
+    r> fm
+}
+
+// mdTitle 从 Markdown 首个 # 标题提取页面标题（去掉行内标记）
+fn mdTitle(content string, fallback string) : string
+{
+    val lines := strlib.Split(content, "\n")
+    for line in lines
+    {
+        val t := strlib.Trim(line)
+        if strlib.StartsWith(t, "# ")
+        {
+            val raw := strlib.Trim(strlib.SubStr(t, 2, t.len() - 2))
+            r> plainText(raw)
+        }
+    }
+    r> plainText(fallback)
+}
+
+// plainText 去掉 Markdown 行内标记（`code` 的反引号、**bold** 的星号）
+fn plainText(s string) : string
+{
+    val mut out := ""
+    val mut ch := ""
+    val mut i := i64(0)
+    for i < s.len()
+    {
+        ch = strlib.At(s, i)
+        if ch == "`" || ch == "*"
+        {
+            i = i + ch.len()
+        }
+        else
+        {
+            out = out + ch
+            i = i + ch.len()
+        }
+    }
+    r> out
+}
+
+// stripFirstHeading 去掉正文开头的第一个 # 标题行
+fn stripFirstHeading(content string) : string
+{
+    val lines := strlib.Split(content, "\n")
+    val mut out := ""
+    val mut skipped := false
+    for line in lines
+    {
+        val t := strlib.Trim(line)
+        if !skipped && strlib.StartsWith(t, "# ")
+        {
+            skipped = true
+            continue
+        }
+        if out.len() > 0
+        {
+            out = out + "\n"
+        }
+        out = out + line
+    }
+    r> out
+}
+
+// collectDir 递归扫描目录，收集 .md（按 front matter 过滤 draft，并登记标题）。
+// 一次读完文件：正文的 H1 作标题、front matter 的 title 可覆盖。
+fn collectDir(base string, rel string)
+{
+    val mut abs := base
+    if rel.len() > 0
+    {
+        abs = os.PathJoin(base, rel)
+    }
+    val mut entries := os.ListDir(abs)
+    entries = sort.Strings(entries)
+    val mut childRel := ""
+    val mut absChild := ""
+    val mut content := ""
+    val mut fm := FrontMatter { title: "", draft: false, layout: "", body: "" }
+    val mut title := ""
+    for entry in entries
+    {
+        childRel = entry
+        if rel.len() > 0
+        {
+            childRel = rel + "/" + entry
+        }
+        absChild = os.PathJoin(base, childRel)
+        if os.IsDir(absChild)
+        {
+            collectDir(base, childRel)
+        }
+        else if strlib.EndsWith(entry, ".md")
+        {
+            content = os.ReadFile(absChild)
+            fm = splitFrontMatter(content)
+            if fm.draft
+            {
+                continue
+            }
+            PagePaths.push(childRel)
+            PageHrefs.push(hrefOf(os.LocalToUtf8(childRel)))
+            title = fm.title
+            if title.len() == 0
+            {
+                title = mdTitle(fm.body, strlib.TrimSuffix(entry, ".md"))
+            }
+            PageTitles.push(title)
+            PageLayouts.push(fm.layout)
+            PageSections.push(topDirOf(os.LocalToUtf8(childRel)))
+        }
+    }
+}
+
+// pathDepth 路径层级：'/' 个数 + 1
+fn pathDepth(p string) : i64
+{
+    val mut d := i64(1)
+    for chByte in p
+    {
+        if chByte == 47
+        {
+            d = d + 1
+        }
+    }
+    r> d
+}
+
+// pathDirOf 路径所在目录（最后一个 '/' 之前；无则 ""）
+fn pathDirOf(p string) : string
+{
+    val idx := strlib.LastIndex(p, "/")
+    if idx >= 0
+    {
+        val d := strlib.SubStr(p, 0, idx)
+        r> d
+    }
+    r> ""
+}
+
+// topDirOf 路径的顶层目录（第一个 '/' 之前；根目录页面无 '/' → ""）
+fn topDirOf(p string) : string
+{
+    val idx := strlib.Index(p, "/")
+    if idx > 0
+    {
+        r> strlib.SubStr(p, 0, idx)
+    }
+    r> ""
+}
+
+// pathBaseOf 路径的文件名部分（最后一个 '/' 之后）
+fn pathBaseOf(p string) : string
+{
+    val idx := strlib.LastIndex(p, "/")
+    if idx >= 0
+    {
+        val b := strlib.SubStr(p, idx + 1, p.len() - idx - 1)
+        r> b
+    }
+    r> p
+}
+
+// hrefOf .md 相对路径 → .html 相对路径
+fn hrefOf(p string) : string
+{
+    val h := strlib.TrimSuffix(p, ".md") + ".html"
+    r> h
+}
+
+// parseNavLinks 解析 site.conf 的 nav 项："label|url, label|url" → ["label|url", ...]
+fn parseNavLinks(s string) : []string
+{
+    val mut out := []string{}
+    val items := strlib.Split(s, ",")
+    val mut it := ""
+    for raw in items
+    {
+        it = strlib.Trim(raw)
+        if it.len() == 0
+        {
+            continue
+        }
+        val bar := strlib.Index(it, "|")
+        if bar > 0
+        {
+            out.push(it)
+        }
+    }
+    r> out
+}
+
+// navLabelOf / navUrlOf 拆分 "label|url"
+fn navLabelOf(entry string) : string
+{
+    val bar := strlib.Index(entry, "|")
+    if bar > 0
+    {
+        r> strlib.Trim(strlib.SubStr(entry, 0, bar))
+    }
+    r> entry
+}
+
+fn navUrlOf(entry string) : string
+{
+    val bar := strlib.Index(entry, "|")
+    if bar > 0
+    {
+        r> strlib.Trim(strlib.SubStr(entry, bar + 1, entry.len() - bar - 1))
+    }
+    r> ""
+}
+
+// navRawFor 取某语言的顶栏导航定义（nav.<lang>，缺省回退到 nav）。
+fn navRawFor(lang string) : string
+{
+    if NavRawByLang[lang].len() > 0
+    {
+        r> NavRawByLang[lang]
+    }
+    r> NavRaw
+}
+
+// announceFor 取某语言的公告条（announcement.<lang>，缺省回退到 announcement）。
+fn announceFor(lang string) : string
+{
+    if AnnounceByLang[lang].len() > 0
+    {
+        r> AnnounceByLang[lang]
+    }
+    r> Announcement
+}
+
+// isStandaloneLayout 独立页布局（home / page）：不进侧栏导航、不进上下页串联。
+fn isStandaloneLayout(layout string) : bool
+{
+    if layout == "home" || layout == "page"
+    {
+        r> true
+    }
+    r> false
+}

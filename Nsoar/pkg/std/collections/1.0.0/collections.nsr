@@ -1,0 +1,198 @@
+package collections
+
+// ============================================================================
+// collections 标准库 — 集合操作 + 高阶函数
+// ============================================================================
+
+// ForEach 对数组每个元素执行函数
+fn ForEach(arr []i64, f fn(i64)) {
+    val mut i := 0
+    for i < arr.len() {
+        f(arr[i])
+        i = i + 1
+    }
+}
+
+// MapInt 对数组每个元素应用函数，返回新数组
+fn MapInt(arr []i64, f fn(i64) : i64) : []i64 {
+    val mut result := []i64{}
+    val mut i := 0
+    for i < arr.len() {
+        result.push(f(arr[i]))
+        i = i + 1
+    }
+    r> result
+}
+
+// FilterInt 过滤数组，返回满足条件的元素
+fn FilterInt(arr []i64, f fn(i64) : bool) : []i64 {
+    val mut result := []i64{}
+    val mut i := 0
+    for i < arr.len() {
+        if f(arr[i]) {
+            result.push(arr[i])
+        }
+        i = i + 1
+    }
+    r> result
+}
+
+// ReduceInt 对数组元素进行归并操作
+fn ReduceInt(arr []i64, f fn(i64, i64) : i64, init i64) : i64 {
+    val mut acc := init
+    val mut i := 0
+    for i < arr.len() {
+        acc = f(acc, arr[i])
+        i = i + 1
+    }
+    r> acc
+}
+
+// SomeInt 检查是否有元素满足条件
+fn SomeInt(arr []i64, f fn(i64) : bool) : bool {
+    val mut i := 0
+    for i < arr.len() {
+        if f(arr[i]) {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// EveryInt 检查是否所有元素都满足条件
+fn EveryInt(arr []i64, f fn(i64) : bool) : bool {
+    val mut i := 0
+    for i < arr.len() {
+        if !f(arr[i]) {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// ContainsInt 判断数组是否包含元素
+fn ContainsInt(arr []i64, x i64) : bool {
+    val mut i := 0
+    for i < arr.len() {
+        if arr[i] == x {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// IndexOfInt 返回元素首次出现的位置（未找到返回 -1）
+fn IndexOfInt(arr []i64, x i64) : i64 {
+    val mut i := 0
+    for i < arr.len() {
+        if arr[i] == x {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// SumInt 计算数组元素和
+fn SumInt(arr []i64) : i64 {
+    r> ReduceInt(arr, fn(a i64, b i64) : i64 { r> a + b }, 0)
+}
+
+// ============================================================================
+// 泛型版本（任意元素类型；具名函数/闭包均可）
+// ============================================================================
+
+// Map 对每个元素应用 f，返回新数组
+fn Map<T, U>(arr []T, f fn(T) : U) : []U {
+    val mut result := []U{}
+    val mut i := 0
+    for i < arr.len() {
+        result.push(f(arr[i]))
+        i = i + 1
+    }
+    r> result
+}
+
+// Filter 保留满足条件的元素，返回新数组
+fn Filter<T>(arr []T, f fn(T) : bool) : []T {
+    val mut result := []T{}
+    val mut i := 0
+    for i < arr.len() {
+        if f(arr[i]) {
+            result.push(arr[i])
+        }
+        i = i + 1
+    }
+    r> result
+}
+
+// Reduce 以 init 为初值从左到右归并
+fn Reduce<T, U>(arr []T, f fn(U, T) : U, init U) : U {
+    val mut acc := init
+    val mut i := 0
+    for i < arr.len() {
+        acc = f(acc, arr[i])
+        i = i + 1
+    }
+    r> acc
+}
+
+// ForEachT 对每个元素执行 f（泛型版本）
+fn ForEachT<T>(arr []T, f fn(T)) {
+    val mut i := 0
+    for i < arr.len() {
+        f(arr[i])
+        i = i + 1
+    }
+}
+
+// Some 是否存在元素满足条件
+fn Some<T>(arr []T, f fn(T) : bool) : bool {
+    val mut i := 0
+    for i < arr.len() {
+        if f(arr[i]) {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// Every 是否所有元素都满足条件
+fn Every<T>(arr []T, f fn(T) : bool) : bool {
+    val mut i := 0
+    for i < arr.len() {
+        if !f(arr[i]) {
+            r> false
+        }
+        i = i + 1
+    }
+    r> true
+}
+
+// Contains 数组中是否包含 x（元素类型需支持 ==）
+fn Contains<T>(arr []T, x T) : bool {
+    val mut i := 0
+    for i < arr.len() {
+        if arr[i] == x {
+            r> true
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+// IndexOf 返回 x 首次出现的位置（未找到返回 -1）
+fn IndexOf<T>(arr []T, x T) : i64 {
+    val mut i := 0
+    for i < arr.len() {
+        if arr[i] == x {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}

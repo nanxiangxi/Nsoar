@@ -1,0 +1,2096 @@
+package http
+
+// ============================================================================
+// http 标准库 — 纯 Nsoar 的 HTTP/1.1 客户端 + 服务端原语
+//
+// 只依赖 net（TCP）+ strlib。支持：
+//   - http:// 绝对 URL（主机名/IPv4/[IPv6]:端口/路径?查询）
+//   - 任意方法（GET/POST/PUT/DELETE/...）
+//   - 请求头 map[string]string
+//   - 响应状态行/首部（键小写）/正文
+//   - Content-Length 截断与 Transfer-Encoding: chunked 解码
+//   - https/TLS、重定向跟随（≤5 次）
+//   - http:// 经 HTTP 代理（absolute-form；HTTPS 代理需 CONNECT，暂不支持）
+//   - 显式连接复用：DialKeepAlive + KeepAliveGet/RoundTrip（keep-alive）
+//
+// 包级 Do/Get/Post 是一次一连接（Connection: close）；需要复用连接时用
+// DialKeepAlive 系列。HTTP/2 不在范围内。
+//
+//   val resp, err := http.Get("http://127.0.0.1:8080/api/ping")
+//   if err == "" { fmt.Println(resp.Body()) }
+//
+//   val id, e := http.DialKeepAlive("http://127.0.0.1:8080", false)!
+//   val r1, _ := http.KeepAliveGet(id, "http://127.0.0.1:8080", "http://127.0.0.1:8080/a")!
+//   http.KeepAliveClose(id)
+// ============================================================================
+impt "fmt"
+impt "mime"
+impt "net"
+impt "os"
+impt "strlib"
+impt "tls"
+
+struct Response
+{
+    status i64
+    reason string
+    version string
+    headers map[string]string
+    body string
+}
+
+impl Response
+{
+    // Status 状态码（0 表示本次请求在建立响应前失败）。
+    fn self Status() : i64
+    {
+        r> self.status
+    }
+
+    // Reason 状态原因短语。
+    fn self Reason() : string
+    {
+        r> self.reason
+    }
+
+    // Version 响应协议版本，例如 "HTTP/1.1"。
+    fn self Version() : string
+    {
+        r> self.version
+    }
+
+    // Body 响应正文（已按 Content-Length/chunked 解码）。
+    fn self Body() : string
+    {
+        r> self.body
+    }
+
+    // Header 按名取首部值（大小写不敏感）；缺失返回空串。
+    fn self Header(name string) : string
+    {
+        r> self.headers.get(strlib.ToLower(name))
+    }
+
+    // OK 2xx。
+    fn self OK() : bool
+    {
+        r> self.status >= 200 && self.status < 300
+    }
+}
+
+fn emptyResponse() : Response
+{
+    r> Response {
+        status: 0
+        reason: ""
+        version: ""
+        headers: {}
+        body: ""
+    }
+}
+
+// parseURL 拆分 http://host[:port]/path。返回 (host, port, path, error)。
+fn parseURL(url string) : (string, i64, string, string)
+{
+    val mut rest := ""
+    val mut port := i64(80)
+    if strlib.StartsWith(url, "https://")
+    {
+        rest = strlib.SubStr(url, 8, url.len() - 8)
+        port = 443
+    }
+    else if strlib.StartsWith(url, "http://")
+    {
+        rest = strlib.SubStr(url, 7, url.len() - 7)
+    }
+    else
+    {
+        r> "", 0, "", "仅支持 http:// 或 https:// URL"
+    }
+    if rest.len() == 0
+    {
+        r> "", 0, "", "URL 缺少主机名"
+    }
+    val slash := strlib.IndexByte(rest, 47)
+    val mut hostport := rest
+    val mut path := "/"
+    if slash >= 0
+    {
+        hostport = strlib.SubStr(rest, 0, slash)
+        path = strlib.SubStr(rest, slash, rest.len() - slash)
+    }
+    if hostport.len() == 0
+    {
+        r> "", 0, "", "URL 缺少主机名"
+    }
+    val mut host := hostport
+    if strlib.StartsWith(hostport, "[")
+    {
+        val closeBracket := strlib.IndexByte(hostport, 93)
+        if closeBracket < 0
+        {
+            r> "", 0, "", "IPv6 地址缺少 ]"
+        }
+        host = strlib.SubStr(hostport, 1, closeBracket - 1)
+        if closeBracket + 1 < hostport.len() && strlib.ByteAt(hostport, closeBracket + 1) == 58
+        {
+            port = strlib.ToInt(strlib.SubStr(hostport, closeBracket + 2, hostport.len() - closeBracket - 2))
+        }
+    }
+    else
+    {
+        val colon := strlib.LastIndexByte(hostport, 58)
+        if colon >= 0
+        {
+            host = strlib.SubStr(hostport, 0, colon)
+            port = strlib.ToInt(strlib.SubStr(hostport, colon + 1, hostport.len() - colon - 1))
+        }
+    }
+    if host.len() == 0
+    {
+        r> "", 0, "", "URL 缺少主机名"
+    }
+    if port <= 0 || port > 65535
+    {
+        r> "", 0, "", "URL 端口非法"
+    }
+    if path.len() == 0
+    {
+        path = "/"
+    }
+    r> host, port, path, ""
+}
+
+// hasHeaderCI 请求头 map 中是否已有某名字（大小写不敏感）。
+fn hasHeaderCI(headers map[string]string, name string) : bool
+{
+    val want := strlib.ToLower(name)
+    for k, _ in headers
+    {
+        if strlib.Equal(strlib.ToLower(k), want)
+        {
+            r> true
+        }
+    }
+    r> false
+}
+
+fn buildRequest(method string, host string, port i64, path string, headers map[string]string, body string) : string
+{
+    val mut b := strlib.NewBuilder()
+    b.Push(method + " " + path + " HTTP/1.1\r\n")
+    val mut hostHeader := host
+    if strlib.IndexByte(host, 58) >= 0
+    {
+        hostHeader = "[" + host + "]"
+    }
+    if port != 80
+    {
+        hostHeader = hostHeader + ":" + fmt.ToString(port)
+    }
+    b.Push("Host: " + hostHeader + "\r\n")
+    b.Push("User-Agent: Nsoar-http/1.0\r\n")
+    if !hasHeaderCI(headers, "Connection")
+    {
+        b.Push("Connection: close\r\n")
+    }
+    if strlib.Len(body) > 0 && !hasHeaderCI(headers, "Content-Length")
+    {
+        b.Push("Content-Length: " + fmt.ToString(strlib.Len(body)) + "\r\n")
+    }
+    for k, hv in headers
+    {
+        b.Push(k + ": " + hv + "\r\n")
+    }
+    b.Push("\r\n")
+    if strlib.Len(body) > 0
+    {
+        b.Push(body)
+    }
+    r> b.Build()
+}
+
+fn hexToInt(s string) : i64
+{
+    if s.len() == 0
+    {
+        r> 0 - 1
+    }
+    val mut n := i64(0)
+    val mut i := i64(0)
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        val mut d := i64(0) - 1
+        if c >= 48 && c <= 57
+        {
+            d = c - 48
+        }
+        else if c >= 97 && c <= 102
+        {
+            d = c - 97 + 10
+        }
+        else if c >= 65 && c <= 70
+        {
+            d = c - 65 + 10
+        }
+        if d < 0
+        {
+            r> 0 - 1
+        }
+        n = n * 16 + d
+        if n > 1099511627776
+        {
+            r> 0 - 1
+        }
+        i = i + 1
+    }
+    r> n
+}
+
+// decodeChunked 解码 HTTP/1.1 chunked 正文。
+// 畸形输入（非法块长、缺少块尾 CRLF、正文截断、trailer 不完整）返回 ok=false。
+fn decodeChunked(s string) : (string, bool)
+{
+    val mut b := strlib.NewBuilder()
+    val mut pos := i64(0)
+    for true
+    {
+        if pos >= s.len()
+        {
+            r> b.Build(), false
+        }
+        val lineEnd := strlib.Index(strlib.SubStr(s, pos, s.len() - pos), "\r\n")
+        if lineEnd < 0
+        {
+            r> b.Build(), false
+        }
+        val mut sizeText := strlib.SubStr(s, pos, lineEnd)
+        val semi := strlib.IndexByte(sizeText, 59)
+        if semi >= 0
+        {
+            sizeText = strlib.SubStr(sizeText, 0, semi)
+        }
+        val n := hexToInt(strlib.Trim(sizeText))
+        if n < 0
+        {
+            r> b.Build(), false
+        }
+        pos = pos + lineEnd + 2
+        if n == 0
+        {
+            // 末块之后是 optional trailers + 空行。
+            if pos >= s.len()
+            {
+                r> b.Build(), true
+            }
+            if pos + 1 < s.len() && strlib.ByteAt(s, pos) == 13 && strlib.ByteAt(s, pos + 1) == 10
+            {
+                r> b.Build(), true
+            }
+            val tail := strlib.Index(strlib.SubStr(s, pos, s.len() - pos), "\r\n\r\n")
+            if tail < 0
+            {
+                r> b.Build(), false
+            }
+            r> b.Build(), true
+        }
+        if pos + n + 2 > s.len()
+        {
+            r> b.Build(), false
+        }
+        b.Push(strlib.SubStr(s, pos, n))
+        pos = pos + n
+        if strlib.ByteAt(s, pos) != 13 || strlib.ByteAt(s, pos + 1) != 10
+        {
+            r> b.Build(), false
+        }
+        pos = pos + 2
+    }
+    r> b.Build(), false
+}
+
+// parseDecimal 解析非负十进制（Content-Length）；非法/溢出返回 -1。
+fn parseDecimal(s string) : i64
+{
+    if s.len() == 0
+    {
+        r> 0 - 1
+    }
+    val mut n := i64(0)
+    val mut i := i64(0)
+    for i < s.len()
+    {
+        val c := strlib.ByteAt(s, i)
+        if c < 48 || c > 57
+        {
+            r> 0 - 1
+        }
+        n = n * 10 + (c - 48)
+        if n > 1125899906842624
+        {
+            r> 0 - 1
+        }
+        i = i + 1
+    }
+    r> n
+}
+
+// parseResponse 解析完整响应文本；正文按 Content-Length/chunked 处理。
+fn parseResponse(raw string) : (Response, string)
+{
+    val sep := strlib.Index(raw, "\r\n\r\n")
+    if sep < 0
+    {
+        r> emptyResponse(), "响应头不完整"
+    }
+    val head := strlib.SubStr(raw, 0, sep)
+    val rawBody := strlib.SubStr(raw, sep + 4, raw.len() - sep - 4)
+    val lines := strlib.Split(head, "\r\n")
+    if lines.len() == 0
+    {
+        r> emptyResponse(), "响应头为空"
+    }
+    val parts := strlib.SplitN(lines[0], " ", 3)
+    if parts.len() < 2
+    {
+        r> emptyResponse(), "状态行非法"
+    }
+    if !strlib.StartsWith(parts[0], "HTTP/")
+    {
+        r> emptyResponse(), "状态行版本非法"
+    }
+    if parts[1].len() != 3
+    {
+        r> emptyResponse(), "状态码非法"
+    }
+    val status := strlib.ToInt(parts[1])
+    if status < 100 || status > 599
+    {
+        r> emptyResponse(), "状态码越界"
+    }
+    val mut reason := ""
+    if parts.len() >= 3
+    {
+        reason = parts[2]
+    }
+    val mut headers map[string]string = {}
+    val mut i := i64(1)
+    for i < lines.len()
+    {
+        val line := lines[i]
+        if line.len() > 0
+        {
+            val colon := strlib.IndexByte(line, 58)
+            if colon > 0
+            {
+                val k := strlib.ToLower(strlib.Trim(strlib.SubStr(line, 0, colon)))
+                val v := strlib.Trim(strlib.SubStr(line, colon + 1, line.len() - colon - 1))
+                if headers.has(k)
+                {
+                    headers.set(k, headers.get(k) + ", " + v)
+                }
+                else
+                {
+                    headers.set(k, v)
+                }
+            }
+        }
+        i = i + 1
+    }
+    val mut body := rawBody
+    val te := headers.get("transfer-encoding")
+    if strlib.Contains(strlib.ToLower(te), "chunked")
+    {
+        val db, cok := decodeChunked(rawBody)
+        if !cok
+        {
+            r> emptyResponse(), "chunked 正文非法"
+        }
+        body = db
+    }
+    else
+    {
+        val cl := headers.get("content-length")
+        if cl.len() > 0
+        {
+            val n := parseDecimal(cl)
+            if n < 0
+            {
+                r> emptyResponse(), "Content-Length 非法"
+            }
+            if n > body.len()
+            {
+                r> emptyResponse(), "响应正文不完整"
+            }
+            body = strlib.SubStr(body, 0, n)
+        }
+    }
+    r> Response {
+        status: status
+        reason: reason
+        version: parts[0]
+        headers: headers
+        body: body
+    }, ""
+}
+
+// writeAll 循环写入直到全部发出或出错；返回已写字节数。
+fn writeAll(conn net.Conn, data string) : i64
+{
+    val total := strlib.Len(data)
+    val mut off := i64(0)
+    for off < total
+    {
+        val n := conn.Write(strlib.SubStr(data, off, total - off))!
+        if n <= 0
+        {
+            r> off
+        }
+        off = off + n
+    }
+    r> off
+}
+
+// writeAllTLS 同 writeAll，用于 TLS 连接。
+fn writeAllTLS(conn tls.TLSConn, data string) : i64
+{
+    val total := strlib.Len(data)
+    val mut off := i64(0)
+    for off < total
+    {
+        val n := conn.Write(strlib.SubStr(data, off, total - off))!
+        if n <= 0
+        {
+            r> off
+        }
+        off = off + n
+    }
+    r> off
+}
+
+// finishTLS 在已建立的 TLS 连接上发送请求并读完响应。
+fn finishTLS(conn tls.TLSConn, method string, host string, port i64, path string, headers map[string]string, body string) : (Response, string)
+{
+    val req := buildRequest(method, host, port, path, headers, body)
+    val written := writeAllTLS(conn, req)!
+    if written < strlib.Len(req)
+    {
+        conn.Close()
+        r> emptyResponse(), "请求写入不完整"
+    }
+    val mut b := strlib.NewBuilder()
+    for true
+    {
+        val chunk := conn.Read(65536)!
+        if chunk.len() == 0
+        {
+            if conn.TimedOut()
+            {
+                conn.Close()
+                r> emptyResponse(), "读超时"
+            }
+            break
+        }
+        b.Push(chunk)
+        if b.Size() > 67108864
+        {
+            conn.Close()
+            r> emptyResponse(), "响应超过 64MB 上限"
+        }
+    }
+    conn.Close()
+    val resp, perr := parseResponse(b.Build())
+    r> resp, perr
+}
+
+// doTLSWithTimeout https 分支：insecure=true 时跳过证书验证。
+// 注意：TLS 连接暂不支持读超时（timeoutMs 忽略）。
+fn doTLSWithTimeout(method string, url string, headers map[string]string, body string, insecure bool, timeoutMs i64) : (Response, string)
+{
+    val host, port, path, uerr := parseURL(url)
+    if uerr.len() > 0
+    {
+        r> emptyResponse(), uerr
+    }
+    if insecure
+    {
+        val conn := tls.ConnectInsecure(host, port)!
+        if !conn.Valid()
+        {
+            r> emptyResponse(), "TLS 连接失败: " + conn.LastError()
+        }
+        if timeoutMs > 0
+        {
+            conn.SetReadTimeout(timeoutMs)
+        }
+        val r1, e1 := finishTLS(conn, method, host, port, path, headers, body)!
+        r> r1, e1
+    }
+    val conn := tls.Connect(host, port)!
+    if !conn.Valid()
+    {
+        r> emptyResponse(), "TLS 连接失败: " + conn.LastError()
+    }
+    if timeoutMs > 0
+    {
+        conn.SetReadTimeout(timeoutMs)
+    }
+    val r2, e2 := finishTLS(conn, method, host, port, path, headers, body)!
+    r> r2, e2
+}
+
+// isRedirectStatus 是否 3xx 且带 Location 的重定向状态。
+fn isRedirectStatus(st i64) : bool
+{
+    if st == 301 { r> true }
+    if st == 302 { r> true }
+    if st == 303 { r> true }
+    if st == 307 { r> true }
+    if st == 308 { r> true }
+    r> false
+}
+
+// resolveLocation 把 Location（绝对 / 站内绝对路径 / 相对路径）解析成绝对 URL。
+fn resolveLocation(base string, loc string) : string
+{
+    if strlib.StartsWith(loc, "http://") || strlib.StartsWith(loc, "https://")
+    {
+        r> loc
+    }
+    val sep := strlib.Index(base, "://")
+    if sep < 0
+    {
+        r> loc
+    }
+    val prefix := strlib.SubStr(base, 0, sep + 3)
+    val rest := strlib.SubStr(base, sep + 3, base.len() - sep - 3)
+    val slash := strlib.IndexByte(rest, 47)
+    val mut authority := rest
+    val mut path := "/"
+    if slash >= 0
+    {
+        authority = strlib.SubStr(rest, 0, slash)
+        path = strlib.SubStr(rest, slash, rest.len() - slash)
+    }
+    if strlib.StartsWith(loc, "/")
+    {
+        r> prefix + authority + loc
+    }
+    val q := strlib.IndexByte(path, 63)
+    if q >= 0
+    {
+        path = strlib.SubStr(path, 0, q)
+    }
+    val h := strlib.IndexByte(path, 35)
+    if h >= 0
+    {
+        path = strlib.SubStr(path, 0, h)
+    }
+    val last := strlib.LastIndexByte(path, 47)
+    val mut dir := "/"
+    if last >= 0
+    {
+        dir = strlib.SubStr(path, 0, last + 1)
+    }
+    r> prefix + authority + dir + loc
+}
+
+// doOnce 执行单次请求（不跟随重定向）。
+fn doOnce(method string, url string, headers map[string]string, body string, timeoutMs i64, insecure bool) : (Response, string)
+{
+    if strlib.StartsWith(url, "https://")
+    {
+        val r, e := doTLSWithTimeout(method, url, headers, body, insecure, timeoutMs)!
+        r> r, e
+    }
+    val r, e := doPlain(method, url, headers, body, timeoutMs)!
+    r> r, e
+}
+
+// doFollow 跟随最多 5 次重定向。
+// 301/302 + POST、303 改为 GET 且丢掉正文；307/308 保持方法与正文。
+fn doFollow(method string, url string, headers map[string]string, body string, timeoutMs i64, insecure bool) : (Response, string)
+{
+    val mut curURL := url
+    val mut curMethod := method
+    val mut curBody := body
+    val mut hops := i64(0)
+    for true
+    {
+        val resp, err := doOnce(curMethod, curURL, headers, curBody, timeoutMs, insecure)!
+        if err.len() > 0
+        {
+            r> resp, err
+        }
+        val st := resp.Status()
+        if !isRedirectStatus(st)
+        {
+            r> resp, ""
+        }
+        val loc := resp.Header("Location")
+        if loc.len() == 0
+        {
+            r> resp, ""
+        }
+        if hops >= 5
+        {
+            r> emptyResponse(), "重定向次数过多"
+        }
+        hops = hops + 1
+        curURL = resolveLocation(curURL, loc)
+        if st == 303 || ((st == 301 || st == 302) && curMethod == "POST")
+        {
+            curMethod = "GET"
+            curBody = ""
+        }
+    }
+    r> emptyResponse(), "重定向失败"
+}
+
+// Do 发起一次 HTTP 请求。headers 可为空 map；err 非空表示请求未完成。
+fn Do(method string, url string, headers map[string]string, body string) : (Response, string)
+{
+    val resp, err := doFollow(method, url, headers, body, 0, false)!
+    r> resp, err
+}
+
+// DoTimeout 同 Do，但读响应最多等待 timeoutMs 毫秒（0 = 不超时）。
+fn DoTimeout(method string, url string, headers map[string]string, body string, timeoutMs i64) : (Response, string)
+{
+    val resp, err := doFollow(method, url, headers, body, timeoutMs, false)!
+    r> resp, err
+}
+
+fn doPlain(method string, url string, headers map[string]string, body string, timeoutMs i64) : (Response, string)
+{
+    val host, port, path, uerr := parseURL(url)
+    if uerr.len() > 0
+    {
+        r> emptyResponse(), uerr
+    }
+    val mut conn := net.Connect(host, port)!
+    if !conn.Valid()
+    {
+        r> emptyResponse(), "连接失败: " + host + ":" + fmt.ToString(port)
+    }
+    if timeoutMs > 0
+    {
+        conn.SetReadTimeout(timeoutMs)
+    }
+    val req := buildRequest(method, host, port, path, headers, body)
+    val written := writeAll(conn, req)!
+    if written < strlib.Len(req)
+    {
+        conn.Close()
+        r> emptyResponse(), "请求写入不完整"
+    }
+    val mut b := strlib.NewBuilder()
+    val mut done := false
+    for !done
+    {
+        val chunk := conn.Read(65536)!
+        if chunk.len() == 0
+        {
+            if conn.TimedOut()
+            {
+                conn.Close()
+                r> emptyResponse(), "读超时"
+            }
+            done = true
+        }
+        else
+        {
+            b.Push(chunk)
+            if b.Size() > 67108864
+            {
+                conn.Close()
+                r> emptyResponse(), "响应超过 64MB 上限"
+            }
+        }
+    }
+    conn.Close()
+    val resp, perr := parseResponse(b.Build())
+    r> resp, perr
+}
+
+// Get 发起 GET（默认头；调用方可改用 Do 自定义）。
+fn Get(url string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    val resp, err := Do("GET", url, h, "")!
+    r> resp, err
+}
+
+// Post 发起 POST，body 为正文，contentType 写入 Content-Type。
+fn Post(url string, body string, contentType string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    h.set("Content-Type", contentType)
+    val resp, err := Do("POST", url, h, body)!
+    r> resp, err
+}
+
+// GetTimeout 同 Get，读响应最多等待 timeoutMs 毫秒（0 = 不超时）。
+fn GetTimeout(url string, timeoutMs i64) : (Response, string)
+{
+    val mut h map[string]string = {}
+    val resp, err := DoTimeout("GET", url, h, "", timeoutMs)!
+    r> resp, err
+}
+
+// PostTimeout 同 Post，带读超时。
+fn PostTimeout(url string, body string, contentType string, timeoutMs i64) : (Response, string)
+{
+    val mut h map[string]string = {}
+    h.set("Content-Type", contentType)
+    val resp, err := DoTimeout("POST", url, h, body, timeoutMs)!
+    r> resp, err
+}
+
+// ============================================================================
+// 服务端基础（2026-11-30）：请求解析 / 响应写出
+//
+// 语言边界：函数值不承载挂起效果，因此 std 不提供「handler 回调」式
+// Serve。调用方自己写 accept 循环与路由（处理函数可以挂起），用
+// ReadRequest / WriteResponse 收发即可。
+// ============================================================================
+
+// Request 一条服务端请求。
+struct Request
+{
+    method string
+    path string
+    version string
+    headers map[string]string
+    body string
+    keepAlive bool
+}
+
+impl Request
+{
+    // Method 请求方法（原样，如 "GET"）。
+    fn self Method() : string
+    {
+        r> self.method
+    }
+
+    // Path 请求目标（路径 + 查询串）。
+    fn self Path() : string
+    {
+        r> self.path
+    }
+
+    // Version 协议版本，例如 "HTTP/1.1"。
+    fn self Version() : string
+    {
+        r> self.version
+    }
+
+    // Header 按名取首部（大小写不敏感）；缺失返回空串。
+    fn self Header(name string) : string
+    {
+        r> self.headers.get(strlib.ToLower(name))
+    }
+
+    // Body 请求正文。
+    fn self Body() : string
+    {
+        r> self.body
+    }
+
+    // KeepAlive 客户端是否希望复用连接。
+    fn self KeepAlive() : bool
+    {
+        r> self.keepAlive
+    }
+}
+
+fn emptyRequest() : Request
+{
+    r> Request {
+        method: ""
+        path: ""
+        version: ""
+        headers: {}
+        body: ""
+        keepAlive: false
+    }
+}
+
+// ReadRequest 读取并解析一条 HTTP/1.x 请求（请求头 + Content-Length 正文）。
+// maxBody <= 0 时默认 8MB。返回 ok=false 表示连接关闭/请求非法。
+// ServerIO 服务端连接适配：ch=net 句柄（0=不用），th=TLS 句柄，isTLS 选择分支。
+// 用裸句柄而不是 conn 结构体，避免临时值的 drop 关闭调用方的连接。
+struct ServerIO {
+    ch i64
+    th i64
+    isTLS bool
+}
+
+fn srvRead(io ServerIO, max i64) : string
+{
+    if io.isTLS
+    {
+        r> tls.ReadHandle(io.th, max)!
+    }
+    val conn := net.Conn.From(io.ch)
+    r> conn.Read(max)!
+}
+
+fn srvWrite(io ServerIO, data string) : i64
+{
+    if io.isTLS
+    {
+        r> tls.WriteHandle(io.th, data, data.len())!
+    }
+    val conn := net.Conn.From(io.ch)
+    r> conn.Write(data)!
+}
+
+fn writeAllIO(io ServerIO, data string) : i64
+{
+    val total := strlib.Len(data)
+    val mut off := i64(0)
+    for off < total
+    {
+        val n := srvWrite(io, strlib.SubStr(data, off, total - off))!
+        if n <= 0
+        {
+            r> off
+        }
+        off = off + n
+    }
+    r> off
+}
+
+fn readRequestIO(io ServerIO, maxBody i64) : (Request, bool)
+{
+    val mut limit := maxBody
+    if limit <= 0
+    {
+        limit = 8388608
+    }
+    val mut b := strlib.NewBuilder()
+    val mut headerEnd := i64(0) - 1
+    for true
+    {
+        val chunk := srvRead(io, 65536)!
+        if chunk.len() == 0
+        {
+            r> emptyRequest(), false
+        }
+        b.Push(chunk)
+        headerEnd = strlib.Index(b.Build(), "\r\n\r\n")
+        if headerEnd >= 0
+        {
+            break
+        }
+        if b.Size() > 1048576
+        {
+            r> emptyRequest(), false
+        }
+    }
+    val all := b.Build()
+    val head := strlib.SubStr(all, 0, headerEnd)
+    val mut rest := strlib.SubStr(all, headerEnd + 4, all.len() - headerEnd - 4)
+    val lines := strlib.Split(head, "\r\n")
+    if lines.len() == 0
+    {
+        r> emptyRequest(), false
+    }
+    val first := strlib.SplitN(lines[0], " ", 3)
+    if first.len() < 2
+    {
+        r> emptyRequest(), false
+    }
+    val mut headers map[string]string = {}
+    val mut i := i64(1)
+    for i < lines.len()
+    {
+        val line := lines[i]
+        if line.len() > 0
+        {
+            val colon := strlib.IndexByte(line, 58)
+            if colon > 0
+            {
+                val k := strlib.ToLower(strlib.SubStr(line, 0, colon))
+                val mut v := strlib.SubStr(line, colon + 1, line.len() - colon - 1)
+                v = strlib.TrimSpace(v)
+                headers.set(k, v)
+            }
+        }
+        i = i + 1
+    }
+    val mut version := "HTTP/1.0"
+    if first.len() >= 3
+    {
+        version = first[2]
+    }
+    val mut body := rest
+    val clText := headers.get("content-length")
+    if clText.len() > 0
+    {
+        val want := parseDecimal(clText)
+        if want < 0 || want > limit
+        {
+            r> emptyRequest(), false
+        }
+        for strlib.Len(body) < want
+        {
+            val chunk := srvRead(io, 65536)!
+            if chunk.len() == 0
+            {
+                r> emptyRequest(), false
+            }
+            body = body + chunk
+        }
+        if strlib.Len(body) > want
+        {
+            body = strlib.SubStr(body, 0, want)
+        }
+    }
+    else if headers.get("transfer-encoding").len() > 0
+    {
+        // 服务端只接受 Content-Length 请求体（chunked 请求体后续扩展）。
+        if strlib.Contains(strlib.ToLower(headers.get("transfer-encoding")), "chunked")
+        {
+            r> emptyRequest(), false
+        }
+        body = ""
+    }
+    else
+    {
+        body = ""
+    }
+    val req := Request {
+        method: first[0]
+        path: first[1]
+        version: version
+        headers: headers
+        body: body
+    }
+    r> req, true
+}
+
+// ReadRequest 从 TCP 连接读取请求。
+fn ReadRequest(conn net.Conn, maxBody i64) : (Request, bool) {
+    val io := ServerIO { ch: conn.Handle(), th: i64(0), isTLS: false }
+    val r, ok := readRequestIO(io, maxBody)!
+    r> r, ok
+}
+
+// ReadRequestTLS 从 TLS 连接读取请求（HTTPS 服务端）。
+fn ReadRequestTLS(conn tls.TLSConn, maxBody i64) : (Request, bool) {
+    val io := ServerIO { ch: i64(0), th: conn.Handle(), isTLS: true }
+    val r, ok := readRequestIO(io, maxBody)!
+    r> r, ok
+}
+
+
+// ServerResponse 服务端响应（独立于客户端 Response，避免 reason 字段约束）。
+struct ServerResponse
+{
+    status i64
+    headers map[string]string
+    body string
+}
+
+// NewResponse 构造响应；headers 可为空 map。
+fn NewResponse(status i64, body string) : ServerResponse
+{
+    r> ServerResponse { status: status, headers: {}, body: body }
+}
+
+// SetHeader 设置响应首部并返回自身（链式）。
+fn SetHeader(resp ServerResponse, name string, value string) : ServerResponse
+{
+    resp.headers.set(name, value)
+    r> resp
+}
+
+// statusReason 常见状态码原因短语。
+fn statusReason(status i64) : string
+{
+    if status == 200 { r> "OK" }
+    if status == 201 { r> "Created" }
+    if status == 204 { r> "No Content" }
+    if status == 301 { r> "Moved Permanently" }
+    if status == 302 { r> "Found" }
+    if status == 304 { r> "Not Modified" }
+    if status == 400 { r> "Bad Request" }
+    if status == 401 { r> "Unauthorized" }
+    if status == 403 { r> "Forbidden" }
+    if status == 404 { r> "Not Found" }
+    if status == 405 { r> "Method Not Allowed" }
+    if status == 413 { r> "Payload Too Large" }
+    if status == 500 { r> "Internal Server Error" }
+    if status == 503 { r> "Service Unavailable" }
+    r> "OK"
+}
+
+// WriteResponse 写出一条完整响应（自动 Content-Length / Connection: close）。
+fn WriteResponse(conn net.Conn, resp ServerResponse) {
+    writeResponseWith(conn, resp, "close")!
+}
+
+fn writeResponseIO(io ServerIO, resp ServerResponse, connHdr string) {
+    val mut b := strlib.NewBuilder()
+    b.Push("HTTP/1.1 " + fmt.ToString(resp.status) + " " + statusReason(resp.status) + "\r\n")
+    b.Push("Content-Length: " + fmt.ToString(strlib.Len(resp.body)) + "\r\n")
+    val mut hasConn := false
+    for k, v in resp.headers
+    {
+        b.Push(k + ": " + v + "\r\n")
+        if strlib.Equal(strlib.ToLower(k), "connection")
+        {
+            hasConn = true
+        }
+    }
+    if !hasConn && connHdr != ""
+    {
+        b.Push("Connection: " + connHdr + "\r\n")
+    }
+    b.Push("\r\n")
+    b.Push(resp.body)
+    writeAllIO(io, b.Build())!
+}
+
+// writeResponseWith TCP 版本（保留给 ServerConn 使用）。
+fn writeResponseWith(conn net.Conn, resp ServerResponse, connHdr string) {
+    val io := ServerIO { ch: conn.Handle(), th: i64(0), isTLS: false }
+    writeResponseIO(io, resp, connHdr)!
+}
+
+// WriteResponseTLS 在 TLS 连接上写响应（HTTPS 服务端）。
+fn WriteResponseTLS(conn tls.TLSConn, resp ServerResponse) {
+    writeResponseTLSWith(conn, resp, "close")!
+}
+
+fn writeResponseTLSWith(conn tls.TLSConn, resp ServerResponse, connHdr string) {
+    val io := ServerIO { ch: i64(0), th: conn.Handle(), isTLS: true }
+    writeResponseIO(io, resp, connHdr)!
+}
+
+
+// contentTypeOf 按扩展名返回 Content-Type（未知用 application/octet-stream）。
+fn contentTypeOf(path string) : string
+{
+    val t := mime.TypeByExt(os.PathExt(path))
+    if t == ""
+    {
+        r> "application/octet-stream"
+    }
+    r> t
+}
+
+// ServeFile 读取文件并直接写出响应（避免跨函数返回结构体）；不存在返回 404。
+fn ServeFile(conn net.Conn, path string) {
+    if !os.IsFile(path)
+    {
+        val mut r404 := NewResponse(404, "not found")
+        r404.headers.set("Content-Type", "text/plain; charset=utf-8")
+        WriteResponse(conn, r404)!
+        r>
+    }
+    val body := os.ReadFile(path)
+    val mut resp := NewResponse(200, body)
+    resp.headers.set("Content-Type", contentTypeOf(path))
+    WriteResponse(conn, resp)!
+}
+
+// ServeFileTLS 同 ServeFile，用于 TLS 连接（HTTPS 静态文件）。
+fn ServeFileTLS(conn tls.TLSConn, path string) {
+    if !os.IsFile(path)
+    {
+        val mut r404 := NewResponse(404, "not found")
+        r404.headers.set("Content-Type", "text/plain; charset=utf-8")
+        WriteResponseTLS(conn, r404)!
+        r>
+    }
+    val body := os.ReadFile(path)
+    val mut resp := NewResponse(200, body)
+    resp.headers.set("Content-Type", contentTypeOf(path))
+    WriteResponseTLS(conn, resp)!
+}
+
+// ============================================================================
+// ServerConn：支持 keep-alive 与 chunked 请求体的服务端连接（2026-11-30）
+// ============================================================================
+
+struct ServerConn
+{
+    conn net.Conn
+    tconn tls.TLSConn
+    isTLS bool
+    buf string
+    keepAlive bool
+}
+
+impl ServerConn
+{
+    // New 包装一条已接受的连接（内部 clone 一份，调用方保留所有权）。
+    fn New(mut c net.Conn) : ServerConn
+    {
+        r> ServerConn {
+            conn: c.clone()
+            tconn: tls.TLSConn.From(i64(0))
+            isTLS: false
+            buf: ""
+            keepAlive: false
+        }
+    }
+
+    // NewTLS 包装一条已握手的 TLS 连接（接管所有权）。
+    fn NewTLS(mut c tls.TLSConn) : ServerConn
+    {
+        r> ServerConn {
+            conn: net.Conn.From(i64(0))
+            tconn: c.clone()
+            isTLS: true
+            buf: ""
+            keepAlive: false
+        }
+    }
+
+    fn self mut fill() : bool
+    {
+        val mut chunk := ""
+        if self.isTLS
+        {
+            chunk = self.tconn.Read(65536)!
+        }
+        else
+        {
+            chunk = self.conn.Read(65536)!
+        }
+        if chunk.len() == 0
+        {
+            r> false
+        }
+        self.buf = self.buf + chunk
+        r> true
+    }
+
+    fn self mut ensure(n i64) : bool
+    {
+        for self.buf.len() < n
+        {
+            if !self.fill()!
+            {
+                r> false
+            }
+        }
+        r> true
+    }
+
+    fn self mut dropPrefix(n i64)
+    {
+        self.buf = strlib.SubStr(self.buf, n, self.buf.len() - n)
+    }
+
+    // takeUntil 读取到分隔符（不含），并从缓冲移除分隔符。
+    fn self mut takeUntil(delim string) : (string, bool)
+    {
+        for true
+        {
+            val idx := strlib.Index(self.buf, delim)
+            if idx >= 0
+            {
+                val out := strlib.SubStr(self.buf, 0, idx)
+                self.dropPrefix(idx + delim.len())
+                r> out, true
+            }
+            if !self.fill()!
+            {
+                r> "", false
+            }
+        }
+        r> "", false
+    }
+
+    fn self mut ReadLine() : (string, bool)
+    {
+        val line, ok := self.takeUntil("\r\n")!
+        r> line, ok
+    }
+
+    // ReadRequest 读取一条请求；支持 Content-Length 与 chunked 请求体。
+    fn self mut ReadRequest(maxBody i64) : (Request, bool)
+    {
+        val mut limit := maxBody
+        if limit <= 0
+        {
+            limit = 8388608
+        }
+        val head, ok := self.takeUntil("\r\n\r\n")!
+        if !ok
+        {
+            r> emptyRequest(), false
+        }
+        val lines := strlib.Split(head, "\r\n")
+        if lines.len() == 0
+        {
+            r> emptyRequest(), false
+        }
+        val first := strlib.SplitN(lines[0], " ", 3)
+        if first.len() < 2
+        {
+            r> emptyRequest(), false
+        }
+        val mut headers map[string]string = {}
+        val mut i := i64(1)
+        for i < lines.len()
+        {
+            val line := lines[i]
+            val colon := strlib.IndexByte(line, 58)
+            if colon > 0
+            {
+                val k := strlib.ToLower(strlib.SubStr(line, 0, colon))
+                val mut v := strlib.SubStr(line, colon + 1, line.len() - colon - 1)
+                headers.set(k, strlib.TrimSpace(v))
+            }
+            i = i + 1
+        }
+        val mut version := "HTTP/1.0"
+        if first.len() >= 3
+        {
+            version = first[2]
+        }
+        val connHdr := strlib.ToLower(headers.get("connection"))
+        val mut keep := false
+        if version == "HTTP/1.1"
+        {
+            if connHdr != "close"
+            {
+                keep = true
+            }
+        }
+        else if connHdr == "keep-alive"
+        {
+            keep = true
+        }
+
+        val mut body := ""
+        if headers.get("transfer-encoding").len() > 0
+        {
+            if !strlib.Contains(strlib.ToLower(headers.get("transfer-encoding")), "chunked")
+            {
+                r> emptyRequest(), false
+            }
+            val mut b := strlib.NewBuilder()
+            val mut total := i64(0)
+            for true
+            {
+                val sizeLine, got := self.ReadLine()!
+                if !got
+                {
+                    r> emptyRequest(), false
+                }
+                val mut hex := sizeLine
+                val semi := strlib.IndexByte(sizeLine, 59)
+                if semi >= 0
+                {
+                    hex = strlib.SubStr(sizeLine, 0, semi)
+                }
+                val sz := hexToInt(strlib.TrimSpace(hex))
+                if sz < 0
+                {
+                    r> emptyRequest(), false
+                }
+                if sz == 0
+                {
+                    // trailer 段：读到空行为止
+                    for true
+                    {
+                        val trailer, tok := self.ReadLine()!
+                        if !tok
+                        {
+                            r> emptyRequest(), false
+                        }
+                        if trailer.len() == 0
+                        {
+                            break
+                        }
+                    }
+                    break
+                }
+                total = total + sz
+                if total > limit
+                {
+                    r> emptyRequest(), false
+                }
+                if !self.ensure(sz + 2)!
+                {
+                    r> emptyRequest(), false
+                }
+                b.Push(strlib.SubStr(self.buf, 0, sz))
+                self.dropPrefix(sz)
+                if strlib.SubStr(self.buf, 0, 2) != "\r\n"
+                {
+                    r> emptyRequest(), false
+                }
+                self.dropPrefix(2)
+            }
+            body = b.Build()
+        }
+        else
+        {
+            val clText := headers.get("content-length")
+            if clText.len() > 0
+            {
+                val want := parseDecimal(clText)
+                if want < 0 || want > limit
+                {
+                    r> emptyRequest(), false
+                }
+                if !self.ensure(want)!
+                {
+                    r> emptyRequest(), false
+                }
+                body = strlib.SubStr(self.buf, 0, want)
+                self.dropPrefix(want)
+            }
+        }
+        self.keepAlive = keep
+        val req := Request {
+            method: first[0]
+            path: first[1]
+            version: version
+            headers: headers
+            body: body
+            keepAlive: keep
+        }
+        r> req, true
+    }
+
+    // WriteResponse 按上一条请求的 keep-alive 决定 Connection 首部。
+    fn self mut WriteResponse(resp ServerResponse) {
+        val mut hdr := "close"
+        if self.keepAlive
+        {
+            hdr = "keep-alive"
+        }
+        if self.isTLS
+        {
+            writeResponseTLSWith(self.tconn, resp, hdr)!
+        }
+        else
+        {
+            writeResponseWith(self.conn, resp, hdr)!
+        }
+    }
+
+    fn self KeepAlive() : bool
+    {
+        r> self.keepAlive
+    }
+
+    fn self mut Close() {
+        if self.isTLS
+        {
+            self.tconn.Close()
+        }
+        else
+        {
+            self.conn.Close()
+        }
+    }
+}
+
+// DoInsecure 同 Do，但 https 跳过证书验证（自签/内网原型）。
+fn DoInsecure(method string, url string, headers map[string]string, body string) : (Response, string)
+{
+    val resp, err := doFollow(method, url, headers, body, 0, true)!
+    r> resp, err
+}
+
+// DoTimeoutInsecure 同 DoTimeout，但 https 跳过证书验证。
+fn DoTimeoutInsecure(method string, url string, headers map[string]string, body string, timeoutMs i64) : (Response, string)
+{
+    val resp, err := doFollow(method, url, headers, body, timeoutMs, true)!
+    r> resp, err
+}
+
+// GetInsecure 同 Get，https 跳过证书验证。
+fn GetInsecure(url string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    val gr, ge := DoInsecure("GET", url, h, "")!
+    r> gr, ge
+}
+
+// PostInsecure 同 Post，https 跳过证书验证。
+fn PostInsecure(url string, body string, contentType string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    h.set("Content-Type", contentType)
+    val pr, pe := DoInsecure("POST", url, h, body)!
+    r> pr, pe
+}
+
+intrinsic fn __net_connect(host string, port i64) : i64
+intrinsic fn __net_read(h i64, max i64) : string
+intrinsic fn __net_write(h i64, data string) : i64
+intrinsic fn __net_set_read_timeout(h i64, ms i64) : i64
+intrinsic fn __net_timed_out(h i64) : i64
+intrinsic fn __net_shutdown(h i64)
+intrinsic fn __net_close(h i64)
+intrinsic fn __tls_connect(host string, port i64, verify i64) : i64
+intrinsic fn __tls_read(h i64, max i64) : string
+intrinsic fn __tls_write(h i64, data string, len i64) : i64
+intrinsic fn __tls_set_read_timeout(h i64, ms i64)
+intrinsic fn __tls_timed_out(h i64) : i64
+intrinsic fn __tls_close(h i64)
+intrinsic fn __tls_free(h i64)
+
+// ============================================================================
+// 连接复用客户端（keep-alive）与 HTTP 代理（2026-12-05）
+//
+// 与包级 Do/Get/Post 的区别：Client 持有按 origin 分组的空闲连接，
+// 同一 Client 串行请求时可复用 TCP/TLS 连接。Client 不保证并发安全
+// （与 map 的语义一致）：跨任务共享请各自持有 Client，或由调用方加锁。
+//
+// 代理：SetProxy("http://proxy:port") 或环境变量 HTTP_PROXY/https_proxy。
+// 目前仅支持 http:// 经代理（absolute-form 请求行）；https:// 经代理需要
+// CONNECT + 在已有 socket 上握手，TLS 层尚无该入口（明确报错，不静默直连）。
+// ============================================================================
+
+fn clientConnTimedOut(kind i64, h i64) : bool
+{
+    if kind == 1
+    {
+        r> __tls_timed_out(h) == 1
+    }
+    r> __net_timed_out(h) == 1
+}
+
+fn clientConnWriteAll(kind i64, h i64, data string) : i64
+{
+    val total := strlib.Len(data)
+    val mut off := i64(0)
+    for off < total
+    {
+        val chunk := strlib.SubStr(data, off, total - off)
+        val mut n := i64(0)
+        if kind == 1
+        {
+            n = __tls_write(h, chunk, strlib.Len(chunk))!
+        }
+        else
+        {
+            n = __net_write(h, chunk)!
+        }
+        if n <= 0
+        {
+            r> off
+        }
+        off = off + n
+    }
+    r> off
+}
+
+fn clientConnClose(kind i64, h i64)
+{
+    if kind == 1
+    {
+        __tls_close(h)
+        __tls_free(h)
+        r>
+    }
+    __net_shutdown(h)
+    __net_close(h)
+}
+
+// clientConnShutdown 只 teardown 不释放句柄：对端声明不可复用时由
+// KeepAliveRoundTripVia 调用，最终 free 仍由调用方的 KeepAliveClose 完成。
+// （TLS 的 teardown 幂等；free 只能有一次。）
+fn clientConnShutdown(kind i64, h i64)
+{
+    if kind == 1
+    {
+        __tls_close(h)
+        r>
+    }
+    __net_shutdown(h)
+}
+
+fn clientConnSetReadTimeout(kind i64, h i64, ms i64){
+    if ms <= 0
+    {
+        r>
+    }
+    if kind == 1
+    {
+        __tls_set_read_timeout(h, ms)
+        r>
+    }
+    __net_set_read_timeout(h, ms)
+}
+
+// buildRequestEx 构造请求。keepAlive 决定默认 Connection 首部；
+// requestTarget 非空时替换请求行里的 path（代理 absolute-form）。
+fn buildRequestEx(method string, host string, port i64, path string, headers map[string]string, body string, keepAlive bool, requestTarget string) : string
+{
+    val mut b := strlib.NewBuilder()
+    val target := requestTarget
+    if target.len() > 0
+    {
+        b.Push(method + " " + target + " HTTP/1.1\r\n")
+    }
+    else
+    {
+        b.Push(method + " " + path + " HTTP/1.1\r\n")
+    }
+    val mut hostHeader := host
+    if strlib.IndexByte(host, 58) >= 0
+    {
+        hostHeader = "[" + host + "]"
+    }
+    if port != 80
+    {
+        hostHeader = hostHeader + ":" + fmt.ToString(port)
+    }
+    b.Push("Host: " + hostHeader + "\r\n")
+    b.Push("User-Agent: Nsoar-http/1.0\r\n")
+    if !hasHeaderCI(headers, "Connection")
+    {
+        if keepAlive
+        {
+            b.Push("Connection: keep-alive\r\n")
+        }
+        else
+        {
+            b.Push("Connection: close\r\n")
+        }
+    }
+    if strlib.Len(body) > 0 && !hasHeaderCI(headers, "Content-Length")
+    {
+        b.Push("Content-Length: " + fmt.ToString(strlib.Len(body)) + "\r\n")
+    }
+    for k, hv in headers
+    {
+        b.Push(k + ": " + hv + "\r\n")
+    }
+    b.Push("\r\n")
+    if strlib.Len(body) > 0
+    {
+        b.Push(body)
+    }
+    r> b.Build()
+}
+
+// noProxyHost 判断 host 是否命中 NO_PROXY（逗号分隔；支持前导点后缀匹配）。
+fn noProxyHost(host string) : bool
+{
+    val raw := os.Getenv("NO_PROXY")
+    val raw2 := os.Getenv("no_proxy")
+    val mut list := raw
+    if list.len() == 0
+    {
+        list = raw2
+    }
+    if list.len() == 0
+    {
+        r> false
+    }
+    val lowerHost := strlib.ToLower(host)
+    for item in strlib.Split(list, ",")
+    {
+        val pat := strlib.Trim(strlib.ToLower(item))
+        if pat.len() == 0
+        {
+            continue
+        }
+        if pat == "*" || lowerHost == pat
+        {
+            r> true
+        }
+        if strlib.EndsWith(lowerHost, pat) && pat.len() > 0
+        {
+            r> true
+        }
+    }
+    r> false
+}
+
+// headStatus 从响应头取状态码（非法返回 0）。不构造首部 map。
+fn headStatus(head string) : i64
+{
+    val lines := strlib.Split(head, "\r\n")
+    if lines.len() == 0
+    {
+        r> 0
+    }
+    val parts := strlib.SplitN(lines[0], " ", 3)
+    if parts.len() < 2 || parts[1].len() != 3
+    {
+        r> 0
+    }
+    val st := strlib.ToInt(parts[1])
+    if st < 100 || st > 599
+    {
+        r> 0
+    }
+    r> st
+}
+
+fn headVersion(head string) : string
+{
+    val lines := strlib.Split(head, "\r\n")
+    if lines.len() == 0
+    {
+        r> ""
+    }
+    val parts := strlib.SplitN(lines[0], " ", 3)
+    if parts.len() == 0
+    {
+        r> ""
+    }
+    r> parts[0]
+}
+
+fn headHeader(head string, name string) : string
+{
+    val lines := strlib.Split(head, "\r\n")
+    val want := strlib.ToLower(name)
+    val mut i := i64(1)
+    for i < lines.len()
+    {
+        val line := lines[i]
+        val colon := strlib.IndexByte(line, 58)
+        if colon > 0
+        {
+            val k := strlib.ToLower(strlib.Trim(strlib.SubStr(line, 0, colon)))
+            if k == want
+            {
+                r> strlib.Trim(strlib.SubStr(line, colon + 1, strlib.Len(line) - colon - 1))
+            }
+        }
+        i = i + 1
+    }
+    r> ""
+}
+// ---------------------------------------------------------------------------
+// HTTP keep-alive（显式连接复用）
+//
+// API 不持有结构体状态：DialKeepAlive 返回一个 i64 连接 id（低 62 位是
+// TCP/TLS 句柄，第 62 位标记 TLS），调用方在后续请求里同时传 base URL
+// 做 origin 校验。这样避免把字符串装进长生命周期对象/全局容器。
+// 非并发安全：一个 id 同一时刻只应被一个任务使用。
+// ---------------------------------------------------------------------------
+
+
+fn proxyFor(secure bool, host string) : string
+{
+    val mut p := ""
+    if secure
+    {
+        p = os.Getenv("HTTPS_PROXY")
+        if p.len() == 0
+        {
+            p = os.Getenv("https_proxy")
+        }
+    }
+    else
+    {
+        p = os.Getenv("HTTP_PROXY")
+        if p.len() == 0
+        {
+            p = os.Getenv("http_proxy")
+        }
+    }
+    if p.len() > 0 && noProxyHost(host)
+    {
+        r> ""
+    }
+    r> p
+}
+
+fn keepKind(id i64) : i64
+{
+    r> (id >> 62) & 3
+}
+
+fn keepHandle(id i64) : i64
+{
+    r> id & 4611686018427387903
+}
+
+fn keepId(kind i64, h i64) : i64
+{
+    r> (kind << 62) | h
+}
+
+// DialKeepAlive 建立一条绑定到 baseURL origin 的可复用连接，返回连接 id。
+fn DialKeepAlive(baseURL string, insecure bool) : (i64, string)
+{
+    val id, e := DialKeepAliveVia(baseURL, "", insecure)!
+    r> id, e
+}
+
+fn DialKeepAliveVia(baseURL string, proxyURL string, insecure bool) : (i64, string)
+{
+    val host, port, _, uerr := parseURL(baseURL)
+    if uerr.len() > 0
+    {
+        r> 0, uerr
+    }
+    val secure := strlib.StartsWith(baseURL, "https://")
+    val mut proxy := proxyURL
+    if proxy.len() == 0
+    {
+        proxy = proxyFor(secure, host)
+    }
+    if secure && proxy.len() > 0
+    {
+        r> 0, "HTTPS 代理需要 CONNECT（TLS 层尚未提供在已有连接上握手）"
+    }
+    val mut kind := i64(0)
+    if secure
+    {
+        kind = 1
+    }
+    val mut h := i64(0)
+    if proxy.len() > 0
+    {
+        val phost, pport, ppath, perr := parseURL(proxy)
+        if perr.len() > 0 || ppath != "/"
+        {
+            r> 0, "代理 URL 非法: " + proxy
+        }
+        h = __net_connect(phost, pport)!
+    }
+    else if kind == 1
+    {
+        val mut verify := i64(1)
+        if insecure
+        {
+            verify = 0
+        }
+        h = __tls_connect(host, port, verify)!
+        if h == 0
+        {
+            r> 0, "TLS 连接失败"
+        }
+    }
+    else
+    {
+        h = __net_connect(host, port)!
+        if h == 0
+        {
+            r> 0, "连接失败: " + host + ":" + fmt.ToString(port)
+        }
+    }
+    r> keepId(kind, h), ""
+}
+
+// KeepAliveSetTimeout 设置读超时（毫秒；0 = 不超时）。
+fn KeepAliveSetTimeout(id i64, ms i64)
+{
+    val h := keepHandle(id)
+    if h == 0
+    {
+        r>
+    }
+    clientConnSetReadTimeout(keepKind(id), h, ms)
+}
+
+// KeepAliveRoundTrip 在复用连接上完成一次请求。url 必须与 baseURL 同 origin。
+fn KeepAliveRoundTrip(id i64, baseURL string, method string, url string, headers map[string]string, body string) : (Response, string)
+{
+    val r, e := KeepAliveRoundTripVia(id, baseURL, "", method, url, headers, body)!
+    r> r, e
+}
+
+fn KeepAliveRoundTripVia(id i64, baseURL string, proxyURL string, method string, url string, headers map[string]string, body string) : (Response, string)
+{
+    val h := keepHandle(id)
+    if h == 0
+    {
+        r> emptyResponse(), "连接 id 无效"
+    }
+    val kind := keepKind(id)
+    val bhost, bport, _, berr := parseURL(baseURL)
+    if berr.len() > 0
+    {
+        r> emptyResponse(), berr
+    }
+    val host, port, path, uerr := parseURL(url)
+    if uerr.len() > 0
+    {
+        r> emptyResponse(), uerr
+    }
+    val secure := strlib.StartsWith(url, "https://")
+    val isTLS := kind == 1
+    if host != bhost || port != bport || secure != isTLS
+    {
+        r> emptyResponse(), "连接与 URL 的 origin 不一致（base=" + baseURL + "）"
+    }
+    val mut proxy := proxyURL
+    if proxy.len() == 0
+    {
+        proxy = proxyFor(secure, host)
+    }
+    val mut absTarget := ""
+    if proxy.len() > 0
+    {
+        val mut hp := host
+        if port != 80
+        {
+            hp = hp + ":" + fmt.ToString(port)
+        }
+        absTarget = "http://" + hp + path
+    }
+    val mut keepAlive := true
+    if hasHeaderCI(headers, "Connection")
+    {
+        keepAlive = false
+    }
+    val req := buildRequestEx(method, host, port, path, headers, body, keepAlive, absTarget)
+    val written := clientConnWriteAll(kind, h, req)!
+    if written < strlib.Len(req)
+    {
+        // 失败时不在这里关闭：连接 id 仍归调用方，由 KeepAliveClose 关闭
+        // 一次。此前在这里 clientConnClose（close+free），调用方随后再
+        // KeepAliveClose 同一 id → use-after-free / double free（ASan
+        // 实测 nsoar_tls_close 读已释放 NsoarTls）。
+        r> emptyResponse(), "请求写入不完整"
+    }
+    val resp, rerr, reusable := readResponse(kind, h, method)!
+    if rerr.len() > 0
+    {
+        r> resp, rerr
+    }
+    if !keepAlive
+    {
+        clientConnClose(kind, h)
+        r> resp, ""
+    }
+    if !reusable
+    {
+        // 对端已声明 Connection: close：立即 teardown，但句柄所有权仍归
+        // 调用方（KeepAliveClose 负责 free 一次）。返回成功，与本轮请求
+        // 的响应语义一致。
+        clientConnShutdown(kind, h)
+    }
+    r> resp, ""
+}
+
+fn KeepAliveGetVia(id i64, baseURL string, proxyURL string, url string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    val r, e := KeepAliveRoundTripVia(id, baseURL, proxyURL, "GET", url, h, "")!
+    r> r, e
+}
+
+fn KeepAliveGet(id i64, baseURL string, url string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    val r, e := KeepAliveRoundTrip(id, baseURL, "GET", url, h, "")!
+    r> r, e
+}
+
+fn KeepAlivePost(id i64, baseURL string, url string, body string, contentType string) : (Response, string)
+{
+    val mut h map[string]string = {}
+    h.set("Content-Type", contentType)
+    val r, e := KeepAliveRoundTrip(id, baseURL, "POST", url, h, body)!
+    r> r, e
+}
+
+// KeepAliveClose 关闭连接（每个 id 只能关闭一次；调用后 id 失效，
+// 调用方应把保存 id 的变量置 0）。
+fn KeepAliveClose(id i64)
+{
+    val h := keepHandle(id)
+    if h == 0
+    {
+        r>
+    }
+    clientConnClose(keepKind(id), h)
+}
+
+// readResponse 读取一条响应；第三个返回值表示连接是否还能复用。
+fn readResponse(kind i64, h i64, method string) : (Response, string, bool)
+{
+    val mut buf := ""
+    val mut eof := false
+    for strlib.Index(buf, "\r\n\r\n") < 0 && !eof
+    {
+        val mut chunk := ""
+        if kind == 1
+        {
+            chunk = __tls_read(h, 65536)!
+        }
+        else
+        {
+            chunk = __net_read(h, 65536)!
+        }
+        if chunk.len() == 0
+        {
+            if clientConnTimedOut(kind, h)
+            {
+                r> emptyResponse(), "读超时", false
+            }
+            eof = true
+        }
+        else
+        {
+            buf = buf + chunk
+            if strlib.Len(buf) > 67108864
+            {
+                r> emptyResponse(), "响应超过 64MB 上限", false
+            }
+        }
+    }
+    val sep := strlib.Index(buf, "\r\n\r\n")
+    if sep < 0
+    {
+        r> emptyResponse(), "响应头不完整", false
+    }
+    val head := strlib.SubStr(buf, 0, sep)
+    val mut rawBody := strlib.SubStr(buf, sep + 4, strlib.Len(buf) - sep - 4)
+    val status := headStatus(head)
+    if status == 0
+    {
+        r> emptyResponse(), "状态行非法", false
+    }
+    val version := headVersion(head)
+    val te := strlib.ToLower(headHeader(head, "transfer-encoding"))
+    val clText := headHeader(head, "content-length")
+    val mut reusable := false
+    val noBody := method == "HEAD" || status == 204 || status == 304
+    if noBody
+    {
+        rawBody = ""
+        reusable = strlib.Contains(strlib.ToLower(version), "1.1")
+    }
+    else if strlib.Contains(te, "chunked")
+    {
+        for true
+        {
+            val _, ok := decodeChunked(rawBody)
+            if ok
+            {
+                reusable = true
+                break
+            }
+            if eof
+            {
+                r> emptyResponse(), "chunked 正文非法", false
+            }
+            val mut chunk := ""
+            if kind == 1
+            {
+                chunk = __tls_read(h, 65536)!
+            }
+            else
+            {
+                chunk = __net_read(h, 65536)!
+            }
+            if chunk.len() == 0
+            {
+                if clientConnTimedOut(kind, h)
+                {
+                    r> emptyResponse(), "读超时", false
+                }
+                eof = true
+            }
+            else
+            {
+                rawBody = rawBody + chunk
+                if strlib.Len(rawBody) > 67108864
+                {
+                    r> emptyResponse(), "响应超过 64MB 上限", false
+                }
+            }
+        }
+    }
+    else if clText.len() > 0
+    {
+        val n := parseDecimal(clText)
+        if n < 0
+        {
+            r> emptyResponse(), "Content-Length 非法", false
+        }
+        if n > 67108864
+        {
+            r> emptyResponse(), "响应超过 64MB 上限", false
+        }
+        for strlib.Len(rawBody) < n && !eof
+        {
+            val mut chunk := ""
+            if kind == 1
+            {
+                chunk = __tls_read(h, 65536)!
+            }
+            else
+            {
+                chunk = __net_read(h, 65536)!
+            }
+            if chunk.len() == 0
+            {
+                if clientConnTimedOut(kind, h)
+                {
+                    r> emptyResponse(), "读超时", false
+                }
+                eof = true
+            }
+            else
+            {
+                rawBody = rawBody + chunk
+            }
+        }
+        if strlib.Len(rawBody) < n
+        {
+            r> emptyResponse(), "响应正文不完整", false
+        }
+        val leftover := strlib.SubStr(rawBody, n, strlib.Len(rawBody) - n)
+        rawBody = strlib.SubStr(rawBody, 0, n)
+        reusable = strlib.Len(leftover) == 0 && strlib.Contains(strlib.ToLower(version), "1.1")
+    }
+    else
+    {
+        for !eof
+        {
+            val mut chunk := ""
+            if kind == 1
+            {
+                chunk = __tls_read(h, 65536)!
+            }
+            else
+            {
+                chunk = __net_read(h, 65536)!
+            }
+            if chunk.len() == 0
+            {
+                if clientConnTimedOut(kind, h)
+                {
+                    r> emptyResponse(), "读超时", false
+                }
+                eof = true
+            }
+            else
+            {
+                rawBody = rawBody + chunk
+                if strlib.Len(rawBody) > 67108864
+                {
+                    r> emptyResponse(), "响应超过 64MB 上限", false
+                }
+            }
+        }
+        reusable = false
+    }
+    val connLower := strlib.ToLower(headHeader(head, "connection"))
+    if strlib.Contains(connLower, "close")
+    {
+        reusable = false
+    }
+    val resp, perr := parseResponse(head + "\r\n\r\n" + rawBody)
+    if perr.len() > 0
+    {
+        r> resp, perr, false
+    }
+    r> resp, "", reusable
+}

@@ -1,0 +1,188 @@
+package tls
+
+// ============================================================================
+// tls 标准库 — 平台原生 TLS 客户端
+//
+// Windows：SChannel（系统自带，无需额外安装）
+// Linux/macOS：运行时 dlopen libssl/libcrypto（不依赖开发包头文件）
+//
+// 句柄是 i64（运行时对象，magic 校验）。Connect/Read/Write 是挂起点：
+// 阻塞网络 I/O 交给 I/O 线程池，任务挂起而不占住 worker（与 net 一致）。
+//
+// 证书验证：Connect 走平台默认信任链并校验主机名；ConnectInsecure 跳过
+// 验证（仅用于自签测试/内网原型）。LastError 返回最近一次失败原因。
+// ============================================================================
+
+// --- 平台原语（src/runtime/rt_tls.inc） ---
+intrinsic fn __tls_connect(host string, port i64, verify i64) : i64
+intrinsic fn __tls_read(h i64, max i64) : string
+intrinsic fn __tls_write(h i64, data string, len i64) : i64
+intrinsic fn __tls_close(h i64)
+intrinsic fn __tls_free(h i64)
+intrinsic fn __tls_clone(h i64) : i64
+intrinsic fn __tls_last_error(h i64) : string
+intrinsic fn __tls_set_read_timeout(h i64, ms i64)
+intrinsic fn __tls_timed_out(h i64) : i64
+intrinsic fn __tls_available() : i64
+intrinsic fn __tls_listen(port i64, cert string, key string, password string) : i64
+intrinsic fn __tls_listen_port(h i64) : i64
+intrinsic fn __tls_accept(h i64) : i64
+intrinsic fn __tls_listen_close(h i64)
+
+// TLSConn 一条 TLS 连接。
+struct TLSConn {
+    h i64
+}
+
+impl TLSConn {
+    // Handle 裸句柄（仅用于与运行时原语交互；不转移所有权）
+    fn self Handle() : i64 {
+        r> self.h
+    }
+
+
+    fn From(h i64) : TLSConn {
+        r> TLSConn { h: h }
+    }
+
+    // clone = 约定名：跨任务传递/共享连接时复制一份所有权
+    fn self clone() : TLSConn {
+        r> TLSConn { h: __tls_clone(self.h) }
+    }
+
+    // Valid 握手是否成功
+    fn self Valid() : bool {
+        r> self.h != 0
+    }
+
+    // Write 写入明文，返回字节数；-1 失败。挂起点。
+    fn self Write(data string) : i64 {
+        r> __tls_write(self.h, data, data.len())!
+    }
+
+    // Read 读取最多 max 字节解密明文；空串 = EOF/错误。挂起点。
+    fn self Read(max i64) : string {
+        r> __tls_read(self.h, max)!
+    }
+
+    // SetReadTimeout 读超时（毫秒；0 = 不超时）；超时后 Read 返回空串。
+    fn self SetReadTimeout(ms i64) {
+        __tls_set_read_timeout(self.h, ms)
+    }
+
+    // TimedOut 最近一次 Read 是否因超时返回
+    fn self TimedOut() : bool {
+        r> __tls_timed_out(self.h) == 1
+    }
+
+    // ReadErr 兼容旧 API：返回最近错误（不再有独立 stderr 流）。
+    fn self ReadErr(max i64) : string {
+        r> __tls_last_error(self.h)
+    }
+
+    // LastError 最近一次失败原因（空串 = 无错误）
+    fn self LastError() : string {
+        r> __tls_last_error(self.h)
+    }
+
+    // Close 发送 close_notify 并关闭；幂等
+    fn self Close() {
+        __tls_close(self.h)
+    }
+
+    // Kill 立即关闭（不等待对端）
+    fn self Kill() {
+        __tls_close(self.h)
+    }
+
+    fn self mut Free() {
+        __tls_free(self.h)
+        self.h = 0
+    }
+
+    fn self mut drop() {
+        __tls_free(self.h)
+        self.h = 0
+    }
+}
+
+// Connect 建立到 host:port 的 TLS 连接（host 同时用于 SNI）。
+// 验证服务器证书链与主机名；失败返回 Valid()==false，原因见 LastError。
+fn Connect(host string, port i64) : TLSConn {
+    r> TLSConn { h: __tls_connect(host, port, 1)! }
+}
+
+// ConnectInsecure 同上，但跳过证书验证（自签/内网原型）。
+fn ConnectInsecure(host string, port i64) : TLSConn {
+    r> TLSConn { h: __tls_connect(host, port, 0)! }
+}
+
+// Available 当前平台是否具备 TLS 运行库。
+fn Available() : bool {
+    r> __tls_available() == 1
+}
+
+// ============================================================================
+// 服务端（TLSListener）
+//
+// Windows：ListenPFX(port, .pfx, password)；Listen 在 Windows 不可用。
+// POSIX  ：Listen(port, cert.pem, key.pem)。
+// Accept 是挂起点（accept + 握手在 I/O 池）。
+// ============================================================================
+struct TLSListener {
+    h i64
+}
+
+impl TLSListener {
+    fn self Valid() : bool {
+        r> self.h != 0
+    }
+
+    // Port 实际监听端口（Listen(0) 由内核分配）
+    fn self Port() : i64 {
+        r> __tls_listen_port(self.h)
+    }
+
+    // Accept 等待并完成一次服务端握手；失败返回 h==0 的 TLSConn
+    fn self Accept() : TLSConn {
+        r> TLSConn { h: __tls_accept(self.h)! }
+    }
+
+    fn self mut Close() {
+        __tls_listen_close(self.h)
+        self.h = i64(0)
+    }
+
+    fn self mut drop() {
+        __tls_listen_close(self.h)
+        self.h = i64(0)
+    }
+}
+
+// Listen 用 PEM 证书/私钥监听（POSIX；Windows 请用 ListenPFX）。
+fn Listen(port i64, certFile string, keyFile string) : TLSListener {
+    r> TLSListener { h: __tls_listen(port, certFile, keyFile, "") }
+}
+
+// ListenPFX 用 PKCS#12 监听（Windows）。password 为空表示无密码。
+fn ListenPFX(port i64, pfxFile string, password string) : TLSListener {
+    r> TLSListener { h: __tls_listen(port, pfxFile, "", password) }
+}
+
+// --- 服务端/底层便捷函数（http 服务端内部使用；不接管句柄所有权） ---
+fn ReadHandle(h i64, max i64) : string {
+    r> __tls_read(h, max)!
+}
+
+fn WriteHandle(h i64, data string, len i64) : i64 {
+    r> __tls_write(h, data, len)!
+}
+
+fn CloseHandle(h i64) {
+    __tls_close(h)
+}
+
+// ListenError 最近一次 Listen/ListenPFX 失败的全局错误。
+fn ListenError() : string {
+    r> __tls_last_error(0)
+}

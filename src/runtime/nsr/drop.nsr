@@ -1,0 +1,165 @@
+package runtime
+
+// ============================================================================
+// 释放/克隆的运行时辅助（S2-E3 后：**不再有 desc 解释器**）
+//
+// 类型语义（哪些字段要释放/克隆、按什么顺序）全部由编译器在降级期展开成
+// 函数（structdrop/arrdrop/…、structclone/arrclone/…、slotdrop/slotclone），
+// 运行时只提供物理布局原语与几项与类型无关的辅助：
+//
+//   freeBody / memzero       栈本体收尾、零值初始化
+//   mapNewRaw / mapSetPtrRaw 深克隆新建 Map 时用的原始插入（布局只在运行时）
+//   dropMapBuckets / …       Map 控制块字段访问（内部使用）
+//
+// 描述串只作为**编译期**语义序列化存在（semantic → lower），运行期不读取。
+// ============================================================================
+
+fn nilPt() : ptr
+{
+    val p ptr
+    r> p
+}
+
+// ---------------------------------------------------------------------------
+// Map 布局（与 map.nsr 一致）：[count][nbuckets][buckets_ptr]
+//                                 节点 [key][val][next]
+// ---------------------------------------------------------------------------
+
+fn dropMapBuckets(m ptr) : ptr
+{
+    r> mem.loadPtr(m.offset(16))
+}
+
+fn dropMapNbuckets(m ptr) : i64
+{
+    r> m.offset(8).cast<i64>().load()
+}
+
+// 编译期已判定「全部字段惰性」的结构体本体释放：深释放退化为一次 free
+linkname("nsoar_free_body")
+fn freeBody(ptr0 ptr)
+{
+    if ptr0.isNull()
+    {
+        r>
+    }
+    // MAL：容器/区域对象归 region，不在这里 free。但**非句柄结构体的
+    // 独立静态本体**（structNew 分配、无区域回滚可依赖）必须按对象回收，
+    // 否则逃逸结构体每次创建都永久占静态 region。
+    // 先确认指针确实落在静态 region 内：栈/作用域 arena 指针交给 region
+    // 回滚，绝不能按对象 free。
+    val h := regionPtrToHandle(staticRegion(), ptr0)
+    if h == 0
+    {
+        r>
+    }
+    staticFreePtr(ptr0)
+}
+
+// 内存清零（栈本体初始化：语义零值保证与 calloc 语义一致）
+linkname("nsoar_memzero")
+fn memzero(p ptr, n i64)
+{
+    if !p.isNull() && n > 0
+    {
+        mem.zero(p, n)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 深克隆使用的 Map 原始构造（与 map.nsr 的布局逐字节一致）
+// ---------------------------------------------------------------------------
+
+fn mapNewRaw(keyKind i64) : ptr
+{
+    // MAL：没有堆。克隆出的 Map 与 mapNew 一致（控制块 + 初始 32 桶一次分配），
+    // 归静态 region。
+    val mh := allocStaticZeroed(56 + 32 * 8)
+    if mh == 0
+    {
+        r> nilPt()
+    }
+    val m := handleToPtr(mh)
+    m.offset(8).cast<i64>().store(32)
+    mem.storePtr(m.offset(16), m.offset(56))
+    r> m
+}
+
+// mapSetPtrRaw 简化插入：不做扩容（克隆不会超过源 Map 的规模，
+// 源规模本就满足负载因子；且这里只用于深克隆内部）。
+// 节点布局 [key:8][val:valSize][next:8]，按 valSize 拷贝值（D378）。
+fn mapSetPtrRaw(m ptr, key ptr, v ptr, valSize i64, keyKind i64)
+{
+    val nb := dropMapNbuckets(m)
+    val mut nodeKey := key
+    val mut h := 0
+    if keyKind == 115
+    {
+        // 字符串键：深拷贝键字符串 + DJB2 内容哈希
+        nodeKey = copyKeyStr(key)
+        h = mapHashOf(key) & (nb - 1)
+    }
+    else
+    {
+        // 数值/枚举/指针键：键本身就是机器字，存原值 + mix64 哈希（不解引用）
+        h = mixHash(mem.ptrToInt(key)) & (nb - 1)
+    }
+    val slot := dropMapBuckets(m).offset(h * 8)
+    val nextOff := 8 + valSize
+    // 节点归静态 region（MAL：没有堆）——与 map.nsr 的 mapAllocNode 一致。
+    val node := handleToPtr(allocStatic(16 + valSize))
+    if node.isNull()
+    {
+        r>
+    }
+    mem.storePtr(node, nodeKey)
+    if v.isNull()
+    {
+        mem.storePtr(node.offset(8), v)
+    }
+    else
+    {
+        mem.copy(node.offset(8), v, valSize)
+    }
+    mem.storePtr(node.offset(nextOff), mem.loadPtr(slot))
+    mem.storePtr(slot, node)
+    m.cast<i64>().store(m.cast<i64>().load() + 1)
+}
+
+// mapSetPtrRawAbi 句柄版插入（编译期生成的 mapclone 回调使用）。
+// 布局（控制块/桶/节点）只在这里出现，回调只提供**键值**与值槽（MAL §9.8）。
+// key 是键**值**：字符串键是指针位模式，其余键是机器字。
+linkname("nsoar_map_set_ptr_raw")
+fn mapSetPtrRawAbi(dstH i64, key i64, v ptr, valSize i64, keyKind i64)
+{
+    if dstH == 0
+    {
+        r>
+    }
+    val m := handleToPtr(dstH)
+    if m.isNull()
+    {
+        r>
+    }
+    mapSetPtrRaw(m, mem.intToPtr(key), v, valSize, keyKind)
+}
+
+// mixHash / mapHashOf 复用 map.nsr 的唯一实现，避免克隆路径与主路径哈希漂移。
+fn mixHash(x i64) : i64
+{
+    r> mix64(x)
+}
+
+fn mapHashOf(key ptr) : i64
+{
+    r> mapHashDjb2(mem.ptrToInt(key))
+}
+
+// nsoar_string_copy 是 C 运行时符号（rt_string.inc），用 extern 直接绑定；
+// intrinsic 会映射成 nsoar_string_copy_xx 这样不存在的名字。
+extern fn nsoar_string_copy(s ptr) : ptr
+
+fn copyKeyStr(s ptr) : ptr
+{
+    r> nsoar_string_copy(s)
+}

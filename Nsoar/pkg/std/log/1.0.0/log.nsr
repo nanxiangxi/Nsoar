@@ -1,0 +1,80 @@
+package log
+
+impt "time"
+impt "io"
+
+// ============================================================================
+// log —— 分级日志（写 stderr，带本地时间戳）
+//
+//   log.SetLevel(log.LevelInfo)
+//   log.Info("server started")
+//   log.Warn("slow request")
+//
+// 级别：Debug < Info < Warn < Error。低于当前级别的调用直接丢弃。
+// 输出格式：`2026-12-02 20:15:03 [INFO] message`
+// 时间戳使用系统本地时区（固定偏移，见 time.LocalOffsetMinutes）。
+// ============================================================================
+
+val LevelDebug i64 = 0
+val LevelInfo i64 = 1
+val LevelWarn i64 = 2
+val LevelError i64 = 3
+
+val mut currentLevel i64 = LevelInfo
+
+// SetLevel 设置最低输出级别（0..3）。
+fn SetLevel(level i64)
+{
+    if level < LevelDebug
+    {
+        currentLevel = LevelDebug
+    }
+    else if level > LevelError
+    {
+        currentLevel = LevelError
+    }
+    else
+    {
+        currentLevel = level
+    }
+}
+
+// Level 返回当前最低输出级别。
+fn Level() : i64
+{
+    r> currentLevel
+}
+
+fn emit(level i64, tag string, msg string)
+{
+    if level < currentLevel
+    {
+        r>
+    }
+    val ts := time.FormatInZone(time.UnixMs(), time.LocalOffsetMinutes())
+    io.Eprintln(ts + " [" + tag + "] " + msg)
+}
+
+// Debug 输出调试日志。
+fn Debug(msg string)
+{
+    emit(LevelDebug, "DEBUG", msg)
+}
+
+// Info 输出信息日志。
+fn Info(msg string)
+{
+    emit(LevelInfo, "INFO", msg)
+}
+
+// Warn 输出警告日志。
+fn Warn(msg string)
+{
+    emit(LevelWarn, "WARN", msg)
+}
+
+// Error 输出错误日志。
+fn Error(msg string)
+{
+    emit(LevelError, "ERROR", msg)
+}

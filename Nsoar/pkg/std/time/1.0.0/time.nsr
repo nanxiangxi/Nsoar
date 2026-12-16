@@ -1,0 +1,577 @@
+package time
+impt "fmt"
+impt "os"
+impt "strlib"
+
+// ============================================================================
+// time 标准库 — 计时
+// ============================================================================
+
+// 内部指令声明（由运行时实现）
+intrinsic fn __time_ms() : i64
+intrinsic fn __time_us() : i64
+intrinsic fn __time_unix_ms() : i64
+intrinsic fn __sleep_ms(ms i64) : i64
+intrinsic fn __time_local_offset() : i64
+
+// NowUs 单调微秒（QueryPerformanceCounter / CLOCK_MONOTONIC）。
+// 基准测试请用它：NowMs 走 GetTickCount64，只有 15.6ms 分辨率。
+fn NowUs() : i64 {
+    r> __time_us()
+}
+
+// NowMs 系统运行时长毫秒（单调递增；用于计时与基准测试）。
+// 注意：它不是 Unix epoch 墙钟时间；格式化日历时间请用 UnixMs。
+// val t0 := time.NowMs()
+// ... work ...
+// fmt.Println(time.NowMs() - t0)
+fn NowMs() : i64 {
+    r> __time_ms()
+}
+
+// UnixMs 返回 Unix epoch 墙钟毫秒（1970-01-01 起），可用于
+// Civil/Format/FormatInZone 等日历格式化函数。
+fn UnixMs() : i64 {
+    r> __time_unix_ms()
+}
+
+// Sleep 挂起当前任务 ms 毫秒（Fiber 感知：不阻塞 worker 线程）。
+// 这是挂起点，调用方必须写挂起标记：
+//   time.Sleep(100)!
+fn Sleep(ms i64) {
+    __sleep_ms(ms)!
+}
+
+// Since 自 t0（NowUs 返回的微秒）以来的微秒数。等价 Go 的 time.Since().Microseconds()。
+fn Since(t0 i64) : i64 {
+    r> NowUs() - t0
+}
+
+// SinceMs 自 t0（NowMs 返回的毫秒）以来的毫秒数。
+fn SinceMs(t0 i64) : i64 {
+    r> NowMs() - t0
+}
+
+// ============================================================================
+// UTC 时间格式化（毫秒时间戳 → 年月日时分秒）
+// ============================================================================
+
+fn floorDiv(a i64, b i64) : i64
+{
+    if a >= 0
+    {
+        r> a / b
+    }
+    r> (a - b + 1) / b
+}
+
+// Civil 把毫秒时间戳拆成 UTC 的 (年, 月, 日, 时, 分, 秒)。
+fn Civil(ms i64) : (i64, i64, i64, i64, i64, i64)
+{
+    val days := floorDiv(ms, 86400000)
+    val mut rem := ms - days * 86400000
+    if rem < 0
+    {
+        rem = rem + 86400000
+    }
+    val h := rem / 3600000
+    val mi := (rem % 3600000) / 60000
+    val se := (rem % 60000) / 1000
+
+    val z := days + 719468
+    val era := floorDiv(z, 146097)
+    val doe := z - era * 146097
+    val yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    val mut y := yoe + era * 400
+    val doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+    val mp := (5 * doy + 2) / 153
+    val d := doy - (153 * mp + 2) / 5 + 1
+    val mut m := mp + 3
+    if mp >= 10
+    {
+        m = mp - 9
+    }
+    if m <= 2
+    {
+        y = y + 1
+    }
+    r> y, m, d, h, mi, se
+}
+
+// FormatDate 返回 "YYYY-MM-DD"（UTC）。
+fn FormatDate(ms i64) : string
+{
+    val y, m, d, _, _, _ := Civil(ms)
+    r> fmt.ToDecPad(y, 4) + "-" + fmt.ToDecPad(m, 2) + "-" + fmt.ToDecPad(d, 2)
+}
+
+// FormatClock 返回 "HH:MM:SS"（UTC）。
+fn FormatClock(ms i64) : string
+{
+    val _, _, _, h, mi, se := Civil(ms)
+    r> fmt.ToDecPad(h, 2) + ":" + fmt.ToDecPad(mi, 2) + ":" + fmt.ToDecPad(se, 2)
+}
+
+// Format 返回 "YYYY-MM-DD HH:MM:SS"（UTC）。
+fn Format(ms i64) : string
+{
+    r> FormatDate(ms) + " " + FormatClock(ms)
+}
+
+// FormatRFC3339 返回 "YYYY-MM-DDTHH:MM:SSZ"（UTC）。
+fn FormatRFC3339(ms i64) : string
+{
+    r> FormatDate(ms) + "T" + FormatClock(ms) + "Z"
+}
+
+// ============================================================================
+// UTC 解析（2026-11-30）：Civil 的逆运算
+// ============================================================================
+
+// daysFromCivil 公历年月日 → 1970-01-01 起的天数（Howard Hinnant 算法）。
+fn daysFromCivil(y i64, m i64, d i64) : i64
+{
+    val mut yy := y
+    if m <= 2
+    {
+        yy = yy - 1
+    }
+    val era := floorDiv(yy, 400)
+    val yoe := yy - era * 400
+    val mut mp := m - 3
+    if m <= 2
+    {
+        mp = m + 9
+    }
+    val doy := (153 * mp + 2) / 5 + d - 1
+    val doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+    r> era * 146097 + doe - 719468
+}
+
+// parseNDigits 从 s[start] 起解析 n 位十进制（严格数字），失败返回 -1。
+fn parseNDigits(s string, start i64, n i64) : i64
+{
+    if start < 0 || start + n > s.len()
+    {
+        r> 0 - 1
+    }
+    val mut v := 0
+    val mut i := 0
+    for i < n
+    {
+        val c := strlib.ByteAt(s, start + i)
+        if c < 48 || c > 57
+        {
+            r> 0 - 1
+        }
+        v = v * 10 + (c - 48)
+        i = i + 1
+    }
+    r> v
+}
+
+// ParseDate 解析 "YYYY-MM-DD"（UTC 零点），返回毫秒时间戳。
+// 非法格式、越界月/日、或日历上不存在的日期（如 2023-02-29）返回 ok=false。
+fn ParseDate(s string) : (i64, bool)
+{
+    if s.len() != 10
+    {
+        r> 0, false
+    }
+    if strlib.ByteAt(s, 4) != 45 || strlib.ByteAt(s, 7) != 45
+    {
+        r> 0, false
+    }
+    val y := parseNDigits(s, 0, 4)
+    val m := parseNDigits(s, 5, 2)
+    val d := parseNDigits(s, 8, 2)
+    if y < 0 || m < 1 || m > 12 || d < 1 || d > 31
+    {
+        r> 0, false
+    }
+    val ms := daysFromCivil(y, m, d) * 86400000
+    // 回代校验：拒绝 2 月 30 日等不存在日期。
+    val y2, m2, d2, _, _, _ := Civil(ms)
+    if y2 != y || m2 != m || d2 != d
+    {
+        r> 0, false
+    }
+    r> ms, true
+}
+
+// ParseDateTime 解析 "YYYY-MM-DD HH:MM:SS"（UTC）。
+fn ParseDateTime(s string) : (i64, bool)
+{
+    if s.len() != 19
+    {
+        r> 0, false
+    }
+    if strlib.ByteAt(s, 10) != 32 || strlib.ByteAt(s, 13) != 58 || strlib.ByteAt(s, 16) != 58
+    {
+        r> 0, false
+    }
+    val dayMS, ok := ParseDate(strlib.SubStr(s, 0, 10))
+    if !ok
+    {
+        r> 0, false
+    }
+    val h := parseNDigits(s, 11, 2)
+    val mi := parseNDigits(s, 14, 2)
+    val se := parseNDigits(s, 17, 2)
+    if h < 0 || h > 23 || mi < 0 || mi > 59 || se < 0 || se > 59
+    {
+        r> 0, false
+    }
+    r> dayMS + h * 3600000 + mi * 60000 + se * 1000, true
+}
+
+// ParseRFC3339 解析 RFC 3339: "YYYY-MM-DDTHH:MM:SSZ" 或 "YYYY-MM-DDTHH:MM:SS±HH:MM"。
+fn ParseRFC3339(s string) : (i64, bool)
+{
+    if s.len() != 20 && s.len() != 25
+    {
+        r> 0, false
+    }
+    if strlib.ByteAt(s, 10) != 84
+    {
+        r> 0, false
+    }
+    val local, ok := ParseDateTime(strlib.SubStr(s, 0, 10) + " " + strlib.SubStr(s, 11, 8))
+    if !ok
+    {
+        r> 0, false
+    }
+    if s.len() == 20
+    {
+        if strlib.ByteAt(s, 19) != 90
+        {
+            r> 0, false
+        }
+        r> local, true
+    }
+    val sign := strlib.ByteAt(s, 19)
+    if sign != 43 && sign != 45
+    {
+        r> 0, false
+    }
+    if strlib.ByteAt(s, 22) != 58
+    {
+        r> 0, false
+    }
+    val oh := parseNDigits(s, 20, 2)
+    val om := parseNDigits(s, 23, 2)
+    if oh < 0 || oh > 23 || om < 0 || om > 59
+    {
+        r> 0, false
+    }
+    val off := (oh * 60 + om) * 60000
+    if sign == 45
+    {
+        r> local + off, true
+    }
+    r> local - off, true
+}
+
+// ============================================================================
+// 时区（2026-12-01）
+//
+// 不依赖系统 tzdata：调用方给出相对 UTC 的固定偏移分钟数
+// （东为正， UTC+8 = 480）。系统当前时区偏移由运行时提供。
+// ============================================================================
+
+// LocalOffsetMinutes 返回系统当前时区偏移（分钟，东为正；含夏令时）。
+// 取不到时返回 0（按 UTC 处理）。
+fn LocalOffsetMinutes() : i64
+{
+    r> __time_local_offset()
+}
+
+// CivilInZone 把毫秒时间戳按给定时区拆成 (年,月,日,时,分,秒)。
+fn CivilInZone(ms i64, offsetMinutes i64) : (i64, i64, i64, i64, i64, i64)
+{
+    val y, mo, d, h, mi, se := Civil(ms + offsetMinutes * 60000)
+    r> y, mo, d, h, mi, se
+}
+
+// FormatInZone 按给定时区输出 "YYYY-MM-DD HH:MM:SS±HH:MM"。
+fn FormatInZone(ms i64, offsetMinutes i64) : string
+{
+    val y, mo, d, h, mi, se := CivilInZone(ms, offsetMinutes)
+    val mut sign := 43
+    val mut off := offsetMinutes
+    if off < 0
+    {
+        sign = 45
+        off = 0 - off
+    }
+    val oh := off / 60
+    val om := off % 60
+    val zone := strlib.FromRune(sign) + fmt.ToDecPad(oh, 2) + ":" + fmt.ToDecPad(om, 2)
+    r> fmt.ToDecPad(y, 4) + "-" + fmt.ToDecPad(mo, 2) + "-" + fmt.ToDecPad(d, 2) + " " +
+       fmt.ToDecPad(h, 2) + ":" + fmt.ToDecPad(mi, 2) + ":" + fmt.ToDecPad(se, 2) + zone
+}
+
+// FormatRFC3339InZone 按给定时区输出 RFC 3339（带 ±HH:MM 偏移）。
+fn FormatRFC3339InZone(ms i64, offsetMinutes i64) : string
+{
+    val s := FormatInZone(ms, offsetMinutes)
+    r> strlib.SubStr(s, 0, 10) + "T" + strlib.SubStr(s, 11, s.len() - 11)
+}
+
+// ============================================================================
+// IANA 时区（TZif，RFC 8536）
+//
+// time.LoadZone("Asia/Shanghai") 读取系统 zoneinfo；time.ParseZone(data)
+// 直接解析字节（便于跨平台/测试）。时区规则按**墙钟毫秒**所在区间取偏移。
+// Windows 不自带 zoneinfo：需设置 NSOAR_TZDIR/TZDIR 指向 zoneinfo 目录。
+// ============================================================================
+
+struct Zone
+{
+    transitions []i64
+    offsets []i64
+}
+
+fn zoneU32BE(s string, off i64) : i64
+{
+    r> (strlib.ByteAt(s, off) << 24) | (strlib.ByteAt(s, off + 1) << 16) |
+        (strlib.ByteAt(s, off + 2) << 8) | strlib.ByteAt(s, off + 3)
+}
+
+fn zoneI32BE(s string, off i64) : i64
+{
+    val v := zoneU32BE(s, off)
+    if v >= 0x80000000
+    {
+        r> v - 0x100000000
+    }
+    r> v
+}
+
+fn zoneI64BE(s string, off i64) : i64
+{
+    val hi := zoneU32BE(s, off)
+    val lo := zoneU32BE(s, off + 4)
+    r> (hi << 32) | lo
+}
+
+// zoneCounts 读 TZif 头的六个计数（base+20..base+40）。
+fn zoneCounts(s string, base i64) : []i64
+{
+    val mut c []i64 = []
+    c.push(zoneU32BE(s, base + 20))
+    c.push(zoneU32BE(s, base + 24))
+    c.push(zoneU32BE(s, base + 28))
+    c.push(zoneU32BE(s, base + 32))
+    c.push(zoneU32BE(s, base + 36))
+    c.push(zoneU32BE(s, base + 40))
+    r> c
+}
+
+fn emptyZone() : Zone
+{
+    r> Zone { transitions: [], offsets: [] }
+}
+
+// ParseZone 解析 TZif（v1/v2/v3/v4）。偏移统一换算为「分钟」。
+fn ParseZone(data string) : (Zone, bool)
+{
+    if data.len() < 44 || strlib.ByteAt(data, 0) != 84 || strlib.ByteAt(data, 1) != 90 ||
+        strlib.ByteAt(data, 2) != 105 || strlib.ByteAt(data, 3) != 102
+    {
+        r> emptyZone(), false
+    }
+    val ver := strlib.ByteAt(data, 4)
+    val mut pos := 0
+    val mut wide := false
+    if ver >= 50
+    {
+        val c1 := zoneCounts(data, 0)
+        if c1.len() < 6
+        {
+            r> emptyZone(), false
+        }
+        val mut size1 := 44 + c1[3] * 5 + c1[4] * 6 + c1[5] + c1[2] * 8 + c1[1] + c1[0]
+        if size1 + 44 > data.len()
+        {
+            r> emptyZone(), false
+        }
+        pos = size1
+        wide = true
+    }
+    val c := zoneCounts(data, pos)
+    if c.len() < 6
+    {
+        r> emptyZone(), false
+    }
+    val isutcnt := c[0]
+    val isstdcnt := c[1]
+    val leapcnt := c[2]
+    val timecnt := c[3]
+    val typecnt := c[4]
+    val charcnt := c[5]
+    if typecnt <= 0 || timecnt < 0 || timecnt > 200000 || typecnt > 256
+    {
+        r> emptyZone(), false
+    }
+    val mut eb := 4
+    if wide
+    {
+        eb = 8
+    }
+    val mut p := pos + 44
+    val need := timecnt * (eb + 1) + typecnt * 6 + charcnt + leapcnt * (eb + 4) + isstdcnt + isutcnt
+    if p + need > data.len()
+    {
+        r> emptyZone(), false
+    }
+    val mut trans []i64 = []
+    val mut i := 0
+    for i < timecnt
+    {
+        if wide
+        {
+            trans.push(zoneI64BE(data, p))
+            p = p + 8
+        }
+        else
+        {
+            trans.push(zoneI32BE(data, p))
+            p = p + 4
+        }
+        i = i + 1
+    }
+    val mut idx []i64 = []
+    i = 0
+    for i < timecnt
+    {
+        idx.push(strlib.ByteAt(data, p))
+        p = p + 1
+        i = i + 1
+    }
+    val mut typeOff []i64 = []
+    val mut typeDst []bool = []
+    i = 0
+    for i < typecnt
+    {
+        typeOff.push(zoneI32BE(data, p))
+        typeDst.push(strlib.ByteAt(data, p + 4) != 0)
+        p = p + 6
+        i = i + 1
+    }
+    // 初始区间：第一个非夏令时类型；没有则类型 0。
+    val mut initial := 0
+    i = 0
+    for i < typecnt
+    {
+        if !typeDst[i]
+        {
+            initial = i
+            i = typecnt
+        }
+        else
+        {
+            i = i + 1
+        }
+    }
+    val mut initOff := 0
+    if initial >= 0 && initial < typeOff.len()
+    {
+        initOff = typeOff[initial]
+    }
+    val mut offs []i64 = []
+    offs.push(initOff / 60)
+    i = 0
+    for i < idx.len()
+    {
+        val t := idx[i]
+        val mut o := 0
+        if t >= 0 && t < typeOff.len()
+        {
+            o = typeOff[t]
+        }
+        offs.push(o / 60)
+        i = i + 1
+    }
+    r> Zone { transitions: trans, offsets: offs }, true
+}
+
+// LoadZone 从系统 zoneinfo 目录加载（NSOAR_TZDIR、TZDIR、常见路径）。
+fn LoadZone(name string) : (Zone, bool)
+{
+    val mut dirs []string = []
+    val e1 := os.Getenv("NSOAR_TZDIR")
+    if e1 != ""
+    {
+        dirs.push(e1)
+    }
+    val e2 := os.Getenv("TZDIR")
+    if e2 != ""
+    {
+        dirs.push(e2)
+    }
+    dirs.push("/usr/share/zoneinfo")
+    dirs.push("/usr/lib/zoneinfo")
+    dirs.push("/usr/share/lib/zoneinfo")
+    val mut i := 0
+    for i < dirs.len()
+    {
+        val data := os.ReadFile(os.PathJoin(dirs[i], name))
+        if data.len() >= 44
+        {
+            val z, ok := ParseZone(data)
+            if ok
+            {
+                r> z, true
+            }
+        }
+        i = i + 1
+    }
+    r> emptyZone(), false
+}
+
+impl Zone
+{
+    // OffsetAt 返回该时刻的 UTC 偏移（分钟）。
+    fn self OffsetAt(ms i64) : i64
+    {
+        val t := ms / 1000
+        val mut lo := 0
+        val mut hi := self.transitions.len()
+        for lo < hi
+        {
+            val mid := (lo + hi) / 2
+            if self.transitions[mid] <= t
+            {
+                lo = mid + 1
+            }
+            else
+            {
+                hi = mid
+            }
+        }
+        val mut idx := lo
+        if idx < 0
+        {
+            idx = 0
+        }
+        val mut o := 0
+        if idx >= 0 && idx < self.offsets.len()
+        {
+            o = self.offsets[idx]
+        }
+        r> o
+    }
+}
+
+// FormatZone 用 IANA 时区格式化本地墙钟时间（偏移精确到分钟）。
+fn FormatZone(ms i64, z Zone) : string
+{
+    r> FormatInZone(ms, z.OffsetAt(ms))
+}
+
+// FormatRFC3339Zone 用 IANA 时区格式化为 RFC3339。
+fn FormatRFC3339Zone(ms i64, z Zone) : string
+{
+    r> FormatRFC3339InZone(ms, z.OffsetAt(ms))
+}

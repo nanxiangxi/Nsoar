@@ -1,0 +1,7 @@
+# 构建产物（由 build.sh 用 Nsoar 生成器产出）
+dist/
+
+# 生成器工程的本地产物
+gen/*.exe
+gen/nsoar.lock
+gen/build-log-*/

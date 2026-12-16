@@ -1,0 +1,133 @@
+package runtime
+
+// ============================================================================
+// 原子槽 Cell<T>（运行时自举 D234）
+//
+// 布局：[magic:8][refcount:8][value:8]  共 24 字节
+//
+// 语义：句柄按引用计数共享（可跨任务传值）；值槽的全部读写都是原子
+// （mem.atomic*，seq_cst）。句柄本身以 i64 传值（不透明句柄，Nsoar 侧
+// 只有 sync 标准库的公开 API 能构造/消费它）。
+//
+// 为什么能做：cell 的全部操作就是「原子读 / 原子写 / CAS / 原子加」+
+// 一个引用计数——D225 的 mem.atomic* 原语已经把硬件原子指令暴露到语言层，
+// 因此不需要任何新的平台能力。
+//
+// park / select / 调度器同理可以做（D238 修正）：它们需要的是「挂起当前任务
+// + 挂到等待链」——而等待链只是普通数据结构、挂起只是给调度器置一个标志。
+// 之前误判它们为「平台层」是把同模块内部的字段耦合当成了内核协议。等调度器
+// 整体搬进 Nsoar 后，park 也会一起搬（见 09_编译器/05_运行时与并发架构 §10.21）。
+// ============================================================================
+
+// 字面量内联：运行时包级 val 若无 nsr_init_globals 调用者会停在 0，
+// 而 magic 必须非零才能起到句柄校验作用（D244 踩过的坑）。
+// 0x4E5343454C4C3031 = "NSCELL01"
+
+
+fn cellPanic(s string)
+{
+    nsoar_panic(mem.dataOf(s))
+}
+
+fn cellMagicSlot(c ptr) : ptr
+{
+    r> c
+}
+
+fn cellRcSlot(c ptr) : ptr
+{
+    r> c.offset(8)
+}
+
+fn cellValSlot(c ptr) : ptr
+{
+    r> c.offset(16)
+}
+
+fn cellOf(handle i64) : ptr
+{
+    val c := mem.intToPtr(handle)
+    if c.isNull() || mem.atomicLoad(cellMagicSlot(c)) != 0x4E5343454C4C3031
+    {
+        cellPanic("原子槽：无效句柄")
+    }
+    r> c
+}
+
+linkname("nsoar_cell_new")
+fn cellNew(init i64) : i64
+{
+    val c := mem.zeroed(24)
+    if c.isNull()
+    {
+        cellPanic("原子槽分配失败")
+    }
+    mem.atomicStore(cellMagicSlot(c), 0x4E5343454C4C3031)
+    mem.atomicStore(cellRcSlot(c), 1)
+    mem.atomicStore(cellValSlot(c), init)
+    r> mem.ptrToInt(c)
+}
+
+linkname("nsoar_cell_clone")
+fn cellClone(handle i64) : i64
+{
+    if handle == 0
+    {
+        r> handle
+    }
+    mem.atomicAdd(cellRcSlot(cellOf(handle)), 1)
+    r> handle
+}
+
+linkname("nsoar_cell_load")
+fn cellLoad(handle i64) : i64
+{
+    r> mem.atomicLoad(cellValSlot(cellOf(handle)))
+}
+
+linkname("nsoar_cell_store")
+fn cellStore(handle i64, v i64)
+{
+    mem.atomicStore(cellValSlot(cellOf(handle)), v)
+}
+
+// cellCas 成功返回 1，失败返回 0（失败时槽值不变）。
+// mem.atomicCas 返回**读到的旧值**，与 expect 相等即成功。
+linkname("nsoar_cell_cas")
+fn cellCas(handle i64, expect i64, want i64) : i64
+{
+    val old := mem.atomicCas(cellValSlot(cellOf(handle)), expect, want)
+    if old == expect
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// cellFetchAdd 返回**旧值**（与 C 的 __atomic_fetch_add 一致）。
+// mem.atomicAdd 返回新值，这里减回去。
+linkname("nsoar_cell_fetch_add")
+fn cellFetchAdd(handle i64, v i64) : i64
+{
+    r> mem.atomicAdd(cellValSlot(cellOf(handle)), v) - v
+}
+
+linkname("nsoar_cell_drop")
+fn cellDrop(handle i64)
+{
+    if handle == 0
+    {
+        r>
+    }
+    val c := mem.intToPtr(handle)
+    if c.isNull() || mem.atomicLoad(cellMagicSlot(c)) != 0x4E5343454C4C3031
+    {
+        r>
+    }
+    if mem.atomicSub(cellRcSlot(c), 1) > 0
+    {
+        r>
+    }
+    mem.atomicStore(cellMagicSlot(c), 0)
+    mem.free(c)
+}

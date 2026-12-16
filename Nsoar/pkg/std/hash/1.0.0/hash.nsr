@@ -1,0 +1,20 @@
+// Package hash —— SHA-256 摘要（nsoar.lock 校验和用）
+//
+// 运行时 C 侧实现（rt_misc.inc 的自包含 SHA-256）。
+package hash
+
+// Sha256Hex 计算 data 的 SHA-256，返回 "sha256:<64 位小写 hex>"。
+// 与 Go crypto/sha256 + encoding/hex 的输出一致。
+// intrinsic 映射：__hash_sha256_hex → nsoar_hash_sha256_hex。
+intrinsic fn __hash_sha256_hex(data string) : string
+
+fn Sha256Hex(data string) : string {
+    r> __hash_sha256_hex(data)
+}
+
+// Sha256 返回 32 字节原始摘要（二进制安全，可含 NUL）。
+intrinsic fn __hash_sha256_raw(data string) : string
+
+fn Sha256(data string) : string {
+    r> __hash_sha256_raw(data)
+}

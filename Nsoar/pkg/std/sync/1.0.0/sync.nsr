@@ -1,0 +1,336 @@
+package sync
+
+// ============================================================================
+// sync 标准库 — 用户可扩展的并发协调原语
+//
+// 设计边界（语法 vs 标准库）：
+//   · 语法（不可扩展的宪法）：spawn / scope / try_scope / `!` 挂起标记
+//     —— 保证任务不泄漏、结构化取消与错误传播；
+//   · 本库（可扩展的法律）：信号量、互斥、原子槽、等待组……
+//     用户完全可以不满足于这些，直接用底座原语（__park_* / __cell_*）
+//     自造自己的并发模型（自定义通道、Actor 邮箱、优先级调度等）。
+//
+// 底座语义（运行时实现，见 runtime.c「用户态同步原语底座」）：
+//   Parker = 计数信号量 + FIFO 等待链：Post 有等待者则直接交接许可，
+//   无等待者则累计；因此「先 Post 后 Wait」「先 Wait 后 Post」都不丢唤醒。
+//   Cell   = 可跨任务共享的 8 字节可变槽，只能经句柄做原子操作。
+//
+// 句柄是 i64 值，可自由传给其他任务（跨任务传**句柄**而不是包装结构体：
+// 带自定义析构的类型不能直接跨任务传递，编译器会明确报错）。
+//
+// **自动析构（2026-10-23）**：每个包装类型都实现了约定的 `fn self mut drop()`，
+// 作用域结束由编译器自动调用 → 普通用户不必手写 Free()。若需提前释放，
+// Free() 会置零句柄（幂等），之后再自动析构也是安全的。
+// ============================================================================
+
+// --- 底座原语（由运行时提供） ---
+intrinsic fn __park_new() : i64
+intrinsic fn __park_clone(h i64) : i64
+intrinsic fn __park_drop(h i64)
+intrinsic fn __park_wait(h i64)
+intrinsic fn __park_wake(h i64)
+intrinsic fn __park_wake_all(h i64)
+
+intrinsic fn __cell_new(init i64) : i64
+intrinsic fn __cell_load(h i64) : i64
+intrinsic fn __cell_store(h i64, v i64)
+intrinsic fn __cell_cas(h i64, expect i64, want i64) : i64
+intrinsic fn __cell_fetch_add(h i64, v i64) : i64
+intrinsic fn __cell_clone(h i64) : i64
+intrinsic fn __cell_drop(h i64)
+intrinsic fn __park_live() : i64
+intrinsic fn __cell_live() : i64
+
+// ============================================================================
+// Semaphore：计数信号量（本库其余原语的基础）
+//   val s := sync.Semaphore.New(4)      // 初始 4 个许可
+//   s.Acquire()!                        // 挂起点（无许可则挂起）
+//   s.Release()                         // 交还一个许可
+// ============================================================================
+struct Semaphore {
+    h i64
+}
+
+impl Semaphore {
+    // New 创建计数信号量，init 个初始许可
+    fn New(init i64) : Semaphore {
+        val mut s := Semaphore { h: __park_new() }
+        val mut i := 0
+        for i < init {
+            __park_wake(s.h)
+            i = i + 1
+        }
+        r> s
+    }
+
+    // From 由裸句柄构造（任务间用 i64 传递句柄时不涉及跨界移动语义）
+    // From 由裸句柄构造：**取一份所有权**（clone 引用计数），
+    // 这样作用域结束的自动析构与显式 Free 都不会影响原持有者。
+    fn From(h i64) : Semaphore {
+        r> Semaphore { h: __park_clone(h) }
+    }
+
+    // Live 当前存活的同步原语数量（诊断/回归用）
+    fn Live() : i64 {
+        r> __park_live()
+    }
+
+    // clone = 约定名：跨任务/通道传递时编译器调用它复制一份独立所有权
+    fn self clone() : Semaphore {
+        r> Semaphore { h: __park_clone(self.h) }
+    }
+
+    // Clone 共享句柄（引用计数 +1，两个句柄指向同一信号量）
+    fn self Clone() : Semaphore {
+        r> Semaphore { h: __park_clone(self.h) }
+    }
+
+    // Acquire 获取一个许可；无许可则挂起当前任务（挂起点：调用需 `!`）
+    fn self Acquire() {
+        __park_wait(self.h)!
+    }
+
+    // Release 交还一个许可（唤醒等待者或累计许可）
+    fn self Release() {
+        __park_wake(self.h)
+    }
+
+    // ReleaseAll 广播：唤醒全部等待者（条件变量式；不累计许可）
+    fn self ReleaseAll() {
+        __park_wake_all(self.h)
+    }
+
+    // Free 释放句柄（引用计数 -1；仍有等待者时报错）
+    // Free 释放一份所有权并置零句柄（幂等：重复 Free / Free 后再自动析构都安全）
+    fn self mut Free() {
+        __park_drop(self.h)
+        self.h = 0
+    }
+
+    // drop = 用户自定义析构：作用域结束由编译器自动调用（无需手写 Free）
+    fn self mut drop() {
+        __park_drop(self.h)
+        self.h = 0
+    }
+}
+
+// ============================================================================
+// Mutex：互斥锁（二元信号量；非重入，不记录持有者）
+//   val m := sync.Mutex.New()
+//   m.Lock()!
+//   ... 临界区 ...
+//   m.Unlock()
+// ============================================================================
+struct Mutex {
+    sem Semaphore
+}
+
+impl Mutex {
+    fn New() : Mutex {
+        r> Mutex { sem: Semaphore.New(1) }
+    }
+
+    fn From(h i64) : Mutex {
+        r> Mutex { sem: Semaphore.From(h) }
+    }
+
+    // clone = 约定名：跨任务传递时复制一份独立所有权（内部递归克隆）
+    fn self clone() : Mutex {
+        r> Mutex { sem: self.sem.clone() }
+    }
+
+    fn self Lock() {
+        __park_wait(self.sem.h)!
+    }
+
+    fn self Unlock() {
+        self.sem.Release()
+    }
+
+    fn self mut Free() {
+        self.sem.Free()
+    }
+
+    // drop：作用域结束自动析构（递归释放内部包装）
+    fn self mut drop() {
+        self.sem.Free()
+    }
+}
+
+// ============================================================================
+// Atomic：可跨任务共享的原子标量（CAS / FetchAdd / 读写）
+//   val c := sync.Atomic.New(0)
+//   c.Add(1)
+//   val old := c.FetchAdd(1)
+// ============================================================================
+struct Atomic {
+    h i64
+}
+
+impl Atomic {
+    fn New(init i64) : Atomic {
+        r> Atomic { h: __cell_new(init) }
+    }
+
+    // From 取一份所有权（clone 引用计数），见 Semaphore.From
+    fn From(h i64) : Atomic {
+        r> Atomic { h: __cell_clone(h) }
+    }
+
+    fn self Load() : i64 {
+        r> __cell_load(self.h)
+    }
+
+    fn self Store(v i64) {
+        __cell_store(self.h, v)
+    }
+
+    // Swap 存入 v 并返回旧值
+    fn self Swap(v i64) : i64 {
+        val mut cur := __cell_fetch_add(self.h, 0)
+        __cell_store(self.h, v)
+        r> cur
+    }
+
+    // Cas 期望 expect 则写入 want：成功返回 true
+    fn self Cas(expect i64, want i64) : bool {
+        r> __cell_cas(self.h, expect, want) == 1
+    }
+
+    // FetchAdd 加 v 并返回旧值
+    fn self FetchAdd(v i64) : i64 {
+        r> __cell_fetch_add(self.h, v)
+    }
+
+    // Add 加 v（忽略旧值）
+    fn self Add(v i64) {
+        __cell_fetch_add(self.h, v)
+    }
+
+    fn self mut Free() {
+        __cell_drop(self.h)
+        self.h = 0
+    }
+
+    // drop：作用域结束自动释放（从句柄包装到原子槽都无需手写 Free）
+    fn self mut drop() {
+        __cell_drop(self.h)
+        self.h = 0
+    }
+
+    // clone = 约定名：跨任务/通道传递时编译器调用它复制一份独立所有权
+    fn self clone() : Atomic {
+        r> Atomic { h: __cell_clone(self.h) }
+    }
+
+    // Live 当前存活的原子槽数量（诊断/回归：验证自动析构没有漏掉）
+    fn Live() : i64 {
+        r> __cell_live()
+    }
+}
+
+// ============================================================================
+// WaitGroup：等待一组任务完成（计数器 + 信号量）
+//   wg.Add(1) → 任务内 wg.Done() → 主任务 wg.Wait()!
+// ============================================================================
+struct WaitGroup {
+    count Atomic
+    sem Semaphore
+}
+
+impl WaitGroup {
+    fn New() : WaitGroup {
+        r> WaitGroup { count: Atomic.New(0), sem: Semaphore.New(0) }
+    }
+
+    // clone = 约定名：跨任务传递时复制一份独立所有权（计数器与信号量各自克隆）
+    fn self clone() : WaitGroup {
+        r> WaitGroup { count: self.count.clone(), sem: self.sem.clone() }
+    }
+
+    // From 由两个裸句柄构造（任务间以 i64 传句柄）
+    fn From(ch i64, sh i64) : WaitGroup {
+        r> WaitGroup { count: Atomic.From(ch), sem: Semaphore.From(sh) }
+    }
+
+    fn self Add(n i64) {
+        self.count.Add(n)
+    }
+
+    // Done 完成一个；计数归零时释放一个许可唤醒等待者
+    fn self Done() {
+        val old := self.count.FetchAdd(-1)
+        if old == 1 {
+            self.sem.Release()
+        }
+    }
+
+    fn self Count() : i64 {
+        r> self.count.Load()
+    }
+
+    // Wait 等到计数归零（挂起点）。循环 + 许可：即使是「先归零后 Wait」
+    // 或「检查后归零」也不会丢唤醒（Done 的 Release 会留下许可）。
+    fn self Wait() {
+        for {
+            if self.count.Load() == 0 {
+                r>
+            }
+            __park_wait(self.sem.h)!
+        }
+    }
+
+    fn self mut Free() {
+        self.count.Free()
+        self.sem.Free()
+    }
+
+    // drop：作用域结束自动析构（递归释放内部包装）
+    fn self mut drop() {
+        self.count.Free()
+        self.sem.Free()
+    }
+}
+
+// ============================================================================
+// Once：只执行一次（CAS 抢占 + 信号量发布结果）
+// ============================================================================
+struct Once {
+    state Atomic
+    sem Semaphore
+}
+
+impl Once {
+    fn New() : Once {
+        r> Once { state: Atomic.New(0), sem: Semaphore.New(0) }
+    }
+
+    fn self clone() : Once {
+        r> Once { state: self.state.clone(), sem: self.sem.clone() }
+    }
+
+    // Do 首个调用者执行 fn 体，其余等待其完成；fn 体由调用方以闭包传入。
+    // 用法：once.Do(fn() { ... })!
+    fn self Do(body fn()) {
+        if self.state.Cas(0, 1) {
+            body()
+            self.state.Store(2)
+            self.sem.Release()
+            r>
+        }
+        for self.state.Load() != 2 {
+            __park_wait(self.sem.h)!
+        }
+    }
+
+    fn self mut Free() {
+        self.state.Free()
+        self.sem.Free()
+    }
+
+    // drop：作用域结束自动析构（递归释放内部包装）
+    fn self mut drop() {
+        self.state.Free()
+        self.sem.Free()
+    }
+}
