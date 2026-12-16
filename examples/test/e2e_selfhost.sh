@@ -25,7 +25,7 @@ while IFS= read -r f; do
   dir=$(dirname "$f")
   exp="pass"; [ -f "$dir/main.expect_error" ] && exp="reject"
   # 与 Go test runner 同规则：存在 main.deny_unsafe 就用 --deny-unsafe 构建
-  # （否则「该构建通过 ⇔ 整份程序不含 unsafe」这条语义根本没被测到）。
+  # （已废弃选项：用户语法无 unsafe，仅验证仍被接受、无效果）。
   if [ -f "$dir/main.deny_unsafe" ]; then
     "$EXE" build --deny-unsafe "$f" >/dev/null 2>&1
   else

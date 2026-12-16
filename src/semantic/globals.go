@@ -794,12 +794,6 @@ func (a *Analyzer) collectMultiGlobalVal(vs *parser.ValStmt, order int) {
 func (a *Analyzer) collectExternVar(vs *parser.ValStmt, gi *GlobalInfo) {
 	name := vs.Names[0]
 	pos := name.GetPos()
-	// --deny-unsafe：extern 变量属于不安全面（同 extern fn / unsafe 块）。
-	if a.DenyUnsafe && !a.inStdlib {
-		a.diags.Error(pos,
-			"extern 变量 '%s' 的声明被构建选项 --deny-unsafe 禁止（该构建不允许任何不安全操作）", name.Value)
-		return
-	}
 	// 类型：extern 变量必须显式声明类型，且在白名单内。
 	if len(vs.Types) == 0 || vs.Types[0] == nil {
 		return // 解析器已报「必须写类型」

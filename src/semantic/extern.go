@@ -10,12 +10,11 @@ import (
 // extern fn 的语义检查（文档 01_语法/20_extern.md）
 //
 // extern 是面向用户的 C FFI 出口：只声明符号，不实现符号。它比 intrinsic
-// 宽松（任何包都能写），但有三道锁：
+// 宽松（任何包都能写），但有两道锁：
 //   1. 参数/返回类型必须在 ABI 白名单内（§2.1）——编译器管理的布局
 //      （string 的 ARC 头、数组长度头、Map 桶、结构体析构描述串）一律不许
 //      跨语言边界；
-//   2. 调用必须在 unsafe 块内（§3）；
-//   3. --deny-unsafe 下禁止声明与调用（§5）。
+//   2. 调用点无需任何标记（声明式契约，见 §3 与 19_unsafe.md §8）。
 // 名字豁免 Nsoar 命名规则：C 符号通常小写带下划线，那是外部世界的名字。
 // ============================================================================
 
@@ -61,15 +60,8 @@ func externTypeAllowed(t *core.Type) (bool, string) {
 	return false, t.String() + " 不能跨 extern 边界"
 }
 
-// checkExternDecl 校验 extern 声明的类型白名单（文档 §2.1）与构建门禁（§5）。
+// checkExternDecl 校验 extern 声明的类型白名单（文档 §2.1）。
 func (a *Analyzer) checkExternDecl(stmt *parser.FnStmt) {
-	// --deny-unsafe：整份程序不含任何不安全面，extern 声明同样属于不安全面。
-	// 标准库是受信任运行时，豁免（同 requireUnsafe）。
-	if a.DenyUnsafe && !a.inStdlib {
-		a.diags.Error(stmt.Name.GetPos(),
-			"extern 函数 '%s' 的声明被构建选项 --deny-unsafe 禁止（该构建不允许任何不安全操作）", stmt.Name.Value)
-		return
-	}
 	for _, p := range stmt.Params {
 		if p.Type == nil {
 			continue

@@ -1157,8 +1157,8 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 	// 泄漏（S8-A 实测闭包形参用例 struct.new 令牌无归宿）。这里让实参走
 	// 只读借用分支，与翻译器的间接调用约定对齐。
 	indirectCallee := a.isIndirectFnCall(expr)
-	// extern 函数调用（文档 01_语法/20_extern.md §3）：必须在 unsafe 块内，
-	// 且实参个数/类型按声明校验（声明即唯一签名来源）。
+	// extern 函数调用（文档 01_语法/20_extern.md §3）：调用点无需标记，
+	// 实参个数/类型按声明校验（声明即唯一签名来源）。
 	// 仅对**普通调用/包限定调用**生效：方法调用 `obj.method()`（点号根是实例
 	// 而非包）不在此列——否则实例方法名恰好与某包 extern（如 `exit`）同名时，
 	// 会被误判为 extern 调用（实测 `self.st.exit()` 撞 os 的 extern exit）。

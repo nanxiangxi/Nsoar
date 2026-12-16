@@ -123,7 +123,6 @@ func (r *Registry) showHelp() {
 	cli.PrintInfo("  nsoar build --target linux-amd64 --sysroot <dir> ...  # 跨平台工具链 sysroot\n")
 	cli.PrintInfo("  nsoar build --locked                     # 严格校验 nsoar.lock\n")
 	cli.PrintInfo("  nsoar build --asan test.nsr              # 地址消毒器构建（内存安全回归）\n")
-	cli.PrintInfo("  nsoar build --deny-unsafe                # 发布门禁：禁止一切 unsafe\n")
 	cli.PrintInfo("  nsoar std                                # 编译标准库\n")
 	cli.PrintInfo("  nsoar mod init myproject                 # 初始化新模块\n")
 	cli.PrintInfo("  nsoar mod add github.com/user/pkg@^1.2.0 # 添加本地依赖\n")

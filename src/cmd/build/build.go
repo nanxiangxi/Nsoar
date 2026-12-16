@@ -39,7 +39,7 @@ type Command struct{}
 
 func (c *Command) Name() string { return "build" }
 func (c *Command) Usage() string {
-	return "nsoar build [-o path] [--verbose] [--log stages] [--target platform] [--sysroot dir] [--debug] [--locked] [--backend states|fibers] [--asan] [--deny-unsafe] [--no-cell-param] [--no-region-direct] [--link-lib name] [source-file|project-dir]"
+	return "nsoar build [-o path] [--verbose] [--log stages] [--target platform] [--sysroot dir] [--debug] [--locked] [--backend states|fibers] [--asan] [--no-cell-param] [--no-region-direct] [--link-lib name] [source-file|project-dir]"
 }
 func (c *Command) Description() string { return "编译源文件或项目" }
 
@@ -81,7 +81,6 @@ func (c *Command) Run(args []string) error {
 	backend := ""
 	locked := false
 	sanitize := ""
-	denyUnsafe := false
 	// regionDirect / regionDirectOff：MAL §3.7.1 后端开关的命令行覆盖。
 	// 默认由「构建模式 + 句柄有效性证书」决定（见 compileProgram）。
 	regionDirect := false
@@ -128,7 +127,8 @@ func (c *Command) Run(args []string) error {
 		} else if args[i] == "--asan" {
 			sanitize = "address"
 		} else if args[i] == "--deny-unsafe" {
-			denyUnsafe = true
+			// 已废弃（19_unsafe.md §9）：用户语法中已不存在 unsafe，本选项
+			// 仍被接受以免破坏旧构建脚本，但不再产生任何效果。
 		} else if args[i] == "--link-lib" && i+1 < len(args) {
 			linkLibs = append(linkLibs, args[i+1])
 			i++
@@ -172,7 +172,6 @@ func (c *Command) Run(args []string) error {
 		RegionDirect:    regionDirect,
 		RegionDirectOff: regionDirectOff,
 		CellParamOff:    cellParamOff,
-		DenyUnsafe:      denyUnsafe,
 		LinkLibs:        linkLibs,
 		ExtraObjs:       extraObjs,
 		OutputPath:      outputPath,
@@ -721,10 +720,6 @@ type Options struct {
 	// RegionDirectOff 强制使用 debug 后端（逐层判空），即使证书成立。
 	// 对应 `--no-region-direct`。
 	RegionDirectOff bool
-	// DenyUnsafe（--deny-unsafe）在编译期禁止一切 unsafe 块与不安全操作，
-	// 用于「发布给下游的库不许开逃生舱」：编译通过即证明整份程序不含
-	// unsafe（文档 01_语法/19_unsafe.md §9 的承诺无条件成立）。
-	DenyUnsafe bool
 	// LinkLibs（--link-lib <name>，可重复）为 extern fn 提供外部符号：
 	// 每个名字追加 `-l<name>`（文档 01_语法/20_extern.md §4）。
 	LinkLibs []string
@@ -785,7 +780,6 @@ func (o Options) config() compileConfig {
 		regionDirect:    o.RegionDirect,
 		regionDirectOff: o.RegionDirectOff,
 		cellParamOff:    o.CellParamOff,
-		denyUnsafe:      o.DenyUnsafe,
 		linkLibs:        append([]string(nil), o.LinkLibs...),
 		extraObjs:       append([]string(nil), o.ExtraObjs...),
 		emitObject:      o.EmitObject,
@@ -810,7 +804,6 @@ type compileConfig struct {
 	sanitize        string
 	// regionDirect MAL §3.7.1 后端配置（见 Options.RegionDirect）。
 	regionDirect   bool
-	denyUnsafe     bool
 	linkLibs       []string
 	extraObjs      []string
 	emitObject     string
@@ -1106,7 +1099,6 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 		analyzer = semantic.NewAnalyzer(filePath)
 		analyzer.RecordTypes = cfg.recordTypes
 		analyzer.SetPackageLoader(loader)
-		analyzer.DenyUnsafe = cfg.denyUnsafe
 		if p != nil {
 			analyzer.TargetOS = p.OS
 		}

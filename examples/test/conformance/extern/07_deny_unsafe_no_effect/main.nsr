@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/19_unsafe.md §9、08_工具链/README.md §2.3.1
+// 设计要求: --deny-unsafe 已废弃——用户语法中已不存在 unsafe，该选项仍被接受
+//           但不再产生任何效果（只为兼容旧构建脚本）；extern 声明照常可编译。
+// 判定点: 带 main.deny_unsafe 标记构建成功并输出 x
+package main
+impt "fmt"
+
+extern fn abs(x i64) : i64
+
+fn main()
+{
+    fmt.Println("x")
+}

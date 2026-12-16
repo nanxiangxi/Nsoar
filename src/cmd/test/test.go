@@ -32,7 +32,7 @@ import (
 //   <base>.args         可选：运行参数（空白分隔，追加到命令行）
 //   <base>.env          可选：环境变量（每行 NAME=VALUE，# 开头为注释）
 //   <base>.backend      可选：编译后端列表（逗号/空白分隔）
-//   <base>.deny_unsafe  可选：存在即用 --deny-unsafe 构建（禁止一切 unsafe）
+//   <base>.deny_unsafe  可选：存在即用 --deny-unsafe 构建（已废弃：用户语法无 unsafe，该选项无效果）
 //   <base>.link_lib     可选：extern fn 需要的库名（空白分隔 → -l<name>）
 //   <base>.skip_target  可选：该用例在这些目标平台上不适用（每行一个子串，
 //                       匹配 --target 名或宿主 GOOS）。用于「断言依赖某个

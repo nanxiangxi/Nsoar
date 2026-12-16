@@ -43,10 +43,6 @@ type Analyzer struct {
 	inStdlib bool
 	// tlsABINames thread_local_as 已占用的链接符号名（防重复绑定）。
 	tlsABINames map[string]bool
-	// DenyUnsafe 由构建选项 --deny-unsafe 打开：整份程序禁止出现 unsafe 块。
-	// 用于「发布给下游的库不许开逃生舱」这类强约束——下游据此可以确信
-	// 05_内存管理 的全部承诺无条件成立（文档 01_语法/19_unsafe.md §9）。
-	DenyUnsafe bool
 	// RecordTypes 打开时在 analyzeExpr 入口记录表达式源码位置 → 类型串。
 	// 仅 LSP 等项目级工具打开；正常编译保持关闭。
 	RecordTypes bool
@@ -518,10 +514,9 @@ func (a *Analyzer) collectFnDecl(stmt *parser.FnStmt) {
 	}
 	// 「只声明不实现」的非 intrinsic 函数同样只能出现在标准库中。
 	// 否则 `fn exit(code int)` 会生成一个外部声明，直接链接到 libc 的同名符号
-	// （实测可调用 exit/system），完全绕开 unsafe 门禁——与 intrinsic 是同一个洞
+	// （实测可调用 exit/system），完全绕开内存安全边界——与 intrinsic 是同一个洞
 	// 的另一种写法（文档 01_语法/19_unsafe.md §7）。
-	// extern 声明是这条规则的**受控版本**：允许写，但类型受限、调用必须在
-	// unsafe 内、且 --deny-unsafe 下禁止（见 01_语法/20_extern.md）。
+	// extern 声明是这条规则的**受控版本**：允许写，但类型受限（见 01_语法/20_extern.md）。
 	if !stmt.IsIntrinsic && !stmt.IsExtern && stmt.Body == nil && !a.AllowIntrinsic && !a.inStdlib {
 		a.diags.Error(stmt.Name.GetPos(),
 			"函数 '%s' 缺少函数体：声明外部符号请用 extern fn（见 01_语法/20_extern.md）", stmt.Name.Value)
