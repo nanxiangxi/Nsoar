@@ -73,11 +73,25 @@ if (($userPath -split ";") -notcontains $binDir) {
 }
 
 $nsoar = Join-Path $binDir "nsoar.exe"
+
+function Test-NsoarToolchain {
+    param([string]$exe)
+    # native stderr + $ErrorActionPreference=Stop would turn a failed verify
+    # into a terminating error; flip to Continue for this call only.
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $exe toolchain verify *> $null
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $old
+    }
+}
+
 $toolchainOk = $false
 if (Test-Path $nsoar) {
     & $nsoar version
-    & $nsoar toolchain verify *> $null
-    $toolchainOk = ($LASTEXITCODE -eq 0)
+    $toolchainOk = Test-NsoarToolchain $nsoar
 }
 
 function Find-LlvmMingwRoot {
@@ -99,16 +113,19 @@ if (-not $toolchainOk) {
     $root = Find-LlvmMingwRoot
     if (-not $root -and (Get-Command winget -ErrorAction SilentlyContinue)) {
         Write-Host "No usable LLVM toolchain found; installing llvm-mingw via winget ..."
+        $old = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         try {
             & winget install --id MartinStorsjo.LLVM-MinGW.UCRT --exact --silent --accept-package-agreements --accept-source-agreements *> $null
-        } catch { }
+        } catch { } finally {
+            $ErrorActionPreference = $old
+        }
         $root = Find-LlvmMingwRoot
     }
     if ($root) {
         [Environment]::SetEnvironmentVariable("NSOAR_TOOLCHAIN", $root, "User")
         $env:NSOAR_TOOLCHAIN = $root
-        & $nsoar toolchain verify *> $null
-        $toolchainOk = ($LASTEXITCODE -eq 0)
+        $toolchainOk = Test-NsoarToolchain $nsoar
         if ($toolchainOk) {
             Write-Host "LLVM toolchain ready: $root"
         }
