@@ -9,6 +9,7 @@
 | `package.sh` | 构建六个平台的发布 zip：`nsoar-v<version>-<platform>.zip` |
 | `install.sh` | macOS / Linux 一键安装脚本（对应下载页的 `curl … \| sh`） |
 | `install.ps1` | Windows 一键安装脚本（对应下载页的 PowerShell 命令） |
+| `zipdir.ps1` | Windows 下无 `zip` 时的打包辅助（zip 条目统一用 `/` 分隔） |
 
 ## 打包
 
@@ -38,8 +39,8 @@ llvm/...               随附 LLVM 工具链（发布时提供）
 
 - 编译器按平台用 Go 交叉编译：`GOOS`/`GOARCH` 与目标平台对应。
 - `lib/runtime/` 来自 `src/runtime/`（`runtime.c`、`rt_*.inc`、`plat/`）；编译器会从 `<安装根>/lib/runtime/runtime.c` 找到它。
-- `llvm/`：设置 `NSOAR_LLVM_DIR=<该平台 LLVM 工具链目录>`；Windows 平台缺省使用仓库的 `Nsoar/llvm/`。`NSOAR_SKIP_LLVM=1` 可跳过。各平台工具链需用对应平台的 LLVM（参见 `docs/语言文档/08_工具链` 的「跨平台说明」）。
-- 打包需要 `zip`（或 Windows 上的 `powershell`，脚本会回退到 `ZipFile::CreateFromDirectory`）。
+- `llvm/`：设置 `NSOAR_LLVM_DIR=<该平台 LLVM 工具链目录>`；Windows 平台缺省使用仓库的 `Nsoar/llvm/`。`NSOAR_SKIP_LLVM=1` 可跳过。各平台工具链需用对应平台的 LLVM（Windows 用 llvm-mingw、Linux 用 musl 系统根等）。
+- 打包需要 `zip`；Windows 上没有 `zip` 时回退到 `powershell` + `zipdir.ps1`（保证 zip 条目用 `/` 分隔，跨平台可解压）。
 
 ## 发布到 GitHub Releases
 

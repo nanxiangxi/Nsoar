@@ -763,17 +763,26 @@ fn injectPush(t ptr)
             injectWakeOne()
         }
     }
-    else if idleWorkers() > 0
+    else if idleWorkers() > 0 && idleWorkers() == __workers_live()
     {
         // 低积压（逐条 spawn→wait 的常见形态）：立即唤醒一个 idle worker，
         // 否则任务要等 worker 的 5ms park 超时才被看到。pending 去重保证
         // 一次 drain 之前最多一次唤醒，风暴下不会退化成逐任务 signal。
+        //
+        // 只**所有 worker 都 parked** 时才走这条立即唤醒：还有 worker 在跑
+        // 任务时它干完会自己来 drain，不需要每次 push 都去唤醒（spawn 风暴
+        // 下每 push 一次唤醒/去重 CAS 都是共享缓存行的原子操作，实测 +10ms）。
+        //
+        // 去重标志先做一次普通读再 CAS：风暴期间标志常为 1。
         val pp := mem.intToPtr(__inject_wake_pending_ptr())
-        if mem.atomicCas(pp, 0, 1) == 0
+        if mem.atomicLoad(pp) == 0
         {
-            if injectWakeOne() == 0
+            if mem.atomicCas(pp, 0, 1) == 0
             {
-                mem.atomicStore(pp, 0)
+                if injectWakeOne() == 0
+                {
+                    mem.atomicStore(pp, 0)
+                }
             }
         }
     }
