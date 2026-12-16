@@ -63,7 +63,9 @@ func (c *Command) Run(args []string) error {
 		if n := countLibs(libDir); n > 0 {
 			ok("标准库静态库: %s（%d 个）", libDir, n)
 		} else {
-			bad("标准库尚未编译（运行 nsoar std）: %s", libDir)
+			// pkg/lib 只是可选的预编译产物（nsoar std 生成），构建并不依赖它；
+			// 发布压缩包默认不包含，因此不算问题。
+			fmt.Printf("[info] 标准库静态库未预编译（可选，运行 nsoar std 可生成）: %s\n", libDir)
 		}
 	}
 
