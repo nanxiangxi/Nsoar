@@ -22,7 +22,7 @@ layout: page
 </div>
 </div>
 
-<p class="install-note">脚本会下载对应平台的压缩包，解压到 <code>~/.nsoar</code>，并把 <code>bin</code> 目录加入 PATH（重新打开终端后 <code>nsoar</code> 命令即可直接使用）。安装脚本不会安装 LLVM 工具链：如果本机没有可用的 <code>clang</code> / <code>lld</code> / <code>llvm-ar</code>，安装完成后会给出安装提示。</p>
+<p class="install-note">脚本会下载对应平台的压缩包，解压到 <code>~/.nsoar</code>，并把 <code>bin</code> 目录加入 PATH（重新打开终端后 <code>nsoar</code> 命令即可直接使用）。随后它会检查 LLVM 工具链：本机已有可用的就什么都不装；没有才尝试自动安装（见下节）。</p>
 
 ## 安装后验证
 
@@ -35,9 +35,15 @@ nsoar doctor
 
 ## 前置条件：LLVM 工具链
 
-编译用户程序需要本机的 LLVM 工具链（`clang`、`lld`、`llvm-ar`）。发布压缩包里**不包含** LLVM，只含 Nsoar 自身的编译器、标准库与运行时。
+编译用户程序需要本机的 LLVM 工具链（`clang`、`lld`、`llvm-ar`）。发布压缩包里**不包含** LLVM，只含编译器与标准库（运行时内嵌在编译器里）。
 
-安装 LLVM 的方式（任选其一）：
+安装脚本装好编译器后会先运行 `nsoar toolchain verify`：
+
+- **已有可用工具链 → 直接使用，不重复安装**（`NSOAR_TOOLCHAIN`、`CLANG_PATH`、随附目录 `<安装根>/llvm/` 或系统 `PATH` 中任意一处能找到即可）；
+- **没有 → 自动安装**：Linux 用系统包管理器（`apt-get` / `dnf` / `yum` / `pacman` / `zypper` / `apk`，需要 root 或免密 sudo）；macOS 用 Xcode 命令行工具（`xcode-select --install`），不行再用 Homebrew 的 `llvm`；Windows 用 `winget` 安装 llvm-mingw（不依赖 Visual Studio）；
+- 自动安装失败（例如没有管理员权限）才打印手动安装提示。
+
+手动安装 LLVM 的方式（任选其一）：
 
 | 平台 | 安装方式 |
 |---|---|
@@ -65,7 +71,7 @@ nsoar toolchain bundle --from <LLVM 根目录>   # 复制到 <安装根>/llvm/
 | Linux | x64 | [nsoar-v0.0.1-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip) |
 | Linux | ARM64 | [nsoar-v0.0.1-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-arm64.zip) |
 
-每个压缩包的布局：编译器（`bin/`）、标准库源码（`pkg/std/`）、运行时源码（`lib/runtime/`）。解压后把 `bin/` 加入 PATH 即可；LLVM 工具链需另行提供（见上一节）。
+每个压缩包的布局：编译器（`bin/`）、标准库源码（`pkg/std/`）。运行时（C 侧与 Nsoar 侧）都已内嵌进编译器，安装目录里没有运行时文件。解压后把 `bin/` 加入 PATH 即可；LLVM 工具链需另行提供（见上一节）。
 
 ## 平台支持
 

@@ -10,11 +10,11 @@
 # 包内布局:
 #   bin/nsoar(.exe)       编译器
 #   pkg/std/...           标准库源码
-#   lib/runtime/...       运行时 C 源码（构建时随用户程序编译）
 #   llvm/...              可选：随附 LLVM 工具链（仅当设置 NSOAR_LLVM_DIR）
 #
-# 说明: 默认不打包 llvm/ —— 发布压缩包只含编译器、标准库与运行时；
-#       构建用户程序所需的 LLVM 工具链由用户自备（或另用 NSOAR_LLVM_DIR 打进 zip）。
+# 说明: 默认不打包 llvm/ —— 发布压缩包只含编译器与标准库；C 运行时源码已内嵌进编译器二进制，
+#       不再随包分发（不需要 lib/runtime/）。构建用户程序所需的 LLVM 工具链由用户自备
+#       （或另用 NSOAR_LLVM_DIR 打进 zip）。
 #
 # 环境变量:
 #   NSOAR_LLVM_DIR=<dir>  可选：把该目录作为 llvm/ 打进 zip（须是目标平台可用的 LLVM 工具链）
@@ -64,15 +64,12 @@ for plat in $PLATFORMS; do
 
     stage="$OUT/stage-$plat"
     rm -rf "$stage"
-    mkdir -p "$stage/bin" "$stage/pkg" "$stage/lib/runtime"
+    mkdir -p "$stage/bin" "$stage/pkg"
 
     echo "[build] $plat ..."
     ( cd "$ROOT/src" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" "$GO" build -trimpath -ldflags "-s -w" -o "$stage/bin/nsoar$ext" . )
 
     cp -R "$ROOT/Nsoar/pkg/std" "$stage/pkg/std"
-    cp "$ROOT/src/runtime/runtime.c" "$stage/lib/runtime/"
-    cp "$ROOT"/src/runtime/rt_*.inc "$stage/lib/runtime/" 2>/dev/null || true
-    cp -R "$ROOT/src/runtime/plat" "$stage/lib/runtime/plat"
 
     if [ "${NSOAR_SKIP_LLVM:-0}" != "1" ] && [ -n "${NSOAR_LLVM_DIR:-}" ] && [ -d "${NSOAR_LLVM_DIR}" ]; then
         cp -R "$NSOAR_LLVM_DIR" "$stage/llvm"

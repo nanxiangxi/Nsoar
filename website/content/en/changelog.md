@@ -30,7 +30,7 @@ First public release.
 - `nsoar build / run / test / std / mod / fmt / env / doctor / lsp`
 - Cross-compilation (`--target`) and many target platforms
 - Compile-time checks: S5 bounds proof, S7 region safety, S8 leak closure
-- Release archives contain the compiler (`bin/`), standard library sources (`pkg/std/`) and runtime sources (`lib/runtime/`); they do not include an LLVM toolchain (builds need a local clang / lld / llvm-ar)
+- Release archives contain the compiler (`bin/`) and standard library sources (`pkg/std/`); the runtime is embedded in the compiler. They do not include an LLVM toolchain (builds need a local clang / lld / llvm-ar)
 
 **Docs**
 

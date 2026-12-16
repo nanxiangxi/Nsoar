@@ -22,7 +22,7 @@ layout: page
 </div>
 </div>
 
-<p class="install-note">The script downloads the archive for your platform, extracts it to <code>~/.nsoar</code>, and adds <code>bin</code> to PATH (open a new terminal and the <code>nsoar</code> command works directly). It does not install an LLVM toolchain: if no usable <code>clang</code> / <code>lld</code> / <code>llvm-ar</code> is found, the script prints installation hints.</p>
+<p class="install-note">The script downloads the archive for your platform, extracts it to <code>~/.nsoar</code>, and adds <code>bin</code> to PATH (open a new terminal and the <code>nsoar</code> command works directly). It then checks the LLVM toolchain: an already usable toolchain is used as-is (nothing is installed again); only when none is found does it try an automatic install (see below).</p>
 
 ## Verify
 
@@ -35,9 +35,15 @@ nsoar doctor
 
 ## Prerequisite: LLVM toolchain
 
-Compiling user programs needs a local LLVM toolchain (`clang`, `lld`, `llvm-ar`). The release archives do **not** include LLVM — they contain the Nsoar compiler, standard library and runtime only.
+Compiling user programs needs a local LLVM toolchain (`clang`, `lld`, `llvm-ar`). The release archives do **not** include LLVM — they contain the compiler and standard library only (the runtime is embedded in the compiler).
 
-Install LLVM with any of:
+After installing the compiler, the script runs `nsoar toolchain verify`:
+
+- **Usable toolchain present → used as-is, nothing is installed again** (found via `NSOAR_TOOLCHAIN`, `CLANG_PATH`, a bundled `<install root>/llvm/` dir, or system `PATH`);
+- **None found → automatic install**: Linux uses the system package manager (`apt-get` / `dnf` / `yum` / `pacman` / `zypper` / `apk`, needs root or passwordless sudo); macOS uses Xcode Command Line Tools (`xcode-select --install`), falling back to Homebrew `llvm`; Windows installs llvm-mingw via `winget` (no Visual Studio needed);
+- Only if that fails (e.g. no admin rights) are the manual instructions printed.
+
+Manual LLVM installation (any of):
 
 | Platform | How |
 |---|---|
@@ -65,7 +71,7 @@ Toolchain lookup order: `NSOAR_TOOLCHAIN` → bundled dir (`<install root>/llvm/
 | Linux | x64 | [nsoar-v0.0.1-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip) |
 | Linux | ARM64 | [nsoar-v0.0.1-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-arm64.zip) |
 
-Each archive contains the compiler (`bin/`), standard library sources (`pkg/std/`) and runtime sources (`lib/runtime/`). Add `bin/` to PATH after extracting; the LLVM toolchain must be provided separately (see above).
+Each archive contains the compiler (`bin/`) and standard library sources (`pkg/std/`); the runtime is embedded in the compiler, so no runtime files are left in the install directory. Add `bin/` to PATH after extracting; the LLVM toolchain must be provided separately (see above).
 
 ## Platform support
 

@@ -79,6 +79,41 @@ if (Test-Path $nsoar) {
     & $nsoar toolchain verify *> $null
     $toolchainOk = ($LASTEXITCODE -eq 0)
 }
+
+function Find-LlvmMingwRoot {
+    # winget's portable zip is extracted under Packages\; find the dir whose
+    # bin\clang.exe exists and return its root (the toolchain root).
+    $base = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
+    if (-not (Test-Path $base)) { return $null }
+    foreach ($d in (Get-ChildItem -Path $base -Directory -Filter "MartinStorsjo.LLVM-MinGW.UCRT*" -ErrorAction SilentlyContinue)) {
+        $clang = Get-ChildItem -Path $d.FullName -Recurse -Filter "clang.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($clang) { return $clang.Directory.Parent.FullName }
+    }
+    return $null
+}
+
+if (-not $toolchainOk) {
+    # No usable LLVM yet: try to install llvm-mingw via winget (self-contained,
+    # no Visual Studio needed). If a suitable toolchain already exists above,
+    # this branch is skipped and nothing is installed again.
+    $root = Find-LlvmMingwRoot
+    if (-not $root -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+        Write-Host "No usable LLVM toolchain found; installing llvm-mingw via winget ..."
+        try {
+            & winget install --id MartinStorsjo.LLVM-MinGW.UCRT --exact --silent --accept-package-agreements --accept-source-agreements *> $null
+        } catch { }
+        $root = Find-LlvmMingwRoot
+    }
+    if ($root) {
+        [Environment]::SetEnvironmentVariable("NSOAR_TOOLCHAIN", $root, "User")
+        $env:NSOAR_TOOLCHAIN = $root
+        & $nsoar toolchain verify *> $null
+        $toolchainOk = ($LASTEXITCODE -eq 0)
+        if ($toolchainOk) {
+            Write-Host "LLVM toolchain ready: $root"
+        }
+    }
+}
 if (-not $toolchainOk) {
     Write-Host "Note: no usable LLVM toolchain (clang / lld / llvm-ar) was found."
     Write-Host "      Compiling user programs needs LLVM:"

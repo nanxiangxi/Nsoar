@@ -14,6 +14,7 @@ import (
 	niropt "Nsoar/nir/opt"
 	nirstate "Nsoar/nir/state"
 	"Nsoar/parser"
+	runtimec "Nsoar/runtime/csrc"
 	"Nsoar/runtime/nsr"
 	"Nsoar/semantic"
 	soartc "Nsoar/toolchain"
@@ -1982,7 +1983,7 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 		fmt.Print("  警告: 未找到 runtime.c，跳过运行时编译")
 	}
 
-	// 平台桩（src/runtime/plat/<os>_<arch>.{s,c}）：睡眠、CPU 计数、线程 id、
+	// 平台桩（src/runtime/csrc/plat/<os>_<arch>.{s,c}）：睡眠、CPU 计数、线程 id、
 	// 内核等待队列这些必须接触平台 ABI 的原语。与 runtime.c 同属运行时实现，
 	// 单独编译成 .o 一起链接。找不到该平台的桩属正常（如尚未移植的目标）。
 	var asmObjs []string
@@ -3021,22 +3022,36 @@ func asanRuntimeFiles(clangPath string) []string {
 	return out
 }
 
-// findRuntimeC 查找 runtime.c 文件。
+// findRuntimeC 查找 C 运行时源码 runtime.c 的路径。
 //
 // 运行时是**编译器的实现细节**（`nsoar build` 读取它、用 clang 编成 .o 再链进
-// 用户程序），不属于面向用户安装的内容，因此源码放在 `src/runtime/`，
-// **不在** `Nsoar/`（用户安装根）下。
+// 用户程序）：源码在 `src/runtime/csrc/`，经 go:embed 内嵌进编译器，首次需要
+// 时按内容哈希落到用户缓存目录；发布包与安装目录里没有运行时源码。
 func findRuntimeC() string {
-	// 1. 相对于可执行文件目录
+	// 1. 环境变量（调试/替换运行时源码用）
+	if env := os.Getenv("NSOAR_RUNTIME"); env != "" {
+		candidate := filepath.Join(env, "runtime.c")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+
+	// 2. 内嵌的 C 运行时源码（编译器自包含）：按内容哈希落到用户缓存目录。
+	//    发布包不再携带 lib/runtime/，安装目录里也就没有运行时源码。
+	if p := embeddedRuntimeC(); p != "" {
+		return p
+	}
+
+	// 3. 兜底：源码树或旧安装布局里的 runtime.c。
 	if exePath, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exePath)
 		cands := []string{
 			filepath.Join(exeDir, "runtime", "runtime.c"), // <根>/bin/../runtime
-			filepath.Join(exeDir, "..", "src", "runtime", "runtime.c"),
-			filepath.Join(exeDir, "src", "runtime", "runtime.c"),
-			filepath.Join(exeDir, "..", "..", "src", "runtime", "runtime.c"),
+			filepath.Join(exeDir, "..", "src", "runtime", "csrc", "data", "runtime.c"),
+			filepath.Join(exeDir, "src", "runtime", "csrc", "data", "runtime.c"),
+			filepath.Join(exeDir, "..", "..", "src", "runtime", "csrc", "data", "runtime.c"),
 			filepath.Join(exeDir, "..", "runtime", "runtime.c"),
-			filepath.Join(exeDir, "..", "lib", "runtime", "runtime.c"), // 发布包布局：<根>/lib/runtime/
+			filepath.Join(exeDir, "..", "lib", "runtime", "runtime.c"),
 		}
 		for _, c := range cands {
 			if _, err := os.Stat(c); err == nil {
@@ -3045,12 +3060,12 @@ func findRuntimeC() string {
 		}
 	}
 
-	// 2. 相对于当前工作目录（向上查找）
+	// 4. 相对于当前工作目录（向上查找）
 	if cwd, err := os.Getwd(); err == nil {
 		dir := cwd
 		for i := 0; i < 6; i++ {
 			cands := []string{
-				filepath.Join(dir, "src", "runtime", "runtime.c"),
+				filepath.Join(dir, "src", "runtime", "csrc", "data", "runtime.c"),
 				filepath.Join(dir, "runtime", "runtime.c"),
 			}
 			for _, c := range cands {
@@ -3066,15 +3081,24 @@ func findRuntimeC() string {
 		}
 	}
 
-	// 3. 环境变量
-	if env := os.Getenv("NSOAR_RUNTIME"); env != "" {
-		candidate := filepath.Join(env, "runtime.c")
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
+	return ""
+}
+
+// embeddedRuntimeC 把内嵌的 C 运行时源码落到用户缓存目录，返回 runtime.c 路径。
+func embeddedRuntimeC() string {
+	base := os.Getenv("NSOAR_CACHE_DIR")
+	if base == "" {
+		if uc, err := os.UserCacheDir(); err == nil && uc != "" {
+			base = filepath.Join(uc, "nsoar", "obj")
+		} else {
+			base = os.TempDir()
 		}
 	}
-
-	return ""
+	rc, err := runtimec.Materialize(base)
+	if err != nil || rc == "" {
+		return ""
+	}
+	return rc
 }
 
 // writeTokenLog 输出 Token 日志

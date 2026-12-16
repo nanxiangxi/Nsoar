@@ -33,13 +33,12 @@ nsoar-v0.0.1-linux-arm64.zip
 ```
 bin/nsoar(.exe)        编译器（Go 交叉编译）
 pkg/std/...            标准库（28 个包）
-lib/runtime/...        运行时 C 源码（构建用户程序时随程序编译）
 ```
 
-默认**不**包含 `llvm/`：发布压缩包只含编译器、标准库与运行时；构建用户程序所需的 LLVM 工具链由用户自备（见官网下载页）。
+默认**不**包含 `llvm/`：发布压缩包只含编译器与标准库；构建用户程序所需的 LLVM 工具链由用户自备（见官网下载页）。
 
 - 编译器按平台用 Go 交叉编译：`GOOS`/`GOARCH` 与目标平台对应。
-- `lib/runtime/` 来自 `src/runtime/`（`runtime.c`、`rt_*.inc`、`plat/`）；编译器会从 `<安装根>/lib/runtime/runtime.c` 找到它。
+- C 运行时源码（`src/runtime/runtime.c`、`rt_*.inc`、`plat/*.c`）经 `go:embed` 内嵌进编译器（`Nsoar/runtime`），发布包**不带** `lib/runtime/`；首次构建时按内容哈希落到用户缓存目录再编译。
 - 可选随附工具链：设置 `NSOAR_LLVM_DIR=<该平台可用的 LLVM 工具链目录>` 会把该目录打成 zip 内的 `llvm/`（安装后编译器优先使用它）。`NSOAR_SKIP_LLVM=1` 可强制跳过。
 - 打包用 `packaging/zipdir.go`（Go 标准库）：条目用 `/` 分隔，`bin/` 下文件带 0755 权限位（手动解压后 `nsoar` 直接可执行）。
 

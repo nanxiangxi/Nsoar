@@ -30,7 +30,7 @@ layout: page
 - `nsoar build / run / test / std / mod / fmt / env / doctor / lsp`
 - 交叉编译（`--target`）与多平台目标
 - 编译期静态检查：S5 越界证明、S7 区域安全、S8 泄漏闭合
-- 发布压缩包含编译器（`bin/`）、标准库源码（`pkg/std/`）与运行时源码（`lib/runtime/`）；不包含 LLVM 工具链，构建需本机 clang / lld / llvm-ar
+- 发布压缩包含编译器（`bin/`）与标准库源码（`pkg/std/`）；运行时内嵌在编译器内。不包含 LLVM 工具链，构建需本机 clang / lld / llvm-ar
 
 **文档**
 
