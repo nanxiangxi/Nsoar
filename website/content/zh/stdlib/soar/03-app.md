@@ -36,7 +36,13 @@ app.Close()
 | `IsOpen()` | 窗口未创建前返回 true；创建后看窗口是否关闭 |
 | `BeginFrame()` | 每帧开始：`inp.BeginFrame()` + `inp.Pump(win)` |
 | `Present()` | 把画布呈现到窗口 |
-| `Close()` | 关闭窗口 |
+| `Close()` | 关闭窗口（之后 `IsOpen()` 为 false；`Frame` 不再重建窗口） |
+| `WindowName()` | 窗口名（`<window name="main">` 声明） |
+| `GetWindow() : Window` | 取低层窗口对象 |
+| `SetTitle(t)` / `SetPos(x,y)` / `SetSize(w,h)` | 标题 / 位置 / 客户区尺寸（`SetSize` 同步 `Canvas.Resize`） |
+| `SetTopmost(on)` / `SetResizable(on)` | 置顶 / 可缩放 |
+| `Minimize()` / `Maximize()` / `Restore()` | 窗口状态 |
+| `Focus()` / `Show()` / `Hide()` | 聚焦 / 显示 / 隐藏 |
 
 ## Frame<M>(app, view) : []M
 
