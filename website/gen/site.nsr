@@ -477,7 +477,7 @@ fn collectDir(base string, rel string)
             }
             PageTitles.push(title)
             PageLayouts.push(fm.layout)
-            PageSections.push(topDirOf(os.LocalToUtf8(childRel)))
+            PageSections.push(sectionOf(os.LocalToUtf8(childRel)))
         }
     }
 }
@@ -506,6 +506,33 @@ fn pathDirOf(p string) : string
         r> d
     }
     r> ""
+}
+
+// sectionOf 页面所属文档分区：顶层目录；stdlib 下的子目录页（如 stdlib/soar/…）
+// 归入独立子分区 "stdlib/<集名>"（复杂标准库 = 真正的独立文档子集）。
+fn sectionOf(up string) : string
+{
+    val top := topDirOf(up)
+    if top != "stdlib"
+    {
+        r> top
+    }
+    val d := pathDirOf(up)
+    if d == "" || d == "stdlib"
+    {
+        r> "stdlib"
+    }
+    val rest := strlib.TrimPrefix(d, "stdlib/")
+    if rest == d
+    {
+        r> "stdlib"
+    }
+    val slash := strlib.Index(rest, "/")
+    if slash >= 0
+    {
+        r> "stdlib/" + strlib.SubStr(rest, 0, slash)
+    }
+    r> "stdlib/" + rest
 }
 
 // topDirOf 路径的顶层目录（第一个 '/' 之前；根目录页面无 '/' → ""）

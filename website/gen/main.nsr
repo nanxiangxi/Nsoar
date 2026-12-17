@@ -137,7 +137,7 @@ fn genLang(contentRoot string, outRoot string, lang string, langIdx i64)
         }
         val outRel := hrefOf(up)
         val rootPrefix := prefixFor(lang + "/" + outRel)
-        val section := topDirOf(up)
+        val section := sectionOf(up)
         val mut toc := ""
         val mut pager := ""
         if !isStandaloneLayout(fm.layout)
@@ -350,16 +350,17 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
     val mut lastDir := ""
     val mut d := ""
     val base := rootPrefix + lang + "/"
-    val curSet := docSetOf(curUp)
+    val mut curUpLocal := curUp
 
-    // 复杂标准库（子文档集，如 soar）：独立侧栏 —— 只列本集页面 + 返回上级链接
-    if curSet != ""
+    // 复杂标准库的独立子分区（section 形如 "stdlib/soar"）：独立侧栏 —— 返回上级 + 本子集页面
+    val slash := strlib.Index(section, "/")
+    if slash > 0
     {
+        val parent := strlib.SubStr(section, 0, slash)
         val mut backHref := ""
         for idx, p in PagePaths
         {
-            val up0 := os.LocalToUtf8(p)
-            if topDirOf(up0) == section && docSetOf(up0) == ""
+            if sectionAt(idx) == parent
             {
                 if idx >= 0
                 {
@@ -373,13 +374,12 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
         }
         if backHref.len() > 0
         {
-            h = h + "<li class=\"back\"><a href=\"" + base + backHref + "\">← " + htmlEscape(dirLabel(section, lang)) + "</a></li>
+            h = h + "<li class=\"back\"><a href=\"" + base + backHref + "\">← " + htmlEscape(dirLabel(parent, lang)) + "</a></li>
 "
         }
         for idx, p in PagePaths
         {
-            val up := os.LocalToUtf8(p)
-            if docSetOf(up) != curSet
+            if sectionAt(idx) != section
             {
                 continue
             }
@@ -389,19 +389,17 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
                 {
                     if idx < PageHrefs.len()
                     {
-                        val pageUp := os.LocalToUtf8(p)
-                        if pageUp == curUp
+                        val up := os.LocalToUtf8(p)
+                        if up == curUpLocal
                         {
-                            h = h + "<li class=\"sub\"><a class=\"active\" href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
+                            h = h + "<li><a class=\"active\" href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
 "
                         }
                         else
                         {
-                            h = h + "<li class=\"sub\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
+                            h = h + "<li><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
 "
                         }
-                        // 完整大纲：每页的二级标题都作为子选项列在页面下面
-                        h = h + sidebarHeadsFor(idx, base)
                     }
                 }
             }
@@ -430,7 +428,7 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
         val ds := docSetOf(up)
         if ds != ""
         {
-            // 子文档集在主列表里只出现一个入口（指向其第一页），不展开子页
+            // 复杂标准库：主列表只显示一个入口（点击进入独立子分区）
             if ds != lastSet
             {
                 lastSet = ds
@@ -440,7 +438,7 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
                     {
                         if idx < PageTitles.len()
                         {
-                            h = h + "<li class=\"sub\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(dirLabel(ds, lang)) + "</a></li>
+                            h = h + "<li><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(dirLabel(ds, lang)) + "</a></li>
 "
                         }
                     }
@@ -468,7 +466,12 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
                 {
                     title = PageTitles[idx]
                     href = PageHrefs[idx]
-                    if depth > 1
+                    if up == curUpLocal
+                    {
+                        h = h + "<li class=\"sub\"><a class=\"active\" href=\"" + base + href + "\">" + htmlEscape(title) + "</a></li>
+"
+                    }
+                    else if depth > 1
                     {
                         h = h + "<li class=\"sub\"><a href=\"" + base + href + "\">" + htmlEscape(title) + "</a></li>
 "
