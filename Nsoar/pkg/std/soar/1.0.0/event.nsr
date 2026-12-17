@@ -4,7 +4,7 @@ package soar
 // event.nsr —— 事件（M3 最小集）
 //
 //   enum Event：None / MouseMove / MouseDown / MouseUp / Wheel / KeyDown / KeyUp /
-//               TextInput / Resized / Close
+//               TextInput / Backspace / Enter / Escape / Resized / Activate / Deactivate / Close
 //   坐标/键值目前为 i64（坐标 = 客户区像素；button：1 左 2 右 3 中；
 //   key = Win32 虚拟键码 / X11 keycode，后续映射到跨平台 Key 枚举；
 //   TextInput 为已翻译的文本（可打印字符，UTF-8 字符串））。
@@ -24,5 +24,7 @@ enum Event
     Enter
     Escape
     Resized(w i64, h i64)
+    Activate
+    Deactivate
     Close
 }

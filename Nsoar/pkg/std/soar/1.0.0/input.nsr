@@ -32,6 +32,8 @@ struct Input
     escape bool
     key i64
     key_pressed bool
+    // 窗口是否处于前台激活态（跨帧保留；Activate/Deactivate 事件更新）
+    activated bool
 }
 
 fn NewInput() : Input
@@ -51,6 +53,7 @@ fn NewInput() : Input
         escape: false
         key: 0
         key_pressed: false
+        activated: true
     }
 }
 
@@ -120,6 +123,8 @@ impl Input
                 self.escape = true
             }
             Event.Resized(w, h) => { }
+            Event.Activate => { self.activated = true }
+            Event.Deactivate => { self.activated = false }
             Event.Close => { }
         }
     }

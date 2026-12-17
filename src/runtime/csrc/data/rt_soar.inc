@@ -31,6 +31,10 @@ typedef struct NsoarSoarWindow {
     int64_t height;
     int closed;
     int64_t minw, minh, maxw, maxh;
+    int64_t state;   /* 0 normal 1 minimized 2 maximized */
+    int active;      /* 1 = 前台激活 */
+    int visible;
+    int focused;
     NsoarSoarEvent q[NSOAR_SOAR_QUEUE];
     int qhead;
     int qtail;
@@ -133,8 +137,19 @@ static LRESULT CALLBACK nsoar_soar_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARA
     case WM_SIZE:
         w->width = (int64_t)(short)LOWORD(lp);
         w->height = (int64_t)(short)HIWORD(lp);
+        if (wp == 2) w->state = 2;        /* SIZE_MAXIMIZED */
+        else if (wp == 1) w->state = 1;   /* SIZE_MINIMIZED */
+        else w->state = 0;
         nsoar_soar_push(w, 7, 0, 0, 0, 0);
-        w->q[w->qtail].w = 0;
+        w->q[w->qtail].w = w->width;
+        w->q[w->qtail].h = w->height;
+        return 0;
+    case WM_ACTIVATE:
+        w->active = (LOWORD(wp) != 0) ? 1 : 0;
+        nsoar_soar_push(w, w->active ? 13 : 14, 0, 0, 0, 0);  /* 13 activate, 14 deactivate */
+        return 0;
+    case WM_SHOWWINDOW:
+        w->visible = wp ? 1 : 0;
         return 0;
     default:
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -202,6 +217,9 @@ int64_t nsoar_soar_window_create_full(const char* title, int64_t w, int64_t h, i
     if (hwnd == NULL) return 0;
     win->hwnd = hwnd;
     win->minw = minw; win->minh = minh; win->maxw = maxw; win->maxh = maxh;
+    win->visible = (flags & 8) ? 0 : 1;
+    win->state = 0;
+    win->active = 0;
     SetWindowTextW(hwnd, wt);
     RECT cr;
     if (GetClientRect(hwnd, &cr)) {
@@ -236,6 +254,138 @@ void nsoar_soar_window_set_title(int64_t id, const char* title)
     int n = MultiByteToWideChar(CP_UTF8, 0, title != NULL ? title : "", -1, wt, 255);
     if (n <= 0) wt[0] = 0;
     SetWindowTextW(w->hwnd, wt);
+}
+
+
+int64_t nsoar_soar_window_x(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return 0;
+    RECT r;
+    if (!GetWindowRect(w->hwnd, &r)) return 0;
+    POINT p; p.x = r.left; p.y = r.top;
+    return (int64_t)p.x;
+}
+
+int64_t nsoar_soar_window_y(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return 0;
+    RECT r;
+    if (!GetWindowRect(w->hwnd, &r)) return 0;
+    return (int64_t)r.top;
+}
+
+int64_t nsoar_soar_window_state(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL) return 0;
+    return w->state;
+}
+
+int64_t nsoar_soar_window_active(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL) return 0;
+    return w->active;
+}
+
+int64_t nsoar_soar_window_visible(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return 0;
+    return IsWindowVisible(w->hwnd) ? 1 : 0;
+}
+
+void nsoar_soar_window_set_pos(int64_t id, int64_t x, int64_t y)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    SetWindowPos(w->hwnd, NULL, (int)x, (int)y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void nsoar_soar_window_set_size(int64_t id, int64_t cw, int64_t ch)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL || cw <= 0 || ch <= 0) return;
+    RECT r;
+    r.left = 0; r.top = 0; r.right = (LONG)cw; r.bottom = (LONG)ch;
+    AdjustWindowRectEx(&r, (DWORD)GetWindowLongPtrW(w->hwnd, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(w->hwnd, GWL_EXSTYLE));
+    SetWindowPos(w->hwnd, NULL, 0, 0, (int)(r.right - r.left), (int)(r.bottom - r.top), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    w->width = cw;
+    w->height = ch;
+}
+
+void nsoar_soar_window_set_minmax(int64_t id, int64_t minw, int64_t minh, int64_t maxw, int64_t maxh)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL) return;
+    w->minw = minw; w->minh = minh; w->maxw = maxw; w->maxh = maxh;
+}
+
+void nsoar_soar_window_show(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    ShowWindow(w->hwnd, SW_SHOW);
+    w->visible = 1;
+}
+
+void nsoar_soar_window_hide(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    ShowWindow(w->hwnd, SW_HIDE);
+    w->visible = 0;
+}
+
+void nsoar_soar_window_minimize(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    ShowWindow(w->hwnd, SW_MINIMIZE);
+}
+
+void nsoar_soar_window_maximize(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    ShowWindow(w->hwnd, SW_MAXIMIZE);
+}
+
+void nsoar_soar_window_restore(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    ShowWindow(w->hwnd, SW_RESTORE);
+}
+
+void nsoar_soar_window_focus(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    ShowWindow(w->hwnd, SW_SHOW);
+    SetForegroundWindow(w->hwnd);
+    SetFocus(w->hwnd);
+}
+
+void nsoar_soar_window_set_topmost(int64_t id, int64_t on)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    SetWindowPos(w->hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+void nsoar_soar_window_set_resizable(int64_t id, int64_t on)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    DWORD st = (DWORD)GetWindowLongPtrW(w->hwnd, GWL_STYLE);
+    if (on) st |= (WS_THICKFRAME | WS_MAXIMIZEBOX);
+    else st &= ~(DWORD)(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    SetWindowLongPtrW(w->hwnd, GWL_STYLE, (LONG_PTR)st);
+    SetWindowPos(w->hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 }
 
 int64_t nsoar_soar_window_width(int64_t id)
@@ -383,6 +533,10 @@ typedef struct NsoarSoarX11Window {
     unsigned long win;
     int64_t width;
     int64_t height;
+    int64_t x, y;
+    int64_t state;
+    int64_t active;
+    int64_t visible;
     int closed;
     NsoarSoarX11Event q[NSOAR_SOAR_QUEUE];
     int qhead;
@@ -421,6 +575,15 @@ typedef unsigned long (*fn_XInternAtom)(void*, const char*, int);
 typedef int (*fn_XDefaultDepth)(void*, int);
 typedef void* (*fn_XDefaultVisual)(void*, int);
 typedef int (*fn_XLookupString)(void*, char*, int, void*, void*);
+typedef int (*fn_XMoveWindow)(void*, unsigned long, int, int);
+typedef int (*fn_XResizeWindow)(void*, unsigned long, unsigned int, unsigned int);
+typedef int (*fn_XMoveResizeWindow)(void*, unsigned long, int, int, unsigned int, unsigned int);
+typedef int (*fn_XMapRaised)(void*, unsigned long);
+typedef int (*fn_XUnmapWindow)(void*, unsigned long);
+typedef int (*fn_XRaiseWindow)(void*, unsigned long);
+typedef int (*fn_XIconifyWindow)(void*, unsigned long, int);
+typedef int (*fn_XSetInputFocus)(void*, unsigned long, int, long);
+typedef int (*fn_XGetGeometry)(void*, unsigned long, unsigned long*, int*, int*, unsigned int*, unsigned int*, unsigned int*, unsigned int*);
 
 static fn_XOpenDisplay p_XOpenDisplay;
 static fn_XDefaultScreen p_XDefaultScreen;
@@ -443,6 +606,15 @@ static fn_XInternAtom p_XInternAtom;
 static fn_XDefaultDepth p_XDefaultDepth;
 static fn_XDefaultVisual p_XDefaultVisual;
 static fn_XLookupString p_XLookupString;
+static fn_XMoveWindow p_XMoveWindow;
+static fn_XResizeWindow p_XResizeWindow;
+static fn_XMoveResizeWindow p_XMoveResizeWindow;
+static fn_XMapRaised p_XMapRaised;
+static fn_XUnmapWindow p_XUnmapWindow;
+static fn_XRaiseWindow p_XRaiseWindow;
+static fn_XIconifyWindow p_XIconifyWindow;
+static fn_XSetInputFocus p_XSetInputFocus;
+static fn_XGetGeometry p_XGetGeometry;
 
 static int nsoar_soar_x11_load(void)
 {
@@ -471,6 +643,15 @@ static int nsoar_soar_x11_load(void)
     p_XDefaultDepth = (fn_XDefaultDepth)dlsym(h, "XDefaultDepth");
     p_XDefaultVisual = (fn_XDefaultVisual)dlsym(h, "XDefaultVisual");
     p_XLookupString = (fn_XLookupString)dlsym(h, "XLookupString");
+    p_XMoveWindow = (fn_XMoveWindow)dlsym(h, "XMoveWindow");
+    p_XResizeWindow = (fn_XResizeWindow)dlsym(h, "XResizeWindow");
+    p_XMoveResizeWindow = (fn_XMoveResizeWindow)dlsym(h, "XMoveResizeWindow");
+    p_XMapRaised = (fn_XMapRaised)dlsym(h, "XMapRaised");
+    p_XUnmapWindow = (fn_XUnmapWindow)dlsym(h, "XUnmapWindow");
+    p_XRaiseWindow = (fn_XRaiseWindow)dlsym(h, "XRaiseWindow");
+    p_XIconifyWindow = (fn_XIconifyWindow)dlsym(h, "XIconifyWindow");
+    p_XSetInputFocus = (fn_XSetInputFocus)dlsym(h, "XSetInputFocus");
+    p_XGetGeometry = (fn_XGetGeometry)dlsym(h, "XGetGeometry");
     if (p_XOpenDisplay == NULL || p_XDefaultScreen == NULL || p_XRootWindow == NULL ||
         p_XCreateSimpleWindow == NULL || p_XMapWindow == NULL || p_XStoreName == NULL ||
         p_XSelectInput == NULL || p_XFlush == NULL || p_XPending == NULL ||
@@ -539,6 +720,9 @@ int64_t nsoar_soar_window_create_full(const char* title, int64_t w, int64_t h, i
     if (wm_delete != 0 && p_XSetWMProtocols != NULL) {
         p_XSetWMProtocols(g_x11_dpy, xw, &wm_delete, 1);
     }
+    win->x = (x >= 0) ? x : 0;
+    win->y = (y >= 0) ? y : 0;
+    win->visible = 1;
     win->gc = p_XCreateGC(g_x11_dpy, xw, 0, NULL);
     p_XMapWindow(g_x11_dpy, xw);
     p_XFlush(g_x11_dpy);
@@ -571,6 +755,131 @@ void nsoar_soar_window_set_title(int64_t id, const char* title)
     if (w == NULL || w->win == 0) return;
     p_XStoreName(g_x11_dpy, w->win, title != NULL ? title : "");
     p_XFlush(g_x11_dpy);
+}
+
+int64_t nsoar_soar_window_x(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->x;
+}
+
+int64_t nsoar_soar_window_y(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->y;
+}
+
+int64_t nsoar_soar_window_state(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->state;
+}
+
+int64_t nsoar_soar_window_active(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->active;
+}
+
+int64_t nsoar_soar_window_visible(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->visible;
+}
+
+void nsoar_soar_window_set_pos(int64_t id, int64_t x, int64_t y)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    w->x = x; w->y = y;
+    if (p_XMoveWindow != NULL) p_XMoveWindow(g_x11_dpy, w->win, (int)x, (int)y);
+    if (p_XFlush != NULL) p_XFlush(g_x11_dpy);
+}
+
+void nsoar_soar_window_set_size(int64_t id, int64_t cw, int64_t ch)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0 || cw <= 0 || ch <= 0) return;
+    w->width = cw; w->height = ch;
+    if (p_XResizeWindow != NULL) p_XResizeWindow(g_x11_dpy, w->win, (unsigned int)cw, (unsigned int)ch);
+    if (p_XFlush != NULL) p_XFlush(g_x11_dpy);
+}
+
+void nsoar_soar_window_set_minmax(int64_t id, int64_t minw, int64_t minh, int64_t maxw, int64_t maxh)
+{
+    (void)id; (void)minw; (void)minh; (void)maxw; (void)maxh;
+}
+
+void nsoar_soar_window_show(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    if (p_XMapWindow != NULL) p_XMapWindow(g_x11_dpy, w->win);
+    if (p_XFlush != NULL) p_XFlush(g_x11_dpy);
+    w->visible = 1;
+}
+
+void nsoar_soar_window_hide(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    if (p_XUnmapWindow != NULL) p_XUnmapWindow(g_x11_dpy, w->win);
+    if (p_XFlush != NULL) p_XFlush(g_x11_dpy);
+    w->visible = 0;
+}
+
+void nsoar_soar_window_minimize(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    int scr = p_XDefaultScreen(g_x11_dpy);
+    if (p_XIconifyWindow != NULL) p_XIconifyWindow(g_x11_dpy, w->win, scr);
+    if (p_XFlush != NULL) p_XFlush(g_x11_dpy);
+    w->state = 1;
+}
+
+void nsoar_soar_window_maximize(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    w->state = 2;
+}
+
+void nsoar_soar_window_restore(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    if (p_XMapRaised != NULL) p_XMapRaised(g_x11_dpy, w->win);
+    if (p_XFlush != NULL) p_XFlush(g_x11_dpy);
+    w->state = 0;
+    w->visible = 1;
+}
+
+void nsoar_soar_window_focus(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    if (p_XMapRaised != NULL) p_XMapRaised(g_x11_dpy, w->win);
+    if (p_XSetInputFocus != NULL) p_XSetInputFocus(g_x11_dpy, w->win, 1, 0);
+    if (p_XFlush != NULL) p_XFlush(g_x11_dpy);
+}
+
+void nsoar_soar_window_set_topmost(int64_t id, int64_t on)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    if (on && p_XRaiseWindow != NULL) p_XRaiseWindow(g_x11_dpy, w->win);
+    if (p_XFlush != NULL) p_XFlush(g_x11_dpy);
+}
+
+void nsoar_soar_window_set_resizable(int64_t id, int64_t on)
+{
+    (void)id; (void)on;
 }
 
 int64_t nsoar_soar_window_width(int64_t id)
@@ -745,6 +1054,22 @@ int64_t nsoar_soar_window_create_full(const char* title, int64_t w, int64_t h, i
 void nsoar_soar_window_destroy(int64_t id) { (void)id; }
 void nsoar_soar_window_drag(int64_t id) { (void)id; }
 void nsoar_soar_window_set_title(int64_t id, const char* title) { (void)id; (void)title; }
+int64_t nsoar_soar_window_x(int64_t id) { (void)id; return 0; }
+int64_t nsoar_soar_window_y(int64_t id) { (void)id; return 0; }
+int64_t nsoar_soar_window_state(int64_t id) { (void)id; return 0; }
+int64_t nsoar_soar_window_active(int64_t id) { (void)id; return 0; }
+int64_t nsoar_soar_window_visible(int64_t id) { (void)id; return 0; }
+void nsoar_soar_window_set_pos(int64_t id, int64_t x, int64_t y) { (void)id; (void)x; (void)y; }
+void nsoar_soar_window_set_size(int64_t id, int64_t cw, int64_t ch) { (void)id; (void)cw; (void)ch; }
+void nsoar_soar_window_set_minmax(int64_t id, int64_t minw, int64_t minh, int64_t maxw, int64_t maxh) { (void)id; (void)minw; (void)minh; (void)maxw; (void)maxh; }
+void nsoar_soar_window_show(int64_t id) { (void)id; }
+void nsoar_soar_window_hide(int64_t id) { (void)id; }
+void nsoar_soar_window_minimize(int64_t id) { (void)id; }
+void nsoar_soar_window_maximize(int64_t id) { (void)id; }
+void nsoar_soar_window_restore(int64_t id) { (void)id; }
+void nsoar_soar_window_focus(int64_t id) { (void)id; }
+void nsoar_soar_window_set_topmost(int64_t id, int64_t on) { (void)id; (void)on; }
+void nsoar_soar_window_set_resizable(int64_t id, int64_t on) { (void)id; (void)on; }
 int64_t nsoar_soar_window_width(int64_t id) { (void)id; return 0; }
 int64_t nsoar_soar_window_height(int64_t id) { (void)id; return 0; }
 int64_t nsoar_soar_window_poll_event(int64_t id) { (void)id; return 0; }

@@ -16,6 +16,22 @@ intrinsic fn __soar_window_create_full(title string, w i64, h i64, flags i64, x 
 intrinsic fn __soar_window_destroy(id i64)
 intrinsic fn __soar_window_set_title(id i64, title string)
 intrinsic fn __soar_window_drag(id i64)
+intrinsic fn __soar_window_x(id i64) : i64
+intrinsic fn __soar_window_y(id i64) : i64
+intrinsic fn __soar_window_state(id i64) : i64
+intrinsic fn __soar_window_active(id i64) : i64
+intrinsic fn __soar_window_visible(id i64) : i64
+intrinsic fn __soar_window_set_pos(id i64, x i64, y i64)
+intrinsic fn __soar_window_set_size(id i64, w i64, h i64)
+intrinsic fn __soar_window_set_minmax(id i64, minw i64, minh i64, maxw i64, maxh i64)
+intrinsic fn __soar_window_show(id i64)
+intrinsic fn __soar_window_hide(id i64)
+intrinsic fn __soar_window_minimize(id i64)
+intrinsic fn __soar_window_maximize(id i64)
+intrinsic fn __soar_window_restore(id i64)
+intrinsic fn __soar_window_focus(id i64)
+intrinsic fn __soar_window_set_topmost(id i64, on i64)
+intrinsic fn __soar_window_set_resizable(id i64, on i64)
 intrinsic fn __soar_window_width(id i64) : i64
 intrinsic fn __soar_window_height(id i64) : i64
 intrinsic fn __soar_window_poll_event(id i64) : i64

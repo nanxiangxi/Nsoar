@@ -23,6 +23,7 @@ struct Window
 // WindowSpec 窗口声明：创建窗口之前确定窗口类型与属性。
 struct WindowSpec
 {
+    name string
     title string
     width i64
     height i64
@@ -41,6 +42,7 @@ struct WindowSpec
 fn DefaultWindowSpec() : WindowSpec
 {
     r> WindowSpec {
+        name: ""
         title: ""
         width: 640
         height: 420
@@ -194,6 +196,14 @@ impl Window
         {
             r> Event.Close
         }
+        if code == 13
+        {
+            r> Event.Activate
+        }
+        if code == 14
+        {
+            r> Event.Deactivate
+        }
         r> Event.None
     }
 
@@ -231,4 +241,188 @@ impl Window
 fn SleepMs(ms i64)
 {
     __soar_sleep_ms(ms)
+}
+
+// ============================================================================
+// Window 生命周期 / 状态 / 几何（M4：窗口功能完善）
+//
+// 状态枚举（WindowState）：Normal / Minimized / Maximized。
+// 事件：Event.Activated（获得前台）/ Event.Deactivated（失去前台）——
+//   由平台层 WM_ACTIVATE 转换（事件码 13/14）。
+// ============================================================================
+
+enum WindowState
+{
+    Normal
+    Minimized
+    Maximized
+}
+
+impl Window
+{
+    // X / Y 窗口左上角屏幕坐标（Win32: GetWindowRect；X11: 创建时/移动后记录）。
+    fn self X() : i64
+    {
+        if self.handle == 0
+        {
+            r> 0
+        }
+        r> __soar_window_x(self.handle)
+    }
+
+    fn self Y() : i64
+    {
+        if self.handle == 0
+        {
+            r> 0
+        }
+        r> __soar_window_y(self.handle)
+    }
+
+    // State 当前窗口状态（Normal/Minimized/Maximized）。
+    fn self State() : WindowState
+    {
+        if self.handle == 0
+        {
+            r> WindowState.Normal
+        }
+        val s := __soar_window_state(self.handle)
+        if s == 1
+        {
+            r> WindowState.Minimized
+        }
+        if s == 2
+        {
+            r> WindowState.Maximized
+        }
+        r> WindowState.Normal
+    }
+
+    // IsActive 窗口是否处于前台激活态。
+    fn self IsActive() : bool
+    {
+        if self.handle == 0
+        {
+            r> false
+        }
+        r> __soar_window_active(self.handle) != 0
+    }
+
+    // IsVisible 窗口当前是否可见。
+    fn self IsVisible() : bool
+    {
+        if self.handle == 0
+        {
+            r> false
+        }
+        r> __soar_window_visible(self.handle) != 0
+    }
+
+    // SetPos 移动窗口到屏幕坐标 (x, y)。
+    fn self mut SetPos(x i64, y i64)
+    {
+        if self.handle != 0
+        {
+            __soar_window_set_pos(self.handle, x, y)
+        }
+    }
+
+    // SetSize 把窗口客户区调整为 (w, h)。
+    fn self mut SetSize(w i64, h i64)
+    {
+        if self.handle != 0
+        {
+            __soar_window_set_size(self.handle, w, h)
+            self.width = w
+            self.height = h
+        }
+    }
+
+    // SetMinMax 设置最小/最大尺寸（0 = 不限）。
+    fn self mut SetMinMax(minw i64, minh i64, maxw i64, maxh i64)
+    {
+        if self.handle != 0
+        {
+            __soar_window_set_minmax(self.handle, minw, minh, maxw, maxh)
+        }
+    }
+
+    // Show / Hide 显示 / 隐藏窗口。
+    fn self mut Show()
+    {
+        if self.handle != 0
+        {
+            __soar_window_show(self.handle)
+        }
+    }
+
+    fn self mut Hide()
+    {
+        if self.handle != 0
+        {
+            __soar_window_hide(self.handle)
+        }
+    }
+
+    // Minimize / Maximize / Restore 窗口状态切换。
+    fn self mut Minimize()
+    {
+        if self.handle != 0
+        {
+            __soar_window_minimize(self.handle)
+        }
+    }
+
+    fn self mut Maximize()
+    {
+        if self.handle != 0
+        {
+            __soar_window_maximize(self.handle)
+        }
+    }
+
+    fn self mut Restore()
+    {
+        if self.handle != 0
+        {
+            __soar_window_restore(self.handle)
+        }
+    }
+
+    // Focus 把窗口提到前台并聚焦。
+    fn self mut Focus()
+    {
+        if self.handle != 0
+        {
+            __soar_window_focus(self.handle)
+        }
+    }
+
+    // SetTopmost 置顶开关。
+    fn self mut SetTopmost(on bool)
+    {
+        if self.handle != 0
+        {
+            val mut v := 0
+            if on
+            {
+                v = 1
+            }
+            __soar_window_set_topmost(self.handle, v)
+        }
+    }
+
+    // SetResizable 可缩放开关（Win32：改 WS_THICKFRAME/WS_MAXIMIZEBOX）。
+    fn self mut SetResizable(on bool)
+    {
+        if self.handle != 0
+        {
+            val mut v := 0
+            if on
+            {
+                v = 1
+            }
+            __soar_window_set_resizable(self.handle, v)
+        }
+    }
 }

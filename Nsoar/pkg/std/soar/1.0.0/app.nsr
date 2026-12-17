@@ -42,6 +42,7 @@ struct App
     chrome bool
     opened bool
     closed bool
+    winName string
 }
 
 fn NewApp(opts AppOptions) : App
@@ -74,6 +75,7 @@ fn NewApp(opts AppOptions) : App
         chrome: true
         opened: false
         closed: false
+        winName: ""
     }
 }
 
@@ -120,7 +122,115 @@ impl App
         self.width = spec.width
         self.height = spec.height
         self.chrome = spec.frameless
+        self.winName = spec.name
         self.opened = true
+    }
+
+    // WindowId 窗口名（<window name="main">，多为调试/多窗口寻址用）。
+    fn self WindowName() : string
+    {
+        r> self.winName
+    }
+
+    // Window 低层窗口对象（可做 SetPos/SetSize/Minimize/... 等窗口操作）。
+    fn self GetWindow() : Window
+    {
+        r> self.win
+    }
+
+    // SetTitle 改窗口标题（同步自绘标题栏）。
+    fn self mut SetTitle(title string)
+    {
+        self.title = title
+        if self.win.handle != 0
+        {
+            self.win.SetTitle(title)
+        }
+    }
+
+    // SetPos / SetSize / SetMinMax / Show / Hide / Minimize / Maximize / Restore
+    // 都直接派发到 Window（App 保持状态同步：width/height 更新）。
+    fn self mut SetPos(x i64, y i64)
+    {
+        if self.win.handle != 0
+        {
+            self.win.SetPos(x, y)
+        }
+    }
+
+    fn self mut SetSize(w i64, h i64)
+    {
+        if self.win.handle != 0
+        {
+            self.win.SetSize(w, h)
+            self.width = w
+            self.height = h
+            self.cv.Resize(w, h)
+        }
+    }
+
+    fn self mut SetTopmost(on bool)
+    {
+        if self.win.handle != 0
+        {
+            self.win.SetTopmost(on)
+        }
+    }
+
+    fn self mut SetResizable(on bool)
+    {
+        if self.win.handle != 0
+        {
+            self.win.SetResizable(on)
+        }
+    }
+
+    fn self mut Minimize()
+    {
+        if self.win.handle != 0
+        {
+            self.win.Minimize()
+        }
+    }
+
+    fn self mut Maximize()
+    {
+        if self.win.handle != 0
+        {
+            self.win.Maximize()
+        }
+    }
+
+    fn self mut Restore()
+    {
+        if self.win.handle != 0
+        {
+            self.win.Restore()
+        }
+    }
+
+    fn self mut Focus()
+    {
+        if self.win.handle != 0
+        {
+            self.win.Focus()
+        }
+    }
+
+    fn self mut Show()
+    {
+        if self.win.handle != 0
+        {
+            self.win.Show()
+        }
+    }
+
+    fn self mut Hide()
+    {
+        if self.win.handle != 0
+        {
+            self.win.Hide()
+        }
     }
 
     fn self mut Present()
@@ -472,6 +582,10 @@ fn Frame<M>(mut app App, v View<M>) : []M
             val n := v.nodes[i]
             if n.tag == "window"
             {
+                if n.name != ""
+                {
+                    spec.name = n.name
+                }
                 if n.title != ""
                 {
                     spec.title = n.title
