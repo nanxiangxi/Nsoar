@@ -1,0 +1,41 @@
+// 设计来源: docs/开发流程/GUI/06-M1-实现进展.md（soar App.win 字段覆盖崩溃排查）
+// 设计要求: 覆盖「内联值结构体字段」（字段本体嵌在宿主里，非独立分配）只能 release 字段内容，不能 drop 宿主本体
+// 判定点: 字段赋值后宿主仍可读；宿主 clone 后内容正确；连续赋值不崩
+// 回归点: 用 drop 语义释放内联字段 → nsoar_free_body(字段地址) 把宿主本体（或其中间地址）当独立静态对象回收 → 宿主被清零/崩溃
+package main
+
+impt "fmt"
+
+struct Inner
+{
+    n i64
+    s string
+}
+
+struct Outer
+{
+    inner Inner
+    tag i64
+    pad i64
+}
+
+fn main()
+{
+    // offset 0 的内联字段（旧 bug 会把宿主本体整块 free 掉）
+    val mut o := Outer { inner: Inner { n: 1, s: "a" }, tag: 7, pad: 9 }
+    o.inner = Inner { n: 2, s: "b" }
+    fmt.Println(fmt.ToString(o.inner.n) + " " + o.inner.s + " " + fmt.ToString(o.tag))
+    val c := o.clone()
+    fmt.Println(fmt.ToString(c.inner.n) + " " + c.inner.s + " " + fmt.ToString(c.tag))
+    fmt.Println(fmt.ToString(o.inner.n) + " " + o.inner.s)
+
+    // 非 offset 0 的内联字段（旧 bug 会把块中间地址当块头 → panic）
+    val mut p := Outer { inner: Inner { n: 5, s: "x" }, tag: 1, pad: 2 }
+    p.tag = 11
+    p.pad = 22
+    p.inner = Inner { n: 6, s: "y" }
+    p.inner = Inner { n: 7, s: "z" }
+    fmt.Println(fmt.ToString(p.inner.n) + " " + p.inner.s + " " + fmt.ToString(p.tag) + " " + fmt.ToString(p.pad))
+    val c2 := p.clone()
+    fmt.Println(fmt.ToString(c2.inner.n) + " " + c2.inner.s + " " + fmt.ToString(c2.tag))
+}

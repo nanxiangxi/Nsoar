@@ -645,6 +645,15 @@ func (t *Translator) translateAssignExpr(fn *nir.Function, block *nir.BasicBlock
 		}
 		// 覆盖字段：按字段描述释放旧值（字符串 release / 容器深释放；惰性跳过）
 		// 结构体持有旧引用的所有权；未初始化为 null 释放安全
+		//
+		// **内联值结构体字段**（`valueStructSize` 成功且非句柄，如 App.win /
+		// App.inp）的本体**嵌在宿主结构体里**，不是独立分配：只能用 release
+		// 语义（只释放字段内的字符串/闭包，保留本体）；用 drop 语义会让
+		// `nsoar_free_body(字段地址)` 把宿主本体当独立静态对象回收——字段
+		// 恰在 offset 0 时（App.win）字段地址 == App 本体地址，整个 App 被
+		// staticFreePtr 塞进空闲链，随后任意 208B 静态分配（如 app.clone()）
+		// 复用并清零同一块 → 源对象与克隆全变 0（实测 wtest18），字段不在
+		// offset 0 时则是块中间地址被当块头，触发 staticFreePtr 尺寸校验 panic。
 		if fieldType != "" {
 			if dt := t.nirTypeToDropType(fieldType); !descIsLazy(dt) {
 				oldVRID := t.builder.NewVR()
@@ -654,7 +663,11 @@ func (t *Translator) translateAssignExpr(fn *nir.Function, block *nir.BasicBlock
 					FieldType: fieldType, FieldIndex: fieldIndex,
 					FieldOffset: t.structFieldOffset(structType, fieldName),
 				})
-				t.emitDropDesc(block, oldVR, "", dt)
+				if _, inline := t.valueStructSize(fieldType); inline && !t.isHandleType(fieldType) {
+					t.emitReleaseDesc(block, oldVR, "", dt)
+				} else {
+					t.emitDropDesc(block, oldVR, "", dt)
+				}
 			}
 		}
 		// 未定型字面量按字段类型窄化（语义层已检查可表示性）
