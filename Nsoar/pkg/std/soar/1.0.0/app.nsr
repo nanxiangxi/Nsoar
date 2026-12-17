@@ -39,6 +39,7 @@ struct App
     width i64
     height i64
     focused i64
+    chrome bool
 }
 
 fn NewApp(opts AppOptions) : App
@@ -68,6 +69,7 @@ fn NewApp(opts AppOptions) : App
         width: w
         height: h
         focused: -1
+        chrome: true
     }
 }
 
@@ -137,10 +139,9 @@ fn AppendStr(a []string, s string) : []string
     r> out
 }
 
-// MeasureNode 计算子树的外框尺寸（CSS 简化 flex 模型：不换行、无 margin）。
-fn MeasureNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string) : Sz
+// MeasureNodeS 计算子树外框尺寸；st 为已解析好的本节点样式（避免重复 ResolveStyle）。
+fn MeasureNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string) : Sz
 {
-    val st := ResolveStyle(n, sheet, parent, anc)
     if st.display_none
     {
         r> Sz { w: 0, h: 0 }
@@ -162,7 +163,8 @@ fn MeasureNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string) : S
         val mut cnt := 0
         for c in n.children
         {
-            val cs := MeasureNode(c, sheet, st, anc2)
+            val mut cst := ResolveStyle(c, sheet, st, anc2)
+            val cs := MeasureNodeS(c, sheet, cst, anc2)
             sumW = sumW + cs.w
             sumH = sumH + cs.h
             if cs.w > maxW
@@ -200,10 +202,9 @@ fn MeasureNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string) : S
     r> Sz { w: w, h: h }
 }
 
-// PlaceNode 布局 + 绘制一棵子树；返回 true 表示点击已被本子树消费。
-fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64, y i64, w i64, h i64, mut app App, mut msgs []M) : bool
+// PlaceNodeS 布局+绘制（st 为已解析样式）；返回 true 表示点击已被本子树消费。
+fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string, x i64, y i64, w i64, h i64, mut app App, mut msgs []M) : bool
 {
-    val st := ResolveStyle(n, sheet, parent, anc)
     if st.display_none
     {
         r> false
@@ -226,7 +227,6 @@ fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64
     val iw := w - st.pad_l - st.pad_r - 2 * st.border_w
     val ih := h - st.pad_t - st.pad_b - 2 * st.border_w
     val mut consumed := false
-
     if n.tag == "#text" || (n.children.len() == 0 && n.text != "")
     {
         val tw := TextW(n.text, st.font_size)
@@ -249,7 +249,6 @@ fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64
         }
         r> consumed
     }
-
     val cnt := n.children.len()
     if cnt > 0
     {
@@ -257,11 +256,11 @@ fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64
         val mut chs []i64 = []
         val mut grows []i64 = []
         val mut i := 0
-        for i < cnt
+        for (i < cnt)
         {
             val c := n.children[i]
-            val cst := ResolveStyle(c, sheet, st, anc2)
-            val cs := MeasureNode(c, sheet, st, anc2)
+            val mut cst := ResolveStyle(c, sheet, st, anc2)
+            val cs := MeasureNodeS(c, sheet, cst, anc2)
             cws.push(cs.w)
             chs.push(cs.h)
             grows.push(cst.flex_grow)
@@ -271,7 +270,7 @@ fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64
         i = 0
         if st.flex_row
         {
-            for i < cnt
+            for (i < cnt)
             {
                 mainTotal = mainTotal + cws[i]
                 i = i + 1
@@ -279,7 +278,7 @@ fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64
         }
         else
         {
-            for i < cnt
+            for (i < cnt)
             {
                 mainTotal = mainTotal + chs[i]
                 i = i + 1
@@ -298,7 +297,7 @@ fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64
         val remaining := avail - mainTotal - gapAll
         val mut growSum := 0
         i = 0
-        for i < cnt
+        for (i < cnt)
         {
             growSum = growSum + grows[i]
             i = i + 1
@@ -306,7 +305,7 @@ fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64
         if remaining > 0 && growSum > 0
         {
             i = 0
-            for i < cnt
+            for (i < cnt)
             {
                 if grows[i] > 0
                 {
@@ -356,7 +355,7 @@ fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64
             cur = iy + off
         }
         i = 0
-        for i < cnt
+        for (i < cnt)
         {
             val mut cx := 0
             val mut cy := 0
@@ -389,7 +388,8 @@ fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64
                 cur = cur + chs[i] + st.gap + extra
             }
             val c := n.children[i]
-            val ccons := PlaceNode<M>(c, sheet, st, anc2, cx, cy, cws[i], chs[i], app, msgs)
+            val mut cst2 := ResolveStyle(c, sheet, st, anc2)
+            val ccons := PlaceNodeS<M>(c, sheet, cst2, anc2, cx, cy, cws[i], chs[i], app, msgs)
             if ccons
             {
                 consumed = true
@@ -405,18 +405,46 @@ fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64
     r> consumed
 }
 
-// Frame 执行一帧：清屏 → 布局+绘制视图树 → 返回本帧产生的消息。
+// Frame 执行一帧：清屏 → 自绘标题栏 → 布局+绘制视图树 → 返回本帧消息。
 fn Frame<M>(mut app App, v View<M>) : []M
 {
     val mut msgs []M = []
     val w := app.cv.width
     val h := app.cv.height
     app.cv.Clear(Color.RGB(18, 22, 30))
+    val mut barH := 0
+    if app.chrome
+    {
+        barH = 28
+        app.cv.FillRect(0, 0, w, barH, Color.RGB(30, 37, 48))
+        app.cv.DrawText(10, 10, app.title, Font { pixelSize: 8 }, Color.RGB(226, 232, 240))
+        // 自绘关闭按钮（x）：右端 28x28 区域
+        val cbx := w - 28
+        val mut cbg := Color.RGB(30, 37, 48)
+        if app.inp.MouseIn(cbx, 0, 28, barH)
+        {
+            cbg = Color.RGB(239, 68, 68)
+        }
+        app.cv.FillRect(cbx, 0, 28, barH, cbg)
+        app.cv.DrawText(cbx + 10, 10, "x", Font { pixelSize: 8 }, Color.White())
+        if app.inp.clicked
+        {
+            if app.inp.ClickedIn(cbx, 0, 28, barH)
+            {
+                app.win.Close()
+            }
+            else if app.inp.ClickedIn(0, 0, w - 28, barH)
+            {
+                app.win.BeginDrag()
+            }
+        }
+    }
     val mut i := 0
-    for i < v.nodes.len()
+    for (i < v.nodes.len())
     {
         val n := v.nodes[i]
-        val cons := PlaceNode<M>(n, app.sheet, DefaultStyle(), [], 0, 0, w, h, app, msgs)
+        val mut st := ResolveStyle(n, app.sheet, DefaultStyle(), [])
+        val cons := PlaceNodeS<M>(n, app.sheet, st, [], 0, barH, w, h - barH, app, msgs)
         i = i + 1
     }
     r> msgs

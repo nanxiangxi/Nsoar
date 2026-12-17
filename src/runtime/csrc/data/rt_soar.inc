@@ -167,16 +167,12 @@ int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
     int n = MultiByteToWideChar(CP_UTF8, 0, title != NULL ? title : "", -1, wt, 255);
     if (n <= 0) wt[0] = 0;
 
-    DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
-    RECT r;
-    r.left = 0;
-    r.top = 0;
-    r.right = (LONG)w;
-    r.bottom = (LONG)h;
-    AdjustWindowRectEx(&r, style, FALSE, 0);
+    /* 无边框（无系统标题栏/边框）：soar 的标题栏/按钮全部自绘（语言专属 UI）。
+     * WS_POPUP 没有 caption，客户区 = 窗口尺寸；拖动由自绘标题栏触发
+     * nsoar_soar_window_drag（WM_NCLBUTTONDOWN + HTCAPTION）。 */
+    DWORD style = WS_POPUP | WS_VISIBLE;
     HWND hwnd = CreateWindowExW(0, L"NsoarSoarWindow", wt, style,
-                                CW_USEDEFAULT, CW_USEDEFAULT,
-                                r.right - r.left, r.bottom - r.top,
+                                100, 100, (int)w, (int)h,
                                 NULL, NULL, GetModuleHandleW(NULL), win);
     if (hwnd == NULL) return 0;
     win->hwnd = hwnd;
@@ -197,6 +193,14 @@ void nsoar_soar_window_destroy(int64_t id)
     if (w == NULL) return;
     if (w->hwnd != NULL) DestroyWindow(w->hwnd);
     memset(w, 0, sizeof(*w));
+}
+
+void nsoar_soar_window_drag(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    ReleaseCapture();
+    SendMessageW(w->hwnd, WM_NCLBUTTONDOWN, (WPARAM)2 /* HTCAPTION */, 0);
 }
 
 void nsoar_soar_window_set_title(int64_t id, const char* title)
@@ -530,6 +534,11 @@ void nsoar_soar_window_destroy(int64_t id)
     memset(w, 0, sizeof(*w));
 }
 
+void nsoar_soar_window_drag(int64_t id)
+{
+    (void)id; /* X11 自绘标题栏拖动：待接入（XMoveWindow + 指针位置） */
+}
+
 void nsoar_soar_window_set_title(int64_t id, const char* title)
 {
     NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
@@ -710,6 +719,7 @@ int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
     return 0;
 }
 void nsoar_soar_window_destroy(int64_t id) { (void)id; }
+void nsoar_soar_window_drag(int64_t id) { (void)id; }
 void nsoar_soar_window_set_title(int64_t id, const char* title) { (void)id; (void)title; }
 int64_t nsoar_soar_window_width(int64_t id) { (void)id; return 0; }
 int64_t nsoar_soar_window_height(int64_t id) { (void)id; return 0; }

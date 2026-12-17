@@ -117,6 +117,15 @@ impl Window
         r> Event.None
     }
 
+    // BeginDrag 在自绘标题栏按下时调用：交给系统进入窗口拖动（Win32）。
+    fn self mut BeginDrag()
+    {
+        if self.handle != 0
+        {
+            __soar_window_drag(self.handle)
+        }
+    }
+
     // Present 把 Canvas 的像素提交到窗口（要求画布尺寸 = 窗口客户区尺寸）。
     fn self mut Present(cv Canvas)
     {
