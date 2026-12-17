@@ -51,6 +51,15 @@ window {
 - 布局：简化 flex（不换行、无 margin；`gap`、`flex-grow`、`justify`/`align` 可用）
 - 解析器是 Nsoar 自己写的（`soar/css.nsr`），不是浏览器
 
+## 内联样式与文件组织
+
+- **内联样式**：节点可用 `style="..."` 直接写 CSS 声明（优先级最高，等价于浏览器 `style` 属性）：
+  `<label style="color: #ff0000; font-size: 16px">hot</label>`。
+- **整张样式表**：`soar.AppOptions{ style: appCss }` 的 `style` 本来就是普通字符串——
+  小项目可直接写字面量，或用 `embed("app.css")` 在编译期把文件嵌成字符串（不额外引入运行时文件依赖）。
+- **视图文件组织**：`view!` 写在普通 `.nsr` 文件里的 `view` 函数即可（如 `view.nsr`、`components/*.nsr`），
+  不需要单独模板文件；`view` 就是返回 `soar.View<M>` / `soar.Node<M>` 的普通函数，可跨文件/跨包拆分与复用。
+
 ## 当前限制
 
 文本换行、margin、`%`/`fr`、`:hover`/`:focus` 等伪类、`@media`、`{ if }` / `{ for }`
