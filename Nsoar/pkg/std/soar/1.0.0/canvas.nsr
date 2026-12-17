@@ -21,6 +21,11 @@ struct Canvas
     width i64
     height i64
     pixels []u8
+    clip_x1 i64
+    clip_y1 i64
+    clip_x2 i64
+    clip_y2 i64
+    clip_stack []i64
 }
 
 fn iabs(v i64) : i64
@@ -67,7 +72,58 @@ impl Canvas
 {
     fn New(width i64, height i64) : Canvas
     {
-        r> Canvas { width: width, height: height, pixels: zeroBytes(width * height * 4) }
+        r> Canvas { width: width, height: height, pixels: zeroBytes(width * height * 4), clip_x1: 0, clip_y1: 0, clip_x2: width, clip_y2: height, clip_stack: [] }
+    }
+
+    // PushClip 把裁剪区与当前裁剪区求交后压栈；之后的绘制只落在裁剪区内。
+    fn self mut PushClip(x i64, y i64, w i64, h i64)
+    {
+        val mut x1 := x
+        if self.clip_x1 > x1
+        {
+            x1 = self.clip_x1
+        }
+        val mut y1 := y
+        if self.clip_y1 > y1
+        {
+            y1 = self.clip_y1
+        }
+        val mut x2 := x + w
+        if self.clip_x2 < x2
+        {
+            x2 = self.clip_x2
+        }
+        val mut y2 := y + h
+        if self.clip_y2 < y2
+        {
+            y2 = self.clip_y2
+        }
+        self.clip_stack.push(self.clip_x1)
+        self.clip_stack.push(self.clip_y1)
+        self.clip_stack.push(self.clip_x2)
+        self.clip_stack.push(self.clip_y2)
+        self.clip_x1 = x1
+        self.clip_y1 = y1
+        self.clip_x2 = x2
+        self.clip_y2 = y2
+    }
+
+    // PopClip 恢复上一层裁剪区。
+    fn self mut PopClip()
+    {
+        val n := self.clip_stack.len()
+        if n < 4
+        {
+            r>
+        }
+        self.clip_x2 = self.clip_stack[n - 1]
+        self.clip_y2 = self.clip_stack[n - 2]
+        self.clip_y1 = self.clip_stack[n - 3]
+        self.clip_x1 = self.clip_stack[n - 4]
+        self.clip_stack.remove(n - 1)
+        self.clip_stack.remove(n - 2)
+        self.clip_stack.remove(n - 3)
+        self.clip_stack.remove(n - 4)
     }
 
     fn self mut Clear(c Color)
@@ -88,6 +144,10 @@ impl Canvas
     fn self mut SetPixel(x i64, y i64, c Color)
     {
         if x < 0 || y < 0 || x >= self.width || y >= self.height
+        {
+            r>
+        }
+        if x < self.clip_x1 || y < self.clip_y1 || x >= self.clip_x2 || y >= self.clip_y2
         {
             r>
         }

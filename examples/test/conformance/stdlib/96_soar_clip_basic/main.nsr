@@ -1,0 +1,24 @@
+// 设计来源: docs/开发流程/GUI/01-架构与前后端通信.md（Canvas 裁剪）
+// 设计要求: Canvas.PushClip/PopClip 裁剪栈——绘制被裁剪且出栈后恢复
+// 判定点: 裁剪区内/外像素、出栈后的绘制正确
+package main
+
+impt "fmt"
+impt "soar"
+
+fn main()
+{
+    val mut cv := soar.Canvas.New(8, 8)
+    cv.Clear(soar.Color.Black())
+    cv.PushClip(2, 2, 4, 4)
+    cv.FillRect(0, 0, 8, 8, soar.Color.RGB(255, 0, 0))
+    fmt.Println(fmt.ToString(i64(cv.GetPixel(1, 1).r)))
+    fmt.Println(fmt.ToString(i64(cv.GetPixel(2, 2).r)))
+    fmt.Println(fmt.ToString(i64(cv.GetPixel(5, 5).r)))
+    fmt.Println(fmt.ToString(i64(cv.GetPixel(6, 6).r)))
+    cv.PopClip()
+    cv.FillRect(0, 0, 1, 1, soar.Color.RGB(0, 0, 255))
+    fmt.Println(fmt.ToString(i64(cv.GetPixel(0, 0).b)))
+    val p := cv.GetPixel(2, 2)
+    fmt.Println(fmt.ToString(i64(p.r)) + " " + fmt.ToString(i64(p.b)))
+}
