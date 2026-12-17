@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ============================================================================
@@ -16,16 +18,135 @@ import (
 // 版本目录形如 pkg/std/fmt/1.0.0/。
 // ============================================================================
 
-// CompilerVersion 当前编译器版本。
+// BaseVersion 编译器版本基线（正式版本号，语义化版本）。
+//
+// 开发通道（默认）在其后追加开发戳：`0.1.0-dev.20261217+g46be58b`
+// —— 开发期基本一天一个版本，日期戳就是当天构建的标识；
+// 正式发布由打包流水线注入 `-X Nsoar/module.BuildChannel=release`，
+// 版本号回到干净的 `0.1.0`。详见 CompilerVersion()。
+const BaseVersion = "0.1.0"
+
+// 构建元数据：可用 -ldflags "-X ..." 注入。
+//
+//	BuildChannel   "dev"（默认，本地 go build）| "release"（发布流水线）
+//	BuildDate      开发戳日期（YYYYMMDD / YYYY-MM-DD）；空 → VCS 提交日期 / 当天
+//	BuildCommit    短 commit；空 → VCS 提交哈希
+//
+// 未注入时从 Go build info（vcs.revision / vcs.time）推导，本地构建零配置
+// 也能得到 `0.1.0-dev.20261217+g46be58b` 这样的可追溯版本。
+var (
+	BuildChannel = "dev"
+	BuildDate    = ""
+	BuildCommit  = ""
+)
+
+// CompilerVersion 当前编译器完整版本字符串（唯一来源）。
+//
+//	release → 0.1.0
+//	dev     → 0.1.0-dev.20261217+g46be58b
 //
 // 放在 module 包而不是 cmd/version：modfile 的 nsoar 字段校验需要它，
-// 而 cmd/version 依赖 module，反向导入会形成循环。cmd/version 从这里取值。
-const CompilerVersion = "0.0.1"
+// 而 cmd/version 依赖 module，反向导入会形成循环。
+var CompilerVersion = computeCompilerVersion()
 
-// Version 语义化版本（major.minor.patch[-pre]）
+// CompilerChannel 当前构建通道："dev" 或 "release"。
+func CompilerChannel() string {
+	if BuildChannel == "release" {
+		return "release"
+	}
+	return "dev"
+}
+
+// LanguageVersion 语言版本（major.minor 语言线），如 "0.1"。
+// nsoar.mod 的 `nsoar = "0.1"` 固定这一语言线。
+func LanguageVersion() string {
+	v, err := ParseVersion(BaseVersion)
+	if err != nil {
+		return BaseVersion
+	}
+	return fmt.Sprintf("%d.%d", v.Major, v.Minor)
+}
+
+// BuildCommitShort 当前构建的短 commit（可能为空：不在 git 仓库构建时）。
+func BuildCommitShort() string {
+	_, _, commit := buildMeta()
+	return commit
+}
+
+// BuildTimeText 当前构建的时间文本（RFC3339；可能为空）。
+func BuildTimeText() string {
+	_, at, _ := buildMeta()
+	return at
+}
+
+// buildMeta 解析版本所需的元数据（渠道注入优先，其次 VCS build info）。
+func buildMeta() (date, at, commit string) {
+	rev, vcsTime := vcsBuildInfo()
+	commit = strings.TrimSpace(BuildCommit)
+	if commit == "" {
+		commit = rev
+	}
+	if len(commit) > 7 {
+		commit = commit[:7]
+	}
+	at = strings.TrimSpace(vcsTime)
+
+	date = strings.TrimSpace(BuildDate)
+	date = strings.ReplaceAll(date, "-", "")
+	if date == "" {
+		if len(vcsTime) >= 10 {
+			date = strings.ReplaceAll(vcsTime[:10], "-", "")
+		} else {
+			date = time.Now().Format("20060102")
+		}
+	}
+	return date, at, commit
+}
+
+// vcsBuildInfo 从 Go build info 读取 vcs.revision / vcs.time。
+func vcsBuildInfo() (rev, at string) {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "", ""
+	}
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.time":
+			at = s.Value
+		}
+	}
+	return rev, at
+}
+
+// computeCompilerVersion 计算 CompilerVersion。
+func computeCompilerVersion() string {
+	if CompilerChannel() == "release" {
+		return BaseVersion
+	}
+	date, _, commit := buildMeta()
+	v := BaseVersion + "-dev." + date
+	if commit != "" {
+		v += "+g" + commit
+	}
+	return v
+}
+
+// IsDevVersion 判断版本串是否带预发布（dev）标记。
+func IsDevVersion(s string) bool {
+	v, err := ParseVersion(s)
+	if err != nil {
+		return false
+	}
+	return v.Pre != ""
+}
+
+// Version 语义化版本（major.minor.patch[-pre][+build]）
 type Version struct {
 	Major, Minor, Patch int
-	Pre                 string
+	Pre                 string // 预发布标记（dev.20261217 等）
+	Build               string // 构建元数据（+g46be58b）；不参与比较
 }
 
 // ParseVersion 解析版本号；允许省略 minor/patch（按 0 补齐）。
@@ -35,6 +156,12 @@ func ParseVersion(s string) (Version, error) {
 	s = strings.TrimPrefix(s, "v")
 	if s == "" {
 		return Version{}, fmt.Errorf("空版本号")
+	}
+	// 构建元数据（+ 之后）：不参与优先级/相等比较（SemVer 2.0）。
+	build := ""
+	if i := strings.IndexByte(s, '+'); i >= 0 {
+		build = s[i+1:]
+		s = s[:i]
 	}
 	pre := ""
 	if i := strings.IndexByte(s, '-'); i >= 0 {
@@ -56,7 +183,7 @@ func ParseVersion(s string) (Version, error) {
 		}
 		nums[i] = n
 	}
-	return Version{Major: nums[0], Minor: nums[1], Patch: nums[2], Pre: pre}, nil
+	return Version{Major: nums[0], Minor: nums[1], Patch: nums[2], Pre: pre, Build: build}, nil
 }
 
 // String 规范化版本字符串（始终三段）
@@ -64,6 +191,9 @@ func (v Version) String() string {
 	s := fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch)
 	if v.Pre != "" {
 		s += "-" + v.Pre
+	}
+	if v.Build != "" {
+		s += "+" + v.Build
 	}
 	return s
 }

@@ -11,7 +11,7 @@ func TestParseModContent(t *testing.T) {
 	content := `# 注释
 name = "myproject"   # 行尾注释
 version = "1.2.3"
-nsoar = "0.0"
+nsoar = "0.1"
 
 [dependencies]
 "fmt" = "1.0"
@@ -29,7 +29,7 @@ nsoar = "0.0"
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %v", diags)
 	}
-	if mod.Name != "myproject" || mod.Version != "1.2.3" || mod.Nsoar != "0.0" {
+	if mod.Name != "myproject" || mod.Version != "1.2.3" || mod.Nsoar != "0.1" {
 		t.Errorf("top-level fields = %+v", mod)
 	}
 	if got := mod.Dependencies["fmt"]; got != "1.0" {
@@ -85,7 +85,7 @@ func TestModFileFormatRoundTrip(t *testing.T) {
 	mod := NewModFile()
 	mod.Name = "myproject"
 	mod.Version = "1.0.0"
-	mod.Nsoar = "0.0"
+	mod.Nsoar = "0.1"
 	mod.Dependencies["fmt"] = "1.0"
 	mod.Dependencies["a/b"] = "^2.0.0"
 	mod.Replacements["old/x"] = "new/x@1.0.0"
@@ -180,22 +180,26 @@ func TestValidateModuleName(t *testing.T) {
 	}
 }
 
-// TestNsoarVersionCompat 校验 nsoar 字段与编译器版本的兼容性检查。
+// TestNsoarVersionCompat 校验 nsoar 字段（固定语言/编译器版本）的判定。
 //
-// 该字段规范称「信息字段」，但完全不校验等于误导：用户在 mod 里写
-// `nsoar = "99.99"` 却毫无提示。这里锁定规则——主版本必须相同，
-// 0.x 阶段还要求次版本相同。
+// 语义：`0.1` 固定语言线；`0.1.0` 固定基线版本（同基线 dev 快照也算满足）；
+// 带预发布的写法精确到该 dev 快照；支持 ^ ~ latest；不匹配是致命诊断。
 func TestNsoarVersionCompat(t *testing.T) {
 	cases := []struct {
 		declared string
 		wantDiag bool
 	}{
-		{"", false},      // 未声明：不校验
-		{"0.0", false},   // 与 0.0.1 兼容
-		{"0.0.1", false}, // 精确匹配
-		{"0.1", true},    // 0.x 阶段次版本不同
-		{"1.0", true},    // 主版本不同
-		{"99.99", true},  // 主版本不同
+		{"", false},                    // 未声明：不校验
+		{"0.1", false},                 // 语言线
+		{"0.1.0", false},               // 基线版本精确
+		{"^0.1.0", false},              // 约束
+		{"~0.1.0", false},
+		{"latest", false},
+		{"0.1.0-dev.19990101", true},   // 旧的 dev 快照不匹配
+		{"0.1.1", true},                // patch 不同
+		{"0.2", true},                  // 语言线不同
+		{"1.0", true},                  // 主版本不同
+		{"99.99", true},                // 主版本不同
 	}
 	for _, c := range cases {
 		content := "name = \"t\"\n"
@@ -206,6 +210,16 @@ func TestNsoarVersionCompat(t *testing.T) {
 		got := len(diags) > 0
 		if got != c.wantDiag {
 			t.Errorf("nsoar=%q: got diags=%v (%v), want %v", c.declared, got, diags, c.wantDiag)
+		}
+		// 不匹配必须是致命诊断（不能是警告级 IsWarning）。
+		if c.wantDiag && len(diags) > 0 && diags[0].IsWarning() {
+			t.Errorf("nsoar=%q: 版本不匹配应为致命诊断，得到警告级: %v", c.declared, diags[0])
+		}
+	}
+	// 当前 dev 快照版本串可以精确固定（忽略 +build 元数据）。
+	if IsDevVersion(CompilerVersion) {
+		if _, diags := ParseModContent("name = \"t\"\nnsoar = \"" + CompilerVersion + "\"\n"); len(diags) != 0 {
+			t.Errorf("固定当前 dev 版本 %q 应通过，得到 %v", CompilerVersion, diags)
 		}
 	}
 }

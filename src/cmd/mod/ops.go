@@ -37,7 +37,7 @@ func runInit(args []string) error {
 	mod := module.NewModFile()
 	mod.Name = name
 	mod.Version = "0.1.0"
-	mod.Nsoar = module.CompilerVersion
+	mod.Nsoar = module.LanguageVersion() // 固定语言线（如 "0.1"），跨 dev 构建稳定
 	if err := mod.WriteFile(modPath); err != nil {
 		return fmt.Errorf("无法创建 nsoar.mod: %v", err)
 	}

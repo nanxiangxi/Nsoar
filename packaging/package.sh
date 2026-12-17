@@ -3,8 +3,11 @@
 #
 # 用法:
 #   bash packaging/package.sh [<version>] [<outdir>]
-#     version  默认 0.0.1（与 src/module/version.go 的 CompilerVersion 一致）
+#     version  默认取 src/module/version.go 的 BaseVersion（如 0.1.0）
 #     outdir   默认 <repo>/dist/release
+#
+# 发布构建会注入 -X Nsoar/module.BuildChannel=release：编译器报告正式版版本号
+# （0.1.0），区别于本地 go build 得到的开发版（0.1.0-dev.YYYYMMDD+g<commit>）。
 #
 # 产物命名: nsoar-v<version>-<platform>.zip
 # 包内布局:
@@ -28,7 +31,16 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-VERSION=${1:-0.0.1}
+BASE_VERSION=$(sed -n 's/^const BaseVersion = "\([^"]*\)".*/\1/p' "$ROOT/src/module/version.go" | head -n 1)
+if [ -z "$BASE_VERSION" ]; then
+    echo "错误: 无法从 src/module/version.go 读取 BaseVersion" >&2
+    exit 1
+fi
+VERSION=${1:-$BASE_VERSION}
+if [ "$VERSION" != "$BASE_VERSION" ]; then
+    echo "错误: 参数版本 $VERSION 与 src/module/version.go 的 BaseVersion $BASE_VERSION 不一致（请先改 BaseVersion）" >&2
+    exit 1
+fi
 OUT=${2:-$ROOT/dist/release}
 GO=${GO:-go}
 PLATFORMS="windows-amd64 windows-arm64 macos-amd64 macos-arm64 linux-amd64 linux-arm64"
@@ -85,7 +97,8 @@ for plat in $PLATFORMS; do
     mkdir -p "$stage/bin" "$stage/pkg"
 
     echo "[build] $plat ..."
-    ( cd "$ROOT/src" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" "$GO" build -trimpath -ldflags "-s -w" -o "$stage/bin/nsoar$ext" . )
+    ( cd "$ROOT/src" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" "$GO" build -trimpath \
+        -ldflags "-s -w -X Nsoar/module.BuildChannel=release" -o "$stage/bin/nsoar$ext" . )
 
     cp -R "$ROOT/Nsoar/pkg/std" "$stage/pkg/std"
 

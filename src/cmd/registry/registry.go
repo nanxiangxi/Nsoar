@@ -158,11 +158,59 @@ func (r *Registry) showCommandHelp(name string) {
 type versionCommand struct{}
 
 func (c *versionCommand) Name() string        { return "version" }
-func (c *versionCommand) Usage() string       { return "nsoar version" }
+func (c *versionCommand) Usage() string       { return "nsoar version [--short|--json]" }
 func (c *versionCommand) Description() string { return "显示版本信息" }
 func (c *versionCommand) Run(args []string) error {
-	cli.PrintInfo("Nsoar version %s\n", version.Version)
+	mode := ""
+	for _, a := range args {
+		switch a {
+		case "--short", "-s":
+			mode = "short"
+		case "--json":
+			mode = "json"
+		case "--help", "-h":
+			registry_helpVersion()
+			return nil
+		default:
+			return cli.UsageError("version: 未知参数 '%s'（支持 --short / --json）", a)
+		}
+	}
+	info := version.Get()
+	switch mode {
+	case "short":
+		fmt.Println(info.Version)
+		return nil
+	case "json":
+		fmt.Printf("{\"version\":%q,\"channel\":%q,\"language\":%q,\"commit\":%q,\"date\":%q,\"target\":%q,\"go\":%q}\n",
+			info.Version, info.Channel, info.Language, info.Commit, info.Date, info.Target, info.Go)
+		return nil
+	}
+	label := "开发版"
+	if info.Channel == "release" {
+		label = "正式版"
+	}
+	cli.PrintInfo("Nsoar version %s (%s)\n", info.Version, label)
+	cli.PrintInfo("  语言版本: %s\n", info.Language)
+	cli.PrintInfo("  构建通道: %s\n", info.Channel)
+	if info.Commit != "" {
+		cli.PrintInfo("  构建提交: %s\n", info.Commit)
+	}
+	if info.Date != "" {
+		cli.PrintInfo("  构建时间: %s\n", info.Date)
+	}
+	cli.PrintInfo("  目标平台: %s\n", info.Target)
+	cli.PrintInfo("  Go 版本:  %s\n", info.Go)
 	return nil
+}
+
+func registry_helpVersion() {
+	cli.PrintInfo("nsoar version [--short|--json]\n\n")
+	cli.PrintInfo("  显示编译器版本信息：\n")
+	cli.PrintInfo("    - 完整版本号（开发版：0.1.0-dev.20261217+g46be58b；正式版：0.1.0）\n")
+	cli.PrintInfo("    - 语言版本（major.minor，nsoar.mod 的 nsoar 字段固定它）\n")
+	cli.PrintInfo("    - 构建通道 / 提交 / 时间 / 目标平台 / Go 版本\n")
+	cli.PrintInfo("  --short  只输出版本号（脚本用）\n")
+	cli.PrintInfo("  --json   输出 JSON\n")
 }
 
 // helpCommand 帮助命令

@@ -21,7 +21,7 @@ func TestProjectIndexDefinitionAndCompletion(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.nsr")
 	b := filepath.Join(dir, "b.nsr")
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	os.WriteFile(a, []byte("package main\n\nstruct Point {\n    x i64\n}\n\nfn helper() {\n    val local = 1\n}\n"), 0644)
 	os.WriteFile(b, []byte("package main\n\nfn main() {\n    helper()\n}\n"), 0644)
 
@@ -63,7 +63,7 @@ func TestImportsAndMemberContext(t *testing.T) {
 
 func TestPackageDirInternalAndReferences(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	os.MkdirAll(filepath.Join(dir, "sub"), 0755)
 	os.WriteFile(filepath.Join(dir, "a.nsr"), []byte("package main\n\nfn helper() {\n}\n\nfn main() {\n    helper()\n}\n"), 0644)
 	if got := packageDir(dir, "demo/sub"); got != filepath.Join(dir, "sub") {
@@ -77,7 +77,7 @@ func TestPackageDirInternalAndReferences(t *testing.T) {
 
 func TestRenameRespectsLocalShadowing(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	text := "package main\n\nfn main()\n{\n    val x = 1\n    val y = x\n    {\n        val x = 2\n        val z = x\n    }\n    val w = x\n}\n"
 	file := filepath.Join(dir, "main.nsr")
 	os.WriteFile(file, []byte(text), 0644)
@@ -95,7 +95,7 @@ func TestRenameRespectsLocalShadowing(t *testing.T) {
 
 func TestRenameGlobalFunction(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	a := "package main\n\nfn helper() {\n}\n"
 	b := "package main\n\nfn main() {\n    helper()\n}\n"
 	os.WriteFile(filepath.Join(dir, "a.nsr"), []byte(a), 0644)
@@ -124,7 +124,7 @@ func TestReferencesScopedLocal(t *testing.T) {
 
 func TestRenameParamAndForAndMatch(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	paramText := "package main\n\nfn f(x i64) i64\n{\n    r> x\n}\n"
 	pf := filepath.Join(dir, "p.nsr")
 	os.WriteFile(pf, []byte(paramText), 0644)
@@ -167,7 +167,7 @@ func TestRenameParamAndForAndMatch(t *testing.T) {
 
 func TestTypeIndexAndLocalMemberType(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	src := "package main\n\nstruct Point\n{\n    x i64\n    y i64\n}\n\nimpl Point\n{\n    fn self Sum() i64\n    {\n        r> self.x + self.y\n    }\n}\n"
 	os.WriteFile(filepath.Join(dir, "p.nsr"), []byte(src), 0644)
 	pt := buildTypeIndex(dir)

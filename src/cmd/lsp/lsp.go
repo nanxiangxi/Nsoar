@@ -21,6 +21,7 @@ import (
 	"Nsoar/cmd/build"
 	"Nsoar/core"
 	"Nsoar/lexer"
+	"Nsoar/module"
 	"Nsoar/parser"
 	"Nsoar/semantic"
 )
@@ -182,7 +183,7 @@ func (s *server) handle(req *rpcRequest) bool {
 					"triggerCharacters": []string{".", ":"},
 				},
 			},
-			"serverInfo": map[string]any{"name": "nsoar-lsp", "version": "0.0.1"},
+			"serverInfo": map[string]any{"name": "nsoar-lsp", "version": module.CompilerVersion},
 		})
 	case "initialized":
 		// notification，无需响应

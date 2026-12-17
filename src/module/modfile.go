@@ -261,17 +261,11 @@ func ParseModContent(content string) (*ModFile, []ModDiagnostic) {
 		}
 	}
 
-	// nsoar 字段：声明本项目要求的编译器版本。
-	//
-	// 规范称它为「信息字段」，但**完全不校验等于误导**——用户在 mod 里写
-	// `nsoar = "99.99"` 却毫无提示，实际用的是 0.0.1。这里做兼容性检查：
-	// 只比较主版本号（0.y.z 的 minor 也参与，因为 0.x 阶段 API 不稳定）。
-	// 不匹配时给出**警告级诊断**（不阻断构建）——信息字段不该拦住编译，
-	// 但必须让用户知道版本对不上。
+	// nsoar 字段：固定本项目的语言/编译器版本（见 checkNsoarVersionCompat）。
+	// 不匹配 = 致命诊断（阻断构建）：语言语义由编译器版本决定。
 	if mod.Nsoar != "" {
 		if err := checkNsoarVersionCompat(mod.Nsoar); err != nil {
-			// 负行号 = 警告级：信息字段不阻断构建（见 IsWarning）。
-			diags = append(diags, ModDiagnostic{-1, err.Error()})
+			diags = append(diags, ModDiagnostic{0, err.Error()})
 		}
 	}
 
@@ -279,20 +273,23 @@ func ParseModContent(content string) (*ModFile, []ModDiagnostic) {
 	return mod, diags
 }
 
-// checkNsoarVersionCompat 检查 mod 声明的 nsoar 版本与当前编译器是否兼容。
+// checkNsoarVersionCompat 检查 nsoar.mod 的 nsoar 字段（固定语言/编译器版本）。
 //
-// 规则：
-//   - 主版本必须相同；
-//   - 主版本为 0 时（不稳定期）还要求 minor 相同。
+// 语义（"固定版本"）：
+//   - `nsoar = "0.1"`        固定到语言线 0.1（major.minor，任何 patch / dev 快照）
+//   - `nsoar = "0.1.0"`      固定到 0.1.0：release 0.1.0 或同基线的 dev 快照
+//                            （0.1.0-dev.20261217+…）都满足
+//   - `nsoar = "0.1.0-dev.20261217"`  精确到该 dev 快照（必须逐字相等，build
+//                            元数据 `+g…` 不参与比较）
+//   - `^0.1.0` / `~0.1.0` / `latest`  约束写法（按基线版本比较）
 //
-// 例：编译器 0.0.1 与 `nsoar = "0.0"` / `"0.0.1"` 兼容；
-// 与 `"1.0"` / `"0.1"` 不兼容。
+// 不匹配是**错误**（阻断构建）——语言语义由编译器版本决定，不能再"警告了事"。
 func checkNsoarVersionCompat(declared string) error {
 	declared = strings.TrimSpace(declared)
 	if declared == "" {
 		return nil
 	}
-	dv, err := ParseVersion(declared)
+	c, err := ParseConstraint(declared)
 	if err != nil {
 		return fmt.Errorf("非法的 nsoar 版本 '%s'", declared)
 	}
@@ -300,17 +297,33 @@ func checkNsoarVersionCompat(declared string) error {
 	if err != nil {
 		return nil // 编译器自身版本串异常时不误报
 	}
-	if dv.Major != cv.Major {
+	base := Version{Major: cv.Major, Minor: cv.Minor, Patch: cv.Patch}
+
+	// 精确声明带预发布（dev 快照）：必须完全相等（忽略 +build）。
+	if c.Kind == ConstraintExact && c.Ver.Pre != "" {
+		if cv.Compare(c.Ver) == 0 {
+			return nil
+		}
 		return fmt.Errorf(
-			"nsoar.mod 要求编译器 %s，当前为 %s（主版本不匹配）",
+			"nsoar.mod 固定编译器版本 %s，当前为 %s（dev 快照日期/提交不同）",
 			declared, CompilerVersion)
 	}
-	if cv.Major == 0 && dv.Minor != cv.Minor {
+	// 只写 major.minor（"0.1"）：固定语言线。
+	if c.Kind == ConstraintExact && c.Parts < 3 {
+		if cv.Major == c.Ver.Major && cv.Minor == c.Ver.Minor {
+			return nil
+		}
 		return fmt.Errorf(
-			"nsoar.mod 要求编译器 %s，当前为 %s（0.x 阶段要求次版本一致）",
-			declared, CompilerVersion)
+			"nsoar.mod 固定语言版本 %s，当前编译器 %s 为 %d.%d 语言线",
+			declared, CompilerVersion, cv.Major, cv.Minor)
 	}
-	return nil
+	// 精确三段（"0.1.0"）/ ^ / ~ / latest：按基线版本比较（dev 快照视作其基线）。
+	if c.Satisfies(base) {
+		return nil
+	}
+	return fmt.Errorf(
+		"nsoar.mod 固定编译器版本 %s，当前为 %s（不满足约束）",
+		declared, CompilerVersion)
 }
 
 // ValidateModuleName 校验模块名格式（作为导入路径前缀使用）。

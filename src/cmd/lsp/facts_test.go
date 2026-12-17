@@ -13,7 +13,7 @@ import (
 
 func TestLspSemanticFactsFlow(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"factlsp\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"factlsp\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	src := "package main\n\nstruct Point\n{\n    x i64\n}\n\nfn main()\n{\n    val p := Point { x: 1 }\n    val q := p.x\n}\n"
 	path := filepath.Join(dir, "main.nsr")
 	os.WriteFile(path, []byte(src), 0644)
@@ -35,7 +35,7 @@ func TestLspSemanticFactsFlow(t *testing.T) {
 
 func TestLspDeclFactsDriveTypeIndex(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"decl\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"decl\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	src := "package main\n\nstruct Point\n{\n    x i64\n}\n\nimpl Point\n{\n    fn self Sum(extra i64) : i64\n    {\n        r> self.x + extra\n    }\n}\n\nfn NewPoint() : Point\n{\n    r> Point { x: 1 }\n}\n\nfn main()\n{\n    val p := NewPoint()\n    val q := p.x\n}\n"
 	os.WriteFile(filepath.Join(dir, "main.nsr"), []byte(src), 0644)
 	_, _, decls, err := build.DiagnoseProjectFacts(dir, build.Options{})
@@ -59,7 +59,7 @@ func TestLspDeclFactsDriveTypeIndex(t *testing.T) {
 
 func TestLspGenericAndInterfaceFacts(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"gen\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"gen\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	src := "package main\n\ninterface Display\n{\n    fn toString(self) : string\n}\n\nstruct Box<T>\n{\n    value T\n}\n\nimpl<T> Box<T>\n{\n    fn self Get() : T\n    {\n        r> self.value\n    }\n}\n\nfn describe<T: Display>(v T) : string\n{\n    r> v.toString()\n}\n\nfn main()\n{\n    val b := Box<i64> { value: 42 }\n    val n := b.Get()\n}\n"
 	os.WriteFile(filepath.Join(dir, "main.nsr"), []byte(src), 0644)
 	_, _, decls, err := build.DiagnoseProjectFacts(dir, build.Options{})
@@ -85,7 +85,7 @@ func TestLspGenericAndInterfaceFacts(t *testing.T) {
 
 func TestLspCompletionUsesGenericConstraint(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"gen\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"gen\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	src := "package main\n\ninterface Display\n{\n    fn toString(self) : string\n}\n\nfn describe<T: Display>(v T) : string\n{\n    r> v.to\n}\n\nfn main()\n{\n}\n"
 	path := filepath.Join(dir, "main.nsr")
 	os.WriteFile(path, []byte(src), 0644)

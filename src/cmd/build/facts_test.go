@@ -9,7 +9,7 @@ import (
 
 func TestDiagnoseProjectFactsRecordsExprTypes(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"facts\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"facts\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	src := `package main
 
 struct Point
@@ -47,7 +47,7 @@ fn main()
 
 func TestDiagnoseProjectFactsRecordsDeclFacts(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"decl\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"decl\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	src := `package main
 
 struct Point
@@ -94,7 +94,7 @@ fn main()
 
 func TestDiagnoseProjectFactsRecordsGenericAndInterface(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"generic\"\nversion = \"0.1.0\"\nnsoar = \"0.0.1\"\n"), 0644)
+	os.WriteFile(filepath.Join(dir, "nsoar.mod"), []byte("name = \"generic\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n"), 0644)
 	src := `package main
 
 impt "fmt"

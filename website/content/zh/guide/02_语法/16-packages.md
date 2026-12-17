@@ -107,7 +107,7 @@ fn helper()       // 包内使用
 ```ini
 name = "myproject"
 version = "1.0.0"
-nsoar = "0.0.1"
+nsoar = "0.1"
 
 [dependencies]
 "github.com/user/pkg" = "^1.2.0"
