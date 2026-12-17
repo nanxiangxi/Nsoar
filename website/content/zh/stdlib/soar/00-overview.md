@@ -12,7 +12,7 @@ title: 概述
 - 结构：`src/view.nsr`（Node/View）、`css.nsr`（样式表）、`app.nsr`（App + 布局/绘制/命中）、
   `window.nsr`（窗口）、`canvas.nsr`（光栅）、`font.nsr`（内置点阵字体）、`platform.nsr`（平台 intrinsic）
 
-## 子文档
+**子文档**
 
 | 文档 | 内容 |
 |---|---|
@@ -20,7 +20,7 @@ title: 概述
 | [view! 与 CSS](02-view-css.md) | 视图语法、事件属性、组件、CSS 子集 |
 | [App 驱动](03-app.md) | `NewApp`、`Frame<M>` 流程、事件循环 |
 
-## 快速开始
+**快速开始**
 
 ```nsr
 package main

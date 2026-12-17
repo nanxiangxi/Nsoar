@@ -392,15 +392,16 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
                         val pageUp := os.LocalToUtf8(p)
                         if pageUp == curUp
                         {
-                            h = h + "<li class=\"sub active\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
+                            h = h + "<li class=\"sub\"><a class=\"active\" href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
 "
-                            h = h + sidebarHeadsFor(idx, base)
                         }
                         else
                         {
                             h = h + "<li class=\"sub\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
 "
                         }
+                        // 完整大纲：每页的二级标题都作为子选项列在页面下面
+                        h = h + sidebarHeadsFor(idx, base)
                     }
                 }
             }
