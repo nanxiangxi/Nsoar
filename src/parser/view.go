@@ -384,6 +384,12 @@ func (p *Parser) buildViewElem(e *viewElem, msg string) Expr {
 			fields["width"] = p.viewIntAttr(a)
 		case "height":
 			fields["height"] = p.viewIntAttr(a)
+		case "framed":
+			fields["framed"] = p.viewBoolAttr(a)
+		case "resizable":
+			fields["resizable"] = p.viewBoolAttr(a)
+		case "always_on_top":
+			fields["always_on_top"] = p.viewBoolAttr(a)
 		case "checked":
 			fields["checked"] = p.viewBoolAttr(a)
 		case "disabled":

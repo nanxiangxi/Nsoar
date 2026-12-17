@@ -147,7 +147,7 @@ static void nsoar_soar_register_class(void)
     g_soar_class_registered = 1;
 }
 
-int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
+int64_t nsoar_soar_window_create_ex(const char* title, int64_t w, int64_t h, int64_t flags)
 {
     nsoar_soar_register_class();
     int slot = -1;
@@ -167,12 +167,26 @@ int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
     int n = MultiByteToWideChar(CP_UTF8, 0, title != NULL ? title : "", -1, wt, 255);
     if (n <= 0) wt[0] = 0;
 
-    /* 无边框（无系统标题栏/边框）：soar 的标题栏/按钮全部自绘（语言专属 UI）。
-     * WS_POPUP 没有 caption，客户区 = 窗口尺寸；拖动由自绘标题栏触发
-     * nsoar_soar_window_drag（WM_NCLBUTTONDOWN + HTCAPTION）。 */
+    /* 窗口声明 flags：bit0 有头（系统默认装饰窗）| bit1 可缩放 | bit2 置顶。
+     * 无头（flags&1==0）用 WS_POPUP，无系统标题栏/边框，标题栏/按钮由 soar 自绘。 */
     DWORD style = WS_POPUP | WS_VISIBLE;
-    HWND hwnd = CreateWindowExW(0, L"NsoarSoarWindow", wt, style,
-                                100, 100, (int)w, (int)h,
+    if (flags & 1) {
+        style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        if (!(flags & 2)) style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    }
+    DWORD exstyle = (flags & 4) ? WS_EX_TOPMOST : 0;
+    int cw = (int)w, ch = (int)h;
+    int cx = 100, cy = 100;
+    if (flags & 1) {
+        RECT r;
+        r.left = 0; r.top = 0; r.right = (LONG)w; r.bottom = (LONG)h;
+        AdjustWindowRectEx(&r, style, FALSE, exstyle);
+        cw = (int)(r.right - r.left);
+        ch = (int)(r.bottom - r.top);
+        cx = CW_USEDEFAULT; cy = CW_USEDEFAULT;
+    }
+    HWND hwnd = CreateWindowExW(exstyle, L"NsoarSoarWindow", wt, style,
+                                cx, cy, cw, ch,
                                 NULL, NULL, GetModuleHandleW(NULL), win);
     if (hwnd == NULL) return 0;
     win->hwnd = hwnd;
@@ -479,8 +493,9 @@ static void nsoar_soar_x11_push(NsoarSoarX11Window* w, int64_t code,
     w->qtail = next;
 }
 
-int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
+int64_t nsoar_soar_window_create_ex(const char* title, int64_t w, int64_t h, int64_t flags)
 {
+    (void)flags; /* X11：有头/无头暂时都按系统默认装饰；无头装饰待接入 */
     if (!nsoar_soar_x11_load()) return 0;
     if (g_x11_dpy == NULL) {
         g_x11_dpy = p_XOpenDisplay(NULL);
@@ -711,11 +726,12 @@ void nsoar_soar_sleep_ms(int64_t ms)
 
 #else /* 非 Windows 非 Linux：空实现（macOS Cocoa 待 M6） */
 
-int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
+int64_t nsoar_soar_window_create_ex(const char* title, int64_t w, int64_t h, int64_t flags)
 {
     (void)title;
     (void)w;
     (void)h;
+    (void)flags;
     return 0;
 }
 void nsoar_soar_window_destroy(int64_t id) { (void)id; }
@@ -738,3 +754,9 @@ void nsoar_soar_sleep_ms(int64_t ms) { (void)ms; }
 #endif
 
 #endif
+
+/* 兼容旧入口：默认无头（flags = 0）。详见 nsoar_soar_window_create_ex。 */
+int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
+{
+    return nsoar_soar_window_create_ex(title, w, h, 0);
+}

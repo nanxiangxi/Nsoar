@@ -29,7 +29,7 @@ impl Model
     fn self view() : soar.View<Msg>
     {
         r> view! {
-            <window class="window">
+            <window class="window" title="Soar Counter (view! + CSS)" width={480} height={320} framed={false} resizable={false}>
                 <div class="root">
                     <label class="title">Nsoar GUI</label>
                     <label class="subtitle">view! + CSS + components</label>
@@ -58,12 +58,7 @@ impl Model
 fn main()
 {
     val mut m := Model { count: 0 }
-    val mut app := soar.NewApp(soar.AppOptions {
-        title: "Soar Counter (view! + CSS)"
-        width: 480
-        height: 320
-        style: appCss
-    })
+    val mut app := soar.NewApp(soar.AppOptions { style: appCss })
     if !app.IsOpen()
     {
         fmt.Println("无法创建窗口（当前平台未实现图形后端或无显示环境）")
