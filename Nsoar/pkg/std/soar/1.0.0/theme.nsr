@@ -63,3 +63,22 @@ fn ThemeLight() : Theme
         font_big: Font { pixelSize: 16 }
     }
 }
+
+// DefaultCSS 内置 UA 样式 + 常用工具类：不写/不引入任何 CSS 文件也能直接用 class。
+// App 启动时会把 DefaultCSS() 放在用户样式之前（同优先级时用户样式覆盖内置）。
+fn DefaultCSS() : string
+{
+    val mut s := ""
+    s = s + "window { background-color: #12161e; color: #e2e8f0; padding: 16px; font-size: 16px; }\n"
+    s = s + ".row { flex-direction: row; } .col { flex-direction: column; }\n"
+    s = s + ".gap-4 { gap: 4px; } .gap-8 { gap: 8px; } .gap-12 { gap: 12px; } .gap-16 { gap: 16px; }\n"
+    s = s + ".p-4 { padding: 4px; } .p-8 { padding: 8px; } .p-12 { padding: 12px; } .p-16 { padding: 16px; }\n"
+    s = s + ".card { background-color: #1e2530; border-radius: 12px; padding: 16px; gap: 8px; }\n"
+    s = s + "button { background-color: #334155; color: #e2e8f0; padding: 8px 16px; border-radius: 8px; font-size: 16px; }\n"
+    s = s + "button.primary { background-color: #3b82f6; color: white; }\n"
+    s = s + ".muted { color: #94a3b8; }\n"
+    s = s + ".text-sm { font-size: 8px; } .text-md { font-size: 16px; } .text-lg { font-size: 24px; }\n"
+    s = s + ".items-center { align-items: center; } .justify-center { justify-content: center; }\n"
+    s = s + ".center { align-items: center; justify-content: center; }\n"
+    r> s
+}

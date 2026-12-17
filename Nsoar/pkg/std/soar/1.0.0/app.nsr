@@ -64,7 +64,8 @@ fn NewApp(opts AppOptions) : App
         win: Window { handle: 0, width: 0, height: 0 }
         cv: Canvas.New(w, h)
         inp: NewInput()
-        sheet: ParseCss(opts.style)
+        sheet: ParseCss(DefaultCSS() + "
+" + opts.style)
         title: title
         width: w
         height: h
