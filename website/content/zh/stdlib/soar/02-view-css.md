@@ -112,6 +112,17 @@ view! {
 - **视图文件组织**：`view!` 写在普通 `.nsr` 文件里的 `view` 函数即可（如 `view.nsr`、`components/*.nsr`），
   不需要单独模板文件；`view` 就是返回 `soar.View<M>` / `soar.Node<M>` 的普通函数，可跨文件/跨包拆分与复用。
 
+## 视图纯度与事件约定
+
+- **视图是纯函数**：`view!` 里的 `{…}` / 属性表达式只允许纯表达式（可调用纯函数/方法，如 `{fmt.ToString(x)}`）。
+  赋值/语句块等会被**编译期拒绝**：`view! 中不允许赋值（请在 update 里修改状态）`。
+- **事件只发消息**：`on_click={expr}` 必须是 `M` 类型表达式（枚举构造，可带载荷）；`on_input` 接受构造器简写或单表达式闭包。
+  状态变更集中在 `update(mut state, msg)`（Elm 式），UI 不直接改 Model。
+- **组件是封装边界**：`fn Comp<M>(props CompProps, children []Node<M>) : Node<M>`；外部传 data props + 回调（`fn(T) : M`），
+  内部随意写 Nsoar 逻辑；对外仍只产生 `Msg`。
+- **不用字符串事件**：事件/回调全是编译期类型化的 Nsoar 表达式（没有 H5 的 `onclick="foo()"` 运行时解析），
+  保留静态检查、IDE 补全与重构能力。
+
 ## 当前限制
 
 文本换行、margin、`%`/`fr`、`:hover`/`:focus` 等伪类、`@media`、`{ if }` / `{ for }`

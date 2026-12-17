@@ -153,6 +153,7 @@ func (p *Parser) parseViewNodes() []viewChild {
 				}
 			}
 			if expr != nil {
+				p.checkViewExpr(expr)
 				out = append(out, viewChild{pos: expr.GetPos(), expr: expr})
 			}
 			continue
@@ -251,6 +252,9 @@ func (p *Parser) parseViewElem() *viewElem {
 			case p.curIs(lexer.LBRACE):
 				p.nextToken()
 				a.value = p.parseExpr(LOWEST)
+				if a.value != nil {
+					p.checkViewExpr(a.value)
+				}
 				if p.curIs(lexer.RBRACE) {
 					p.nextToken()
 				} else {
@@ -559,5 +563,16 @@ func (p *Parser) viewStructLit(pos core.SourcePos, typeName string, fields map[s
 		nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos},
 		Name:     &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos}, Value: typeName},
 		Fields:   fields,
+	}
+}
+
+// checkViewExpr view! 只允许**纯表达式**：不允许赋值/语句块——状态只能在 update(mut state, msg) 里改。
+// 事件属性仍是 M 类型表达式（枚举构造），由语义层静态检查，不走字符串/runtime 解析。
+func (p *Parser) checkViewExpr(e Expr) {
+	switch x := e.(type) {
+	case *AssignExpr:
+		p.diags.Error(x.GetPos(), "view! 中不允许赋值：请在 update(mut state, msg) 里修改状态（视图是纯函数）")
+	case *BlockExpr:
+		p.diags.Error(x.GetPos(), "view! 中不允许语句块：请改为纯表达式，逻辑放进 update/辅助函数")
 	}
 }
