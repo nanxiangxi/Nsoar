@@ -1,0 +1,49 @@
+// 设计来源: docs/开发流程/GUI/01-架构与前后端通信.md（M1 无头绘制）
+// 设计要求: soar.Canvas / Rect / Color / Image 基础图元可用（纯 Nsoar 软件光栅化）
+// 判定点: 几何计算、矩形/圆角/圆/线绘制、像素混合结果正确
+package main
+
+impt "fmt"
+impt "soar"
+
+fn main()
+{
+    val r := soar.Rect { x: 2.0, y: 4.0, w: 10.0, h: 5.0 }
+    fmt.Println(fmt.ToString(i64(r.Right())))
+    fmt.Println(fmt.ToString(i64(r.Bottom())))
+    if r.Contains(5.0, 5.0)
+    {
+        fmt.Println("in")
+    }
+    val a := soar.Rect { x: 0.0, y: 0.0, w: 4.0, h: 4.0 }
+    val b := soar.Rect { x: 2.0, y: 2.0, w: 4.0, h: 4.0 }
+    val c := soar.Intersect(a, b)
+    fmt.Println(fmt.ToString(i64(c.w)) + "x" + fmt.ToString(i64(c.h)))
+
+    val mut cv := soar.Canvas.New(8, 8)
+    cv.Clear(soar.Color.Black())
+    cv.FillRect(1, 1, 3, 3, soar.Color.RGB(255, 0, 0))
+    val p := cv.GetPixel(2, 2)
+    fmt.Println(fmt.ToString(i64(p.r)) + " " + fmt.ToString(i64(p.g)) + " " + fmt.ToString(i64(p.b)))
+    fmt.Println(fmt.ToString(cv.pixels.len()))
+
+    cv.FillCircle(6, 6, 1, soar.Color.RGB(0, 255, 0))
+    val q := cv.GetPixel(6, 6)
+    fmt.Println(fmt.ToString(i64(q.g)))
+
+    cv.FillRoundRect(1, 5, 3, 3, 1, soar.Color.RGB(0, 0, 255))
+    val rr := cv.GetPixel(2, 6)
+    fmt.Println(fmt.ToString(i64(rr.b)))
+
+    cv.DrawLine(0, 0, 7, 0, soar.Color.RGB(255, 255, 0))
+    val ln := cv.GetPixel(4, 0)
+    fmt.Println(fmt.ToString(i64(ln.r)))
+
+    val img := soar.Image.New(2, 3)
+    fmt.Println(fmt.ToString(img.width) + "x" + fmt.ToString(img.height))
+
+    val c1 := soar.Color.RGB(255, 0, 0)
+    val c2 := soar.Color.RGBA(0, 0, 255, 128)
+    val mixed := c2.Over(c1)
+    fmt.Println(fmt.ToString(i64(mixed.r)) + " " + fmt.ToString(i64(mixed.b)))
+}

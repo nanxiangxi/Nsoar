@@ -1,18 +1,263 @@
 package soar
 
 // ============================================================================
-// canvas.nsr —— 2D 自绘光栅化（纯 Nsoar）
+// canvas.nsr —— 2D 自绘光栅化（M1：基础图元，软件光栅化）
 //
-// 计划提供：
-//   struct Canvas（绑定帧缓冲/Image 的一块区域，带 clip 栈与当前颜色）
-//   Canvas.Clear(color)
-//   FillRect / StrokeRect / FillRoundRect / StrokeRoundRect
-//   Line / Polyline / FillTriangle / FillPolygon
-//   FillCircle / StrokeCircle / FillEllipse
-//   FillPath / StrokePath（路径 = 点序列 + 闭合标志）
-//   DrawImage / DrawImageRect（alpha 混合）
-//   DrawText / DrawTextRun（经 font.nsr；返回绘制尺寸）
-//   PushClip(rect) / PopClip()
-//   （后续：变换、抗锯齿策略开关、灰度/覆盖率蒙版）
-//   抗锯齿：解析覆盖率（圆角矩形/圆用 SDF；多边形用扫描线覆盖率）。
+//   struct Canvas { width, height i64, pixels []u8 }   // RGBA8888
+//   Canvas.New(w, h) / Clear / FillRect / FillRoundRect / FillCircle / DrawLine
+//   SetPixel / GetPixel
+//
+// 说明（M1）：
+//   - 绘制直接写像素；SetPixel 做 source-over 混合（表面始终不透明）。
+//   - 越界坐标被忽略（平台/标准库为 TCB，保留运行期边界检查）。
+//   - 抗锯齿 / 裁剪栈 / 文本绘制在后续里程碑加入。
 // ============================================================================
+
+struct Canvas
+{
+    width i64
+    height i64
+    pixels []u8
+}
+
+fn iabs(v i64) : i64
+{
+    if v < 0
+    {
+        r> 0 - v
+    }
+    r> v
+}
+
+fn isign(v i64) : i64
+{
+    if v > 0
+    {
+        r> 1
+    }
+    if v < 0
+    {
+        r> 0 - 1
+    }
+    r> 0
+}
+
+fn imin(a i64, b i64) : i64
+{
+    if a < b
+    {
+        r> a
+    }
+    r> b
+}
+
+fn imax(a i64, b i64) : i64
+{
+    if a > b
+    {
+        r> a
+    }
+    r> b
+}
+
+impl Canvas
+{
+    fn New(width i64, height i64) : Canvas
+    {
+        r> Canvas { width: width, height: height, pixels: zeroBytes(width * height * 4) }
+    }
+
+    fn self mut Clear(c Color)
+    {
+        val mut i := 0
+        val n := self.width * self.height
+        for i < n
+        {
+            val off := i * 4
+            self.pixels[off] = c.r
+            self.pixels[off + 1] = c.g
+            self.pixels[off + 2] = c.b
+            self.pixels[off + 3] = c.a
+            i = i + 1
+        }
+    }
+
+    fn self mut SetPixel(x i64, y i64, c Color)
+    {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height
+        {
+            r>
+        }
+        val off := (y * self.width + x) * 4
+        val dst := Color { r: self.pixels[off], g: self.pixels[off + 1], b: self.pixels[off + 2], a: self.pixels[off + 3] }
+        val out := c.Over(dst)
+        self.pixels[off] = out.r
+        self.pixels[off + 1] = out.g
+        self.pixels[off + 2] = out.b
+        self.pixels[off + 3] = u8(255)
+    }
+
+    fn self GetPixel(x i64, y i64) : Color
+    {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height
+        {
+            r> Color { r: u8(0), g: u8(0), b: u8(0), a: u8(0) }
+        }
+        val off := (y * self.width + x) * 4
+        r> Color { r: self.pixels[off], g: self.pixels[off + 1], b: self.pixels[off + 2], a: self.pixels[off + 3] }
+    }
+
+    fn self mut FillRect(x i64, y i64, w i64, h i64, c Color)
+    {
+        if w <= 0 || h <= 0
+        {
+            r>
+        }
+        val xEnd := x + w
+        val yEnd := y + h
+        val mut yy := y
+        for yy < yEnd
+        {
+            val mut xx := x
+            for xx < xEnd
+            {
+                self.SetPixel(xx, yy, c)
+                xx = xx + 1
+            }
+            yy = yy + 1
+        }
+    }
+
+    fn self mut FillCircle(cx i64, cy i64, radius i64, c Color)
+    {
+        if radius <= 0
+        {
+            r>
+        }
+        val r2 := radius * radius
+        val xEnd := cx + radius
+        val yEnd := cy + radius
+        val mut yy := cy - radius
+        for yy <= yEnd
+        {
+            val mut xx := cx - radius
+            for xx <= xEnd
+            {
+                val dx := xx - cx
+                val dy := yy - cy
+                if dx * dx + dy * dy <= r2
+                {
+                    self.SetPixel(xx, yy, c)
+                }
+                xx = xx + 1
+            }
+            yy = yy + 1
+        }
+    }
+
+    // FillRoundRect 用四角圆弧裁剪的矩形（M1：非抗锯齿）。
+    fn self mut FillRoundRect(x i64, y i64, w i64, h i64, radius i64, c Color)
+    {
+        if w <= 0 || h <= 0
+        {
+            r>
+        }
+        val mut r := radius
+        if r < 0
+        {
+            r = 0
+        }
+        val maxR := imin(w, h) / 2
+        if r > maxR
+        {
+            r = maxR
+        }
+        val r2 := r * r
+        val xEnd := x + w
+        val yEnd := y + h
+        val mut yy := y
+        for yy < yEnd
+        {
+            val mut xx := x
+            for xx < xEnd
+            {
+                val mut inside := true
+                if r > 0
+                {
+                    val mut cx := x
+                    val mut cy := y
+                    val mut inCorner := false
+                    if xx < x + r && yy < y + r
+                    {
+                        cx = x + r
+                        cy = y + r
+                        inCorner = true
+                    }
+                    else if xx >= xEnd - r && yy < y + r
+                    {
+                        cx = xEnd - r - 1
+                        cy = y + r
+                        inCorner = true
+                    }
+                    else if xx < x + r && yy >= yEnd - r
+                    {
+                        cx = x + r
+                        cy = yEnd - r - 1
+                        inCorner = true
+                    }
+                    else if xx >= xEnd - r && yy >= yEnd - r
+                    {
+                        cx = xEnd - r - 1
+                        cy = yEnd - r - 1
+                        inCorner = true
+                    }
+                    if inCorner
+                    {
+                        val dx := xx - cx
+                        val dy := yy - cy
+                        if dx * dx + dy * dy > r2
+                        {
+                            inside = false
+                        }
+                    }
+                }
+                if inside
+                {
+                    self.SetPixel(xx, yy, c)
+                }
+                xx = xx + 1
+            }
+            yy = yy + 1
+        }
+    }
+
+    // DrawLine 用整数 Bresenham 画线（含端点）。
+    fn self mut DrawLine(x0 i64, y0 i64, x1 i64, y1 i64, c Color)
+    {
+        val dx := iabs(x1 - x0)
+        val dy := iabs(y1 - y0)
+        val sx := isign(x1 - x0)
+        val sy := isign(y1 - y0)
+        val mut err := dx - dy
+        val mut x := x0
+        val mut y := y0
+        val steps := imax(dx, dy)
+        val mut i := 0
+        for i <= steps
+        {
+            self.SetPixel(x, y, c)
+            val e2 := err * 2
+            if e2 > 0 - dy
+            {
+                err = err - dy
+                x = x + sx
+            }
+            if e2 < dx
+            {
+                err = err + dx
+                y = y + sy
+            }
+            i = i + 1
+        }
+    }
+}

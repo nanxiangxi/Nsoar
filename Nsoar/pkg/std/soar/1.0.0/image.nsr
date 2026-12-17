@@ -1,11 +1,77 @@
 package soar
 
 // ============================================================================
-// image.nsr —— 位图 Image
+// image.nsr —— 位图 Image（M1）
 //
-// 计划提供：
-//   struct Image { Width i64; Height i64; Pixels []u8 }   // RGBA8888 行优先
-//   Image.New(w, h) / Image.FromRGBA(w, h, pixels)
-//   Image.Get(x,y) / Image.Set(x,y,color) / Image.Fill(color)
-//   后续：Image.LoadPNG / LoadBMP、缩放（最近邻/双线性）、九宫格绘制
+//   struct Image { width, height i64, pixels []u8 }：RGBA8888，行优先。
+//   Image.New(w, h) / Fill / Set / Get；像素为预乘前的 sRGB（a=255 不透明）。
+//   后续：LoadPNG / 缩放 / 九宫格。
 // ============================================================================
+
+struct Image
+{
+    width i64
+    height i64
+    pixels []u8
+}
+
+// zeroBytes 分配 n 个零字节（[]u8 动态数组；同包内部用）。
+fn zeroBytes(n i64) : []u8
+{
+    val mut px []u8 = []
+    val mut i := 0
+    for i < n
+    {
+        px.push(u8(0))
+        i = i + 1
+    }
+    r> px
+}
+
+impl Image
+{
+    fn New(width i64, height i64) : Image
+    {
+        r> Image { width: width, height: height, pixels: zeroBytes(width * height * 4) }
+    }
+
+    fn self mut Fill(c Color)
+    {
+        val mut i := 0
+        val n := self.width * self.height
+        for i < n
+        {
+            val off := i * 4
+            self.pixels[off] = c.r
+            self.pixels[off + 1] = c.g
+            self.pixels[off + 2] = c.b
+            self.pixels[off + 3] = c.a
+            i = i + 1
+        }
+    }
+
+    fn self mut Set(x i64, y i64, c Color)
+    {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height
+        {
+            r>
+        }
+        val off := (y * self.width + x) * 4
+        val dst := Color { r: self.pixels[off], g: self.pixels[off + 1], b: self.pixels[off + 2], a: self.pixels[off + 3] }
+        val out := c.Over(dst)
+        self.pixels[off] = out.r
+        self.pixels[off + 1] = out.g
+        self.pixels[off + 2] = out.b
+        self.pixels[off + 3] = u8(255)
+    }
+
+    fn self Get(x i64, y i64) : Color
+    {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height
+        {
+            r> Color { r: u8(0), g: u8(0), b: u8(0), a: u8(0) }
+        }
+        val off := (y * self.width + x) * 4
+        r> Color { r: self.pixels[off], g: self.pixels[off + 1], b: self.pixels[off + 2], a: self.pixels[off + 3] }
+    }
+}
