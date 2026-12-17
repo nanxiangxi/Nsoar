@@ -1,0 +1,55 @@
+// ============================================================================
+// soare window demo —— 可运行示例（M3：Win32 窗口 + soar.Canvas 自绘）
+//
+// 构建/运行:
+//   nsoar run examples/soar/window/main.nsr
+//
+// 点击窗口任意位置计数；点窗口关闭按钮退出。
+// ============================================================================
+package main
+
+impt "fmt"
+impt "soar"
+
+fn main()
+{
+    val mut win := soar.NewWindow("Soar Window Demo", 640, 400)
+    if !win.Valid()
+    {
+        fmt.Println("无法创建窗口（当前平台未实现图形后端或无显示环境）")
+        r>
+    }
+    val f := soar.BuiltinFont()
+    val big := soar.Font { pixelSize: 16 }
+    val mut cv := soar.Canvas.New(win.Width(), win.Height())
+    val mut clicks := 0
+    for win.IsOpen()
+    {
+        val ev := win.PollEvent()
+        match ev
+        {
+            soar.Event.None => { }
+            soar.Event.MouseMove(x, y) => { }
+            soar.Event.MouseDown(button, x, y) => { clicks = clicks + 1 }
+            soar.Event.MouseUp(button, x, y) => { }
+            soar.Event.Wheel(dy) => { }
+            soar.Event.KeyDown(key) => { }
+            soar.Event.KeyUp(key) => { }
+            soar.Event.Resized(w, h) => { }
+            soar.Event.Close => { }
+        }
+
+        cv.Clear(soar.Color.RGB(18, 22, 30))
+        cv.FillRoundRect(24, 24, 592, 352, 14, soar.Color.RGB(30, 37, 48))
+        cv.FillRect(24, 24, 592, 44, soar.Color.RGB(59, 130, 246))
+        cv.DrawText(40, 40, "Soar Window Demo", big, soar.Color.White())
+        cv.DrawText(40, 96, "Click anywhere in the window to count.", f, soar.Color.RGB(210, 214, 222))
+        cv.DrawText(40, 140, "clicks: " + fmt.ToString(clicks), big, soar.Color.RGB(110, 231, 183))
+        cv.FillCircle(520, 270, 70, soar.Color.RGB(59, 130, 246))
+        cv.FillCircle(520, 270, 44, soar.Color.RGB(139, 92, 246))
+        cv.FillCircle(520, 270, 18, soar.Color.RGB(16, 185, 129))
+        win.Present(cv)
+        soar.SleepMs(16)
+    }
+    win.Close()
+}

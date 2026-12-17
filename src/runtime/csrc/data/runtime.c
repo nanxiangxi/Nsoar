@@ -281,3 +281,4 @@ void nsoar_panic(const char* msg);
 #include "rt_ecdsa.inc"
 #include "rt_unsafe.inc"
 #include "rt_os_path.inc"
+#include "rt_soar.inc"

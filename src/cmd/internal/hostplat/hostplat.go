@@ -288,7 +288,7 @@ func samePath(a, b string) bool {
 // Linux/macOS：syscall 桩直接发 syscall 指令，不需要额外库。
 func PlatformLinkLibs(p *codegen.TargetPlatform) []string {
 	if p.IsWindows {
-		return []string{"-lsynchronization", "-lkernel32"}
+		return []string{"-lsynchronization", "-lkernel32", "-luser32", "-lgdi32"}
 	}
 	return nil
 }

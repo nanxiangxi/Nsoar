@@ -315,6 +315,16 @@ impl Canvas
         }
         r> Size { w: f64(n * 8 * scale), h: f64(8 * scale) }
     }
+
+    // dataPtr 返回像素缓冲区首地址（包内私有：供 Window.Present 提交到窗口）。
+    fn self dataPtr() : ptr
+    {
+        if self.pixels.len() == 0
+        {
+            r> mem.intToPtr(0)
+        }
+        r> mem.addressOf(self.pixels[0])
+    }
 }
 
 // textScale 把 Font.pixelSize 换算为放大倍数（8px 为 1 倍）。

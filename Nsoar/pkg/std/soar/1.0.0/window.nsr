@@ -1,31 +1,138 @@
 package soar
 
 // ============================================================================
-// window.nsr —— 窗口与帧循环
+// window.nsr —— 窗口（M3 最小可用：Win32）
 //
-// 计划提供：
-//   struct WindowOptions
-//     Title string, Width i64, Height i64, Resizable bool,
-//     MinWidth/MinHeight i64（0 = 不限）, HighDPI bool
-//   struct Window（持有平台句柄与帧缓冲；Close/Destroy 释放）
-//     NewWindow(opts) : !Window            // 失败返回错误
-//     Title() / SetTitle(s) / Size() / SetSize(w,h)
-//     IsOpen() : bool / Close()
-//     BeginFrame() : Ui                    // 等待/处理事件并开始一帧
-//     EndFrame(ui) / Present()             // 提交绘制到屏幕
-//     SetCursor(shape) / SetClipboard / Clipboard()
-//     RequestRepaint()
-//
-//   典型用法（显式主循环，避免闭包可变捕获限制）：
-//     fn main() {
-//         val mut win := soar.NewWindow(soar.WindowOptions{ Title: "Demo", Width: 800, Height: 600 })
-//         val mut count := 0
-//         while win.IsOpen() {
-//             val mut ui := win.BeginFrame()
-//             if ui.Button("++") { count = count + 1 }
-//             ui.Label(fmt.ToString(count))
-//             win.EndFrame(ui)
-//         }
-//         win.Close()
-//     }
+//   val mut win := soar.NewWindow("Demo", 800, 600)
+//   while win.IsOpen()
+//   {
+//       ... win.PollEvent() ... 画到 Canvas ... win.Present(cv)
+//   }
+//   win.Close()
 // ============================================================================
+
+struct Window
+{
+    handle i64
+    width i64
+    height i64
+}
+
+// NewWindow 创建窗口；失败时 Valid() == false（无图形环境/平台未实现）。
+fn NewWindow(title string, width i64, height i64) : Window
+{
+    val h := __soar_window_create(title, width, height)
+    r> Window { handle: h, width: width, height: height }
+}
+
+impl Window
+{
+    fn self Valid() : bool
+    {
+        r> self.handle != 0
+    }
+
+    fn self IsOpen() : bool
+    {
+        if self.handle == 0
+        {
+            r> false
+        }
+        r> __soar_window_is_closed(self.handle) == 0
+    }
+
+    fn self Width() : i64
+    {
+        if self.handle == 0
+        {
+            r> self.width
+        }
+        r> __soar_window_width(self.handle)
+    }
+
+    fn self Height() : i64
+    {
+        if self.handle == 0
+        {
+            r> self.height
+        }
+        r> __soar_window_height(self.handle)
+    }
+
+    fn self mut SetTitle(title string)
+    {
+        if self.handle != 0
+        {
+            __soar_window_set_title(self.handle, title)
+        }
+    }
+
+    // PollEvent 取一个事件（非阻塞）；没有事件返回 Event.None。
+    fn self mut PollEvent() : Event
+    {
+        if self.handle == 0
+        {
+            r> Event.None
+        }
+        val code := __soar_window_poll_event(self.handle)
+        if code == 1
+        {
+            r> Event.MouseMove(__soar_window_event_x(self.handle), __soar_window_event_y(self.handle))
+        }
+        if code == 2
+        {
+            r> Event.MouseDown(__soar_window_event_button(self.handle), __soar_window_event_x(self.handle), __soar_window_event_y(self.handle))
+        }
+        if code == 3
+        {
+            r> Event.MouseUp(__soar_window_event_button(self.handle), __soar_window_event_x(self.handle), __soar_window_event_y(self.handle))
+        }
+        if code == 4
+        {
+            r> Event.Wheel(__soar_window_event_key(self.handle))
+        }
+        if code == 5
+        {
+            r> Event.KeyDown(__soar_window_event_key(self.handle))
+        }
+        if code == 6
+        {
+            r> Event.KeyUp(__soar_window_event_key(self.handle))
+        }
+        if code == 7
+        {
+            r> Event.Resized(__soar_window_width(self.handle), __soar_window_height(self.handle))
+        }
+        if code == 8
+        {
+            r> Event.Close
+        }
+        r> Event.None
+    }
+
+    // Present 把 Canvas 的像素提交到窗口（要求画布尺寸 = 窗口客户区尺寸）。
+    fn self mut Present(cv Canvas)
+    {
+        if self.handle == 0
+        {
+            r>
+        }
+        __soar_window_present(self.handle, cv.dataPtr(), cv.width, cv.height)
+    }
+
+    // Close 销毁窗口（幂等）。
+    fn self mut Close()
+    {
+        if self.handle != 0
+        {
+            __soar_window_destroy(self.handle)
+            self.handle = 0
+        }
+    }
+}
+
+// SleepMs 休眠（事件循环里控制帧率用）。
+fn SleepMs(ms i64)
+{
+    __soar_sleep_ms(ms)
+}
