@@ -105,6 +105,18 @@ impl App
         self.inp.Pump(self.win)
     }
 
+    fn self mut Open(spec WindowSpec)
+    {
+        val win Window = NewWindowSpec(spec)
+        self.win = win.clone()
+        self.cv.Resize(spec.width, spec.height)
+        self.title = spec.title
+        self.width = spec.width
+        self.height = spec.height
+        self.chrome = spec.frameless
+        self.opened = true
+    }
+
     fn self mut Present()
     {
         if self.opened
@@ -157,7 +169,7 @@ fn AppendStr(a []string, s string) : []string
 }
 
 // MeasureNodeS 计算子树外框尺寸；st 为已解析好的本节点样式（避免重复 ResolveStyle）。
-fn MeasureNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string) : Sz
+fn MeasureNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string) : Sz
 {
     if st.display_none
     {
@@ -180,7 +192,7 @@ fn MeasureNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string) : 
         val mut cnt := 0
         for c in n.children
         {
-            val mut cst := ResolveStyle(c, sheet, st, anc2)
+            val cst := ResolveStyle(c, sheet, st, anc2)
             val cs := MeasureNodeS(c, sheet, cst, anc2)
             sumW = sumW + cs.w
             sumH = sumH + cs.h
@@ -220,7 +232,7 @@ fn MeasureNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string) : 
 }
 
 // PlaceNodeS 布局+绘制（st 为已解析样式）；返回 true 表示点击已被本子树消费。
-fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string, x i64, y i64, w i64, h i64, mut app App, mut msgs []M) : bool
+fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y i64, w i64, h i64, mut cv Canvas, inp Input, mut msgs []M) : bool
 {
     if st.display_none
     {
@@ -229,15 +241,15 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string, x i6
     val anc2 := AppendStr(anc, CssDesc(n.tag, n.id, n.cls))
     if st.has_bg
     {
-        app.cv.FillRoundRect(x, y, w, h, st.radius, st.bg)
+        cv.FillRoundRect(x, y, w, h, st.radius, st.bg)
     }
     if st.has_border && st.border_w > 0
     {
         val bw := st.border_w
-        app.cv.FillRect(x, y, w, bw, st.border_color)
-        app.cv.FillRect(x, y + h - bw, w, bw, st.border_color)
-        app.cv.FillRect(x, y, bw, h, st.border_color)
-        app.cv.FillRect(x + w - bw, y, bw, h, st.border_color)
+        cv.FillRect(x, y, w, bw, st.border_color)
+        cv.FillRect(x, y + h - bw, w, bw, st.border_color)
+        cv.FillRect(x, y, bw, h, st.border_color)
+        cv.FillRect(x + w - bw, y, bw, h, st.border_color)
     }
     val ix := x + st.pad_l + st.border_w
     val iy := y + st.pad_t + st.border_w
@@ -258,8 +270,8 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string, x i6
             tx = ix + iw - tw
         }
         val ty := iy + (ih - th) / 2
-        app.cv.DrawText(tx, ty, n.text, FontOf(st.font_size), st.fg)
-        if n.has_click && app.inp.ClickedIn(x, y, w, h)
+        cv.DrawText(tx, ty, n.text, FontOf(st.font_size), st.fg)
+        if n.has_click && inp.ClickedIn(x, y, w, h)
         {
             msgs.push(n.on_click)
             consumed = true
@@ -276,7 +288,7 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string, x i6
         for (i < cnt)
         {
             val c := n.children[i]
-            val mut cst := ResolveStyle(c, sheet, st, anc2)
+            val cst := ResolveStyle(c, sheet, st, anc2)
             val cs := MeasureNodeS(c, sheet, cst, anc2)
             cws.push(cs.w)
             chs.push(cs.h)
@@ -405,8 +417,8 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string, x i6
                 cur = cur + chs[i] + st.gap + extra
             }
             val c := n.children[i]
-            val mut cst2 := ResolveStyle(c, sheet, st, anc2)
-            val ccons := PlaceNodeS<M>(c, sheet, cst2, anc2, cx, cy, cws[i], chs[i], app, msgs)
+            val cst2 := ResolveStyle(c, sheet, st, anc2)
+            val ccons := PlaceNodeS<M>(c, sheet, cst2, anc2, cx, cy, cws[i], chs[i], cv, inp, msgs)
             if ccons
             {
                 consumed = true
@@ -414,7 +426,7 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, mut st Style, anc []string, x i6
             i = i + 1
         }
     }
-    if !consumed && n.has_click && app.inp.ClickedIn(x, y, w, h)
+    if !consumed && n.has_click && inp.ClickedIn(x, y, w, h)
     {
         msgs.push(n.on_click)
         consumed = true
@@ -429,7 +441,7 @@ fn Frame<M>(mut app App, v View<M>) : []M
     if !app.opened
     {
         // 1) 窗口声明：view 根 <window> 的属性决定窗口类型/大小/属性
-        val mut spec := DefaultWindowSpec()
+        val mut spec WindowSpec = DefaultWindowSpec()
         spec.title = app.title
         spec.width = app.width
         spec.height = app.height
@@ -476,15 +488,8 @@ fn Frame<M>(mut app App, v View<M>) : []M
                 i = i + 1
             }
         }
-        // 2) 创建窗口与画布（声明完成后再开始绘制内容）
-        val win Window = NewWindowSpec(spec)
-        app.win = win.clone()
-        app.cv = Canvas.New(spec.width, spec.height).clone()
-        app.title = spec.title
-        app.width = spec.width
-        app.height = spec.height
-        app.opened = true
-        if !win.Valid()
+        app.Open(spec)
+        if !app.win.Valid()
         {
             r> msgs
         }
@@ -523,8 +528,8 @@ fn Frame<M>(mut app App, v View<M>) : []M
     for (i < v.nodes.len())
     {
         val n := v.nodes[i]
-        val mut st := ResolveStyle(n, app.sheet, DefaultStyle(), [])
-        val cons := PlaceNodeS<M>(n, app.sheet, st, [], 0, barH, w, h - barH, app, msgs)
+        val st := ResolveStyle(n, app.sheet, DefaultStyle(), [])
+        val cons := PlaceNodeS<M>(n, app.sheet, st, [], 0, barH, w, h - barH, app.cv, app.inp, msgs)
         i = i + 1
     }
     r> msgs

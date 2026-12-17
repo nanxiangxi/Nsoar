@@ -376,6 +376,30 @@ impl Canvas
         r> Size { w: f64(n * 8 * scale), h: f64(8 * scale) }
     }
 
+    // Resize 重设画布尺寸（原地增删像素数组，不重新分配大数组）。
+    fn self mut Resize(w i64, h i64)
+    {
+        self.width = w
+        self.height = h
+        self.clip_x1 = 0
+        self.clip_y1 = 0
+        self.clip_x2 = w
+        self.clip_y2 = h
+        self.clip_stack = []
+        val need := w * h * 4
+        val mut n := self.pixels.len()
+        for (n > need)
+        {
+            self.pixels.remove(n - 1)
+            n = n - 1
+        }
+        for (n < need)
+        {
+            self.pixels.push(u8(0))
+            n = n + 1
+        }
+    }
+
     // dataPtr 返回像素缓冲区首地址（包内私有：供 Window.Present 提交到窗口）。
     fn self dataPtr() : ptr
     {
