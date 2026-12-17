@@ -2341,7 +2341,7 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 					for i, p := range specializedStmt.Params {
 						ai := i - astOffset
 						if p.Type != nil && strings.HasPrefix(p.Type.Value, "fn_") &&
-							ai >= 0 && ai < len(fnArgStatic) && fnArgStatic[ai] {
+							ai >= 0 && fnArgStatic[ai] {
 							continue
 						}
 						newParams = append(newParams, p)

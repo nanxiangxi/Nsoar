@@ -1,0 +1,28 @@
+// 设计来源: docs/语言文档/01_语法/02_function.md（函数值参数）
+// 设计要求: 高阶函数调用时，具名函数实参不在第一个参数位置也要正确特化
+//           （fnArgStatic 以实参下标为键，不能用 map 长度当上界 → 漏特化）
+// 判定点: 第二个实参传具名函数，调用结果正确
+package main
+
+impt "fmt"
+
+struct State
+{
+    n i64
+}
+
+fn viewFn(s State) : i64
+{
+    r> s.n * 2
+}
+
+fn run(s State, f fn(State) : i64) : i64
+{
+    r> f(s)
+}
+
+fn main()
+{
+    val s := State { n: 3 }
+    fmt.Println(fmt.ToString(run(s, viewFn)))
+}
