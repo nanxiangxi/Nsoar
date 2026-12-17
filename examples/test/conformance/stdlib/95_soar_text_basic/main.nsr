@@ -1,0 +1,31 @@
+// 设计来源: docs/开发流程/GUI/01-架构与前后端通信.md（M1 无头绘制 + 文本）
+// 设计要求: 内置 8×8 点阵字体 + Canvas.DrawText / MeasureText 可用
+// 判定点: 文本尺寸、字形像素、放大绘制正确
+package main
+
+impt "fmt"
+impt "soar"
+
+fn main()
+{
+    val mut cv := soar.Canvas.New(24, 20)
+    cv.Clear(soar.Color.Black())
+    val f := soar.BuiltinFont()
+    val s := cv.MeasureText("Hi", f)
+    fmt.Println(fmt.ToString(i64(s.w)) + " " + fmt.ToString(i64(s.h)))
+    val used := cv.DrawText(0, 0, "A", f, soar.Color.White())
+    fmt.Println(fmt.ToString(i64(used.w)) + " " + fmt.ToString(i64(used.h)))
+    val a := cv.GetPixel(2, 0)
+    fmt.Println(fmt.ToString(i64(a.r)))
+    val b := cv.GetPixel(0, 0)
+    fmt.Println(fmt.ToString(i64(b.r)))
+    fmt.Println(fmt.ToString(f.LineHeight()))
+
+    val f2 := soar.Font { pixelSize: 16 }
+    val s2 := cv.DrawText(10, 5, "H", f2, soar.Color.RGB(255, 0, 0))
+    fmt.Println(fmt.ToString(i64(s2.w)) + " " + fmt.ToString(i64(s2.h)))
+    val p := cv.GetPixel(10, 5)
+    fmt.Println(fmt.ToString(i64(p.r)) + " " + fmt.ToString(i64(p.g)))
+    val q := cv.GetPixel(13, 7)
+    fmt.Println(fmt.ToString(i64(q.r)))
+}

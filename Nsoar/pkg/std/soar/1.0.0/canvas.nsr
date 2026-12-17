@@ -1,16 +1,19 @@
 package soar
 
+impt "strlib"
+
 // ============================================================================
 // canvas.nsr —— 2D 自绘光栅化（M1：基础图元，软件光栅化）
 //
 //   struct Canvas { width, height i64, pixels []u8 }   // RGBA8888
 //   Canvas.New(w, h) / Clear / FillRect / FillRoundRect / FillCircle / DrawLine
+//   DrawText / MeasureText（内置 8×8 点阵字体，font.nsr）
 //   SetPixel / GetPixel
 //
 // 说明（M1）：
 //   - 绘制直接写像素；SetPixel 做 source-over 混合（表面始终不透明）。
 //   - 越界坐标被忽略（平台/标准库为 TCB，保留运行期边界检查）。
-//   - 抗锯齿 / 裁剪栈 / 文本绘制在后续里程碑加入。
+//   - 抗锯齿 / 裁剪栈在后续里程碑加入。
 // ============================================================================
 
 struct Canvas
@@ -260,4 +263,67 @@ impl Canvas
             i = i + 1
         }
     }
+
+    // MeasureText 按内置点阵字体返回文本尺寸（宽 = 字节数 × 8 × scale）。
+    fn self MeasureText(text string, font Font) : Size
+    {
+        val scale := textScale(font)
+        r> Size { w: f64(text.len() * 8 * scale), h: f64(8 * scale) }
+    }
+
+    // DrawText 用内置 8×8 点阵字体绘制文本（ASCII 可打印区），返回占用尺寸。
+    // font.pixelSize 为 8 的整数倍时按倍数放大（最近邻）。
+    fn self mut DrawText(x i64, y i64, text string, font Font, color Color) : Size
+    {
+        val scale := textScale(font)
+        val n := text.len()
+        val mut i := 0
+        for i < n
+        {
+            val cp := strlib.ByteAt(text, i)
+            val mut gy := 0
+            for gy < 8
+            {
+                val bits := glyphRow(cp, gy)
+                if bits != 0
+                {
+                    val mut gx := 0
+                    for gx < 8
+                    {
+                        if ((bits >> gx) & 1) == 1
+                        {
+                            val px := x + i * 8 * scale + gx * scale
+                            val py := y + gy * scale
+                            val mut sy := 0
+                            for sy < scale
+                            {
+                                val mut sx := 0
+                                for sx < scale
+                                {
+                                    self.SetPixel(px + sx, py + sy, color)
+                                    sx = sx + 1
+                                }
+                                sy = sy + 1
+                            }
+                        }
+                        gx = gx + 1
+                    }
+                }
+                gy = gy + 1
+            }
+            i = i + 1
+        }
+        r> Size { w: f64(n * 8 * scale), h: f64(8 * scale) }
+    }
+}
+
+// textScale 把 Font.pixelSize 换算为放大倍数（8px 为 1 倍）。
+fn textScale(font Font) : i64
+{
+    val s := font.pixelSize / 8
+    if s < 1
+    {
+        r> 1
+    }
+    r> s
 }
