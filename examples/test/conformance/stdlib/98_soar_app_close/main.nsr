@@ -1,0 +1,43 @@
+// 设计来源: docs/开发流程/GUI/06-M1-实现进展.md（soar App 关闭语义）
+// 设计要求: App.Close / IsOpen / Frame 的关闭状态——关闭后 IsOpen=false，Frame 不再重建窗口
+// 判定点: 初始 IsOpen=true（未建窗口）；Close 后 IsOpen=false；closed 后 Frame 返回 0 条消息且不再 Open
+// 回归点: 自绘关闭按钮点击曾直接 win.Close() 而未置 closed → 下一帧 Frame 见 handle==0 又重新 Open → 无限刷新
+package main
+
+impt "fmt"
+impt "soar"
+
+enum Msg
+{
+    Inc
+}
+
+fn view() : soar.View<Msg>
+{
+    r> view! {
+        <window title="t" width={320} height={200} frameless={true}>
+            <label>A</label>
+        </window>
+    }
+}
+
+fn b2s(b bool) : string
+{
+    if b
+    {
+        r> "1"
+    }
+    r> "0"
+}
+
+fn main()
+{
+    val mut app := soar.NewApp(soar.AppOptions { style: "" })
+    fmt.Println(b2s(app.IsOpen()))
+    app.Close()
+    fmt.Println(b2s(app.IsOpen()))
+    val msgs := soar.Frame(app, view())
+    fmt.Println(fmt.ToString(msgs.len()))
+    fmt.Println(fmt.ToString(app.win.handle))
+    fmt.Println(b2s(app.IsOpen()))
+}

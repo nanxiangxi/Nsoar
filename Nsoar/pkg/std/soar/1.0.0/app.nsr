@@ -41,6 +41,7 @@ struct App
     focused i64
     chrome bool
     opened bool
+    closed bool
 }
 
 fn NewApp(opts AppOptions) : App
@@ -72,6 +73,7 @@ fn NewApp(opts AppOptions) : App
         focused: -1
         chrome: true
         opened: false
+        closed: false
     }
 }
 
@@ -79,7 +81,11 @@ impl App
 {
     fn self IsOpen() : bool
     {
-        if self.win.handle == 0
+        if self.closed
+        {
+            r> false
+        }
+        if !self.opened
         {
             r> true
         }
@@ -92,11 +98,12 @@ impl App
         {
             self.win.Close()
         }
+        self.closed = true
     }
 
     fn self mut BeginFrame()
     {
-        if self.win.handle == 0
+        if self.closed || !self.opened
         {
             r>
         }
@@ -113,14 +120,16 @@ impl App
         self.width = spec.width
         self.height = spec.height
         self.chrome = spec.frameless
+        self.opened = true
     }
 
     fn self mut Present()
     {
-        if self.win.handle != 0
+        if self.closed || !self.opened
         {
-            self.win.Present(self.cv)
+            r>
         }
+        self.win.Present(self.cv)
     }
 }
 
@@ -436,7 +445,11 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y
 fn Frame<M>(mut app App, v View<M>) : []M
 {
     val mut msgs []M = []
-    if app.win.handle == 0
+    if app.closed
+    {
+        r> msgs
+    }
+    if !app.opened
     {
         // 1) 窗口声明：view 根 <window> 的属性决定窗口类型/大小/属性
         val mut spec WindowSpec = DefaultWindowSpec()
@@ -514,7 +527,8 @@ fn Frame<M>(mut app App, v View<M>) : []M
         {
             if app.inp.ClickedIn(cbx, 0, 28, barH)
             {
-                app.win.Close()
+                app.Close()
+                r> msgs
             }
             else if app.inp.ClickedIn(0, 0, w - 28, barH)
             {
