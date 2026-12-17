@@ -143,10 +143,10 @@ fn genLang(contentRoot string, outRoot string, lang string, langIdx i64)
         if !isStandaloneLayout(fm.layout)
         {
             toc = tocHTML(fm.body, lang)
-            pager = pagerHTML(idx, rootPrefix, lang, section)
+            pager = pagerHTML(idx, rootPrefix, lang, section, up)
         }
         val title := pageTitleAt(idx, up)
-        val html := pageHTML(lang, rootPrefix, outRel, title, body, toc, pager, fm.layout, section)
+        val html := pageHTML(lang, rootPrefix, outRel, title, body, toc, pager, fm.layout, section, up)
         // D440：写盘路径用**本地编码**（PagePaths 原样），HTML 里的链接用 UTF-8
         val nativeRel := hrefOf(p)
         val outPath := os.PathJoin(langOut, nativeRel)
@@ -244,10 +244,49 @@ fn sectionAt(idx i64) : string
     r> ""
 }
 
+// docSetOf 子文档集名：仅标准库（stdlib）下的子目录页视为「独立子文档集」。
+//   stdlib/fmt.md            → ""（普通单页标准库）
+//   stdlib/soar/00-overview.md → "soar"（复杂标准库：独立子文档集）
+fn docSetOf(up string) : string
+{
+    if topDirOf(up) != "stdlib"
+    {
+        r> ""
+    }
+    val d := pathDirOf(up)
+    if d == "" || d == "stdlib"
+    {
+        r> ""
+    }
+    val rest := strlib.TrimPrefix(d, "stdlib/")
+    if rest == d
+    {
+        r> ""
+    }
+    val slash := strlib.Index(rest, "/")
+    if slash >= 0
+    {
+        r> strlib.SubStr(rest, 0, slash)
+    }
+    r> rest
+}
+
+fn docSetAt(idx i64) : string
+{
+    if idx >= 0
+    {
+        if idx < PagePaths.len()
+        {
+            r> docSetOf(os.LocalToUtf8(PagePaths[idx]))
+        }
+    }
+    r> ""
+}
+
 // sidebarNav 侧边栏（按语言、按分区）：只列当前分区（section = 顶层目录）的页面。
 // 分区内按子目录分组（组标题取子目录名）；直接放在分区根目录的页面不分一组。
 // 链接前缀 = rootPrefix + lang + "/"，因为页面输出在 dist/<lang>/ 下。
-fn sidebarNav(rootPrefix string, lang string, section string) : string
+fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : string
 {
     val mut h := ""
     val mut label := ""
@@ -257,9 +296,59 @@ fn sidebarNav(rootPrefix string, lang string, section string) : string
     val mut lastDir := ""
     val mut d := ""
     val base := rootPrefix + lang + "/"
+    val curSet := docSetOf(curUp)
+
+    // 复杂标准库（子文档集，如 soar）：独立侧栏 —— 只列本集页面 + 返回上级链接
+    if curSet != ""
+    {
+        val mut backHref := ""
+        for idx, p in PagePaths
+        {
+            val up0 := os.LocalToUtf8(p)
+            if topDirOf(up0) == section && docSetOf(up0) == ""
+            {
+                if idx >= 0
+                {
+                    if idx < PageHrefs.len()
+                    {
+                        backHref = PageHrefs[idx]
+                    }
+                }
+                break
+            }
+        }
+        if backHref.len() > 0
+        {
+            h = h + "<li class=\"back\"><a href=\"" + base + backHref + "\">← " + htmlEscape(dirLabel(section, lang)) + "</a></li>
+"
+        }
+        h = h + "<li class=\"group\">" + htmlEscape(dirLabel(curSet, lang)) + "</li>
+"
+        for idx, p in PagePaths
+        {
+            val up := os.LocalToUtf8(p)
+            if docSetOf(up) != curSet
+            {
+                continue
+            }
+            if idx >= 0
+            {
+                if idx < PageTitles.len()
+                {
+                    if idx < PageHrefs.len()
+                    {
+                        h = h + "<li class=\"sub\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
+"
+                    }
+                }
+            }
+        }
+        r> h
+    }
+
+    val mut lastSet := ""
     for idx, p in PagePaths
     {
-        // 独立页（layout: home / page）不进侧栏导航
         if idx >= 0
         {
             if idx < PageLayouts.len()
@@ -275,13 +364,35 @@ fn sidebarNav(rootPrefix string, lang string, section string) : string
         {
             continue
         }
+        val ds := docSetOf(up)
+        if ds != ""
+        {
+            // 子文档集在主列表里只出现一个入口（指向其第一页），不展开子页
+            if ds != lastSet
+            {
+                lastSet = ds
+                if idx >= 0
+                {
+                    if idx < PageHrefs.len()
+                    {
+                        if idx < PageTitles.len()
+                        {
+                            h = h + "<li class=\"grouplink\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(dirLabel(ds, lang)) + "</a></li>
+"
+                        }
+                    }
+                }
+            }
+            continue
+        }
         d = pathDirOf(up)
         if d != lastDir
         {
             if d != section && d.len() > 0
             {
                 label = dirLabel(pathBaseOf(d), lang)
-                h = h + "<li class=\"group\">" + htmlEscape(label) + "</li>\n"
+                h = h + "<li class=\"group\">" + htmlEscape(label) + "</li>
+"
             }
             lastDir = d
         }
@@ -296,11 +407,13 @@ fn sidebarNav(rootPrefix string, lang string, section string) : string
                     href = PageHrefs[idx]
                     if depth > 1
                     {
-                        h = h + "<li class=\"sub\"><a href=\"" + base + href + "\">" + htmlEscape(title) + "</a></li>\n"
+                        h = h + "<li class=\"sub\"><a href=\"" + base + href + "\">" + htmlEscape(title) + "</a></li>
+"
                     }
                     else
                     {
-                        h = h + "<li><a href=\"" + base + href + "\">" + htmlEscape(title) + "</a></li>\n"
+                        h = h + "<li><a href=\"" + base + href + "\">" + htmlEscape(title) + "</a></li>
+"
                     }
                 }
             }
@@ -367,7 +480,7 @@ fn prefixFor(outRel string) : string
 // pageHTML 生成一页完整 HTML。
 // rootPrefix: 到 dist 根的相对前缀；outRel: 相对本语言根的输出路径（.html）；
 // section: 当前文档分区（侧栏只列本分区页面）。
-fn pageHTML(lang string, rootPrefix string, outRel string, title string, bodyHTML string, toc string, pager string, layout string, section string) : string
+fn pageHTML(lang string, rootPrefix string, outRel string, title string, bodyHTML string, toc string, pager string, layout string, section string, curUp string) : string
 {
     val langBar := langSwitchHTML(rootPrefix, lang, outRel)
     val mut h := ""
@@ -411,7 +524,7 @@ fn pageHTML(lang string, rootPrefix string, outRel string, title string, bodyHTM
     {
         h = h + "<div class=\"layout\">\n"
         h = h + "<nav class=\"sidebar\">\n<ul class=\"nav\">\n"
-        h = h + sidebarNav(rootPrefix, lang, section)
+        h = h + sidebarNav(rootPrefix, lang, section, curUp)
         h = h + "</ul>\n</nav>\n"
         h = h + "<main class=\"content\">\n<article>\n" + bodyHTML + "</article>\n" + pager + "</main>\n"
         if toc.len() > 0
@@ -462,7 +575,7 @@ fn topNavHTML(rootPrefix string, lang string) : string
 }
 
 // pagerHTML 生成上一页 / 下一页导航（只在本文档分区内串联）。
-fn pagerHTML(idx i64, rootPrefix string, lang string, section string) : string
+fn pagerHTML(idx i64, rootPrefix string, lang string, section string, curUp string) : string
 {
     val mut prevTitle := ""
     val mut prevHref := ""
@@ -470,6 +583,7 @@ fn pagerHTML(idx i64, rootPrefix string, lang string, section string) : string
     val mut nextHref := ""
     val mut pi := idx - 1
     val mut ni := idx + 1
+    val curSet := docSetOf(curUp)
     // 跳过独立页（layout: home / page）与其他分区的页——上下页只在本分区内串联
     val mut step := i64(0)
     for step < PageLayouts.len()
@@ -480,7 +594,7 @@ fn pagerHTML(idx i64, rootPrefix string, lang string, section string) : string
             {
                 if !isStandaloneLayout(PageLayouts[pi])
                 {
-                    if sectionAt(pi) == section
+                    if sectionAt(pi) == section && docSetAt(pi) == curSet
                     {
                         break
                     }
@@ -499,7 +613,7 @@ fn pagerHTML(idx i64, rootPrefix string, lang string, section string) : string
             {
                 if !isStandaloneLayout(PageLayouts[ni])
                 {
-                    if sectionAt(ni) == section
+                    if sectionAt(ni) == section && docSetAt(ni) == curSet
                     {
                         break
                     }
