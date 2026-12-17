@@ -4,6 +4,10 @@
 //   nsoar run examples/soar/window/main.nsr
 //
 // Model.view() 用 view! 声明视图树；外观全部由 app.css 决定。
+//
+// 窗口是 frameless（无头）：没有系统标题栏/关闭按钮，框架也不会自绘任何装饰——
+// 关闭由视图里的「关闭」按钮（on_click={Msg.Quit}）触发；需要标题栏/拖动的应用
+// 请自己在视图里画（拖动调 app.win.BeginDrag()）。
 // ============================================================================
 package main
 
@@ -17,11 +21,13 @@ enum Msg
 {
     Inc
     Dec
+    Quit
 }
 
 struct Model
 {
     count i64
+    quit bool
 }
 
 impl Model
@@ -43,6 +49,7 @@ impl Model
                         <row class="buttons">
                             <button class="primary" on_click={Msg.Inc}>+1</button>
                             <button on_click={Msg.Dec}>-1</button>
+                            <button on_click={Msg.Quit}>关闭</button>
                         </row>
                     </div>
                 </div>
@@ -56,42 +63,14 @@ impl Model
         {
             Msg.Inc => { self.count = self.count + 1 }
             Msg.Dec => { self.count = self.count - 1 }
+            Msg.Quit => { self.quit = true }
         }
     }
-}
-
-// drawTitleBar 用户自绘标题栏（28px）：标题 + 右端关闭按钮（悬停变红）+ 拖动。返回 true = 点了关闭。
-fn drawTitleBar(mut app soar.App) : bool
-{
-    val w := app.cv.width
-    app.cv.FillRect(0, 0, w, 28, soar.Color.RGB(30, 37, 48))
-    app.cv.DrawText(10, 10, app.title, soar.Font { pixelSize: 8 }, soar.Color.RGB(226, 232, 240))
-    val cbx := w - 28
-    val mut cbg := soar.Color.RGB(30, 37, 48)
-    if app.inp.MouseIn(cbx, 0, 28, 28)
-    {
-        cbg = soar.Color.RGB(239, 68, 68)
-    }
-    app.cv.FillRect(cbx, 0, 28, 28, cbg)
-    app.cv.DrawText(cbx + 10, 10, "x", soar.Font { pixelSize: 8 }, soar.Color.White())
-    if app.inp.clicked
-    {
-        if app.inp.ClickedIn(cbx, 0, 28, 28)
-        {
-            app.Close()
-            r> true
-        }
-        if app.inp.ClickedIn(0, 0, w - 28, 28)
-        {
-            app.win.BeginDrag()
-        }
-    }
-    r> false
 }
 
 fn main()
 {
-    val mut m := Model { count: 0 }
+    val mut m := Model { count: 0, quit: false }
     val mut app := soar.NewApp(soar.AppOptions { style: appCss })
     if !app.IsOpen()
     {
@@ -102,14 +81,13 @@ fn main()
     {
         app.BeginFrame()
         val msgs := soar.Frame(app, m.view())
-        // 无边框窗口：标题栏/关闭按钮由**用户**自绘（框架不自动画）
-        if drawTitleBar(app)
-        {
-            break
-        }
         for msg in msgs
         {
             m.update(msg)
+        }
+        if m.quit
+        {
+            break
         }
         app.Present()
         soar.SleepMs(16)
