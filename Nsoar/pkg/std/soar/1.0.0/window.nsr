@@ -70,7 +70,8 @@ impl Window
     }
 
     // PollEvent 取一个事件（非阻塞）；没有事件返回 Event.None。
-    fn self mut PollEvent() : Event
+    // 只读方法（队列在读端一侧由 C 运行时维护），可在只读 Window 上调用。
+    fn self PollEvent() : Event
     {
         if self.handle == 0
         {

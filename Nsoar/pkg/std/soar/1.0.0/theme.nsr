@@ -1,13 +1,65 @@
 package soar
 
 // ============================================================================
-// theme.nsr —— 主题
+// theme.nsr —— 主题（配色 / 圆角 / 默认字体）
 //
-// 计划提供：
-//   struct Theme
-//     颜色：WindowBg / PanelBg / Border / Text / TextMuted / Accent /
-//           Hover / Pressed / Selected / Disabled / FocusRing / Error ...
-//     度量：Radius i64 / BorderWidth i64 / Spacing i64 / FontSize i64
-//   Theme.Light() / Theme.Dark() / 默认
-//   用户可改单个字段后传给 Ui（ui.SetTheme(theme)）。
+//   val th := soar.ThemeDark()    // 或 soar.ThemeLight()
+//   控件函数（widgets.nsr）都接受一个 Theme 参数。
 // ============================================================================
+
+struct Theme
+{
+    bg Color
+    panel Color
+    field Color
+    accent Color
+    accent_hover Color
+    accent_down Color
+    text Color
+    muted Color
+    border Color
+    danger Color
+    radius i64
+    font Font
+    font_big Font
+}
+
+// ThemeDark 深色主题。
+fn ThemeDark() : Theme
+{
+    r> Theme {
+        bg: Color.RGB(18, 22, 30)
+        panel: Color.RGB(30, 37, 48)
+        field: Color.RGB(24, 30, 40)
+        accent: Color.RGB(59, 130, 246)
+        accent_hover: Color.RGB(96, 165, 250)
+        accent_down: Color.RGB(37, 99, 235)
+        text: Color.RGB(226, 232, 240)
+        muted: Color.RGB(148, 163, 184)
+        border: Color.RGB(51, 65, 85)
+        danger: Color.RGB(239, 68, 68)
+        radius: 8
+        font: BuiltinFont()
+        font_big: Font { pixelSize: 16 }
+    }
+}
+
+// ThemeLight 浅色主题。
+fn ThemeLight() : Theme
+{
+    r> Theme {
+        bg: Color.RGB(245, 247, 250)
+        panel: Color.RGB(255, 255, 255)
+        field: Color.RGB(248, 250, 252)
+        accent: Color.RGB(37, 99, 235)
+        accent_hover: Color.RGB(59, 130, 246)
+        accent_down: Color.RGB(29, 78, 216)
+        text: Color.RGB(15, 23, 42)
+        muted: Color.RGB(100, 116, 139)
+        border: Color.RGB(203, 213, 225)
+        danger: Color.RGB(220, 38, 38)
+        radius: 8
+        font: BuiltinFont()
+        font_big: Font { pixelSize: 16 }
+    }
+}

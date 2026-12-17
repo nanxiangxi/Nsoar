@@ -1,19 +1,156 @@
 package soar
 
+impt "strlib"
+
 // ============================================================================
-// widgets.nsr —— 基础控件（自绘）
+// widgets.nsr —— 基础控件（自绘即时模式，M3 第三批）
 //
-// 计划提供（每帧调用、立即返回交互结果）：
-//   ui.Label(text string)
-//   ui.LabelColored(text string, color Color)
-//   ui.Button(text string) : bool
-//   ui.Checkbox(label string, mut checked bool) : bool       // 返回是否变化
-//   ui.Radio(label string, value i64, mut selected i64) : bool
-//   ui.TextInput(id string, mut text string) : bool          // 单行，支持光标/选区/剪贴板
-//   ui.Slider(mut value f64, min f64, max f64) : bool
-//   ui.ProgressBar(progress f64)                              // 0..1
-//   ui.ComboBox(text string, items []string, mut selected i64) : bool
-//   ui.SpinBox(mut value i64, min i64, max i64) : bool
-//   ui.Image(img Image) / ui.ImageSized(img Image, w i64, h i64)
-//   交互反馈：Hover / Pressed / Focus / Disabled 状态由 Theme 着色。
+// 以 Canvas 的方法形式提供（`mut self` 借用画布本体，不会克隆画布）：
+//
+//   cv.Panel(x, y, w, h, th)
+//   cv.Label(x, y, "文本", th)
+//   if cv.Button(x, y, w, h, "按钮", inp, th) { ... }   // 本帧被点击
+//   cv.Checkbox(x, y, "选项", checked, inp, th)          // 返回是否变化
+//   text = cv.TextBox(x, y, w, h, text, inp, th)         // 返回编辑后的文本
+//   cv.Slider(x, y, w, value, 0.0, 1.0, inp, th)         // 返回是否变化
+//   cv.ProgressBar(x, y, w, h, progress, th)
+//
+// 说明：inp / th 只读借用（非 mut 参数），不产生副本。
 // ============================================================================
+
+impl Canvas
+{
+    // Panel 画一个圆角面板背景。
+    fn self mut Panel(x i64, y i64, w i64, h i64, th Theme)
+    {
+        self.FillRoundRect(x, y, w, h, th.radius + 8, th.panel)
+    }
+
+    // Label 画普通文本（(x,y) 为左上角），返回文本尺寸。
+    fn self mut Label(x i64, y i64, text string, th Theme) : Size
+    {
+        r> self.DrawText(x, y, text, th.font, th.text)
+    }
+
+    // LabelMuted 画次要文本。
+    fn self mut LabelMuted(x i64, y i64, text string, th Theme) : Size
+    {
+        r> self.DrawText(x, y, text, th.font, th.muted)
+    }
+
+    // Heading 画大号标题（16px 字体）。
+    fn self mut Heading(x i64, y i64, text string, th Theme) : Size
+    {
+        r> self.DrawText(x, y, text, th.font_big, th.text)
+    }
+
+    // Button 画按钮；返回 true 表示本帧在按钮内发生了左键按下（点击）。
+    fn self mut Button(x i64, y i64, w i64, h i64, label string, inp Input, th Theme) : bool
+    {
+        val hovered := inp.MouseIn(x, y, w, h)
+        val down := hovered && inp.mouse_down
+        val mut bg := th.accent
+        if hovered { bg = th.accent_hover }
+        if down { bg = th.accent_down }
+        self.FillRoundRect(x, y, w, h, th.radius, bg)
+        val sz := self.MeasureText(label, th.font)
+        val tx := x + (w - i64(sz.w)) / 2
+        val ty := y + (h - i64(sz.h)) / 2
+        self.DrawText(tx, ty, label, th.font, Color.White())
+        r> inp.ClickedIn(x, y, w, h)
+    }
+
+    // Checkbox 复选框（点击切换 checked）；返回 true 表示值发生变化。
+    fn self mut Checkbox(x i64, y i64, label string, mut checked bool, inp Input, th Theme) : bool
+    {
+        val box := 18
+        val tw := i64(self.MeasureText(label, th.font).w)
+        val total := box + 10 + tw
+        val hovered := inp.MouseIn(x, y, total, box)
+        val mut changed := false
+        if inp.ClickedIn(x, y, total, box)
+        {
+            checked = !checked
+            changed = true
+        }
+        val mut fill := th.field
+        if hovered { fill = th.panel }
+        self.FillRoundRect(x, y, box, box, 4, th.border)
+        self.FillRoundRect(x + 1, y + 1, box - 2, box - 2, 3, fill)
+        if checked
+        {
+            self.FillRoundRect(x + 3, y + 3, box - 6, box - 6, 2, th.accent)
+        }
+        self.DrawText(x + box + 10, y + (box - 8) / 2, label, th.font, th.text)
+        r> changed
+    }
+
+    // TextBox 单行文本输入框（简化版：始终接收本帧输入，无焦点管理）。
+    // 追加 inp.text；inp.backspace 删最后一个字节（ASCII）。返回编辑后的文本。
+    fn self mut TextBox(x i64, y i64, w i64, h i64, text string, inp Input, th Theme) : string
+    {
+        val mut out := text
+        if inp.text != ""
+        {
+            out = out + inp.text
+        }
+        if inp.backspace && out.len() > 0
+        {
+            out = strlib.SubStr(out, 0, out.len() - 1)
+        }
+        self.FillRoundRect(x, y, w, h, th.radius, th.border)
+        self.FillRoundRect(x + 1, y + 1, w - 2, h - 2, th.radius - 1, th.field)
+        self.DrawText(x + 10, y + (h - 8) / 2, out + "|", th.font, th.text)
+        r> out
+    }
+
+    // Slider 水平滑块（按住拖动）；返回 true 表示值发生变化。
+    fn self mut Slider(x i64, y i64, w i64, mut value f64, lo f64, hi f64, inp Input, th Theme) : bool
+    {
+        val bar := 6
+        val mut changed := false
+        if inp.mouse_down && w > 0 && inp.MouseIn(x - 9, y - 9, w + 18, bar + 18)
+        {
+            val mut t := f64(inp.mouse_x - x) / f64(w)
+            if t < 0.0 { t = 0.0 }
+            if t > 1.0 { t = 1.0 }
+            val nv := lo + t * (hi - lo)
+            if nv != value
+            {
+                value = nv
+                changed = true
+            }
+        }
+        self.FillRoundRect(x, y, w, bar, bar / 2, th.field)
+        val mut t2 := 0.0
+        if hi > lo
+        {
+            t2 = (value - lo) / (hi - lo)
+        }
+        if t2 < 0.0 { t2 = 0.0 }
+        if t2 > 1.0 { t2 = 1.0 }
+        val fw := i64(t2 * f64(w))
+        if fw > 0
+        {
+            self.FillRoundRect(x, y, fw, bar, bar / 2, th.accent)
+        }
+        self.FillCircle(x + fw, y + bar / 2, 9, th.accent_hover)
+        r> changed
+    }
+
+    // ProgressBar 进度条（progress 0.0–1.0）。
+    fn self mut ProgressBar(x i64, y i64, w i64, h i64, progress f64, th Theme)
+    {
+        val mut p := progress
+        if p < 0.0 { p = 0.0 }
+        if p > 1.0 { p = 1.0 }
+        self.FillRoundRect(x, y, w, h, h / 2, th.field)
+        val fw := i64(p * f64(w))
+        if fw > 2
+        {
+            val mut r := h / 2
+            if r > fw / 2 { r = fw / 2 }
+            self.FillRoundRect(x, y, fw, h, r, th.accent)
+        }
+    }
+}

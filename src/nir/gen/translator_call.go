@@ -1959,8 +1959,23 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 				readonly := t.isReadOnlyParam != nil && t.isReadOnlyParam(effectName, i)
 				argType := t.inferTypeFromExprWithContext(arg)
 				if !readonly && t.isFieldValueHeapType(argType) {
-					if dt := t.cloneTypeFor(argType); !descIsLazy(dt) {
-						argVal = t.emitArenaClone(block, argVal, arenaDesc{Type: dt})
+					// 纯值结构体字段（如 Color/Font，内联、无堆内容、无用户 drop）：
+					// 按值复制到栈槽即可（与下方 Identifier 分支同规则）。走堆克隆
+					// 会生成一个没有 drop 的堆副本 → **每次调用泄漏一本体**（实测
+					// `cv.FillRoundRect(..., th.field)` 每帧泄漏 ~100B）。
+					copied := false
+					if _, isStruct := t.structFields[argType]; isStruct && !t.isMoveStructNIR(argType) {
+						if t.structDropper == nil || t.structDropper(argType) == "" {
+							if cv := t.emitValueStructCopy(block, argVal, argType); cv != nil {
+								argVal = cv
+								copied = true
+							}
+						}
+					}
+					if !copied {
+						if dt := t.cloneTypeFor(argType); !descIsLazy(dt) {
+							argVal = t.emitArenaClone(block, argVal, arenaDesc{Type: dt})
+						}
 					}
 				}
 			}

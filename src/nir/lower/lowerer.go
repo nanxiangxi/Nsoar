@@ -845,6 +845,10 @@ type descNode struct {
 	// handle 该节点（S/T/D/R）运行时是 64 位句柄（区域所有者结构体/枚举，
 	// MAL §6.1）。生成器据 load i64 + deref；false 时仍是 i8* 指针。
 	handle bool
+	// scalarSize 窄标量（数组元素密集布局）的字节宽度：1/2/4，0 = 普通 8 字节槽。
+	// 只有数组元素（core.DescScalar1/2/4）会带这个值；结构体字段/槽恒为 8。
+	// width() 必须据此返回，否则 []u8 的克隆/析构会按 8 字节步长越界读写。
+	scalarSize int64
 	// inlineVal 纯值结构体在父结构体**字段位置**内联；size 为字节大小。
 	// 数组元素/Map 值/根位置仍按指针 blob（当前层）。
 	inlineVal bool
@@ -865,6 +869,9 @@ func (n descNode) width() int64 {
 	}
 	if n.kind == 'w' {
 		return 16
+	}
+	if n.kind == 'i' && n.scalarSize > 0 {
+		return n.scalarSize
 	}
 	return 8
 }
@@ -930,6 +937,10 @@ func (p *descCursor) parse() (descNode, bool) {
 	p.i++
 	switch c {
 	case 'i':
+		// 注意：旧 desc 字符串文法里 `i` 后紧跟的数字是**下一个字段/变体计数**
+		// （如枚举变体 `1-i2-...`），不能当作窄标量后缀读取——否则解析错位
+		// （实测 12 个枚举/JSON 用例 ICE「取消清理值类型无法在编译期展开」）。
+		// 窄标量宽度只走结构化 DropType 路径（convDropNode 的 scalarSize）。
 		return descNode{kind: 'i'}, true
 	case 'H':
 		// 句柄标记：后续节点在运行时是 64 位句柄（区域所有者结构体/枚举）。

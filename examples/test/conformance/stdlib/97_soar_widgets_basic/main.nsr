@@ -1,0 +1,71 @@
+// 设计来源: docs/开发流程/GUI/03-能力矩阵与里程碑.md（M3 基础控件）
+// 设计要求: Input 事件快照 + Theme + Canvas 上的即时模式控件（Button/Checkbox/TextBox/Slider/ProgressBar）
+// 判定点: 命中测试、点击返回、文本追加/退格、复选框切换、滑块取值
+package main
+
+impt "fmt"
+impt "soar"
+
+fn b2s(b bool) : string
+{
+    if b
+    {
+        r> "1"
+    }
+    r> "0"
+}
+
+fn main()
+{
+    val mut cv := soar.Canvas.New(120, 80)
+    val th := soar.ThemeDark()
+    val mut inp := soar.NewInput()
+    cv.Clear(th.bg)
+
+    // 未点击：Button 返回 false
+    fmt.Println(b2s(cv.Button(10, 10, 60, 24, "OK", inp, th)))
+
+    // 鼠标在按钮内 + 点击坐标在按钮内
+    inp.mouse_x = 20
+    inp.mouse_y = 20
+    fmt.Println(b2s(inp.MouseIn(10, 10, 60, 24)))
+    inp.clicked = true
+    inp.click_x = 20
+    inp.click_y = 20
+    fmt.Println(b2s(cv.Button(10, 10, 60, 24, "OK", inp, th)))
+
+    // TextBox：追加输入文本，再退格删一个字节
+    inp.clicked = false
+    inp.text = "ab"
+    val t1 := cv.TextBox(10, 40, 80, 20, "hi", inp, th)
+    fmt.Println(t1)
+    inp.text = ""
+    inp.backspace = true
+    val t2 := cv.TextBox(10, 40, 80, 20, t1, inp, th)
+    fmt.Println(t2)
+    inp.backspace = false
+
+    // Checkbox：点击切换
+    inp.clicked = true
+    inp.click_x = 15
+    inp.click_y = 50
+    val mut ck := false
+    fmt.Println(b2s(cv.Checkbox(10, 46, "box", ck, inp, th)))
+    fmt.Println(b2s(ck))
+    inp.clicked = false
+
+    // Slider：按住拖动决定取值（0..10）
+    inp.mouse_down = true
+    inp.mouse_y = 73
+    inp.mouse_x = 10
+    val mut v := 0.0
+    cv.Slider(10, 70, 100, v, 0.0, 10.0, inp, th)
+    fmt.Println(fmt.ToString(i64(v * 10.0)))
+    inp.mouse_x = 60
+    cv.Slider(10, 70, 100, v, 0.0, 10.0, inp, th)
+    fmt.Println(fmt.ToString(i64(v * 10.0)))
+
+    // ProgressBar 只画不崩
+    cv.ProgressBar(10, 60, 100, 8, 0.5, th)
+    fmt.Println(fmt.ToString(i64(cv.GetPixel(20, 64).b)))
+}

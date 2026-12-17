@@ -95,8 +95,14 @@ func (l *lowerer) convDropNode(n *core.DropType, table string, seen map[*core.Dr
 		return descNode{kind: 'i'}
 	}
 	switch n.Kind {
-	case core.DescScalar, core.DescScalar1, core.DescScalar2, core.DescScalar4:
+	case core.DescScalar:
 		return descNode{kind: 'i'}
+	case core.DescScalar1:
+		return descNode{kind: 'i', scalarSize: 1}
+	case core.DescScalar2:
+		return descNode{kind: 'i', scalarSize: 2}
+	case core.DescScalar4:
+		return descNode{kind: 'i', scalarSize: 4}
 	case core.DescWide:
 		return descNode{kind: 'w'}
 	case core.DescString:

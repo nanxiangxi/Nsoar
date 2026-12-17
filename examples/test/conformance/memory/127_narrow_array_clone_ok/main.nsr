@@ -1,0 +1,54 @@
+// 设计来源: docs/开发流程/GUI/06-M1-实现进展.md（控件 mut 参数触发结构体克隆）
+// 设计要求: 含 []u8 的结构体深克隆必须按 1 字节步长复制元素（DescScalar1 宽度）
+// 判定点: 克隆后的 []u8 长度/内容保持，[]i64 字段同样保持
+// 回归点: descNode.width() 对窄标量返回 8 → []u8 按 8 字节步长越界读 → 段错误
+package main
+
+impt "fmt"
+
+struct Blob
+{
+    tag i64
+    bytes []u8
+    nums []i64
+}
+
+fn makeBlob() : Blob
+{
+    val mut bytes []u8 = []
+    val mut i := 0
+    for i < 5
+    {
+        bytes.push(u8(i + 10))
+        i = i + 1
+    }
+    val mut nums []i64 = []
+    nums.push(100)
+    nums.push(200)
+    r> Blob { tag: 7, bytes: bytes, nums: nums }
+}
+
+fn bump(mut b Blob)
+{
+    b.tag = b.tag + 1
+}
+
+fn main()
+{
+    val mut b := makeBlob()
+    bump(b)
+    fmt.Println(fmt.ToString(b.tag))
+    fmt.Println(fmt.ToString(b.bytes.len()))
+    val bs := b.bytes
+    for x in bs
+    {
+        fmt.Println(fmt.ToString(i64(x)))
+    }
+    val mut sum := 0
+    val ns := b.nums
+    for x in ns
+    {
+        sum = sum + x
+    }
+    fmt.Println(fmt.ToString(sum))
+}

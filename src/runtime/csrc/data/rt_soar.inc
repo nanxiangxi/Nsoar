@@ -4,10 +4,12 @@
  * 由标准库 soar 的 intrinsic（platform.nsr：__soar_window_*）调用，
  * 符号名：nsoar_soar_*。
  *
- * 非 Windows 平台暂时是空实现（window_create 返回 0 → soar.Window.Valid()=false）。
+ * 平台：Windows（Win32）、Linux（X11，dlopen libX11）；其它平台为空实现
+ *（window_create 返回 0 → soar.Window.Valid()=false）。
  * 事件编码（nsoar_soar_window_poll_event 返回值）：
  *   0 none, 1 mouse_move, 2 mouse_down, 3 mouse_up, 4 wheel,
- *   5 key_down, 6 key_up, 7 resize, 8 close
+ *   5 key_down, 6 key_up, 7 resize, 8 close, 9 text_input（key = 字符码，
+ *   UTF-8 单码点暂仅 ASCII）, 10 backspace, 11 enter, 12 escape
  * ========================================================================== */
 
 #ifdef _WIN32
@@ -109,6 +111,9 @@ static LRESULT CALLBACK nsoar_soar_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARA
     }
     case WM_KEYDOWN:
         nsoar_soar_push(w, 5, 0, 0, 0, (int64_t)wp);
+        if (wp == 8) nsoar_soar_push(w, 10, 0, 0, 0, 0);       /* VK_BACK */
+        else if (wp == 13) nsoar_soar_push(w, 11, 0, 0, 0, 0); /* VK_RETURN */
+        else if (wp == 27) nsoar_soar_push(w, 12, 0, 0, 0, 0); /* VK_ESCAPE */
         return 0;
     case WM_KEYUP:
         nsoar_soar_push(w, 6, 0, 0, 0, (int64_t)wp);
@@ -573,6 +578,12 @@ int64_t nsoar_soar_window_poll_event(int64_t id)
         } else if (type == 2 || type == 3) { /* KeyPress / KeyRelease */
             unsigned int kc = *(unsigned int*)(evbuf + 84);
             nsoar_soar_x11_push(w, type == 2 ? 5 : 6, 0, 0, 0, (int64_t)kc);
+            if (type == 2) {
+                /* X11 keycode: 22 BackSpace, 36 Return, 9 Escape */
+                if (kc == 22) nsoar_soar_x11_push(w, 10, 0, 0, 0, 0);
+                else if (kc == 36) nsoar_soar_x11_push(w, 11, 0, 0, 0, 0);
+                else if (kc == 9) nsoar_soar_x11_push(w, 12, 0, 0, 0, 0);
+            }
             if (type == 2 && p_XLookupString != NULL) {
                 char kbuf[16];
                 memset(kbuf, 0, sizeof(kbuf));

@@ -1,11 +1,169 @@
 package soar
 
 // ============================================================================
-// input.nsr —— 每帧输入状态
+// input.nsr —— 每帧输入状态（M3 第三批 · 即时模式 UI 基础）
 //
-// 计划：
-//   struct Input（由 Ui 在每帧开始时根据事件填充）
-//     MousePos() (f64, f64) / MouseDelta() / MouseDown(btn) / MouseClicked(btn) /
-//     MouseReleased(btn) / WheelDelta() / KeyPressed(key) / KeyDown(key) /
-//     Text() string（本帧输入的文本） / Modifiers()
+//   val mut inp := soar.NewInput()
+//   for win.IsOpen()
+//   {
+//       inp.BeginFrame()      // 清空「仅本帧」的瞬时字段
+//       inp.Pump(win)         // 把排队事件喂进 Input（非阻塞）
+//       ... 用 inp 画控件 ...
+//   }
+//
+//   状态字段跨帧保留（mouse_down / mouse_x / mouse_y）；瞬时字段每帧重算
+//   （clicked / released / wheel / text / backspace / enter / escape / key）。
 // ============================================================================
+
+struct Input
+{
+    mouse_x i64
+    mouse_y i64
+    mouse_down bool
+    // 以下为「仅本帧」字段（BeginFrame 清空，Feed 累积）
+    clicked bool
+    released bool
+    click_x i64
+    click_y i64
+    wheel i64
+    text string
+    backspace bool
+    enter bool
+    escape bool
+    key i64
+    key_pressed bool
+}
+
+fn NewInput() : Input
+{
+    r> Input {
+        mouse_x: 0
+        mouse_y: 0
+        mouse_down: false
+        clicked: false
+        released: false
+        click_x: 0
+        click_y: 0
+        wheel: 0
+        text: ""
+        backspace: false
+        enter: false
+        escape: false
+        key: 0
+        key_pressed: false
+    }
+}
+
+impl Input
+{
+    // BeginFrame 在每帧开始、处理事件之前调用：清空瞬时字段。
+    fn self mut BeginFrame()
+    {
+        self.clicked = false
+        self.released = false
+        self.wheel = 0
+        self.text = ""
+        self.backspace = false
+        self.enter = false
+        self.escape = false
+        self.key_pressed = false
+    }
+
+    // Feed 把一个窗口事件累积到输入状态（事件循环里逐个调用）。
+    fn self mut Feed(ev Event)
+    {
+        match ev
+        {
+            Event.None => { }
+            Event.MouseMove(x, y) => {
+                self.mouse_x = x
+                self.mouse_y = y
+            }
+            Event.MouseDown(button, x, y) => {
+                self.mouse_x = x
+                self.mouse_y = y
+                if button == 1
+                {
+                    self.mouse_down = true
+                    self.clicked = true
+                    self.click_x = x
+                    self.click_y = y
+                }
+            }
+            Event.MouseUp(button, x, y) => {
+                self.mouse_x = x
+                self.mouse_y = y
+                if button == 1
+                {
+                    self.mouse_down = false
+                    self.released = true
+                }
+            }
+            Event.Wheel(dy) => {
+                self.wheel = self.wheel + dy
+            }
+            Event.KeyDown(key) => {
+                self.key = key
+                self.key_pressed = true
+            }
+            Event.KeyUp(key) => { }
+            Event.TextInput(t) => {
+                self.text = self.text + t
+            }
+            Event.Backspace => {
+                self.backspace = true
+            }
+            Event.Enter => {
+                self.enter = true
+            }
+            Event.Escape => {
+                self.escape = true
+            }
+            Event.Resized(w, h) => { }
+            Event.Close => { }
+        }
+    }
+
+    // MouseIn 鼠标当前位置是否在矩形内。
+    fn self MouseIn(x i64, y i64, w i64, h i64) : bool
+    {
+        if self.mouse_x < x { r> false }
+        if self.mouse_y < y { r> false }
+        if self.mouse_x >= x + w { r> false }
+        if self.mouse_y >= y + h { r> false }
+        r> true
+    }
+
+    // ClickedIn 本帧是否在矩形内发生了左键按下。
+    fn self ClickedIn(x i64, y i64, w i64, h i64) : bool
+    {
+        if !self.clicked { r> false }
+        if self.click_x < x { r> false }
+        if self.click_y < y { r> false }
+        if self.click_x >= x + w { r> false }
+        if self.click_y >= y + h { r> false }
+        r> true
+    }
+
+    // Pump 把窗口里所有已排队事件喂进本 Input（非阻塞）；返回处理的事件数。
+    // 用法：inp.BeginFrame() 之后调用 inp.Pump(win)。
+    // 注意：win 是只读借用参数（不会触发结构体克隆），因此只调只读的 PollEvent。
+    fn self mut Pump(win Window) : i64
+    {
+        val mut n := 0
+        val mut go := true
+        for go
+        {
+            val ev := win.PollEvent()
+            match ev
+            {
+                Event.None => { go = false }
+                _ => {
+                    self.Feed(ev)
+                    n = n + 1
+                }
+            }
+        }
+        r> n
+    }
+}

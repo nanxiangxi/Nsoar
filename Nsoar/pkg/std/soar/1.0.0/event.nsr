@@ -20,6 +20,9 @@ enum Event
     KeyDown(key i64)
     KeyUp(key i64)
     TextInput(text string)
+    Backspace
+    Enter
+    Escape
     Resized(w i64, h i64)
     Close
 }

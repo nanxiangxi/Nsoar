@@ -363,6 +363,12 @@ func serialize(n descNode) string {
 		return "P" + serialize(n)
 	}
 	switch n.kind {
+	case 'i':
+		// 窄标量数组元素（i1/i2/i4）与普通 8 字节槽必须区分：克隆/析构按
+		// width() 步长读写，混用会越界（[]u8 按 8 字节步长读 → 段错误）。
+		if n.scalarSize > 0 {
+			return "i" + strconv.FormatInt(n.scalarSize, 10)
+		}
 	case 'S':
 		var sb strings.Builder
 		sb.WriteByte('S')
