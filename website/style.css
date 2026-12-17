@@ -688,3 +688,6 @@ article img { max-width: 100%; }
 }
 
 .nav li.back a { opacity: 0.75; font-size: 13px; }
+
+/* 子文档页内子选项 */
+.nav li.sub-h a { padding-left: 34px; font-size: 13px; opacity: 0.85; }

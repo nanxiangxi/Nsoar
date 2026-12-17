@@ -283,6 +283,60 @@ fn docSetAt(idx i64) : string
     r> ""
 }
 
+// sidebarHeadsFor 当前页的二级/三级标题 → 子选项（锚点序号与 tocHTML/renderMarkdown 同序）。
+fn sidebarHeadsFor(idx i64, base string) : string
+{
+    val mut h := ""
+    if idx < 0
+    {
+        r> h
+    }
+    if idx >= PagePaths.len()
+    {
+        r> h
+    }
+    val mut srcRel := ""
+    if idx >= 0
+    {
+        if idx < PagePaths.len()
+        {
+            srcRel = PagePaths[idx]
+        }
+    }
+    val mut hrefStr := ""
+    if idx >= 0
+    {
+        if idx < PageHrefs.len()
+        {
+            hrefStr = PageHrefs[idx]
+        }
+    }
+    val srcPath := os.PathJoin(currentDocs, srcRel)
+    val content := os.ReadFile(srcPath)
+    val fm := splitFrontMatter(content)
+    val lines := strlib.Split(fm.body, "
+")
+    val mut count := i64(0)
+    val mut trimmedLine := ""
+    val mut level := i64(0)
+    for line in lines
+    {
+        trimmedLine = strlib.Trim(line)
+        level = headingLevelOf(trimmedLine)
+        if level > 0
+        {
+            count = count + 1
+            if level >= 2 && level <= 3
+            {
+                val htext := strlib.Trim(strlib.SubStr(trimmedLine, level + 1, trimmedLine.len() - level - 1))
+                h = h + "<li class=\"sub sub-h\"><a href=\"" + base + hrefStr + "#sec-" + fmt.ToString(count) + "\">" + htmlEscape(htext) + "</a></li>
+"
+            }
+        }
+    }
+    r> h
+}
+
 // sidebarNav 侧边栏（按语言、按分区）：只列当前分区（section = 顶层目录）的页面。
 // 分区内按子目录分组（组标题取子目录名）；直接放在分区根目录的页面不分一组。
 // 链接前缀 = rootPrefix + lang + "/"，因为页面输出在 dist/<lang>/ 下。
@@ -322,8 +376,6 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
             h = h + "<li class=\"back\"><a href=\"" + base + backHref + "\">← " + htmlEscape(dirLabel(section, lang)) + "</a></li>
 "
         }
-        h = h + "<li class=\"group\">" + htmlEscape(dirLabel(curSet, lang)) + "</li>
-"
         for idx, p in PagePaths
         {
             val up := os.LocalToUtf8(p)
@@ -337,8 +389,18 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
                 {
                     if idx < PageHrefs.len()
                     {
-                        h = h + "<li class=\"sub\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
+                        val pageUp := os.LocalToUtf8(p)
+                        if pageUp == curUp
+                        {
+                            h = h + "<li class=\"sub active\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
 "
+                            h = h + sidebarHeadsFor(idx, base)
+                        }
+                        else
+                        {
+                            h = h + "<li class=\"sub\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
+"
+                        }
                     }
                 }
             }

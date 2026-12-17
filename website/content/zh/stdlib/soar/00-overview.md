@@ -1,5 +1,5 @@
 ---
-title: soar GUI 标准库
+title: 概述
 ---
 
 `soar` 是 Nsoar 的**自绘跨平台 GUI 标准库**：写法像 HTML + CSS（`view!` 视图语法 + CSS 子集），

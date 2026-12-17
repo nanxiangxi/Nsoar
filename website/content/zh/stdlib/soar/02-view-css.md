@@ -1,5 +1,5 @@
 ---
-title: soar — view! 与 CSS
+title: view! 与 CSS
 ---
 
 ## view! 语法

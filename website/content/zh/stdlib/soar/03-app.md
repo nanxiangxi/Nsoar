@@ -1,5 +1,5 @@
 ---
-title: soar — App 驱动
+title: App 驱动
 ---
 
 ## AppOptions 与 NewApp

@@ -1,8 +1,8 @@
 ---
-title: soar — 窗口
+title: 窗口
 ---
 
-## WindowSpec
+## 窗口选项
 
 创建窗口**之前**先用 `WindowSpec` 声明窗口类型与属性；`App.Frame` 首帧读取视图根的
 `<window>` 声明后创建窗口与画布，然后才布局/绘制内容。
@@ -41,7 +41,7 @@ struct WindowSpec
 函数：`soar.DefaultWindowSpec()`、`soar.NewWindowSpec(spec) : Window`（失败时 `Valid()==false`）、
 `soar.NewWindow(title, w, h)`（无头窗口快捷方式）。
 
-## view! 的 `<window>` 声明
+## view! 的 window 声明
 
 ```nsr
 view! {
@@ -59,7 +59,7 @@ view! {
 - 布尔属性可简写（`hidden` 等价 `hidden={true}`）。
 - `AppOptions` 里也可给 `title` / `width` / `height` 作缺省值（view 声明优先）。
 
-## Window 对象（低层 API）
+## Window 对象
 
 `Window` 也可脱离 `App` 单独使用（`soar.NewWindow` / `soar.NewWindowSpec`）：
 
