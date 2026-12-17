@@ -319,7 +319,362 @@ void nsoar_soar_sleep_ms(int64_t ms)
     if (ms > 0) Sleep((DWORD)ms);
 }
 
-#else /* 非 Windows：空实现（后续里程碑：X11 / Cocoa） */
+#else /* 非 Windows */
+
+#if defined(__linux__) && !defined(__ANDROID__)
+
+/* ---- Linux / X11 后端：dlopen("libX11.so.6") 动态解析，不需要编译期 X11 头 ---- */
+
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define NSOAR_SOAR_MAX_WINDOWS 16
+#define NSOAR_SOAR_QUEUE 256
+
+typedef struct NsoarSoarX11Event {
+    int64_t code;
+    int64_t x, y;
+    int64_t button;
+    int64_t key;
+    int64_t w, h;
+} NsoarSoarX11Event;
+
+typedef struct NsoarSoarX11Window {
+    unsigned long win;
+    int64_t width;
+    int64_t height;
+    int closed;
+    NsoarSoarX11Event q[NSOAR_SOAR_QUEUE];
+    int qhead;
+    int qtail;
+    NsoarSoarX11Event last;
+    void* ximage;
+    unsigned char* xbuf;
+    void* gc;
+    int64_t img_w;
+    int64_t img_h;
+} NsoarSoarX11Window;
+
+static NsoarSoarX11Window g_soar_x11_windows[NSOAR_SOAR_MAX_WINDOWS];
+static void* g_x11_dpy = NULL;
+static int g_x11_loaded = 0;
+
+typedef void* (*fn_XOpenDisplay)(const char*);
+typedef int (*fn_XCloseDisplay)(void*);
+typedef int (*fn_XDefaultScreen)(void*);
+typedef unsigned long (*fn_XRootWindow)(void*, int);
+typedef unsigned long (*fn_XCreateSimpleWindow)(void*, unsigned long, int, int, unsigned int, unsigned int, unsigned int, unsigned long, unsigned long);
+typedef int (*fn_XDestroyWindow)(void*, unsigned long);
+typedef int (*fn_XMapWindow)(void*, unsigned long);
+typedef int (*fn_XStoreName)(void*, unsigned long, const char*);
+typedef int (*fn_XSelectInput)(void*, unsigned long, long);
+typedef int (*fn_XFlush)(void*);
+typedef int (*fn_XPending)(void*);
+typedef int (*fn_XNextEvent)(void*, void*);
+typedef void* (*fn_XCreateGC)(void*, unsigned long, unsigned long, void*);
+typedef int (*fn_XFreeGC)(void*, void*);
+typedef void* (*fn_XCreateImage)(void*, void*, unsigned int, int, int, char*, unsigned int, unsigned int, int, int);
+typedef int (*fn_XPutImage)(void*, unsigned long, void*, void*, int, int, int, int, unsigned int, unsigned int);
+typedef int (*fn_XDestroyImage)(void*);
+typedef int (*fn_XSetWMProtocols)(void*, unsigned long, unsigned long*, int);
+typedef unsigned long (*fn_XInternAtom)(void*, const char*, int);
+typedef int (*fn_XDefaultDepth)(void*, int);
+typedef void* (*fn_XDefaultVisual)(void*, int);
+
+static fn_XOpenDisplay p_XOpenDisplay;
+static fn_XDefaultScreen p_XDefaultScreen;
+static fn_XRootWindow p_XRootWindow;
+static fn_XCreateSimpleWindow p_XCreateSimpleWindow;
+static fn_XDestroyWindow p_XDestroyWindow;
+static fn_XMapWindow p_XMapWindow;
+static fn_XStoreName p_XStoreName;
+static fn_XSelectInput p_XSelectInput;
+static fn_XFlush p_XFlush;
+static fn_XPending p_XPending;
+static fn_XNextEvent p_XNextEvent;
+static fn_XCreateGC p_XCreateGC;
+static fn_XFreeGC p_XFreeGC;
+static fn_XCreateImage p_XCreateImage;
+static fn_XPutImage p_XPutImage;
+static fn_XDestroyImage p_XDestroyImage;
+static fn_XSetWMProtocols p_XSetWMProtocols;
+static fn_XInternAtom p_XInternAtom;
+static fn_XDefaultDepth p_XDefaultDepth;
+static fn_XDefaultVisual p_XDefaultVisual;
+
+static int nsoar_soar_x11_load(void)
+{
+    if (g_x11_loaded) return 1;
+    void* h = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+    if (h == NULL) h = dlopen("libX11.so", RTLD_NOW | RTLD_LOCAL);
+    if (h == NULL) return 0;
+    p_XOpenDisplay = (fn_XOpenDisplay)dlsym(h, "XOpenDisplay");
+    p_XDefaultScreen = (fn_XDefaultScreen)dlsym(h, "XDefaultScreen");
+    p_XRootWindow = (fn_XRootWindow)dlsym(h, "XRootWindow");
+    p_XCreateSimpleWindow = (fn_XCreateSimpleWindow)dlsym(h, "XCreateSimpleWindow");
+    p_XDestroyWindow = (fn_XDestroyWindow)dlsym(h, "XDestroyWindow");
+    p_XMapWindow = (fn_XMapWindow)dlsym(h, "XMapWindow");
+    p_XStoreName = (fn_XStoreName)dlsym(h, "XStoreName");
+    p_XSelectInput = (fn_XSelectInput)dlsym(h, "XSelectInput");
+    p_XFlush = (fn_XFlush)dlsym(h, "XFlush");
+    p_XPending = (fn_XPending)dlsym(h, "XPending");
+    p_XNextEvent = (fn_XNextEvent)dlsym(h, "XNextEvent");
+    p_XCreateGC = (fn_XCreateGC)dlsym(h, "XCreateGC");
+    p_XFreeGC = (fn_XFreeGC)dlsym(h, "XFreeGC");
+    p_XCreateImage = (fn_XCreateImage)dlsym(h, "XCreateImage");
+    p_XPutImage = (fn_XPutImage)dlsym(h, "XPutImage");
+    p_XDestroyImage = (fn_XDestroyImage)dlsym(h, "XDestroyImage");
+    p_XSetWMProtocols = (fn_XSetWMProtocols)dlsym(h, "XSetWMProtocols");
+    p_XInternAtom = (fn_XInternAtom)dlsym(h, "XInternAtom");
+    p_XDefaultDepth = (fn_XDefaultDepth)dlsym(h, "XDefaultDepth");
+    p_XDefaultVisual = (fn_XDefaultVisual)dlsym(h, "XDefaultVisual");
+    if (p_XOpenDisplay == NULL || p_XDefaultScreen == NULL || p_XRootWindow == NULL ||
+        p_XCreateSimpleWindow == NULL || p_XMapWindow == NULL || p_XStoreName == NULL ||
+        p_XSelectInput == NULL || p_XFlush == NULL || p_XPending == NULL ||
+        p_XNextEvent == NULL || p_XCreateGC == NULL || p_XCreateImage == NULL ||
+        p_XPutImage == NULL || p_XDestroyImage == NULL || p_XDefaultDepth == NULL ||
+        p_XDefaultVisual == NULL) {
+        return 0;
+    }
+    g_x11_loaded = 1;
+    return 1;
+}
+
+static NsoarSoarX11Window* nsoar_soar_x11_get(int64_t id)
+{
+    if (id < 1 || id > NSOAR_SOAR_MAX_WINDOWS) return NULL;
+    return &g_soar_x11_windows[id - 1];
+}
+
+static void nsoar_soar_x11_push(NsoarSoarX11Window* w, int64_t code,
+                                int64_t x, int64_t y, int64_t button, int64_t key)
+{
+    int next = (w->qtail + 1) % NSOAR_SOAR_QUEUE;
+    if (next == w->qhead) return;
+    w->q[w->qtail].code = code;
+    w->q[w->qtail].x = x;
+    w->q[w->qtail].y = y;
+    w->q[w->qtail].button = button;
+    w->q[w->qtail].key = key;
+    w->q[w->qtail].w = 0;
+    w->q[w->qtail].h = 0;
+    w->qtail = next;
+}
+
+int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
+{
+    if (!nsoar_soar_x11_load()) return 0;
+    if (g_x11_dpy == NULL) {
+        g_x11_dpy = p_XOpenDisplay(NULL);
+        if (g_x11_dpy == NULL) return 0;
+    }
+    int slot = -1;
+    for (int i = 0; i < NSOAR_SOAR_MAX_WINDOWS; i++) {
+        if (g_soar_x11_windows[i].win == 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) return 0;
+    NsoarSoarX11Window* win = &g_soar_x11_windows[slot];
+    memset(win, 0, sizeof(*win));
+    win->width = w;
+    win->height = h;
+
+    int scr = p_XDefaultScreen(g_x11_dpy);
+    unsigned long root = p_XRootWindow(g_x11_dpy, scr);
+    unsigned long xw = p_XCreateSimpleWindow(g_x11_dpy, root, 0, 0,
+                                             (unsigned int)w, (unsigned int)h,
+                                             0, 0, 0);
+    if (xw == 0) return 0;
+    win->win = xw;
+    p_XStoreName(g_x11_dpy, xw, title != NULL ? title : "");
+    /* 掩码：KeyPress|KeyRelease|ButtonPress|ButtonRelease|PointerMotion|Exposure|StructureNotify */
+    p_XSelectInput(g_x11_dpy, xw, 1 | 2 | 4 | 8 | 64 | 32768 | 131072);
+    unsigned long wm_delete = p_XInternAtom(g_x11_dpy, "WM_DELETE_WINDOW", 0);
+    if (wm_delete != 0 && p_XSetWMProtocols != NULL) {
+        p_XSetWMProtocols(g_x11_dpy, xw, &wm_delete, 1);
+    }
+    win->gc = p_XCreateGC(g_x11_dpy, xw, 0, NULL);
+    p_XMapWindow(g_x11_dpy, xw);
+    p_XFlush(g_x11_dpy);
+    return (int64_t)(slot + 1);
+}
+
+void nsoar_soar_window_destroy(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return;
+    if (w->ximage != NULL && p_XDestroyImage != NULL) {
+        p_XDestroyImage(w->ximage);
+        w->xbuf = NULL; /* XDestroyImage 已释放 data */
+    }
+    if (w->xbuf != NULL) free(w->xbuf);
+    if (w->gc != NULL && p_XFreeGC != NULL) p_XFreeGC(g_x11_dpy, w->gc);
+    if (w->win != 0 && p_XDestroyWindow != NULL) p_XDestroyWindow(g_x11_dpy, w->win);
+    if (g_x11_dpy != NULL && p_XFlush != NULL) p_XFlush(g_x11_dpy);
+    memset(w, 0, sizeof(*w));
+}
+
+void nsoar_soar_window_set_title(int64_t id, const char* title)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    p_XStoreName(g_x11_dpy, w->win, title != NULL ? title : "");
+    p_XFlush(g_x11_dpy);
+}
+
+int64_t nsoar_soar_window_width(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->width;
+}
+
+int64_t nsoar_soar_window_height(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->height;
+}
+
+int64_t nsoar_soar_window_poll_event(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return 0;
+    while (p_XPending(g_x11_dpy) > 0) {
+        unsigned char evbuf[256];
+        memset(evbuf, 0, sizeof(evbuf));
+        p_XNextEvent(g_x11_dpy, evbuf);
+        int type = *(int*)evbuf;
+        if (type == 6) { /* MotionNotify: x@64 y@68 */
+            int x = *(int*)(evbuf + 64);
+            int y = *(int*)(evbuf + 68);
+            nsoar_soar_x11_push(w, 1, x, y, 0, 0);
+        } else if (type == 4 || type == 5) { /* ButtonPress / ButtonRelease */
+            int x = *(int*)(evbuf + 64);
+            int y = *(int*)(evbuf + 68);
+            unsigned int b = *(unsigned int*)(evbuf + 84);
+            int64_t mb = 1;
+            if (b == 2) mb = 3;
+            else if (b == 3) mb = 2;
+            else if (b == 4) mb = 4;
+            else if (b == 5) mb = 5;
+            nsoar_soar_x11_push(w, type == 4 ? 2 : 3, x, y, mb, 0);
+        } else if (type == 2 || type == 3) { /* KeyPress / KeyRelease */
+            unsigned int kc = *(unsigned int*)(evbuf + 84);
+            nsoar_soar_x11_push(w, type == 2 ? 5 : 6, 0, 0, 0, (int64_t)kc);
+        } else if (type == 22) { /* ConfigureNotify: width@56 height@60 */
+            int ww = *(int*)(evbuf + 56);
+            int hh = *(int*)(evbuf + 60);
+            if (ww > 0 && hh > 0) {
+                w->width = ww;
+                w->height = hh;
+            }
+            nsoar_soar_x11_push(w, 7, 0, 0, 0, 0);
+        } else if (type == 33) { /* ClientMessage（WM_DELETE_WINDOW） */
+            w->closed = 1;
+            nsoar_soar_x11_push(w, 8, 0, 0, 0, 0);
+        }
+    }
+    if (w->qhead != w->qtail) {
+        w->last = w->q[w->qhead];
+        w->qhead = (w->qhead + 1) % NSOAR_SOAR_QUEUE;
+        return w->last.code;
+    }
+    return 0;
+}
+
+int64_t nsoar_soar_window_event_x(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->last.x;
+}
+
+int64_t nsoar_soar_window_event_y(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->last.y;
+}
+
+int64_t nsoar_soar_window_event_button(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->last.button;
+}
+
+int64_t nsoar_soar_window_event_key(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 0;
+    return w->last.key;
+}
+
+int64_t nsoar_soar_window_is_closed(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL) return 1;
+    return w->closed;
+}
+
+/* 提交一帧 RGBA8888 位图：转 BGRX 后用 XPutImage 画到窗口。 */
+void nsoar_soar_window_present(int64_t id, const void* pixels, int64_t w, int64_t h)
+{
+    NsoarSoarX11Window* win = nsoar_soar_x11_get(id);
+    if (win == NULL || win->win == 0 || pixels == NULL) return;
+    if (w <= 0 || h <= 0) return;
+    if (win->ximage == NULL || win->img_w != w || win->img_h != h) {
+        if (win->ximage != NULL) {
+            p_XDestroyImage(win->ximage);
+            win->ximage = NULL;
+            win->xbuf = NULL;
+        }
+        if (win->xbuf != NULL) free(win->xbuf);
+        win->xbuf = (unsigned char*)malloc((size_t)w * (size_t)h * 4);
+        if (win->xbuf == NULL) return;
+        int scr = p_XDefaultScreen(g_x11_dpy);
+        void* visual = p_XDefaultVisual(g_x11_dpy, scr);
+        int depth = p_XDefaultDepth(g_x11_dpy, scr);
+        win->ximage = p_XCreateImage(g_x11_dpy, visual, (unsigned int)depth,
+                                     2 /* ZPixmap */, 0, (char*)win->xbuf,
+                                     (unsigned int)w, (unsigned int)h, 32,
+                                     (int)(w * 4));
+        if (win->ximage == NULL) return;
+        win->img_w = w;
+        win->img_h = h;
+    }
+    {
+        const unsigned char* src = (const unsigned char*)pixels;
+        unsigned char* dst = win->xbuf;
+        size_t n = (size_t)w * (size_t)h;
+        for (size_t i = 0; i < n; i++) {
+            dst[i * 4 + 0] = src[i * 4 + 2];
+            dst[i * 4 + 1] = src[i * 4 + 1];
+            dst[i * 4 + 2] = src[i * 4 + 0];
+            dst[i * 4 + 3] = src[i * 4 + 3];
+        }
+    }
+    p_XPutImage(g_x11_dpy, win->win, win->gc, win->ximage, 0, 0, 0, 0,
+                (unsigned int)w, (unsigned int)h);
+    p_XFlush(g_x11_dpy);
+}
+
+void nsoar_soar_sleep_ms(int64_t ms)
+{
+    if (ms <= 0) return;
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000);
+    ts.tv_nsec = (long)((ms % 1000) * 1000000L);
+    nanosleep(&ts, NULL);
+}
+
+#else /* 非 Windows 非 Linux：空实现（macOS Cocoa 待 M6） */
 
 int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
 {
@@ -343,5 +698,7 @@ void nsoar_soar_window_present(int64_t id, const void* pixels, int64_t w, int64_
     (void)id; (void)pixels; (void)w; (void)h;
 }
 void nsoar_soar_sleep_ms(int64_t ms) { (void)ms; }
+
+#endif
 
 #endif
