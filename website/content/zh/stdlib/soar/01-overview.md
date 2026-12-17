@@ -16,72 +16,7 @@ title: 概述
 
 | 文档 | 内容 |
 |---|---|
+| [快速开始](00_快速开始/00-安装与引入.md) | 安装/引入、三层写法、运行；[最小示例](00_快速开始/01-最小示例.md) |
 | [窗口](01_窗口/00-窗口选项.md) | `WindowSpec`、`view!` 的 `<window>` 声明、有头/无头、属性表 |
 | [view! 与 CSS](02-view-css.md) | 视图语法、事件属性、组件、CSS 子集 |
 | [App 驱动](03-app.md) | `NewApp`、`Frame<M>` 流程、事件循环 |
-
-**快速开始**
-
-```nsr
-package main
-
-impt "fmt"
-impt "soar"
-
-embed("app.css")
-val appCss string = ""
-
-enum Msg
-{
-    Inc
-}
-
-struct Model
-{
-    count i64
-}
-
-impl Model
-{
-    fn self view() : soar.View<Msg>
-    {
-        r> view! {
-            <window title="Demo" width={480} height={320} frameless={true}>
-                <div class="root">
-                    <label class="title">Count: {fmt.ToString(self.count)}</label>
-                    <button on_click={Msg.Inc}>+1</button>
-                </div>
-            </window>
-        }
-    }
-
-    fn self mut update(msg Msg)
-    {
-        match msg
-        {
-            Msg.Inc => { self.count = self.count + 1 }
-        }
-    }
-}
-
-fn main()
-{
-    val mut m := Model { count: 0 }
-    val mut app := soar.NewApp(soar.AppOptions { style: appCss })
-    for app.IsOpen()
-    {
-        app.BeginFrame()
-        val msgs := soar.Frame(app, m.view())
-        for msg in msgs
-        {
-            m.update(msg)
-        }
-        app.Present()
-        soar.SleepMs(16)
-    }
-    app.Close()
-}
-```
-
-> 平台边界：只有 `rt_soar.inc`（Win32 / X11 的窗口、事件泵、位图提交）是 C 平台桩，
-> 其余全部为 Nsoar 实现，便于后续全量自举。
