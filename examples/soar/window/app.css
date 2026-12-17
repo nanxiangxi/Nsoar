@@ -8,8 +8,8 @@
 }
 
 window {
-    background-color: var(--bg);
-    padding: 24px;
+    background-color: #12161e;
+    padding: 58px 24px 24px 24px;   /* 顶部 58px：给用户自绘的 28px 标题栏 + 间距 */
 }
 
 .root {

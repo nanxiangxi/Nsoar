@@ -39,7 +39,6 @@ struct App
     width i64
     height i64
     focused i64
-    chrome bool
     opened bool
     closed bool
     winName string
@@ -72,7 +71,6 @@ fn NewApp(opts AppOptions) : App
         width: w
         height: h
         focused: -1
-        chrome: true
         opened: false
         closed: false
         winName: ""
@@ -121,7 +119,6 @@ impl App
         self.title = spec.title
         self.width = spec.width
         self.height = spec.height
-        self.chrome = spec.frameless
         self.winName = spec.name
         self.opened = true
     }
@@ -614,8 +611,6 @@ fn Frame<M>(mut app App, v View<M>) : []M
                 spec.min_height = n.min_height
                 spec.max_width = n.max_width
                 spec.max_height = n.max_height
-                // 无头（frameless）：自绘标题栏；有头：系统默认装饰窗，不再自绘 chrome
-                app.chrome = spec.frameless
                 i = v.nodes.len()
             }
             else
@@ -632,34 +627,8 @@ fn Frame<M>(mut app App, v View<M>) : []M
     val w := app.cv.width
     val h := app.cv.height
     app.cv.Clear(Color.RGB(18, 22, 30))
-    val mut barH := 0
-    if app.chrome
-    {
-        barH = 28
-        app.cv.FillRect(0, 0, w, barH, Color.RGB(30, 37, 48))
-        app.cv.DrawText(10, 10, app.title, Font { pixelSize: 8 }, Color.RGB(226, 232, 240))
-        // 自绘关闭按钮（x）：右端 28x28 区域
-        val cbx := w - 28
-        val mut cbg := Color.RGB(30, 37, 48)
-        if app.inp.MouseIn(cbx, 0, 28, barH)
-        {
-            cbg = Color.RGB(239, 68, 68)
-        }
-        app.cv.FillRect(cbx, 0, 28, barH, cbg)
-        app.cv.DrawText(cbx + 10, 10, "x", Font { pixelSize: 8 }, Color.White())
-        if app.inp.clicked
-        {
-            if app.inp.ClickedIn(cbx, 0, 28, barH)
-            {
-                app.Close()
-                r> msgs
-            }
-            else if app.inp.ClickedIn(0, 0, w - 28, barH)
-            {
-                app.win.BeginDrag()
-            }
-        }
-    }
+    // 框架不画任何窗口装饰（标题栏/关闭按钮）——frameless 时由用户自绘。
+    val barH := 0
     val mut i := 0
     for (i < v.nodes.len())
     {

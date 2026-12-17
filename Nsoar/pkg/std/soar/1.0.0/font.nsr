@@ -964,17 +964,23 @@ fn TextCells(text string) : i64
 // ============================================================================
 
 embed("font_cjk.bin")
-val cjkData []u8 = []
+val cjkBlob string = ""
+
+// 读第 i 字节（字符串按字节索引；embed 的二进制原样保留）。
+fn cjkByte(i i64) : i64
+{
+    r> strlib.ByteAt(cjkBlob, i)
+}
 
 fn cjkCount() : i64
 {
-    r> i64(cjkData[0]) | (i64(cjkData[1]) << 8) | (i64(cjkData[2]) << 16) | (i64(cjkData[3]) << 24)
+    r> cjkByte(0) | (cjkByte(1) << 8) | (cjkByte(2) << 16) | (cjkByte(3) << 24)
 }
 
 fn cjkCodepoint(i i64) : i64
 {
     val off := 4 + i * 4
-    r> i64(cjkData[off]) | (i64(cjkData[off + 1]) << 8) | (i64(cjkData[off + 2]) << 16) | (i64(cjkData[off + 3]) << 24)
+    r> cjkByte(off) | (cjkByte(off + 1) << 8) | (cjkByte(off + 2) << 16) | (cjkByte(off + 3) << 24)
 }
 
 // CjkIndex 在码点表里二分查找；找到返回字形下标，未找到返回 -1。
@@ -1016,7 +1022,7 @@ fn CjkRow(cp i64, row i64) : i64
         r> -1
     }
     val base := 4 + cjkCount() * 4 + idx * 32 + row * 2
-    r> i64(cjkData[base]) | (i64(cjkData[base + 1]) << 8)
+    r> cjkByte(base) | (cjkByte(base + 1) << 8)
 }
 
 // TextHasWide 文本是否含全角（16px 高）字形——用于行高判定（混排时行高取 16）。

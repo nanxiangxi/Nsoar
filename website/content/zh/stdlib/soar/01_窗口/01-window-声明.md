@@ -25,13 +25,16 @@ view! {
 窗口事件（`Event`）：`Resized(w,h)`、`Activate`（获得前台）、`Deactivate`（失去前台）、
 `Close`（关闭请求）。`Input` 里的 `activated` 字段跨帧保留（由 Activate/Deactivate 更新）。
 
+无边框（`frameless: true`）时**框架不画任何窗口装饰**：标题栏、关闭/最小化/最大化按钮、
+缩放手柄全部由用户在视图/画布里自绘（拖动用 `Window.BeginDrag()`）。
+
 ## 运行时窗口操作
 
 `App`（或 `app.GetWindow()` 取到低层 `Window`）：
 
 | 方法 | 说明 |
 |---|---|
-| `SetTitle(t)` | 改标题（同步自绘标题栏） |
+| `SetTitle(t)` | 改标题 |
 | `SetPos(x, y)` | 移动窗口 |
 | `SetSize(w, h)` | 改客户区尺寸（同步 Canvas.Resize） |
 | `SetTopmost(on)` | 置顶开关 |

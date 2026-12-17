@@ -46,8 +46,8 @@ app.Close()
 
 ## Frame<M>(app, view) : []M
 
-1. 首帧：读 view 根 `<window>` 的声明 → `WindowSpec` → 创建窗口/画布（`framed`/`frameless` 决定是否自绘标题栏）
-2. 清屏 →（无头时自绘标题栏）+ 每节点 `ResolveStyle`（CSS 级联）→ 布局/绘制 → 收集命中 `on_click` 的 `Msg`
+1. 首帧：读 view 根 `<window>` 的声明 → `WindowSpec` → 创建窗口/画布（`frameless` 只决定有无系统边框；框架不画标题栏）
+2. 清屏 → 每节点 `ResolveStyle`（CSS 级联）→ 布局/绘制 → 收集命中 `on_click` 的 `Msg`
 3. 返回本帧 `[]Msg`（由调用方 `update`）
 
 低层类型：`soar.Node<M>`（`tag/text/id/cls/style/value/placeholder/width/height/checked/disabled/hidden/…/children`）、
