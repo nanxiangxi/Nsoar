@@ -29,7 +29,7 @@ impl Model
     fn self view() : soar.View<Msg>
     {
         r> view! {
-            <window class="window" title="Nsoar语言：Soar Counter (view! + CSS)" width={480} height={320} x={120} y={80} frameless={true} resizable={false} always_on_top={false} min_width={320} min_height={220}>
+            <window class="window" title="Soar中文 Counter (view! + CSS)" width={480} height={320} x={120} y={80} frameless={true} resizable={false} always_on_top={false} min_width={320} min_height={220}>
                 <div class="root">
                     <label class="title">Nsoar GUI</label>
                     <label class="subtitle">view! + CSS + components</label>

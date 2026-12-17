@@ -324,41 +324,79 @@ impl Canvas
         }
     }
 
-    // MeasureText 按内置点阵字体返回文本尺寸（宽 = 字节数 × 8 × scale）。
+    // MeasureText 按内置点阵字体返回文本尺寸（宽 = 半角格数 × 8 × scale；
+    // 全角（CJK）码点占 2 格，按码点而不是字节计数）。
     fn self MeasureText(text string, font Font) : Size
     {
         val scale := textScale(font)
-        r> Size { w: f64(text.len() * 8 * scale), h: f64(8 * scale) }
+        val mut hh := 8
+        if TextHasWide(text)
+        {
+            hh = 16
+        }
+        r> Size { w: f64(TextCells(text) * 8 * scale), h: f64(hh * scale) }
     }
 
-    // DrawText 用内置 8×8 点阵字体绘制文本（ASCII 可打印区），返回占用尺寸。
+    // DrawText 用内置 8×8 点阵字体绘制文本（**按码点**遍历；ASCII 有字形，
+    // 其余码点画占位豆腐块并按全角占 2 格推进）。返回占用尺寸。
     // font.pixelSize 为 8 的整数倍时按倍数放大（最近邻）。
     fn self mut DrawText(x i64, y i64, text string, font Font, color Color) : Size
     {
         val scale := textScale(font)
-        val n := text.len()
+        val total := text.len()
         val mut i := 0
-        for i < n
+        val mut cell := 0
+        for (i < total)
         {
-            val cp := strlib.ByteAt(text, i)
-            val mut gy := 0
-            for gy < 8
+            val w, cp := strlib.RuneAt(text, i)
+            val mut adv := 1
+            if w <= 0
             {
-                val bits := glyphRow(cp, gy)
-                if bits != 0
+                i = i + 1
+            }
+            else
+            {
+                i = i + w
+                if GlyphWide(cp)
                 {
+                    adv = 2
+                }
+            }
+            if adv == 2 && CjkIndex(cp) >= 0
+            {
+                // 16×16 汉字字形：每格 8px → 占 2 格宽、2 倍高（与 8x8 行高协调：按 16 格高）
+                val mut gy := 0
+                for (gy < 16)
+                {
+                    val bits := CjkRow(cp, gy)
+                    // 位序：低字节 = 左半 8 列（MSB 最左），高字节 = 右半 8 列
                     val mut gx := 0
-                    for gx < 8
+                    for (gx < 16)
                     {
-                        if ((bits >> gx) & 1) == 1
+                        val mut on := false
+                        if gx < 8
                         {
-                            val px := x + i * 8 * scale + gx * scale
+                            if ((bits >> (7 - gx)) & 1) == 1
+                            {
+                                on = true
+                            }
+                        }
+                        else
+                        {
+                            if ((bits >> (15 - (gx - 8))) & 1) == 1
+                            {
+                                on = true
+                            }
+                        }
+                        if on
+                        {
+                            val px := x + cell * 8 * scale + gx * scale
                             val py := y + gy * scale
                             val mut sy := 0
-                            for sy < scale
+                            for (sy < scale)
                             {
                                 val mut sx := 0
-                                for sx < scale
+                                for (sx < scale)
                                 {
                                     self.SetPixel(px + sx, py + sy, color)
                                     sx = sx + 1
@@ -368,12 +406,50 @@ impl Canvas
                         }
                         gx = gx + 1
                     }
+                    gy = gy + 1
                 }
-                gy = gy + 1
             }
-            i = i + 1
+            else
+            {
+                val mut gy := 0
+                for (gy < 8)
+                {
+                    val bits := GlyphRow(cp, gy)
+                    if bits != 0
+                    {
+                        val mut gx := 0
+                        for (gx < 8)
+                        {
+                            if ((bits >> gx) & 1) == 1
+                            {
+                                val px := x + cell * 8 * scale + gx * scale
+                                val py := y + gy * scale
+                                val mut sy := 0
+                                for (sy < scale)
+                                {
+                                    val mut sx := 0
+                                    for (sx < scale)
+                                    {
+                                        self.SetPixel(px + sx, py + sy, color)
+                                        sx = sx + 1
+                                    }
+                                    sy = sy + 1
+                                }
+                            }
+                            gx = gx + 1
+                        }
+                    }
+                    gy = gy + 1
+                }
+            }
+            cell = cell + adv
         }
-        r> Size { w: f64(n * 8 * scale), h: f64(8 * scale) }
+        val mut hh := 8
+        if TextHasWide(text)
+        {
+            hh = 16
+        }
+        r> Size { w: f64(cell * 8 * scale), h: f64(hh * scale) }
     }
 
     // Resize 重设画布尺寸（原地增删像素数组，不重新分配大数组）。

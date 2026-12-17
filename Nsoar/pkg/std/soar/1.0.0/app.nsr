@@ -151,11 +151,21 @@ fn CssScale(fontSize i64) : i64
 
 fn TextW(text string, fontSize i64) : i64
 {
-    r> text.len() * 8 * CssScale(fontSize)
+    r> TextCells(text) * 8 * CssScale(fontSize)
 }
 
 fn TextH(fontSize i64) : i64
 {
+    r> 8 * CssScale(fontSize)
+}
+
+// TextHH 文本（可能含全角 CJK）的行高：含全角时 16px。
+fn TextHH(text string, fontSize i64) : i64
+{
+    if TextHasWide(text)
+    {
+        r> 16 * CssScale(fontSize)
+    }
     r> 8 * CssScale(fontSize)
 }
 
@@ -187,7 +197,7 @@ fn MeasureNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string) : Sz
     if n.tag == "#text" || (n.children.len() == 0 && n.text != "")
     {
         cw = TextW(n.text, st.font_size)
-        ch = TextH(st.font_size)
+        ch = TextHH(n.text, st.font_size)
     }
     else if n.children.len() > 0
     {
@@ -266,7 +276,7 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y
     if n.tag == "#text" || (n.children.len() == 0 && n.text != "")
     {
         val tw := TextW(n.text, st.font_size)
-        val th := TextH(st.font_size)
+        val th := TextHH(n.text, st.font_size)
         val mut tx := ix
         if st.text_align == 1
         {

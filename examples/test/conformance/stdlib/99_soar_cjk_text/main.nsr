@@ -1,0 +1,54 @@
+// 设计来源: docs/开发流程/GUI/06-M1-实现进展.md（文本按码点 + CJK 16×16 字形）
+// 设计要求: DrawText/MeasureText 按 UTF-8 码点遍历；CJK 全角占 2 格；16×16 字形渲染；未知码点画占位豆腐块
+// 判定点: 宽度=半角格数*8、CJK 行高 16、汉字像素非空、未知码点不空白
+// 回归点: 此前按字节遍历 → 中文完全不显示、宽度按字节算错
+package main
+
+impt "fmt"
+impt "soar"
+
+fn main()
+{
+    val f := soar.BuiltinFont()
+    val mut cv := soar.Canvas.New(64, 32)
+    cv.Clear(soar.Color.Black())
+
+    // 长度与宽度：中文 3 字节/字 → 2 格（16px）
+    fmt.Println(fmt.ToString("中文".len()))
+    val s := cv.MeasureText("中文", f)
+    fmt.Println(fmt.ToString(i64(s.w)) + " " + fmt.ToString(i64(s.h)))
+    val s2 := cv.MeasureText("AB", f)
+    fmt.Println(fmt.ToString(i64(s2.w)) + " " + fmt.ToString(i64(s2.h)))
+
+    // 渲染「中」：非黑像素应占一块（16x16 字形）
+    cv.DrawText(0, 0, "中", f, soar.Color.White())
+    val mut n := 0
+    val mut i := 0
+    for (i < 64 * 32)
+    {
+        if cv.GetPixel(i % 64, i / 64).r != u8(0)
+        {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(n > 20))
+
+    // 未知码点（CJK 扩展 A 的 㐀：全角但无字形）→ 占位豆腐块，不能是空白
+    val mut cv2 := soar.Canvas.New(32, 32)
+    cv2.Clear(soar.Color.Black())
+    val s3 := cv2.MeasureText("㐀", f)
+    fmt.Println(fmt.ToString(i64(s3.w)))
+    cv2.DrawText(0, 0, "㐀", f, soar.Color.White())
+    val mut m := 0
+    i = 0
+    for (i < 32 * 32)
+    {
+        if cv2.GetPixel(i % 32, i / 32).r != u8(0)
+        {
+            m = m + 1
+        }
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(m > 20))
+}

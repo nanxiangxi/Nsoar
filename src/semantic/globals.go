@@ -549,7 +549,7 @@ func (a *Analyzer) evalGlobalConst(gi *GlobalInfo) (*constexpr.Value, error) {
 		if len(stmt.Types) == 1 && stmt.Types[0] != nil {
 			typeName = stmt.Types[0].Value
 		}
-		v, err := a.evalEmbedConst(stmt, typeName)
+		v, err := a.evalEmbedConst(stmt, typeName, gi.File)
 		if err != nil {
 			return nil, err
 		}

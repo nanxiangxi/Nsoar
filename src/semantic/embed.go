@@ -154,7 +154,7 @@ func embedStructOk(t *core.Type) bool {
 //   - string   → KindString，单文件
 //   - []u8     → KindArray（元素 KindInt/u8），单文件
 //   - []T      → KindArray（元素 KindStruct，name/source 字段），多文件
-func (a *Analyzer) evalEmbedConst(stmt *parser.ValStmt, typeName string) (*constexpr.Value, error) {
+func (a *Analyzer) evalEmbedConst(stmt *parser.ValStmt, typeName string, srcFile string) (*constexpr.Value, error) {
 	// 初始化器必须是空值占位（规范 §2）：
 	//   string  → ""
 	//   []u8 / []T → []
@@ -178,7 +178,10 @@ func (a *Analyzer) evalEmbedConst(stmt *parser.ValStmt, typeName string) (*const
 		}
 	}
 
-	files, err := expandEmbedPattern(stmt.EmbedPattern, a.filePath)
+	if srcFile == "" {
+		srcFile = a.filePath
+	}
+	files, err := expandEmbedPattern(stmt.EmbedPattern, srcFile)
 	if err != nil {
 		return nil, err
 	}
