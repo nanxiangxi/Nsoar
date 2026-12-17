@@ -20,17 +20,22 @@ struct Window
     height i64
 }
 
-// WindowSpec 窗口声明：在创建窗口之前确定窗口类型与属性。
-//   framed / resizable / always_on_top 对应「有头（系统默认装饰窗）/ 无头（无系统边框，
-//   标题栏由 soar 自绘）」。默认无头。
+// WindowSpec 窗口声明：创建窗口之前确定窗口类型与属性。
 struct WindowSpec
 {
     title string
     width i64
     height i64
-    framed bool
-    resizable bool
+    x i64
+    y i64
     always_on_top bool
+    frameless bool
+    resizable bool
+    hidden bool
+    min_width i64
+    min_height i64
+    max_width i64
+    max_height i64
 }
 
 fn DefaultWindowSpec() : WindowSpec
@@ -39,17 +44,24 @@ fn DefaultWindowSpec() : WindowSpec
         title: ""
         width: 640
         height: 420
-        framed: false
-        resizable: true
+        x: -1
+        y: -1
         always_on_top: false
+        frameless: false
+        resizable: true
+        hidden: false
+        min_width: 0
+        min_height: 0
+        max_width: 0
+        max_height: 0
     }
 }
 
-// WindowFlags 把 WindowSpec 编成平台位标志：bit0 有头 | bit1 可缩放 | bit2 置顶。
+// WindowFlags 把 WindowSpec 编成平台位标志：bit0 有头 | bit1 可缩放 | bit2 置顶 | bit3 初始隐藏。
 fn WindowFlags(spec WindowSpec) : i64
 {
     val mut f := 0
-    if spec.framed
+    if !spec.frameless
     {
         f = f + 1
     }
@@ -60,6 +72,10 @@ fn WindowFlags(spec WindowSpec) : i64
     if spec.always_on_top
     {
         f = f + 4
+    }
+    if spec.hidden
+    {
+        f = f + 8
     }
     r> f
 }
@@ -77,7 +93,7 @@ fn NewWindowSpec(spec WindowSpec) : Window
     {
         h = 420
     }
-    val handle := __soar_window_create_ex(spec.title, w, h, WindowFlags(spec))
+    val handle := __soar_window_create_full(spec.title, w, h, WindowFlags(spec), spec.x, spec.y, spec.min_width, spec.min_height, spec.max_width, spec.max_height)
     r> Window { handle: handle, width: w, height: h }
 }
 

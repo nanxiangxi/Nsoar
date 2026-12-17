@@ -12,6 +12,7 @@ package soar
 
 intrinsic fn __soar_window_create(title string, w i64, h i64) : i64
 intrinsic fn __soar_window_create_ex(title string, w i64, h i64, flags i64) : i64
+intrinsic fn __soar_window_create_full(title string, w i64, h i64, flags i64, x i64, y i64, minw i64, minh i64, maxw i64, maxh i64) : i64
 intrinsic fn __soar_window_destroy(id i64)
 intrinsic fn __soar_window_set_title(id i64, title string)
 intrinsic fn __soar_window_drag(id i64)

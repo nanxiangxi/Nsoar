@@ -3,6 +3,24 @@ title: 更新记录
 layout: page
 ---
 
+## 开发中（0.1.0-dev）
+
+**soar GUI 标准库（自绘、跨平台）**
+
+- 新增 `soar` 标准库：`view!` 视图语法（解析期展开为 `soar.View<M>`/`soar.Node<M>`）、
+  CSS 子集样式引擎（`css.nsr`，Nsoar 自实现）、`App` 驱动（`Frame<M>` 布局/绘制/命中 → `[]Msg`）。
+- 窗口声明：`WindowSpec`（`title/width/height/x/y/always_on_top/frameless/resizable/hidden/
+  min_width/min_height/max_width/max_height`）+ `view!` 的 `<window>` 属性；有头（系统默认装饰窗）/
+  无头（无边框、自绘标题栏与关闭按钮）；先声明窗口、创建后再绘制内容。
+- 平台层只保留最小 C（`rt_soar.inc`：Win32/X11 窗口、事件泵、位图提交、窗口拖动原语）。
+- 文档：[soar GUI 标准库](stdlib/soar/00-overview.html)（窗口 / view! 与 CSS / App 驱动 子文档）。
+
+**编译器修复**
+
+- 递归泛型结构体特化（`Node<M>` 含 `children []Node<M>`）先登记占位表，避免栈溢出。
+- 跨包泛型调用形参短名与实参规范名按末尾段比较（`View<M>` ↔ `soar.View<Msg>`）。
+- `[]u8` 等窄标量数组克隆步长（DescScalar1/2/4 宽度）；字段链纯值结构体实参改用栈复制，消除每次调用泄漏。
+
 ## v0.0.1 — 2026-12-16
 
 首个公开发布版本。

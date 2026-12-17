@@ -30,6 +30,7 @@ typedef struct NsoarSoarWindow {
     int64_t width;
     int64_t height;
     int closed;
+    int64_t minw, minh, maxw, maxh;
     NsoarSoarEvent q[NSOAR_SOAR_QUEUE];
     int qhead;
     int qtail;
@@ -71,6 +72,14 @@ static LRESULT CALLBACK nsoar_soar_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARA
     if (w == NULL) return DefWindowProcW(hwnd, msg, wp, lp);
 
     switch (msg) {
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* mmi = (MINMAXINFO*)lp;
+        if (w->minw > 0) mmi->ptMinTrackSize.x = (LONG)w->minw;
+        if (w->minh > 0) mmi->ptMinTrackSize.y = (LONG)w->minh;
+        if (w->maxw > 0) mmi->ptMaxTrackSize.x = (LONG)w->maxw;
+        if (w->maxh > 0) mmi->ptMaxTrackSize.y = (LONG)w->maxh;
+        return 0;
+    }
     case WM_CLOSE:
         w->closed = 1;
         nsoar_soar_push(w, 8, 0, 0, 0, 0);
@@ -147,7 +156,7 @@ static void nsoar_soar_register_class(void)
     g_soar_class_registered = 1;
 }
 
-int64_t nsoar_soar_window_create_ex(const char* title, int64_t w, int64_t h, int64_t flags)
+int64_t nsoar_soar_window_create_full(const char* title, int64_t w, int64_t h, int64_t flags, int64_t x, int64_t y, int64_t minw, int64_t minh, int64_t maxw, int64_t maxh)
 {
     nsoar_soar_register_class();
     int slot = -1;
@@ -169,35 +178,37 @@ int64_t nsoar_soar_window_create_ex(const char* title, int64_t w, int64_t h, int
 
     /* 窗口声明 flags：bit0 有头（系统默认装饰窗）| bit1 可缩放 | bit2 置顶。
      * 无头（flags&1==0）用 WS_POPUP，无系统标题栏/边框，标题栏/按钮由 soar 自绘。 */
-    DWORD style = WS_POPUP | WS_VISIBLE;
+    /* flags: bit0 有头（系统装饰）| bit1 可缩放 | bit2 置顶 | bit3 初始隐藏 */
+    DWORD style = WS_POPUP;
     if (flags & 1) {
-        style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+        style = WS_OVERLAPPEDWINDOW;
         if (!(flags & 2)) style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
     }
+    if (!(flags & 8)) style |= WS_VISIBLE;
     DWORD exstyle = (flags & 4) ? WS_EX_TOPMOST : 0;
     int cw = (int)w, ch = (int)h;
-    int cx = 100, cy = 100;
+    int cx = (x >= 0) ? (int)x : CW_USEDEFAULT;
+    int cy = (y >= 0) ? (int)y : CW_USEDEFAULT;
     if (flags & 1) {
         RECT r;
         r.left = 0; r.top = 0; r.right = (LONG)w; r.bottom = (LONG)h;
         AdjustWindowRectEx(&r, style, FALSE, exstyle);
         cw = (int)(r.right - r.left);
         ch = (int)(r.bottom - r.top);
-        cx = CW_USEDEFAULT; cy = CW_USEDEFAULT;
     }
     HWND hwnd = CreateWindowExW(exstyle, L"NsoarSoarWindow", wt, style,
                                 cx, cy, cw, ch,
                                 NULL, NULL, GetModuleHandleW(NULL), win);
     if (hwnd == NULL) return 0;
     win->hwnd = hwnd;
+    win->minw = minw; win->minh = minh; win->maxw = maxw; win->maxh = maxh;
     SetWindowTextW(hwnd, wt);
     RECT cr;
     if (GetClientRect(hwnd, &cr)) {
         win->width = (int64_t)(cr.right - cr.left);
         win->height = (int64_t)(cr.bottom - cr.top);
     }
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
+    if (!(flags & 8)) { ShowWindow(hwnd, SW_SHOW); UpdateWindow(hwnd); }
     return (int64_t)(slot + 1);
 }
 
@@ -493,9 +504,9 @@ static void nsoar_soar_x11_push(NsoarSoarX11Window* w, int64_t code,
     w->qtail = next;
 }
 
-int64_t nsoar_soar_window_create_ex(const char* title, int64_t w, int64_t h, int64_t flags)
+int64_t nsoar_soar_window_create_full(const char* title, int64_t w, int64_t h, int64_t flags, int64_t x, int64_t y, int64_t minw, int64_t minh, int64_t maxw, int64_t maxh)
 {
-    (void)flags; /* X11：有头/无头暂时都按系统默认装饰；无头装饰待接入 */
+    (void)flags; (void)x; (void)y; (void)minw; (void)minh; (void)maxw; (void)maxh; /* X11：有头/无头暂时都按系统默认装饰；无头装饰待接入 */
     if (!nsoar_soar_x11_load()) return 0;
     if (g_x11_dpy == NULL) {
         g_x11_dpy = p_XOpenDisplay(NULL);
@@ -726,12 +737,9 @@ void nsoar_soar_sleep_ms(int64_t ms)
 
 #else /* 非 Windows 非 Linux：空实现（macOS Cocoa 待 M6） */
 
-int64_t nsoar_soar_window_create_ex(const char* title, int64_t w, int64_t h, int64_t flags)
+int64_t nsoar_soar_window_create_full(const char* title, int64_t w, int64_t h, int64_t flags, int64_t x, int64_t y, int64_t minw, int64_t minh, int64_t maxw, int64_t maxh)
 {
-    (void)title;
-    (void)w;
-    (void)h;
-    (void)flags;
+    (void)title; (void)w; (void)h; (void)flags; (void)x; (void)y; (void)minw; (void)minh; (void)maxw; (void)maxh;
     return 0;
 }
 void nsoar_soar_window_destroy(int64_t id) { (void)id; }
@@ -755,7 +763,12 @@ void nsoar_soar_sleep_ms(int64_t ms) { (void)ms; }
 
 #endif
 
-/* 兼容旧入口：默认无头（flags = 0）。详见 nsoar_soar_window_create_ex。 */
+int64_t nsoar_soar_window_create_ex(const char* title, int64_t w, int64_t h, int64_t flags)
+{
+    return nsoar_soar_window_create_full(title, w, h, flags, -1, -1, 0, 0, 0, 0);
+}
+
+/* 兼容旧入口：默认无头（flags = 0）。 */
 int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
 {
     return nsoar_soar_window_create_ex(title, w, h, 0);

@@ -32,9 +32,15 @@ struct Node<M>
     on_click M
     has_input bool
     on_input fn(string) : M
-    framed bool
+    frameless bool
     resizable bool
     always_on_top bool
+    x i64
+    y i64
+    min_width i64
+    min_height i64
+    max_width i64
+    max_height i64
     children []Node<M>
 }
 

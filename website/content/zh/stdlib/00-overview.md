@@ -2,7 +2,7 @@
 title: 标准库
 ---
 
-Nsoar 标准库随编译器分发，共 28 个包，用 `impt` 导入：
+Nsoar 标准库随编译器分发，共 29 个包，用 `impt` 导入：
 
 ```nsr
 impt "fmt"
@@ -21,6 +21,7 @@ impt "json"
 | [json](json.html) | JSON 解析与序列化 |
 | [sort](sort.html) | 排序 |
 | [slices](slices.html) | 切片辅助：`Contains` / `Index` / `Min` / `Max` / `Reverse` |
+| [soar](soar/00-overview.html) | **自绘 GUI 框架**（view! + CSS 子集 + WindowSpec）→ [子文档](soar/00-overview.html) |
 | [math](math.html) | 数学函数 |
 | [time](time.html) | 时间与日期 |
 | [net](net.html) | TCP / UDP |
