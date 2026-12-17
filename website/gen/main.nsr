@@ -377,6 +377,7 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
             h = h + "<li class=\"back\"><a href=\"" + base + backHref + "\">← " + htmlEscape(dirLabel(parent, lang)) + "</a></li>
 "
         }
+        val mut lastRelDir := ""
         for idx, p in PagePaths
         {
             if sectionAt(idx) != section
@@ -385,21 +386,38 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
             }
             if idx >= 0
             {
-                if idx < PageTitles.len()
+                if idx < PageHrefs.len()
                 {
-                    if idx < PageHrefs.len()
+                    val up := os.LocalToUtf8(p)
+                    val d := pathDirOf(up)
+                    val relDir := strlib.TrimPrefix(d, section)
+                    if relDir != lastRelDir
                     {
-                        val up := os.LocalToUtf8(p)
-                        if up == curUpLocal
+                        if relDir.len() > 0
                         {
-                            h = h + "<li><a class=\"active\" href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
+                            val gname := strlib.TrimPrefix(relDir, "/")
+                            if gname.len() > 0
+                            {
+                                h = h + "<li class=\"group\">" + htmlEscape(dirLabel(pathBaseOf(gname), lang)) + "</li>
 "
+                            }
                         }
-                        else
-                        {
-                            h = h + "<li><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(PageTitles[idx]) + "</a></li>
+                        lastRelDir = relDir
+                    }
+                    val mut cls := ""
+                    if relDir.len() > 0
+                    {
+                        cls = " class=\"sub\""
+                    }
+                    if up == curUpLocal
+                    {
+                        h = h + "<li" + cls + "><a class=\"active\" href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(pageTitleAt(idx, up)) + "</a></li>
 "
-                        }
+                    }
+                    else
+                    {
+                        h = h + "<li" + cls + "><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(pageTitleAt(idx, up)) + "</a></li>
+"
                     }
                 }
             }
@@ -438,7 +456,7 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
                     {
                         if idx < PageTitles.len()
                         {
-                            h = h + "<li><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(dirLabel(ds, lang)) + "</a></li>
+                            h = h + "<li class=\"sub\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(dirLabel(ds, lang)) + "</a></li>
 "
                         }
                     }

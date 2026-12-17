@@ -16,7 +16,7 @@ title: 概述
 
 | 文档 | 内容 |
 |---|---|
-| [窗口](01-window.md) | `WindowSpec`、`view!` 的 `<window>` 声明、有头/无头、属性表 |
+| [窗口](01_窗口/00-窗口选项.md) | `WindowSpec`、`view!` 的 `<window>` 声明、有头/无头、属性表 |
 | [view! 与 CSS](02-view-css.md) | 视图语法、事件属性、组件、CSS 子集 |
 | [App 驱动](03-app.md) | `NewApp`、`Frame<M>` 流程、事件循环 |
 
