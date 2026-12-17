@@ -1,68 +1,84 @@
 // ============================================================================
-// soar window demo —— 可运行示例（M3：Win32 / X11 窗口 + 自绘控件）
+// soar GUI demo —— view! + CSS（v3 设计：样式表完成画面，代码只写组件）
 //
-// 构建/运行:
 //   nsoar run examples/soar/window/main.nsr
 //
-// 演示：soar.Input（事件 → 输入快照）、soar.Theme、基础控件
-// （Button / Checkbox / TextBox / Slider / ProgressBar / Label / Heading）。
-// 点窗口关闭按钮退出。
+// Model.view() 用 view! 声明视图树；外观全部由 app.css 决定。
 // ============================================================================
 package main
 
 impt "fmt"
 impt "soar"
 
+embed("app.css")
+val appCss string = ""
+
+enum Msg
+{
+    Inc
+    Dec
+}
+
+struct Model
+{
+    count i64
+}
+
+impl Model
+{
+    fn self view() : soar.View<Msg>
+    {
+        r> view! {
+            <window class="window">
+                <div class="root">
+                    <label class="title">Nsoar GUI</label>
+                    <label class="subtitle">view! + CSS + components</label>
+                    <div class="card">
+                        <label class="count">Count: {fmt.ToString(self.count)}</label>
+                        <row class="buttons">
+                            <button class="primary" on_click={Msg.Inc}>+1</button>
+                            <button on_click={Msg.Dec}>-1</button>
+                        </row>
+                    </div>
+                </div>
+            </window>
+        }
+    }
+
+    fn self mut update(msg Msg)
+    {
+        match msg
+        {
+            Msg.Inc => { self.count = self.count + 1 }
+            Msg.Dec => { self.count = self.count - 1 }
+        }
+    }
+}
+
 fn main()
 {
-    val mut win := soar.NewWindow("Soar Widgets Demo", 640, 420)
-    if !win.Valid()
+    val mut m := Model { count: 0 }
+    val mut app := soar.NewApp(soar.AppOptions {
+        title: "Soar Counter (view! + CSS)"
+        width: 480
+        height: 320
+        style: appCss
+    })
+    if !app.IsOpen()
     {
         fmt.Println("无法创建窗口（当前平台未实现图形后端或无显示环境）")
         r>
     }
-    val th := soar.ThemeDark()
-    val mut cv := soar.Canvas.New(win.Width(), win.Height())
-    val mut inp := soar.NewInput()
-    val mut clicks := 0
-    val mut enabled := false
-    val mut name := ""
-    val mut volume := 0.25
-    for win.IsOpen()
+    for app.IsOpen()
     {
-        inp.BeginFrame()
-        inp.Pump(win)
-
-        cv.Clear(th.bg)
-        cv.Panel(24, 24, 592, 372, th)
-        cv.Heading(48, 44, "Soar Widgets", th)
-        cv.LabelMuted(48, 76, "Immediate-mode widgets on a self-drawn Canvas", th)
-
-        if cv.Button(48, 108, 160, 40, "Click me", inp, th)
+        app.BeginFrame()
+        val msgs := soar.Frame(app, m.view())
+        for msg in msgs
         {
-            clicks = clicks + 1
+            m.update(msg)
         }
-        cv.Label(228, 122, "clicks: " + fmt.ToString(clicks), th)
-
-        cv.Checkbox(48, 170, "Enable feature", enabled, inp, th)
-        val mut state_text := "off"
-        if enabled
-        {
-            state_text = "on"
-        }
-        cv.LabelMuted(300, 176, "state: " + state_text, th)
-
-        cv.Label(48, 210, "name:", th)
-        name = cv.TextBox(110, 204, 300, 32, name, inp, th)
-
-        cv.Label(48, 262, "volume:", th)
-        cv.Slider(120, 272, 300, volume, 0.0, 1.0, inp, th)
-
-        cv.ProgressBar(48, 318, 540, 14, volume, th)
-        cv.LabelMuted(48, 350, "typed: [" + name + "]", th)
-
-        win.Present(cv)
+        app.Present()
         soar.SleepMs(16)
     }
-    win.Close()
+    app.Close()
 }

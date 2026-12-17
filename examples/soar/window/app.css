@@ -1,0 +1,58 @@
+/* soar GUI demo 样式表（CSS 子集） */
+:root {
+    --bg: #ffffff;
+    --panel: #1e2530;
+    --accent: #3b82f6;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+}
+
+window {
+    background-color: var(--bg);
+    padding: 24px;
+}
+
+.root {
+    gap: 8px;
+}
+
+.title {
+    color: var(--text);
+    font-size: 24px;
+}
+
+.subtitle {
+    color: var(--muted);
+    font-size: 8px;
+}
+
+.card {
+    background-color: var(--panel);
+    border-radius: 12px;
+    padding: 20px;
+    gap: 16px;
+    border: 1px solid #334155;
+}
+
+.count {
+    color: var(--text);
+    font-size: 16px;
+}
+
+.buttons {
+    flex-direction: row;
+    gap: 12px;
+}
+
+button {
+    background-color: #334155;
+    color: var(--text);
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-size: 16px;
+}
+
+.primary {
+    background-color: var(--accent);
+    color: white;
+}

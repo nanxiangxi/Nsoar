@@ -45,6 +45,10 @@ type Parser struct {
 	// 一个 RIGHT_SHIFT 关闭两层：内层消费整个 token，把多出来的这一层记在这里，
 	// 由外层 closeGenericArgs 立刻取走（D304）。
 	pendingGT int
+	// view! 展开上下文：当前函数返回类型里的消息类型 M（如 soar.View<Msg> → "Msg"）
+	// 与根种类（"View" / "Node"）。空 = 当前不在可展开 view! 的函数体里。
+	viewMsgType string
+	viewKind    string
 }
 
 // Parse 将 Token 序列解析为 AST

@@ -1,0 +1,42 @@
+package soar
+
+// ============================================================================
+// view.nsr —— 视图树类型（soar GUI v3：view! 语法 + CSS）
+//
+//   view! { <div class="root">...</div> }
+// 在解析期直接展开为：
+//   soar.View<M> { nodes: [ soar.Node<M> { tag: "div", cls: "root", children: [...] } ] }
+//
+// Node<M> 是视图树节点：tag 为内置标签（div/row/label/button/…）或 "#text"
+// （文本节点）。事件属性以 M 值保存（on_click），输入回调保存为 fn(string) : M。
+// children 在最终树里允许为空（[]Node<M> 零值）。
+// ============================================================================
+
+struct Node<M>
+{
+    tag string
+    text string
+    id string
+    cls string
+    style string
+    value string
+    placeholder string
+    title string
+    name string
+    width i64
+    height i64
+    checked bool
+    disabled bool
+    hidden bool
+    has_click bool
+    on_click M
+    has_input bool
+    on_input fn(string) : M
+    children []Node<M>
+}
+
+// View<M> 是 view 函数的返回根：顶层节点集合（可多个 window）。
+struct View<M>
+{
+    nodes []Node<M>
+}

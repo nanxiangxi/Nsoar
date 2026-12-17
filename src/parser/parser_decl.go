@@ -371,7 +371,11 @@ func (p *Parser) parseFnStmt() *FnStmt {
 
 	// 函数体（单行或多行均可，见 block_syntax.md §3）
 	if p.curIs(lexer.LBRACE) {
+		// view! 的展开需要知道返回类型的消息参数 M（soar.View<Msg> / soar.Node<Msg>）。
+		savedMsg, savedKind := p.viewMsgType, p.viewKind
+		p.viewMsgType, p.viewKind = viewReturnTypeParam(stmt.ReturnTypes)
 		stmt.Body = p.parseBlockStmtOpt(false, "fn")
+		p.viewMsgType, p.viewKind = savedMsg, savedKind
 	}
 
 	return stmt

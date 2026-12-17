@@ -176,6 +176,12 @@ func (p *Parser) parseIdentifier() Expr {
 	}
 	p.nextToken()
 
+	// view! { ... } —— JSX 风格视图语法（解析期展开为 soar.View<M>/Node<M> 表达式）
+	if node.Value == "view" && p.curIs(lexer.NOT) && p.peekIs(lexer.LBRACE) {
+		p.nextToken() // 跳过 !
+		return p.parseViewExpr(node.GetPos())
+	}
+
 	// 检查泛型类型参数: Result<int>
 	// 只在 < 后面紧跟类型名时才解析为泛型
 	parsedGenericArgs := false

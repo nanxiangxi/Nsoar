@@ -1,0 +1,882 @@
+package soar
+
+impt "strlib"
+
+// ============================================================================
+// css.nsr —— CSS 子集样式表：解析 / 选择器匹配 / 级联（soar GUI v3）
+//
+// 支持（MVP）：
+//   - 选择器：tag、.class、#id、复合（tag.class#id）、后代（A B）、*；
+//     `:root` 变量 `--name: value;` + `var(--name[, fallback])`；
+//     `@media` 等 at-rule 先跳过（不支持）。
+//   - 属性：background-color/background、color、font-size、padding(-*)、gap、
+//     flex-direction、justify-content、align-items、width、height、
+//     border-radius、border/border-width/border-color、flex-grow、display、
+//     text-align。
+//   - 优先级：id(100) > class(10) > tag(1)；同优先级按源码顺序；
+//     内联 style 属性最后应用（最高优先级）。
+//   - 继承：color、font-size。
+// ============================================================================
+
+struct CssSheet
+{
+    sels []string
+    specs []i64
+    orders []i64
+    dstart []i64
+    dend []i64
+    props []string
+    vals []string
+    vnames []string
+    vvals []string
+}
+
+// ---- 字符/字符串小工具 ----
+
+fn CssSkipWs(s string, i i64) : i64
+{
+    val n := s.len()
+    val mut k := i
+    val mut go := true
+    for go
+    {
+        if k >= n
+        {
+            go = false
+        }
+        else
+        {
+            val c := strlib.ByteAt(s, k)
+            if c == 32 || c == 9 || c == 10 || c == 13
+            {
+                k = k + 1
+            }
+            else if c == 47 && k + 1 < n && strlib.ByteAt(s, k + 1) == 42
+            {
+                k = k + 2
+                val mut end := k
+                val mut found := false
+                for (end + 1 < n && !found)
+                {
+                    if strlib.ByteAt(s, end) == 42 && strlib.ByteAt(s, end + 1) == 47
+                    {
+                        found = true
+                    }
+                    else
+                    {
+                        end = end + 1
+                    }
+                }
+                if found
+                {
+                    k = end + 2
+                }
+                else
+                {
+                    k = n
+                }
+            }
+            else
+            {
+                go = false
+            }
+        }
+    }
+    r> k
+}
+
+fn CssPx(s string) : i64
+{
+    val t := strlib.TrimSpace(s)
+    if t.len() >= 2 && strlib.EndsWith(t, "px")
+    {
+        r> strlib.ToInt(strlib.SubStr(t, 0, t.len() - 2))
+    }
+    if t.len() >= 1 && strlib.EndsWith(t, "%")
+    {
+        r> 0
+    }
+    if t == "auto"
+    {
+        r> 0
+    }
+    r> strlib.ToInt(t)
+}
+
+fn CssHexVal(c i64) : i64
+{
+    if c >= 48 && c <= 57
+    {
+        r> c - 48
+    }
+    if c >= 97 && c <= 102
+    {
+        r> c - 87
+    }
+    if c >= 65 && c <= 70
+    {
+        r> c - 55
+    }
+    r> -1
+}
+
+fn CssHex2(s string, pos i64) : i64
+{
+    r> CssHexVal(strlib.ByteAt(s, pos)) * 16 + CssHexVal(strlib.ByteAt(s, pos + 1))
+}
+
+fn CssParseColor(s string) : Color
+{
+    val t := strlib.TrimSpace(s)
+    if t.len() == 0
+    {
+        r> Color.Transparent()
+    }
+    if strlib.StartsWith(t, "#")
+    {
+        if t.len() == 4
+        {
+            r> Color.RGB(CssHexVal(strlib.ByteAt(t, 1)) * 17 + 0, CssHexVal(strlib.ByteAt(t, 2)) * 17, CssHexVal(strlib.ByteAt(t, 3)) * 17)
+        }
+        if t.len() == 7
+        {
+            r> Color.RGB(CssHex2(t, 1), CssHex2(t, 3), CssHex2(t, 5))
+        }
+        if t.len() == 9
+        {
+            r> Color.RGBA(CssHex2(t, 1), CssHex2(t, 3), CssHex2(t, 5), CssHex2(t, 7))
+        }
+        r> Color.Black()
+    }
+    if t == "white"
+    {
+        r> Color.White()
+    }
+    if t == "black"
+    {
+        r> Color.Black()
+    }
+    if t == "transparent"
+    {
+        r> Color.Transparent()
+    }
+    if strlib.StartsWith(t, "rgb(") || strlib.StartsWith(t, "rgba(")
+    {
+        val lp := strlib.IndexByte(t, 40)
+        val rp := strlib.LastIndexByte(t, 41)
+        if lp >= 0 && rp > lp
+        {
+            val inner := strlib.SubStr(t, lp + 1, rp - lp - 1)
+            val parts := strlib.Split(inner, ",")
+            if parts.len() >= 3
+            {
+                val rr := strlib.ToInt(strlib.TrimSpace(parts[0]))
+                val gg := strlib.ToInt(strlib.TrimSpace(parts[1]))
+                val bb := strlib.ToInt(strlib.TrimSpace(parts[2]))
+                if parts.len() >= 4
+                {
+                    val aa := strlib.ToInt(strlib.TrimSpace(parts[3]))
+                    r> Color.RGBA(rr, gg, bb, aa)
+                }
+                r> Color.RGB(rr, gg, bb)
+            }
+        }
+    }
+    r> Color.Black()
+}
+
+fn CssResolveVar(v string, sheet CssSheet) : string
+{
+    val idx := strlib.Index(v, "var(")
+    if idx < 0
+    {
+        r> v
+    }
+    val close := strlib.IndexByte(v, 41)
+    if close < 0
+    {
+        r> v
+    }
+    val inner := strlib.TrimSpace(strlib.SubStr(v, idx + 4, close - idx - 4))
+    val mut namev := inner
+    val mut fallback := ""
+    val comma := strlib.IndexByte(inner, 44)
+    if comma >= 0
+    {
+        namev = strlib.TrimSpace(strlib.SubStr(inner, 0, comma))
+        fallback = strlib.TrimSpace(strlib.SubStr(inner, comma + 1, inner.len() - comma - 1))
+    }
+    val mut out := fallback
+    val mut i := 0
+    for (i < sheet.vnames.len())
+    {
+        if sheet.vnames[i] == namev
+        {
+            out = sheet.vvals[i]
+        }
+        i = i + 1
+    }
+    r> strlib.SubStr(v, 0, idx) + out + strlib.SubStr(v, close + 1, v.len() - close - 1)
+}
+
+// ---- 解析 ----
+
+// CssParseDeclsInto 解析声明块（不透明原语：直接追加到 props/vals 数组）。
+fn CssParseDeclsInto(block string, mut props []string, mut vals []string)
+{
+    val n := block.len()
+    val mut i := 0
+    for (i < n)
+    {
+        i = CssSkipWs(block, i)
+        for (i < n && strlib.ByteAt(block, i) == 59)
+        {
+            i = i + 1
+            i = CssSkipWs(block, i)
+        }
+        if i >= n
+        {
+            break
+        }
+        val start := i
+        for (i < n && strlib.ByteAt(block, i) != 59)
+        {
+            i = i + 1
+        }
+        val piece := strlib.SubStr(block, start, i - start)
+        val colon := strlib.IndexByte(piece, 58)
+        if colon > 0
+        {
+            val prop := strlib.TrimSpace(strlib.SubStr(piece, 0, colon))
+            val vv := strlib.TrimSpace(strlib.SubStr(piece, colon + 1, piece.len() - colon - 1))
+            props.push(prop)
+            vals.push(vv)
+        }
+        if i < n
+        {
+            i = i + 1
+        }
+    }
+}
+
+// ParseCss 解析样式表文本（规则与声明平铺成并行数组，避开结构体 push 的缺陷）。
+fn ParseCss(src string) : CssSheet
+{
+    val mut sels []string = []
+    val mut specs []i64 = []
+    val mut orders []i64 = []
+    val mut dstart []i64 = []
+    val mut dend []i64 = []
+    val mut props []string = []
+    val mut vals []string = []
+    val mut vnames []string = []
+    val mut vvals []string = []
+    val n := src.len()
+    val mut i := 0
+    val mut order := 0
+    for (i < n)
+    {
+        i = CssSkipWs(src, i)
+        if i >= n
+        {
+            break
+        }
+        val start := i
+        for (i < n && strlib.ByteAt(src, i) != 123)
+        {
+            i = i + 1
+        }
+        if i >= n
+        {
+            break
+        }
+        val prelude := strlib.TrimSpace(strlib.SubStr(src, start, i - start))
+        val blockStart := i + 1
+        i = i + 1
+        val mut depth := 1
+        for (depth > 0 && i < n)
+        {
+            val c := strlib.ByteAt(src, i)
+            if c == 123
+            {
+                depth = depth + 1
+            }
+            if c == 125
+            {
+                depth = depth - 1
+            }
+            i = i + 1
+        }
+        val mut blockEnd := i - 1
+        if depth != 0 || blockEnd < blockStart
+        {
+            blockEnd = n
+        }
+        val block := strlib.SubStr(src, blockStart, blockEnd - blockStart)
+        if prelude.len() == 0
+        {
+            continue
+        }
+        if strlib.StartsWith(prelude, "@")
+        {
+            continue
+        }
+        if prelude == ":root"
+        {
+            val mut tprops []string = []
+            val mut tvals []string = []
+            CssParseDeclsInto(block, tprops, tvals)
+            val mut q := 0
+            for (q < tprops.len())
+            {
+                if strlib.StartsWith(tprops[q], "--")
+                {
+                    vnames.push(tprops[q])
+                    vvals.push(tvals[q])
+                }
+                q = q + 1
+            }
+            continue
+        }
+        val ds := props.len()
+        CssParseDeclsInto(block, props, vals)
+        val de := props.len()
+        val ss := strlib.Split(prelude, ",")
+        for s0 in ss
+        {
+            val sel := strlib.TrimSpace(s0)
+            if sel.len() == 0
+            {
+                continue
+            }
+            sels.push(sel)
+            specs.push(CssSpec(sel))
+            orders.push(order)
+            dstart.push(ds)
+            dend.push(de)
+            order = order + 1
+        }
+    }
+    r> CssSheet {
+        sels: sels
+        specs: specs
+        orders: orders
+        dstart: dstart
+        dend: dend
+        props: props
+        vals: vals
+        vnames: vnames
+        vvals: vvals
+    }
+}
+
+// ---- 选择器 ----
+
+fn CssHasClass(cls string, name string) : bool
+{
+    if cls.len() == 0
+    {
+        r> false
+    }
+    for c in strlib.Fields(cls)
+    {
+        if c == name
+        {
+            r> true
+        }
+    }
+    r> false
+}
+
+// CssDesc 节点的匹配描述串：tag \x1e id \x1e cls
+fn CssDesc(tag string, id string, cls string) : string
+{
+    r> tag + "\x1e" + id + "\x1e" + cls
+}
+
+// CssMatchPart 单个复合选择器（如 div.card#main）是否匹配节点描述。
+fn CssMatchPart(part string, desc string) : bool
+{
+    val d := strlib.Split(desc, "\x1e")
+    if d.len() < 3
+    {
+        r> false
+    }
+    val tag := d[0]
+    val id := d[1]
+    val cls := d[2]
+    val n := part.len()
+    val mut i := 0
+    val mut any := false
+    for (i < n)
+    {
+        val c := strlib.ByteAt(part, i)
+        if c == 35
+        {
+            val mut j := i + 1
+            for (j < n && strlib.ByteAt(part, j) != 46 && strlib.ByteAt(part, j) != 35)
+            {
+                j = j + 1
+            }
+            val namev := strlib.SubStr(part, i + 1, j - i - 1)
+            if id != namev
+            {
+                r> false
+            }
+            any = true
+            i = j
+        }
+        else if c == 46
+        {
+            val mut j := i + 1
+            for (j < n && strlib.ByteAt(part, j) != 46 && strlib.ByteAt(part, j) != 35)
+            {
+                j = j + 1
+            }
+            val namev := strlib.SubStr(part, i + 1, j - i - 1)
+            if !CssHasClass(cls, namev)
+            {
+                r> false
+            }
+            any = true
+            i = j
+        }
+        else
+        {
+            val mut j := i
+            for (j < n && strlib.ByteAt(part, j) != 46 && strlib.ByteAt(part, j) != 35)
+            {
+                j = j + 1
+            }
+            val namev := strlib.SubStr(part, i, j - i)
+            if namev != "*" && namev != tag
+            {
+                r> false
+            }
+            any = true
+            i = j
+        }
+    }
+    r> any
+}
+
+// CssMatchSel 匹配选择器（支持后代组合 A B）。anc 为祖先描述串（根→父）。
+fn CssMatchSel(sel string, desc string, anc []string) : bool
+{
+    val parts := strlib.Fields(sel)
+    if parts.len() == 0
+    {
+        r> false
+    }
+    if !CssMatchPart(parts[parts.len() - 1], desc)
+    {
+        r> false
+    }
+    if parts.len() == 1
+    {
+        r> true
+    }
+    val mut pi := parts.len() - 2
+    val mut ai := anc.len() - 1
+    for (pi >= 0 && ai >= 0)
+    {
+        if CssMatchPart(parts[pi], anc[ai])
+        {
+            pi = pi - 1
+        }
+        ai = ai - 1
+    }
+    r> pi < 0
+}
+
+// CssSpec 选择器优先级（id*100 + class*10 + tag）。
+fn CssSpec(sel string) : i64
+{
+    val parts := strlib.Fields(sel)
+    val mut ids := 0
+    val mut cls := 0
+    val mut tags := 0
+    for p in parts
+    {
+        val n := p.len()
+        val mut i := 0
+        val mut first := true
+        for (i < n)
+        {
+            val c := strlib.ByteAt(p, i)
+            if c == 35
+            {
+                ids = ids + 1
+                first = false
+                i = i + 1
+            }
+            else if c == 46
+            {
+                cls = cls + 1
+                first = false
+                i = i + 1
+            }
+            else if c == 58
+            {
+                first = false
+                for (i < n && strlib.ByteAt(p, i) != 46 && strlib.ByteAt(p, i) != 35)
+                {
+                    i = i + 1
+                }
+            }
+            else
+            {
+                if first
+                {
+                    tags = tags + 1
+                    first = false
+                }
+                for (i < n && strlib.ByteAt(p, i) != 46 && strlib.ByteAt(p, i) != 35 && strlib.ByteAt(p, i) != 58)
+                {
+                    i = i + 1
+                }
+            }
+        }
+    }
+    r> ids * 100 + cls * 10 + tags
+}
+
+// ---- 计算样式 ----
+
+fn CssSetColor(mut c Color, v Color)
+{
+    c.r = v.r
+    c.g = v.g
+    c.b = v.b
+    c.a = v.a
+}
+
+struct Style
+{
+    bg Color
+    has_bg bool
+    fg Color
+    has_fg bool
+    font_size i64
+    pad_t i64
+    pad_r i64
+    pad_b i64
+    pad_l i64
+    gap i64
+    flex_row bool
+    justify i64
+    align i64
+    width i64
+    height i64
+    radius i64
+    border_w i64
+    border_color Color
+    has_border bool
+    flex_grow i64
+    display_none bool
+    text_align i64
+}
+
+fn DefaultStyle() : Style
+{
+    r> Style {
+        bg: Color.Transparent()
+        has_bg: false
+        fg: Color.RGB(226, 232, 240)
+        has_fg: true
+        font_size: 16
+        pad_t: 0
+        pad_r: 0
+        pad_b: 0
+        pad_l: 0
+        gap: 0
+        flex_row: false
+        justify: 0
+        align: 0
+        width: 0
+        height: 0
+        radius: 0
+        border_w: 0
+        border_color: Color.Transparent()
+        has_border: false
+        flex_grow: 0
+        display_none: false
+        text_align: 0
+    }
+}
+
+fn CssApplyDecl(mut st Style, prop string, value string, sheet CssSheet)
+{
+    val p := strlib.TrimSpace(prop)
+    val vv := CssResolveVar(strlib.TrimSpace(value), sheet)
+    if p == "background-color" || p == "background"
+    {
+        val cbg := CssParseColor(vv)
+        CssSetColor(st.bg, cbg)
+        st.has_bg = true
+    }
+    if p == "color"
+    {
+        val cc := CssParseColor(vv)
+        CssSetColor(st.fg, cc)
+        st.has_fg = true
+    }
+    if p == "font-size"
+    {
+        st.font_size = CssPx(vv)
+    }
+    if p == "padding"
+    {
+        val fs := strlib.Fields(vv)
+        if fs.len() == 1
+        {
+            val a := CssPx(fs[0])
+            st.pad_t = a
+            st.pad_r = a
+            st.pad_b = a
+            st.pad_l = a
+        }
+        if fs.len() == 2
+        {
+            val a := CssPx(fs[0])
+            val b := CssPx(fs[1])
+            st.pad_t = a
+            st.pad_b = a
+            st.pad_l = b
+            st.pad_r = b
+        }
+        if fs.len() == 3
+        {
+            st.pad_t = CssPx(fs[0])
+            st.pad_l = CssPx(fs[1])
+            st.pad_r = CssPx(fs[1])
+            st.pad_b = CssPx(fs[2])
+        }
+        if fs.len() >= 4
+        {
+            st.pad_t = CssPx(fs[0])
+            st.pad_r = CssPx(fs[1])
+            st.pad_b = CssPx(fs[2])
+            st.pad_l = CssPx(fs[3])
+        }
+    }
+    if p == "padding-top"
+    {
+        st.pad_t = CssPx(vv)
+    }
+    if p == "padding-right"
+    {
+        st.pad_r = CssPx(vv)
+    }
+    if p == "padding-bottom"
+    {
+        st.pad_b = CssPx(vv)
+    }
+    if p == "padding-left"
+    {
+        st.pad_l = CssPx(vv)
+    }
+    if p == "gap"
+    {
+        st.gap = CssPx(vv)
+    }
+    if p == "flex-direction"
+    {
+        st.flex_row = vv == "row"
+    }
+    if p == "justify-content"
+    {
+        if vv == "center"
+        {
+            st.justify = 1
+        }
+        else if vv == "end"
+        {
+            st.justify = 2
+        }
+        else if vv == "space-between"
+        {
+            st.justify = 3
+        }
+        else
+        {
+            st.justify = 0
+        }
+    }
+    if p == "align-items"
+    {
+        if vv == "center"
+        {
+            st.align = 1
+        }
+        else if vv == "end"
+        {
+            st.align = 2
+        }
+        else
+        {
+            st.align = 0
+        }
+    }
+    if p == "width"
+    {
+        st.width = CssPx(vv)
+    }
+    if p == "height"
+    {
+        st.height = CssPx(vv)
+    }
+    if p == "border-radius"
+    {
+        st.radius = CssPx(vv)
+    }
+    if p == "border"
+    {
+        val fs := strlib.Fields(vv)
+        if fs.len() >= 1
+        {
+            st.border_w = CssPx(fs[0])
+            st.has_border = st.border_w > 0
+        }
+        for f in fs
+        {
+            if strlib.StartsWith(f, "#") || strlib.StartsWith(f, "rgb")
+            {
+                val cbd := CssParseColor(f)
+        CssSetColor(st.border_color, cbd)
+            }
+        }
+    }
+    if p == "border-width"
+    {
+        st.border_w = CssPx(vv)
+        st.has_border = st.border_w > 0
+    }
+    if p == "border-color"
+    {
+        val cbd2 := CssParseColor(vv)
+        CssSetColor(st.border_color, cbd2)
+        st.has_border = true
+    }
+    if p == "flex-grow"
+    {
+        st.flex_grow = strlib.ToInt(vv)
+    }
+    if p == "display"
+    {
+        st.display_none = vv == "none"
+    }
+    if p == "text-align"
+    {
+        if vv == "center"
+        {
+            st.text_align = 1
+        }
+        else if vv == "right"
+        {
+            st.text_align = 2
+        }
+        else
+        {
+            st.text_align = 0
+        }
+    }
+}
+
+// CssApplyDeclBlock 解析并应用一段内联 style 声明。
+fn CssApplyDeclBlock(mut st Style, block string, sheet CssSheet)
+{
+    val mut iprops []string = []
+    val mut ivals []string = []
+    CssParseDeclsInto(block, iprops, ivals)
+    val mut i := 0
+    for (i < iprops.len())
+    {
+        CssApplyDecl(st, iprops[i], ivals[i], sheet)
+        i = i + 1
+    }
+}
+
+// ResolveStyle0 计算节点样式：继承 → 匹配规则级联（按优先级/顺序）→ 内联 style。
+fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bool, mut sheet CssSheet, parent Style, anc []string) : Style
+{
+    val mut st Style = DefaultStyle()
+    st.fg = parent.fg
+    st.has_fg = parent.has_fg
+    st.font_size = parent.font_size
+
+    val desc := CssDesc(tag, id, cls)
+    val mut idx []i64 = []
+    val mut i := 0
+    for (i < sheet.sels.len())
+    {
+        if CssMatchSel(sheet.sels[i], desc, anc)
+        {
+            idx.push(i)
+        }
+        i = i + 1
+    }
+    // 按 (spec, order) 升序（插入排序）
+    val mut k := 1
+    for (k < idx.len())
+    {
+        val cur := idx[k]
+        val mut j := k - 1
+        val cr := sheet.specs[cur]
+        val co := sheet.orders[cur]
+        for (j >= 0)
+        {
+            val pr := sheet.specs[idx[j]]
+            val po := sheet.orders[idx[j]]
+            val mut before := false
+            if pr > cr
+            {
+                before = true
+            }
+            else if pr == cr && po > co
+            {
+                before = true
+            }
+            if !before
+            {
+                break
+            }
+            idx[j + 1] = idx[j]
+            j = j - 1
+        }
+        idx[j + 1] = cur
+        k = k + 1
+    }
+    for ii in idx
+    {
+        val ds := sheet.dstart[ii]
+        val de := sheet.dend[ii]
+        val mut q := ds
+        for (q < de)
+        {
+            CssApplyDecl(st, sheet.props[q], sheet.vals[q], sheet)
+            q = q + 1
+        }
+    }
+    if inlStyle != ""
+    {
+        CssApplyDeclBlock(st, inlStyle, sheet)
+    }
+    if disabled
+    {
+        if st.has_bg
+        {
+            val cdis := st.bg.WithAlpha(110)
+            CssSetColor(st.bg, cdis)
+        }
+        val cdis2 := st.fg.WithAlpha(120)
+        CssSetColor(st.fg, cdis2)
+    }
+    r> st
+}
+
+// ResolveStyle 泛型包装：把 Node<M> 的字段交给非泛型的 ResolveStyle0。
+fn ResolveStyle<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string) : Style
+{
+    r> ResolveStyle0(n.tag, n.id, n.cls, n.style, n.disabled, sheet, parent, anc)
+}

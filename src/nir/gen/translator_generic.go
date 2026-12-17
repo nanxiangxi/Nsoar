@@ -1176,6 +1176,15 @@ func (t *Translator) specializeStruct(baseName string, typeArgs []string) {
 		return
 	}
 
+	// 递归泛型结构体防护（如 Node<M> 的 children []Node<M>）：字段类型解析
+	// 会再次进入 specializeStruct → 必须先登记占位表，否则无限递归栈溢出。
+	t.structFields[canonical] = map[string]string{}
+	t.structFieldIndices[canonical] = map[string]int{}
+	t.typeNames[canonical] = canonical
+	t.structFields[specializedName] = map[string]string{}
+	t.structFieldIndices[specializedName] = map[string]int{}
+	t.typeNames[specializedName] = canonical
+
 	// 替换字段类型中的类型参数
 	fields := make(map[string]string)
 	fieldIndices := make(map[string]int)

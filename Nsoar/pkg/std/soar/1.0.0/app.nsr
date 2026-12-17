@@ -1,0 +1,423 @@
+package soar
+
+// ============================================================================
+// app.nsr —— App 驱动 + 视图树布局 / 绘制 / 命中（soar GUI v3）
+//
+//   val mut app := soar.NewApp(soar.AppOptions{
+//       title: "Counter", width: 480, height: 320,
+//       style: embed("app.css"),
+//   })
+//   for app.IsOpen()
+//   {
+//       app.BeginFrame()
+//       val msgs := soar.Frame(app, m.view())   // 布局+绘制+命中 → []Msg
+//       for msg in msgs { m.update(msg) }
+//       app.Present()
+//       soar.SleepMs(16)
+//   }
+//   app.Close()
+//
+// view 返回 soar.View<M>（view! 语法）；Frame<M> 依据 CSS 样式做
+// 简化的 flex 布局，画到 App 的 Canvas，按 on_click 产生 Msg。
+// ============================================================================
+
+struct AppOptions
+{
+    style string
+    title string
+    width i64
+    height i64
+}
+
+struct App
+{
+    win Window
+    cv Canvas
+    inp Input
+    mut sheet CssSheet
+    title string
+    width i64
+    height i64
+    focused i64
+}
+
+fn NewApp(opts AppOptions) : App
+{
+    val mut w := opts.width
+    val mut h := opts.height
+    if w <= 0
+    {
+        w = 640
+    }
+    if h <= 0
+    {
+        h = 420
+    }
+    val mut title := opts.title
+    if title == ""
+    {
+        title = "Nsoar"
+    }
+    val win := NewWindow(title, w, h)
+    r> App {
+        win: win
+        cv: Canvas.New(w, h)
+        inp: NewInput()
+        sheet: ParseCss(opts.style)
+        title: title
+        width: w
+        height: h
+        focused: -1
+    }
+}
+
+impl App
+{
+    fn self IsOpen() : bool
+    {
+        r> self.win.IsOpen()
+    }
+
+    fn self mut Close()
+    {
+        self.win.Close()
+    }
+
+    fn self mut BeginFrame()
+    {
+        self.inp.BeginFrame()
+        self.inp.Pump(self.win)
+    }
+
+    fn self mut Present()
+    {
+        self.win.Present(self.cv)
+    }
+}
+
+struct Sz
+{
+    w i64
+    h i64
+}
+
+fn CssScale(fontSize i64) : i64
+{
+    val s := fontSize / 8
+    if s < 1
+    {
+        r> 1
+    }
+    r> s
+}
+
+fn TextW(text string, fontSize i64) : i64
+{
+    r> text.len() * 8 * CssScale(fontSize)
+}
+
+fn TextH(fontSize i64) : i64
+{
+    r> 8 * CssScale(fontSize)
+}
+
+fn FontOf(fontSize i64) : Font
+{
+    r> Font { pixelSize: 8 * CssScale(fontSize) }
+}
+
+fn AppendStr(a []string, s string) : []string
+{
+    val mut out []string = []
+    for x in a
+    {
+        out.push(x)
+    }
+    out.push(s)
+    r> out
+}
+
+// MeasureNode 计算子树的外框尺寸（CSS 简化 flex 模型：不换行、无 margin）。
+fn MeasureNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string) : Sz
+{
+    val st := ResolveStyle(n, sheet, parent, anc)
+    if st.display_none
+    {
+        r> Sz { w: 0, h: 0 }
+    }
+    val mut cw := 0
+    val mut ch := 0
+    if n.tag == "#text" || (n.children.len() == 0 && n.text != "")
+    {
+        cw = TextW(n.text, st.font_size)
+        ch = TextH(st.font_size)
+    }
+    else if n.children.len() > 0
+    {
+        val anc2 := AppendStr(anc, CssDesc(n.tag, n.id, n.cls))
+        val mut sumW := 0
+        val mut sumH := 0
+        val mut maxW := 0
+        val mut maxH := 0
+        val mut cnt := 0
+        for c in n.children
+        {
+            val cs := MeasureNode(c, sheet, st, anc2)
+            sumW = sumW + cs.w
+            sumH = sumH + cs.h
+            if cs.w > maxW
+            {
+                maxW = cs.w
+            }
+            if cs.h > maxH
+            {
+                maxH = cs.h
+            }
+            cnt = cnt + 1
+        }
+        val gapAll := st.gap * (cnt - 1)
+        if st.flex_row
+        {
+            cw = sumW + gapAll
+            ch = maxH
+        }
+        else
+        {
+            cw = maxW
+            ch = sumH + gapAll
+        }
+    }
+    val mut w := cw + st.pad_l + st.pad_r
+    val mut h := ch + st.pad_t + st.pad_b
+    if st.width > 0
+    {
+        w = st.width
+    }
+    if st.height > 0
+    {
+        h = st.height
+    }
+    r> Sz { w: w, h: h }
+}
+
+// PlaceNode 布局 + 绘制一棵子树；返回 true 表示点击已被本子树消费。
+fn PlaceNode<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, x i64, y i64, w i64, h i64, mut app App, mut msgs []M) : bool
+{
+    val st := ResolveStyle(n, sheet, parent, anc)
+    if st.display_none
+    {
+        r> false
+    }
+    val anc2 := AppendStr(anc, CssDesc(n.tag, n.id, n.cls))
+    if st.has_bg
+    {
+        app.cv.FillRoundRect(x, y, w, h, st.radius, st.bg)
+    }
+    if st.has_border && st.border_w > 0
+    {
+        val bw := st.border_w
+        app.cv.FillRect(x, y, w, bw, st.border_color)
+        app.cv.FillRect(x, y + h - bw, w, bw, st.border_color)
+        app.cv.FillRect(x, y, bw, h, st.border_color)
+        app.cv.FillRect(x + w - bw, y, bw, h, st.border_color)
+    }
+    val ix := x + st.pad_l + st.border_w
+    val iy := y + st.pad_t + st.border_w
+    val iw := w - st.pad_l - st.pad_r - 2 * st.border_w
+    val ih := h - st.pad_t - st.pad_b - 2 * st.border_w
+    val mut consumed := false
+
+    if n.tag == "#text" || (n.children.len() == 0 && n.text != "")
+    {
+        val tw := TextW(n.text, st.font_size)
+        val th := TextH(st.font_size)
+        val mut tx := ix
+        if st.text_align == 1
+        {
+            tx = ix + (iw - tw) / 2
+        }
+        if st.text_align == 2
+        {
+            tx = ix + iw - tw
+        }
+        val ty := iy + (ih - th) / 2
+        app.cv.DrawText(tx, ty, n.text, FontOf(st.font_size), st.fg)
+        if n.has_click && app.inp.ClickedIn(x, y, w, h)
+        {
+            msgs.push(n.on_click)
+            consumed = true
+        }
+        r> consumed
+    }
+
+    val cnt := n.children.len()
+    if cnt > 0
+    {
+        val mut cws []i64 = []
+        val mut chs []i64 = []
+        val mut grows []i64 = []
+        val mut i := 0
+        for i < cnt
+        {
+            val c := n.children[i]
+            val cst := ResolveStyle(c, sheet, st, anc2)
+            val cs := MeasureNode(c, sheet, st, anc2)
+            cws.push(cs.w)
+            chs.push(cs.h)
+            grows.push(cst.flex_grow)
+            i = i + 1
+        }
+        val mut mainTotal := 0
+        i = 0
+        if st.flex_row
+        {
+            for i < cnt
+            {
+                mainTotal = mainTotal + cws[i]
+                i = i + 1
+            }
+        }
+        else
+        {
+            for i < cnt
+            {
+                mainTotal = mainTotal + chs[i]
+                i = i + 1
+            }
+        }
+        val gapAll := st.gap * (cnt - 1)
+        val mut avail := 0
+        if st.flex_row
+        {
+            avail = iw
+        }
+        else
+        {
+            avail = ih
+        }
+        val remaining := avail - mainTotal - gapAll
+        val mut growSum := 0
+        i = 0
+        for i < cnt
+        {
+            growSum = growSum + grows[i]
+            i = i + 1
+        }
+        if remaining > 0 && growSum > 0
+        {
+            i = 0
+            for i < cnt
+            {
+                if grows[i] > 0
+                {
+                    val add := remaining * grows[i] / growSum
+                    if st.flex_row
+                    {
+                        cws[i] = cws[i] + add
+                    }
+                    else
+                    {
+                        chs[i] = chs[i] + add
+                    }
+                }
+                i = i + 1
+            }
+        }
+        val mut used := mainTotal + gapAll
+        if remaining > 0 && growSum > 0
+        {
+            used = avail
+        }
+        val free := avail - used
+        val mut off := 0
+        val mut extra := 0
+        if free > 0
+        {
+            if st.justify == 1
+            {
+                off = free / 2
+            }
+            if st.justify == 2
+            {
+                off = free
+            }
+            if st.justify == 3 && cnt > 1
+            {
+                extra = free / (cnt - 1)
+            }
+        }
+        val mut cur := 0
+        if st.flex_row
+        {
+            cur = ix + off
+        }
+        else
+        {
+            cur = iy + off
+        }
+        i = 0
+        for i < cnt
+        {
+            val mut cx := 0
+            val mut cy := 0
+            if st.flex_row
+            {
+                cx = cur
+                cy = iy
+                if st.align == 1
+                {
+                    cy = iy + (ih - chs[i]) / 2
+                }
+                if st.align == 2
+                {
+                    cy = iy + ih - chs[i]
+                }
+                cur = cur + cws[i] + st.gap + extra
+            }
+            else
+            {
+                cy = cur
+                cx = ix
+                if st.align == 1
+                {
+                    cx = ix + (iw - cws[i]) / 2
+                }
+                if st.align == 2
+                {
+                    cx = ix + iw - cws[i]
+                }
+                cur = cur + chs[i] + st.gap + extra
+            }
+            val c := n.children[i]
+            val ccons := PlaceNode<M>(c, sheet, st, anc2, cx, cy, cws[i], chs[i], app, msgs)
+            if ccons
+            {
+                consumed = true
+            }
+            i = i + 1
+        }
+    }
+    if !consumed && n.has_click && app.inp.ClickedIn(x, y, w, h)
+    {
+        msgs.push(n.on_click)
+        consumed = true
+    }
+    r> consumed
+}
+
+// Frame 执行一帧：清屏 → 布局+绘制视图树 → 返回本帧产生的消息。
+fn Frame<M>(mut app App, v View<M>) : []M
+{
+    val mut msgs []M = []
+    val w := app.cv.width
+    val h := app.cv.height
+    app.cv.Clear(Color.RGB(18, 22, 30))
+    val mut i := 0
+    for i < v.nodes.len()
+    {
+        val n := v.nodes[i]
+        val cons := PlaceNode<M>(n, app.sheet, DefaultStyle(), [], 0, 0, w, h, app, msgs)
+        i = i + 1
+    }
+    r> msgs
+}

@@ -1567,8 +1567,22 @@ func bindGenericPattern(pattern, argName string, typeParams map[string]bool, bin
 	}
 	if pbase, pargs, ok := splitGenericTypeName(pattern); ok {
 		abase, aargs, ok2 := splitGenericTypeName(argName)
-		if !ok2 || pbase != abase || len(pargs) != len(aargs) {
+		if !ok2 || len(pargs) != len(aargs) {
 			return
+		}
+		if pbase != abase {
+			// 包内定义的泛型函数形参写短名（View<M>），实参类型规范名带包前缀
+			// （soar.View<Msg>）→ 按末尾段比较（否则跨包泛型调用绑不上 M）。
+			pb, ab := pbase, abase
+			if i := strings.LastIndex(pb, "."); i >= 0 {
+				pb = pb[i+1:]
+			}
+			if i := strings.LastIndex(ab, "."); i >= 0 {
+				ab = ab[i+1:]
+			}
+			if pb != ab {
+				return
+			}
 		}
 		for i := range pargs {
 			bindGenericPattern(pargs[i], aargs[i], typeParams, bindings)
