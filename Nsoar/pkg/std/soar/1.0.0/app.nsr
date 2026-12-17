@@ -79,7 +79,7 @@ impl App
 {
     fn self IsOpen() : bool
     {
-        if !self.opened
+        if self.win.handle == 0
         {
             r> true
         }
@@ -88,16 +88,15 @@ impl App
 
     fn self mut Close()
     {
-        if self.opened
+        if self.win.handle != 0
         {
             self.win.Close()
         }
-        self.opened = false
     }
 
     fn self mut BeginFrame()
     {
-        if !self.opened
+        if self.win.handle == 0
         {
             r>
         }
@@ -114,12 +113,11 @@ impl App
         self.width = spec.width
         self.height = spec.height
         self.chrome = spec.frameless
-        self.opened = true
     }
 
     fn self mut Present()
     {
-        if self.opened
+        if self.win.handle != 0
         {
             self.win.Present(self.cv)
         }
@@ -438,7 +436,7 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y
 fn Frame<M>(mut app App, v View<M>) : []M
 {
     val mut msgs []M = []
-    if !app.opened
+    if app.win.handle == 0
     {
         // 1) 窗口声明：view 根 <window> 的属性决定窗口类型/大小/属性
         val mut spec WindowSpec = DefaultWindowSpec()
