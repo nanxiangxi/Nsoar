@@ -23,6 +23,7 @@ fn main()
     val big := soar.Font { pixelSize: 16 }
     val mut cv := soar.Canvas.New(win.Width(), win.Height())
     val mut clicks := 0
+    val mut typed := ""
     for win.IsOpen()
     {
         val ev := win.PollEvent()
@@ -35,6 +36,7 @@ fn main()
             soar.Event.Wheel(dy) => { }
             soar.Event.KeyDown(key) => { }
             soar.Event.KeyUp(key) => { }
+            soar.Event.TextInput(text) => { typed = typed + text }
             soar.Event.Resized(w, h) => { }
             soar.Event.Close => { }
         }
@@ -45,6 +47,7 @@ fn main()
         cv.DrawText(40, 40, "Soar Window Demo", big, soar.Color.White())
         cv.DrawText(40, 96, "Click anywhere in the window to count.", f, soar.Color.RGB(210, 214, 222))
         cv.DrawText(40, 140, "clicks: " + fmt.ToString(clicks), big, soar.Color.RGB(110, 231, 183))
+        cv.DrawText(40, 180, "typed: [" + typed + "]", f, soar.Color.RGB(226, 232, 240))
         cv.FillCircle(520, 270, 70, soar.Color.RGB(59, 130, 246))
         cv.FillCircle(520, 270, 44, soar.Color.RGB(139, 92, 246))
         cv.FillCircle(520, 270, 18, soar.Color.RGB(16, 185, 129))

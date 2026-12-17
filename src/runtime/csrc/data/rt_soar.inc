@@ -113,6 +113,9 @@ static LRESULT CALLBACK nsoar_soar_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARA
     case WM_KEYUP:
         nsoar_soar_push(w, 6, 0, 0, 0, (int64_t)wp);
         return 0;
+    case WM_CHAR:
+        if (wp >= 32) nsoar_soar_push(w, 9, 0, 0, 0, (int64_t)wp);
+        return 0;
     case WM_SIZE:
         w->width = (int64_t)(short)LOWORD(lp);
         w->height = (int64_t)(short)HIWORD(lp);
@@ -383,6 +386,7 @@ typedef int (*fn_XSetWMProtocols)(void*, unsigned long, unsigned long*, int);
 typedef unsigned long (*fn_XInternAtom)(void*, const char*, int);
 typedef int (*fn_XDefaultDepth)(void*, int);
 typedef void* (*fn_XDefaultVisual)(void*, int);
+typedef int (*fn_XLookupString)(void*, char*, int, void*, void*);
 
 static fn_XOpenDisplay p_XOpenDisplay;
 static fn_XDefaultScreen p_XDefaultScreen;
@@ -404,6 +408,7 @@ static fn_XSetWMProtocols p_XSetWMProtocols;
 static fn_XInternAtom p_XInternAtom;
 static fn_XDefaultDepth p_XDefaultDepth;
 static fn_XDefaultVisual p_XDefaultVisual;
+static fn_XLookupString p_XLookupString;
 
 static int nsoar_soar_x11_load(void)
 {
@@ -431,6 +436,7 @@ static int nsoar_soar_x11_load(void)
     p_XInternAtom = (fn_XInternAtom)dlsym(h, "XInternAtom");
     p_XDefaultDepth = (fn_XDefaultDepth)dlsym(h, "XDefaultDepth");
     p_XDefaultVisual = (fn_XDefaultVisual)dlsym(h, "XDefaultVisual");
+    p_XLookupString = (fn_XLookupString)dlsym(h, "XLookupString");
     if (p_XOpenDisplay == NULL || p_XDefaultScreen == NULL || p_XRootWindow == NULL ||
         p_XCreateSimpleWindow == NULL || p_XMapWindow == NULL || p_XStoreName == NULL ||
         p_XSelectInput == NULL || p_XFlush == NULL || p_XPending == NULL ||
@@ -567,6 +573,15 @@ int64_t nsoar_soar_window_poll_event(int64_t id)
         } else if (type == 2 || type == 3) { /* KeyPress / KeyRelease */
             unsigned int kc = *(unsigned int*)(evbuf + 84);
             nsoar_soar_x11_push(w, type == 2 ? 5 : 6, 0, 0, 0, (int64_t)kc);
+            if (type == 2 && p_XLookupString != NULL) {
+                char kbuf[16];
+                memset(kbuf, 0, sizeof(kbuf));
+                int kn = p_XLookupString((void*)evbuf, kbuf, 15, NULL, NULL);
+                if (kn > 0) {
+                    unsigned char ch = (unsigned char)kbuf[0];
+                    if (ch >= 32) nsoar_soar_x11_push(w, 9, 0, 0, 0, (int64_t)ch);
+                }
+            }
         } else if (type == 22) { /* ConfigureNotify: width@56 height@60 */
             int ww = *(int*)(evbuf + 56);
             int hh = *(int*)(evbuf + 60);

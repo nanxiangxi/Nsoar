@@ -1,7 +1,9 @@
 package soar
 
+impt "strlib"
+
 // ============================================================================
-// window.nsr —— 窗口（M3 最小可用：Win32）
+// window.nsr —— 窗口（M3 最小可用：Win32 / Linux X11）
 //
 //   val mut win := soar.NewWindow("Demo", 800, 600)
 //   while win.IsOpen()
@@ -98,6 +100,10 @@ impl Window
         if code == 6
         {
             r> Event.KeyUp(__soar_window_event_key(self.handle))
+        }
+        if code == 9
+        {
+            r> Event.TextInput(strlib.FromRune(__soar_window_event_key(self.handle)))
         }
         if code == 7
         {
