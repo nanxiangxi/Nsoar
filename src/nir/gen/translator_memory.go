@@ -785,8 +785,19 @@ func (t *Translator) cloneTypeTableIn(nirType string, frags *[]*core.DropType, i
 	case strings.HasPrefix(nirType, "fn_"):
 		return &core.DropType{Kind: core.DescFunc, FragID: -1}
 	case isArrayNIRType(nirType):
-		return &core.DropType{Kind: core.DescArray, FragID: -1,
-			Elem: t.cloneTypeTableIn(arrayElemNIRType(nirType), frags, index)}
+		elem := arrayElemNIRType(nirType)
+		var el *core.DropType
+		switch nir.ElemBytes(elem) {
+		case 1:
+			el = &core.DropType{Kind: core.DescScalar1, FragID: -1}
+		case 2:
+			el = &core.DropType{Kind: core.DescScalar2, FragID: -1}
+		case 4:
+			el = &core.DropType{Kind: core.DescScalar4, FragID: -1}
+		default:
+			el = t.cloneTypeTableIn(elem, frags, index)
+		}
+		return &core.DropType{Kind: core.DescArray, FragID: -1, Elem: el}
 	case strings.HasPrefix(nirType, "map["):
 		keyType, valType := splitMapNIRType(nirType)
 		if keyType != "" {
