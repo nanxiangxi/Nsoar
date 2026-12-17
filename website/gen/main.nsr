@@ -377,7 +377,7 @@ fn sidebarNav(rootPrefix string, lang string, section string, curUp string) : st
                     {
                         if idx < PageTitles.len()
                         {
-                            h = h + "<li class=\"grouplink\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(dirLabel(ds, lang)) + "</a></li>
+                            h = h + "<li class=\"sub\"><a href=\"" + base + PageHrefs[idx] + "\">" + htmlEscape(dirLabel(ds, lang)) + "</a></li>
 "
                         }
                     }
