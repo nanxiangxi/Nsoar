@@ -48,6 +48,19 @@ type viewChild struct {
 	elem *viewElem
 	expr Expr   // 插值 {expr}
 	text string // 字面文本
+
+	// 控制流：`{ if cond { …子节点… } else { … } }` 与 `{ for x in xs { … } }`。
+	// 两者都在**解析期**展开为值位置 if 表达式（y> 节点数组），见
+	// buildViewIf / buildViewFor —— 不新增 AST 节点、不改语义/NIR。
+	//   ctlKind: ""|"if"|"for"
+	ctlKind   string
+	ctlCond   Expr        // if 条件
+	ctlVar    *Identifier // for 的（索引）变量 1
+	ctlVar2   *Identifier // for 的（元素）变量 2（`for i, x in …`）
+	ctlIter   Expr        // for 的遍历源
+	thenKids  []viewChild // then 分支 / for 体的子节点
+	elseKids  []viewChild // else 分支（if 才有）
+	ctlPos    core.SourcePos
 }
 
 // viewElem view! 元素
@@ -142,6 +155,21 @@ func (p *Parser) parseViewNodes() []viewChild {
 		}
 		if p.curIs(lexer.LBRACE) {
 			p.nextToken()
+			// 控制流：`{ if … }` / `{ for … }`（设计文档 02-GUI语法与样式设计 §1）
+			if p.curIs(lexer.IF) {
+				c := p.parseViewIf()
+				if c != nil {
+					out = append(out, *c)
+				}
+				continue
+			}
+			if p.curIs(lexer.FOR) {
+				c := p.parseViewFor()
+				if c != nil {
+					out = append(out, *c)
+				}
+				continue
+			}
 			expr := p.parseExpr(LOWEST)
 			if p.curIs(lexer.RBRACE) {
 				p.nextToken()
@@ -165,6 +193,132 @@ func (p *Parser) parseViewNodes() []viewChild {
 		}
 	}
 	return out
+}
+
+// parseViewIf 解析 view! 里的 `{ if cond { …子节点… } [else { … }] }`。
+//
+// 调用时 curToken 是 `if`（外层 `{` 已消费）。返回 viewChild{ctlKind:"if"}；
+// 展开在 buildViewChildren → viewPushStmts 里做（解析期生成普通 AST 语句）。
+// 支持 `else if` 链：else-if 的递归不消费外层 `}`（parseViewIfChain），只有
+// 最外层这一次调用消费 `}`。
+func (p *Parser) parseViewIf() *viewChild {
+	c := p.parseViewIfChain()
+	// 外层 `}` 收尾（只有最外层消费；else-if 递归走 parseViewIfChain 不消费）
+	if p.curIs(lexer.RBRACE) {
+		p.nextToken()
+	} else {
+		p.diags.Error(p.curToken.Pos, "view! 的 if 控制流缺少 '}'")
+	}
+	return c
+}
+
+// parseViewIfChain 解析 if 本体 + 可选 else（else-if 递归；**不**消费外层 `}`）。
+func (p *Parser) parseViewIfChain() *viewChild {
+	ifPos := p.curToken.Pos
+	p.nextToken() // 跳过 if
+	cond := p.parseExpr(LOWEST)
+	var thenKids, elseKids []viewChild
+	if p.curIs(lexer.LBRACE) {
+		p.nextToken() // 跳过 {
+		thenKids = p.parseViewNodes()
+		if p.curIs(lexer.RBRACE) {
+			p.nextToken()
+		} else {
+			p.diags.Error(p.curToken.Pos, "view! if 分支缺少 '}'")
+		}
+	} else {
+		p.diags.Error(p.curToken.Pos, "view! 的 if 后期望 '{'，得到 %s", tokenTypeName(p.curToken.Type))
+	}
+	if p.curIs(lexer.ELSE) {
+		p.nextToken() // 跳过 else
+		if p.curIs(lexer.IF) {
+			// else if → 递归成嵌套的 view if 控制流子节点
+			c := p.parseViewIfChain()
+			if c != nil {
+				elseKids = []viewChild{*c}
+			}
+		} else if p.curIs(lexer.LBRACE) {
+			p.nextToken()
+			elseKids = p.parseViewNodes()
+			if p.curIs(lexer.RBRACE) {
+				p.nextToken()
+			} else {
+				p.diags.Error(p.curToken.Pos, "view! else 分支缺少 '}'")
+			}
+		} else {
+			p.diags.Error(p.curToken.Pos, "view! 的 else 后期望 '{'，得到 %s", tokenTypeName(p.curToken.Type))
+		}
+	}
+	return &viewChild{
+		pos:      ifPos,
+		ctlKind:  "if",
+		ctlCond:  cond,
+		thenKids: thenKids,
+		elseKids: elseKids,
+		ctlPos:   ifPos,
+	}
+}
+
+// parseViewFor 解析 view! 里的 `{ for x in xs { …子节点… } }`
+//（也支持 `for i, x in xs`）。调用时 curToken 是 `for`。
+func (p *Parser) parseViewFor() *viewChild {
+	forPos := p.curToken.Pos
+	p.nextToken() // 跳过 for
+
+	isBindingName := func() bool {
+		return p.curIs(lexer.IDENT) || p.curIs(lexer.UNDERSCORE)
+	}
+	parseBindingName := func() *Identifier {
+		if p.curIs(lexer.UNDERSCORE) {
+			id := &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: p.curToken.Pos}, Value: "_"}
+			p.nextToken()
+			return id
+		}
+		return p.parseIdentifierName()
+	}
+
+	var v1, v2 *Identifier
+	if !isBindingName() {
+		p.diags.Error(p.curToken.Pos, "view! 的 for 期望绑定变量，得到 %s", tokenTypeName(p.curToken.Type))
+		return nil
+	}
+	v1 = parseBindingName()
+	if p.curIs(lexer.COMMA) {
+		p.nextToken()
+		v2 = parseBindingName()
+	}
+	if !p.curIs(lexer.IN) {
+		p.diags.Error(p.curToken.Pos, "view! 的 for 只支持 for-in（`for x in xs`）")
+		return nil
+	}
+	p.nextToken() // 跳过 in
+	iter := p.parseForIterExpr()
+	var body []viewChild
+	if p.curIs(lexer.LBRACE) {
+		p.nextToken()
+		body = p.parseViewNodes()
+		if p.curIs(lexer.RBRACE) {
+			p.nextToken()
+		} else {
+			p.diags.Error(p.curToken.Pos, "view! for 体缺少 '}'")
+		}
+	} else {
+		p.diags.Error(p.curToken.Pos, "view! 的 for 后期望 '{'，得到 %s", tokenTypeName(p.curToken.Type))
+	}
+	if p.curIs(lexer.RBRACE) {
+		p.nextToken()
+	} else {
+		p.diags.Error(p.curToken.Pos, "view! 的 for 控制流缺少 '}'")
+	}
+	return &viewChild{
+		pos:      forPos,
+		ctlKind:  "for",
+		ctlVar:   v1,
+		ctlVar2:  v2,
+		ctlIter:  iter,
+		thenKids: body,
+		ctlPos:   forPos,
+	}
 }
 
 // parseViewTextRun 收集一段字面文本（直到 '<' / '{' / '}' / EOF）。
@@ -319,7 +473,193 @@ func (p *Parser) parseViewElem() *viewElem {
 
 // buildViewChildren 把子节点序列展开为 []Node<M> 数组字面量。
 // 相邻的文本 / 字符串插值合并为一个文本节点（tag="#text", text=拼接表达式）。
+//
+// 遇到控制流子节点（`{ if … }` / `{ for … }`）时，整个列表改成一个「分段拼接」的
+// 值位置 if 表达式（toNodeArray）：普通节点按原样进数组字面量、控制流片段
+// 展开成 if/for 的 y> 数组，再用 Nsoar 的数组拼接把分段接起来。
+// buildViewChildren 把子节点序列展开为 []Node<M> 数组字面量。
+// 相邻的文本 / 字符串插值合并为一个文本节点（tag="#text", text=拼接表达式）。
+//
+// 含控制流子节点（`{ if … }` / `{ for … }`）时不用数组字面量，而是展开成
+// 一段「收集器」表达式（语句级的 if/for + push，最后 y> 收集器）：
+//
+//	if true {
+//	    val mut __vp []Node<M> = []
+//	    __vp.push(<静态节点>)
+//	    if cond { __vp.push(<…>) } else { __vp.push(<…>) }
+//	    for it in xs { __vp.push(<…>) }
+//	    y> __vp
+//	} else {
+//	    y> []Node<M>{}
+//	}
+//
+// 为什么不用「各段数组 + 拼接」：`JoinNodes<M>([字面量], …)` 会被严格持久化
+// 判成「字面量数组的归宿证不出（存进调用返回值）」→ 编译拒绝；而收集器
+// 是一个局部 mut 数组，整段归属清楚，S8 通过（实测）。
+// 外层 if true 只是拿到一个「块表达式」的载体（语言没有独立块表达式）。
 func (p *Parser) buildViewChildren(children []viewChild, msg string) Expr {
+	hasCtl := false
+	for _, c := range children {
+		if c.ctlKind != "" {
+			hasCtl = true
+			break
+		}
+	}
+	if !hasCtl {
+		return p.viewPlainNodeArray(children, msg)
+	}
+	pos := p.curToken.Pos
+	for _, c := range children {
+		if c.ctlKind != "" {
+			pos = c.ctlPos
+			break
+		}
+	}
+	varName := "__vp" + strconv.Itoa(int(p.idGen.Next()))
+	nodeType := "soar.Node<" + msg + ">"
+	arrHint := &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos}, Value: "[]" + nodeType}
+	// val mut __vp []Node<M> = []
+	valStmt := &ValStmt{
+		nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos},
+		Names:    []*Identifier{{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos}, Value: varName}},
+		Types:    []*Identifier{arrHint},
+		Values: []Expr{&ArrayLit{
+			nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos},
+			TypeHint: &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos}, Value: nodeType},
+		}},
+		IsMut: true,
+	}
+	stmts := append([]Stmt{valStmt}, p.viewPushStmts(children, msg, varName, pos)...)
+	stmts = append(stmts, &ExprStmt{
+		nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos},
+		Expr: &YieldExpr{
+			nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos},
+			Value:    &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos}, Value: varName},
+		},
+	})
+	return &IfStmt{
+		nodeBase:    nodeBase{ID: p.idGen.Next(), Pos: pos},
+		Condition:   &BoolLit{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos}, Value: true},
+		Consequence: &BlockStmt{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos}, Stmts: stmts},
+		Alternative: &BlockStmt{
+			nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos},
+			Stmts: []Stmt{
+				&ExprStmt{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos},
+					Expr: &YieldExpr{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos},
+						Value: p.viewEmptyNodeArray(pos, msg)}},
+			},
+		},
+	}
+}
+
+// viewPushStmts 把子节点序列翻译成「往 __vp 里 push 节点」的语句列表。
+//
+//   - 静态节点（元素 / 文本 / 插值）→ `__vp.push(<Node<M> 字面量>)`
+//   - `{ if cond { A } else { B } }` → 语句级 if，两个分支递归 push 语句
+//   - `{ for x in xs { A } }`          → 语句级 for-in，体内递归 push 语句
+//
+// 相邻文本/插值合并成单个 #text 节点的规则与 viewPlainNodeArray 一致。
+func (p *Parser) viewPushStmts(children []viewChild, msg string, varName string, pos core.SourcePos) []Stmt {
+	var out []Stmt
+	pushExpr := func(e Expr) {
+		if e == nil {
+			return
+		}
+		out = append(out, &ExprStmt{
+			nodeBase: nodeBase{ID: p.idGen.Next(), Pos: e.GetPos()},
+			Expr: &CallExpr{
+				nodeBase: nodeBase{ID: p.idGen.Next(), Pos: e.GetPos()},
+				Func: &InfixExpr{
+					nodeBase: nodeBase{ID: p.idGen.Next(), Pos: e.GetPos()},
+					Left:     &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: e.GetPos()}, Value: varName},
+					Operator: ".",
+					Right:    &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: e.GetPos()}, Value: "push"},
+				},
+				Args: []Expr{e},
+			},
+		})
+	}
+	i := 0
+	for i < len(children) {
+		c := children[i]
+		if c.ctlKind == "if" {
+			cond := c.ctlCond
+			thenBlock := &BlockStmt{
+				nodeBase: nodeBase{ID: p.idGen.Next(), Pos: c.ctlPos},
+				Stmts:    p.viewPushStmts(c.thenKids, msg, varName, c.ctlPos),
+			}
+			var alt Stmt
+			if len(c.elseKids) > 0 {
+				alt = &BlockStmt{
+					nodeBase: nodeBase{ID: p.idGen.Next(), Pos: c.ctlPos},
+					Stmts:    p.viewPushStmts(c.elseKids, msg, varName, c.ctlPos),
+				}
+			}
+			out = append(out, &IfStmt{
+				nodeBase:    nodeBase{ID: p.idGen.Next(), Pos: c.ctlPos},
+				Condition:   cond,
+				Consequence: thenBlock,
+				Alternative: alt,
+			})
+			i++
+			continue
+		}
+		if c.ctlKind == "for" {
+			loop := &ForStmt{
+				nodeBase: nodeBase{ID: p.idGen.Next(), Pos: c.ctlPos},
+				IterExpr: c.ctlIter,
+				Body: &BlockStmt{
+					nodeBase: nodeBase{ID: p.idGen.Next(), Pos: c.ctlPos},
+					Stmts:    p.viewPushStmts(c.thenKids, msg, varName, c.ctlPos),
+				},
+			}
+			if c.ctlVar2 != nil {
+				loop.IndexVar = c.ctlVar
+				loop.IterVar = c.ctlVar2
+			} else {
+				loop.IterVar = c.ctlVar
+			}
+			out = append(out, loop)
+			i++
+			continue
+		}
+		if c.elem != nil {
+			pushExpr(p.buildViewElem(c.elem, msg))
+			i++
+			continue
+		}
+		// 合并连续文本/插值为一个 #text 节点
+		var parts []Expr
+		for i < len(children) && children[i].ctlKind == "" && children[i].elem == nil {
+			if children[i].expr != nil {
+				parts = append(parts, children[i].expr)
+			} else if children[i].text != "" {
+				parts = append(parts, p.viewStrLit(children[i].pos, children[i].text))
+			}
+			i++
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		textExpr := parts[0]
+		for _, r := range parts[1:] {
+			textExpr = &InfixExpr{
+				nodeBase: nodeBase{ID: p.idGen.Next(), Pos: textExpr.GetPos()},
+				Left:     textExpr,
+				Operator: "+",
+				Right:    r,
+			}
+		}
+		pushExpr(p.viewStructLit(textExpr.GetPos(), "soar.Node<"+msg+">", map[string]Expr{
+			"tag":  p.viewStrLit(textExpr.GetPos(), "#text"),
+			"text": textExpr,
+		}))
+	}
+	return out
+}
+
+// viewPlainNodeArray 把（无控制流的）子节点序列展开成 []Node<M> 数组字面量。
+func (p *Parser) viewPlainNodeArray(children []viewChild, msg string) Expr {
 	var elems []Expr
 	i := 0
 	for i < len(children) {
@@ -359,8 +699,14 @@ func (p *Parser) buildViewChildren(children []viewChild, msg string) Expr {
 	return &ArrayLit{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: p.curToken.Pos}, Elems: elems}
 }
 
-// buildViewElem 生成一个元素的表达式：内置小写标签 → soar.Node<M> 字面量；
-// 首字母大写 → 组件函数调用 Tag<M>(TagProps{...}, children)。
+// viewEmptyNodeArray 生成一个空的 []Node<M> 数组字面量（`[]Node<M>{}`）。
+func (p *Parser) viewEmptyNodeArray(pos core.SourcePos, msg string) Expr {
+	return &ArrayLit{
+		nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos},
+		TypeHint: &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: pos}, Value: "soar.Node<" + msg + ">"},
+	}
+}
+
 func (p *Parser) buildViewElem(e *viewElem, msg string) Expr {
 	if isComponentTag(e.name) {
 		return p.buildViewComponentCall(e, msg)

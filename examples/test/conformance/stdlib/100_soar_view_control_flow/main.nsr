@@ -1,0 +1,72 @@
+// 设计来源: docs/开发流程/GUI/02-GUI语法与样式设计.md §1（view! 控制流）
+// 设计要求: view! 里支持 `{ if cond { … } else { … } }` 与 `{ for x in xs { … } }`，
+//           解析期展开为 y> 节点数组的普通 if / 改写后的 for 循环
+// 判定点: if 分支按条件取舍子节点；无 else 的 if 条件假时产出 0 个；for 逐元素产出；
+//         相邻文本/插值仍合并为一个 #text 节点；else if 链可用
+// 回归点: 此前 view! 只支持 {expr} 字符串插值——写 `{ if … }` 报「无法解析表达式」
+package main
+
+impt "fmt"
+impt "soar"
+
+enum Msg
+{
+    Inc
+}
+
+struct Card
+{
+    name string
+    show bool
+    tags []string
+}
+
+fn CardView(c Card) : soar.View<Msg>
+{
+    r> view! {
+        <div class="card">
+            <label class="name">{c.name}</label>
+            { if c.show {
+                <label class="on">on</label>
+            } }
+            { if c.tags.len() > 2 {
+                <label class="many">many</label>
+            } else if c.tags.len() > 0 {
+                <label class="some">some</label>
+            } else {
+                <label class="none">none</label>
+            } }
+            { for t in c.tags {
+                <span class="tag">{t}</span>
+            } }
+        </div>
+    }
+}
+
+fn kidSummary(v soar.View<Msg>) : string
+{
+    val mut s := ""
+    for n in v.nodes
+    {
+        s = s + n.tag + "(" + fmt.ToString(n.children.len()) + "):"
+        for c in n.children
+        {
+            s = s + c.tag + "/" + c.cls + " "
+            for g in c.children
+            {
+                s = s + "[" + g.tag + ":" + g.text + "]"
+            }
+        }
+    }
+    r> s
+}
+
+fn main()
+{
+    val a := Card { name: "x", show: true, tags: ["p", "q", "r"] }
+    val b := Card { name: "y", show: false, tags: ["p"] }
+    val c := Card { name: "z", show: false, tags: [] }
+    fmt.Println(kidSummary(CardView(a)))
+    fmt.Println(kidSummary(CardView(b)))
+    fmt.Println(kidSummary(CardView(c)))
+}

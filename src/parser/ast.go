@@ -237,6 +237,11 @@ type IfStmt struct {
 	Condition   Expr
 	Consequence *BlockStmt
 	Alternative Stmt // *BlockStmt 或 *IfStmt
+	// ValueType 由语义分析回填（仅值位置）：各分支顶层 y> 的统一类型。
+	//  translator 据此声明结果槽——分支内声明的局部变量（`val mut out []Node<M> = []`
+	//  + `y> out`）在翻译阶段已不在作用域里，按 AST 重新推断会得到 void/nil，
+	//  于是结果槽被声明成 i64（match 的 ValueType 回填同理，见 D333）。
+	ValueType *core.Type
 }
 
 // MatchStmt match 语句（枚举匹配）

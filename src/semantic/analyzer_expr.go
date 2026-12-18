@@ -704,7 +704,7 @@ func (a *Analyzer) analyzeExpr(expr parser.Expr) {
 	case *parser.IfStmt:
 		// if 表达式：与语句形式共用分支协议（Snapshot/Restore/Merge）。
 		a.analyzeIfExprChain(e)
-		a.checkIfExprYields(e)
+		a.checkIfExprHasElse(e)
 	case *parser.SwitchStmt:
 		// switch 表达式：与语句形式相同的分析（subject/case/分支作用域）
 		a.analyzeSwitch(e, true)

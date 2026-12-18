@@ -13,6 +13,8 @@ title: view! 与 CSS
 | `<tag … />` | 自闭合 |
 | 文本 | 标签内直接写文本 |
 | `{expr}` | 字符串插值（与相邻文本拼成一个 `#text` 节点） |
+| `{ if cond { … } else { … } }` | **条件子节点**（else 可省；支持 `else if` 链） |
+| `{ for x in xs { … } }` | **循环子节点**（逐元素产出一组节点；也支持 `for i, x in xs`） |
 | `<Window …>`（首字母大写） | 组件：`Component<M>(ComponentProps{…}, children)` |
 | `on_click={Msg.Inc}` | 点击 → 产生 `Msg`（`Frame` 返回数组） |
 | `on_input={Msg.SetName}` | 输入变化 → `Msg.SetName(text)`（等价闭包 `fn(s string) : M { r> Msg.SetName(s) }`） |
@@ -20,6 +22,42 @@ title: view! 与 CSS
 通用属性：`id`、`class`、`style`、`title`、`name`、`value`、`placeholder`、
 `width`、`height`、`checked`、`disabled`、`hidden`、`on_click`、`on_input`。
 `<window>` 额外窗口属性见 [窗口选项](01_窗口/01-窗口选项.md)。
+
+### 控制流：`{ if }` / `{ for }`
+
+```nsr
+view! {
+    <div class="list">
+        { if self.show_empty {
+            <label class="empty">Nothing here</label>
+        } }
+        { if self.count > 5 {
+            <label class="many">many</label>
+        } else if self.count > 0 {
+            <label class="some">some</label>
+        } else {
+            <label class="none">none</label>
+        } }
+        { for item in self.items {
+            <row class="item">
+                <label>{item.name}</label>
+            </row>
+        } }
+    </div>
+}
+```
+
+规则（都是**解析期展开**，生成的仍是 `soar.Node<M>` 数组，无额外运行时开销）：
+
+- 只能作为**子节点**出现（标签内部），不能当根——根位置用 `{ if }` 请包一层 `<div>`。
+- `{ if cond { … } }` 不带 `else` 等价 `else {}`（条件假时产出 0 个子节点）。
+- 条件/遍历源是**普通 Nsoar 表达式**（可调用函数、方法、`self.field`）。
+- `for` 只支持 for-in（`for x in xs` 或 `for i, x in xs`）；遍历源必须是数组/Map/字符串。
+- 分支/循环体内写普通 `view!` 子节点（元素、文本、`{expr}`、嵌套 `{ if }` / `{ for }` 都行）。
+- 相邻文本/插值仍合并为一个 `#text` 节点（与无控制流时一致）。
+- 展开形态（便于读 IR）：整个子节点列表变成一个局部 `[]Node<M>` 收集器 + `push` 语句
+  （`if true { val mut __vp []Node<M> = []; __vp.push(…); if cond { … }; for …; y> __vp }`），
+  这样 S8 泄漏闭合证明（容器归宿）能过。
 
 ## CSS 子集
 

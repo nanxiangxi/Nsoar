@@ -139,7 +139,19 @@ func (t *Translator) translateIf(fn *nir.Function, block *nir.BasicBlock, stmt *
 			if thenPushed {
 				thenPops = 1
 			}
-			thenBlock.AddInst(t.newScopeEnd("if_exit", thenNames, thenPops))
+			se := t.newScopeEnd("if_exit", thenNames, thenPops)
+			// 值位置 if（translateIfExpr 压了 ifResultStack）：分支里 `y>` 产出的
+			// 容器字面量落在**本分支自己的 arena 段**里，直接 region.release 会
+			// 把结果槽指向的数组体回收 → 外层拿到悬垂句柄（实测 pick(true) 得 0）。
+			// 与 try_scope 的块值同一规则（S4）：退出只做 drops，随后
+			// region.transfer 把尾段移交给外层作用域统一回收。
+			if t.ifExprArena() {
+				se.NoRelease = true
+			}
+			thenBlock.AddInst(se)
+			if t.ifExprArena() {
+				t.emitRegionTransferAfter(se, thenBlock)
+			}
 		}
 		thenBlock.SetTerminator(&nir.BranchInst{Target: mergeBlock})
 	}
@@ -175,7 +187,14 @@ func (t *Translator) translateIf(fn *nir.Function, block *nir.BasicBlock, stmt *
 				if elsePushed {
 					elsePops = 1
 				}
-				elseBlock.AddInst(t.newScopeEnd("if_exit", elseNames, elsePops))
+				se := t.newScopeEnd("if_exit", elseNames, elsePops)
+				if t.ifExprArena() {
+					se.NoRelease = true
+				}
+				elseBlock.AddInst(se)
+				if t.ifExprArena() {
+					t.emitRegionTransferAfter(se, elseBlock)
+				}
 			}
 		} else {
 			// else-if：内部 translateIf 自带作用域处理
@@ -231,9 +250,47 @@ func (t *Translator) translateIfExpr(fn *nir.Function, block *nir.BasicBlock, st
 	return vr
 }
 
-// inferIfExprValueType 推断 if 表达式的结果类型：取第一个分支中 y> 的值类型；
-// else-if 链递归查找。找不到时退回 i64（语义层应保证值位置每分支都有 y>）。
+// ifExprArena 当前是否在**值位置 if**（ifResultStack 非空）且结果类型是
+// arena 容器（数组 / Map）——此时分支退出不能 region.release（会把 `y>`
+// 产出的容器体一起回收），要用 region.transfer 把尾段移交外层。
+func (t *Translator) ifExprArena() bool {
+	if len(t.ifResultStack) == 0 {
+		return false
+	}
+	typ := t.ifResultStack[len(t.ifResultStack)-1].Typ
+	return isArrayNIRType(typ) || strings.HasPrefix(typ, "map") ||
+		strings.HasPrefix(typ, "[]") || strings.HasPrefix(typ, "map[")
+}
+
+// emitRegionTransferAfter 在已发射的 ScopeEndInst 之后补 region.transfer：
+// 把本层的 arena 尾段（含刚 yield 出去的容器字面量）移交给外层作用域。
+// 与 try_scope 的块值移交同一规则（S4）；mark 槽取 se.MarkSlots 里解析出的
+// 标记变量（newScopeEnd 已按 lastPoppedMarkSlot 填好）。
+func (t *Translator) emitRegionTransferAfter(se *nir.ScopeEndInst, block *nir.BasicBlock) {
+	slot := ""
+	if len(se.MarkSlots) > 0 {
+		slot = se.MarkSlots[len(se.MarkSlots)-1]
+	}
+	if slot == "" {
+		if t.lastPoppedMarkSlot == "" {
+			return
+		}
+		slot = t.lastPoppedMarkSlot
+	}
+	m := &nir.VirtualRegister{ID: t.builder.NewVR()}
+	block.AddInst(&nir.ValRefInst{Result: m, Name: slot, Typ: "i64"})
+	block.AddInst(&nir.CallInst{Func: "nsoar_region_transfer",
+		Args: []nir.Value{m}, RetType: "void"})
+	t.stampLastCall(block)
+}
+
+// inferIfExprValueType 推断 if 表达式的结果类型：优先用语义层回填的统一类型
+//（分支内声明的局部变量在翻译阶段已不可见，按 AST 重新推断只能得到空）。
+// 缺失时退回扫描第一个分支的 y>（与 match 的 inferMatchExprValueType 同一口径）。
 func (t *Translator) inferIfExprValueType(stmt *parser.IfStmt) string {
+	if stmt.ValueType != nil {
+		return t.nirTypeOfCore(stmt.ValueType)
+	}
 	if typ := t.yieldTypeInBlock(stmt.Consequence); typ != "" {
 		return typ
 	}

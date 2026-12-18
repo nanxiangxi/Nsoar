@@ -520,9 +520,14 @@ func inferBlockValueType(block *parser.BlockStmt, st *SymbolTable) *core.Type {
 	return nil
 }
 
-// inferIfExprType 推断 if 表达式的类型：取第一个分支中顶层 y> 的值类型，
+// inferIfExprType 推断 if 表达式的类型：语义分析已回填分支统一类型时优先用它
+//（D333 同款回填，match 也是这么做的）——分支内声明的局部变量离开分支
+// 作用域就查不到，重新推断会退回 nil。否则取第一个分支中顶层 y> 的值类型，
 // else-if / else 链递归查找（语义层随后校验所有分支类型一致）。
 func inferIfExprType(stmt *parser.IfStmt, st *SymbolTable) *core.Type {
+	if stmt.ValueType != nil && stmt.ValueType.Kind != core.TypeVoid {
+		return stmt.ValueType
+	}
 	if ys := directBlockYields(stmt.Consequence); len(ys) > 0 {
 		return InferExprType(ys[0].Value, st)
 	}

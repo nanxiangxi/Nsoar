@@ -620,10 +620,12 @@ func (p *Parser) parseArrayLiteral() Expr {
 		p.nextToken()
 	}
 
-	// 类型提示的空数组字面量: []int{} / []string{}
-	// 检测：] 之后紧跟类型名起始 token 且下一个是 {
-	// （parseTypeName 消费类型名，再解析 { elem, ... } 元素表）
-	if (p.curIs(lexer.IDENT) || p.curToken.Type.IsTypeKeyword() || p.curIs(lexer.LBRACKET) || p.curIs(lexer.FN)) && p.peekIs(lexer.LBRACE) {
+	// 类型提示的数组字面量: []int{} / []string{} / []Box<i64>{} / []soar.Node<Msg>{}
+	// 检测：] 之后紧跟「类型名」且类型名之后是 {。
+	// 类型名可以是泛型（`Box<i64>`）或包限定的泛型（`soar.Node<Msg>`）——只比
+	// `p.peekIs(LBRACE)` 会漏掉它们（`<` 不是 `{`）→ `[]Box<i64>{}` 被当成
+	// 普通空数组字面量 → 「空数组字面量必须提供元素类型」。
+	if p.viewArrayTypeHintAhead() {
 		typePos := p.curToken.Pos
 		typeName := p.parseTypeName()
 		node.TypeHint = &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: typePos}, Value: typeName.Value}
@@ -650,6 +652,61 @@ func (p *Parser) parseArrayLiteral() Expr {
 		}
 	}
 	return node
+}
+
+// viewArrayTypeHintAhead 判断当前位置是否是「类型名后跟 '{'」的数组字面量类型提示。
+//
+// 支持形态：`T` / `pkg.T` / `T<...>` / `pkg.T<...>`（泛型参数可嵌套、可多个）。
+// 从 curToken 向后**只读扫描**（不改解析器状态）：类型名语法是固定的，
+// 扫到一个平衡的 `<...>` 结束后看下一个 token 是否是 `{`。
+func (p *Parser) viewArrayTypeHintAhead() bool {
+	tokAt := func(i int) lexer.Token {
+		// 映射：i=0 → curToken，i=1 → peekToken，i=2 → tokens[pos]（即 peek2Is）。
+		// nextToken 的摆法是 curToken=tokens[pos-2]、peekToken=tokens[pos-1]。
+		switch i {
+		case 0:
+			return p.curToken
+		case 1:
+			return p.peekToken
+		default:
+			idx := p.pos + i - 2
+			if idx < 0 || idx >= len(p.tokens) {
+				return lexer.Token{Type: lexer.EOF}
+			}
+			return p.tokens[idx]
+		}
+	}
+	t0 := tokAt(0)
+	if !(t0.Type == lexer.IDENT || t0.Type.IsTypeKeyword() || t0.Type == lexer.LBRACKET || t0.Type == lexer.FN) {
+		return false
+	}
+	i := 1
+	// 包限定：`.` IDENT（可多次）
+	for tokAt(i).Type == lexer.DOT && tokAt(i+1).Type == lexer.IDENT {
+		i += 2
+	}
+	// 泛型参数：< ... >（平衡计数；`>>` 按 2 层算）
+	if tokAt(i).Type == lexer.LT {
+		depth := 1
+		i++
+		for depth > 0 && tokAt(i).Type != lexer.EOF {
+			switch tokAt(i).Type {
+			case lexer.LT:
+				depth++
+			case lexer.GT:
+				depth--
+			case lexer.RIGHT_SHIFT:
+				depth -= 2
+			case lexer.LBRACE, lexer.RBRACE, lexer.SEMICOLON:
+				return false
+			}
+			i++
+		}
+		if depth > 0 {
+			return false
+		}
+	}
+	return tokAt(i).Type == lexer.LBRACE
 }
 
 func (p *Parser) parseMapLiteral() Expr {

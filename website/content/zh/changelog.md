@@ -28,6 +28,8 @@ layout: page
   X11 后端补齐无头（Motif hints）、透明（32 位 ARGB visual + 预乘 alpha）、
   EWMH 最大化/全屏/拖动、最小最大尺寸、居中、FocusIn/Out → Activate/Deactivate、滚轮。
 - 文档：[soar GUI 标准库](stdlib/soar/00-overview.html)（窗口 / view! 与 CSS / App 驱动 子文档）。
+- **`view!` 控制流**：`{ if cond { … } else { … } }`（含 `else if` 链）与 `{ for x in xs { … } }`
+  （含 `for i, x in xs`）——解析期展开为局部 `[]Node<M>` 收集器 + push；与 `{expr}` 插值共存。
 
 **工具链**
 
@@ -46,6 +48,12 @@ layout: page
 - 跨包泛型调用形参短名与实参规范名按末尾段比较（`View<M>` ↔ `soar.View<Msg>`）。
 - `[]u8` 等窄标量数组克隆步长（DescScalar1/2/4 宽度）；字段链纯值结构体实参改用栈复制，消除每次调用泄漏。
 - `embed` 相对路径按**声明该 embed 的文件**解析（导入包里的 `embed("font_cjk.bin")` 此前找不到文件）。
+- **值位置 `if` 的两处修复**：① 分支 `y>` 产出**分支内局部变量**（如 `val mut out []T = []` 后 `y> out`）
+  此前报「y> 的值必须有确定的非 void 类型」——分支 y> 检查现移进分支作用域内做（与 match 同规则），
+  并把统一类型回填到 `IfStmt.ValueType` 供翻译层用；② 分支退出时 `region.release` 会把 `y>`
+  产出的容器体一起回收（外层拿到悬垂句柄）——值位置 `if` 分支换成 `region.transfer` 移交尾段（同 try_scope）。
+- **`[]Box<i64>{}` / `[]soar.Node<Msg>{}` 解析**：空数组字面量的类型提示之前只认简单类型名
+  （`peekIs('{')`），泛型/包限定的类型名会被当成普通空数组 → 报「空数组字面量必须提供元素类型」。
 
 ## v0.0.1 — 2026-12-16
 

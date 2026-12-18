@@ -44,38 +44,112 @@ func (a *Analyzer) analyzeIf(stmt *parser.IfStmt) {
 // 最后 Merge + PropagateEverMoved。此前这里直接顺序分析 then/else，
 // 导致 then 分支的 move/借用状态泄漏进 else 与外层（漏报 move、分支局部
 // 变量不释放）。
+//
+// 值位置还要在这个**分支作用域内**检查并回填 `ValueType`：分支里 `y>` 的
+// 值经常是分支内声明的局部变量（`val mut out []Node<M> = []` 然后 `y> out`），
+// 分支出栈之后 InferExprType 查不到它 → 误报「y> 的值必须有确定的非 void 类型」，
+// 且翻译器不知道结果槽该是什么类型（match 的 D333 回填是同一套做法）。
 func (a *Analyzer) analyzeIfExprChain(stmt *parser.IfStmt) {
 	a.analyzeExpr(stmt.Condition)
 	base := a.bc.Snapshot()
+	var firstType *core.Type
+	var firstPos core.SourcePos
+	check := func(block *parser.BlockStmt) {
+		a.checkIfBranchYield(block, &firstType, &firstPos)
+	}
 	var results []branchResult
-	results = append(results, a.analyzeBranchBlock(base, stmt.Consequence))
+	results = append(results, a.analyzeBranch(base, stmt.Consequence.GetPos(),
+		blockAlwaysExits(stmt.Consequence), func() {
+			a.st.EnterScope("")
+			if stmt.Consequence != nil {
+				a.analyzeBlock(stmt.Consequence)
+			}
+			check(stmt.Consequence)
+			a.st.ExitScope()
+			a.bc.FinalizeBranchLocals(base, stmt.Consequence.GetPos())
+		}))
 	a.bc.Restore(base)
 	baseReachable := false
 	switch alt := stmt.Alternative.(type) {
 	case *parser.IfStmt:
-		results = append(results, a.analyzeIfExprAltBranch(base, alt))
+		results = append(results, a.analyzeIfExprAltBranch(base, alt, check))
 	case *parser.BlockStmt:
-		results = append(results, a.analyzeBranchBlock(base, alt))
+		results = append(results, a.analyzeBranch(base, alt.GetPos(), blockAlwaysExits(alt), func() {
+			a.st.EnterScope("")
+			a.analyzeBlock(alt)
+			check(alt)
+			a.st.ExitScope()
+			a.bc.FinalizeBranchLocals(base, alt.GetPos())
+		}))
 	default:
 		baseReachable = true
 	}
 	a.finishBranchesWithBase(base, results, baseReachable)
+	if firstType != nil {
+		stmt.ValueType = firstType
+	}
+}
+
+// checkIfBranchYield 在分支作用域内检查该分支顶层的 y>（数量 1、非 void），
+// 并把首个分支的类型记进 firstType（后续分支按它做一致性检查，规则同 match）。
+func (a *Analyzer) checkIfBranchYield(block *parser.BlockStmt, firstType **core.Type, firstPos *core.SourcePos) {
+	if block == nil {
+		return
+	}
+	ys := directBlockYields(block)
+	if len(ys) != 1 {
+		a.diags.Error(block.GetPos(), "if 分支必须有且仅有一个 y>，发现 %d 个", len(ys))
+		return
+	}
+	t := InferExprType(ys[0].Value, a.st)
+	if t == nil || t.Kind == core.TypeVoid {
+		a.diags.Error(ys[0].GetPos(), "y> 的值必须有确定的非 void 类型")
+		return
+	}
+	if *firstType == nil {
+		*firstType, *firstPos = t, ys[0].GetPos()
+		return
+	}
+	// 无注解整数字面量按首个分支类型窄化（同 match / val 初始化 / 数组元素）。
+	if isIntegerLiteralExpr(ys[0].Value) && (*firstType).IsInteger() {
+		return
+	}
+	if !(*firstType).Equals(t) {
+		a.diags.Error(ys[0].GetPos(), "if 分支的 y> 类型不一致: '%s'（%d:%d）与 '%s'",
+			*firstType, (*firstPos).Line, (*firstPos).Column, t)
+	}
 }
 
 // analyzeIfExprAltBranch 把 else-if 子链作为一个整体分支分析，返回其终态快照。
 // 子链内部同样完成自己的 Restore/Merge，因此对外表现为单一分支。
-func (a *Analyzer) analyzeIfExprAltBranch(base borrowSnapshot, stmt *parser.IfStmt) branchResult {
+func (a *Analyzer) analyzeIfExprAltBranch(base borrowSnapshot, stmt *parser.IfStmt,
+	check func(*parser.BlockStmt)) branchResult {
 	a.analyzeExpr(stmt.Condition)
 	cbase := a.bc.Snapshot()
 	var results []branchResult
-	results = append(results, a.analyzeBranchBlock(cbase, stmt.Consequence))
+	results = append(results, a.analyzeBranch(cbase, stmt.Consequence.GetPos(),
+		blockAlwaysExits(stmt.Consequence), func() {
+			a.st.EnterScope("")
+			if stmt.Consequence != nil {
+				a.analyzeBlock(stmt.Consequence)
+			}
+			check(stmt.Consequence)
+			a.st.ExitScope()
+			a.bc.FinalizeBranchLocals(cbase, stmt.Consequence.GetPos())
+		}))
 	a.bc.Restore(cbase)
 	baseReachable := false
 	switch alt := stmt.Alternative.(type) {
 	case *parser.IfStmt:
-		results = append(results, a.analyzeIfExprAltBranch(cbase, alt))
+		results = append(results, a.analyzeIfExprAltBranch(cbase, alt, check))
 	case *parser.BlockStmt:
-		results = append(results, a.analyzeBranchBlock(cbase, alt))
+		results = append(results, a.analyzeBranch(cbase, alt.GetPos(), blockAlwaysExits(alt), func() {
+			a.st.EnterScope("")
+			a.analyzeBlock(alt)
+			check(alt)
+			a.st.ExitScope()
+			a.bc.FinalizeBranchLocals(cbase, alt.GetPos())
+		}))
 	default:
 		baseReachable = true
 	}
@@ -134,39 +208,12 @@ func (a *Analyzer) checkIfStatementYields(stmt *parser.IfStmt) {
 	}
 }
 
-// checkIfExprYields 值位置 if：
-//   - 必须有 else 分支（否则条件为假时无值）；
-//   - 每个分支恰好一个顶层 y>；
-//   - 所有 y> 的值类型必须一致。
-func (a *Analyzer) checkIfExprYields(stmt *parser.IfStmt) {
+// checkIfExprHasElse 值位置 if 必须有 else 分支（否则条件为假时没有值）。
+// 各分支的 y> 数量/类型检查在 analyzeIfExprChain 的分支作用域内完成
+//（checkIfBranchYield）——必须在那时做，才能看见分支内声明的局部变量。
+func (a *Analyzer) checkIfExprHasElse(stmt *parser.IfStmt) {
 	if !ifChainHasElse(stmt) {
 		a.diags.Error(stmt.GetPos(), "值位置的 if 必须包含 else 分支")
-	}
-	var firstType *core.Type
-	var firstPos core.SourcePos
-	for _, block := range ifBranchBlocks(stmt) {
-		ys := directBlockYields(block)
-		if len(ys) != 1 {
-			a.diags.Error(block.GetPos(), "if 分支必须有且仅有一个 y>，发现 %d 个", len(ys))
-			continue
-		}
-		t := InferExprType(ys[0].Value, a.st)
-		if t == nil || t.Kind == core.TypeVoid {
-			a.diags.Error(ys[0].GetPos(), "y> 的值必须有确定的非 void 类型")
-			continue
-		}
-		if firstType == nil {
-			firstType, firstPos = t, ys[0].GetPos()
-			continue
-		}
-		// 无注解整数字面量按首个分支类型窄化（同 match / val 初始化 / 数组元素）。
-		if isIntegerLiteralExpr(ys[0].Value) && firstType.IsInteger() {
-			continue
-		}
-		if !firstType.Equals(t) {
-			a.diags.Error(ys[0].GetPos(), "if 分支的 y> 类型不一致: '%s'（%d:%d）与 '%s'",
-				firstType, firstPos.Line, firstPos.Column, t)
-		}
 	}
 }
 
