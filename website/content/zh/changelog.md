@@ -13,13 +13,33 @@ layout: page
   min_width/min_height/max_width/max_height`）+ `view!` 的 `<window>` 属性；有头（系统默认装饰窗）/
   无头（无边框、自绘标题栏与关闭按钮）；先声明窗口、创建后再绘制内容。
 - 平台层只保留最小 C（`rt_soar.inc`：Win32/X11 窗口、事件泵、位图提交、窗口拖动原语）。
+- 窗口选项与 API 补全：`centered` / `start_maximized` / `start_minimized` / `transparent` / 最小最大尺寸；
+  `WindowState`、生命周期事件（`Activate` / `Deactivate` / `Resized` / `Close`）、
+  `SetPos/SetSize/Fullscreen/UnFullscreen/Center/SetTopmost/SetResizable/Minimize/Maximize/Restore/Focus/Show/Hide/SetTransparent`。
+- 文本：按码点驱动 + CJK 16×16 字形表（`font_cjk.bin`，3755 常用汉字）→ 中文可显示；
+  文本输入事件（`TextInput` / `Backspace` / `Enter` / `Escape`）。
+- CSS 颜色：CSS Color 4 语法（`rgb(r g b / a)`、百分比 alpha）+ alpha 合成（`Color.Blend`、`Canvas.SetPixel` 写回 alpha）。
+- **透明窗口**：`transparent: true` → Win32 `WS_EX_LAYERED | WS_EX_TOOLWINDOW` + 预乘 alpha
+  `UpdateLayeredWindow`；`rgb(255 255 255 / 0)` 不再显示为纯黑（修 `present` 未把 DIB 选进内存 DC 导致全黑）。
 - 文档：[soar GUI 标准库](stdlib/soar/00-overview.html)（窗口 / view! 与 CSS / App 驱动 子文档）。
+
+**工具链**
+
+- **增量编译（内容指纹缓存）**：`nsoar build` / `nsoar run` 按「源文件内容 + nsoar.mod/lock +
+  标准库 + 编译选项 + 编译器」指纹缓存产物；命中直接复用（冷构建 ~96s → 0.03s）。
+  缓存目录 `%LOCALAPPDATA%\nsoar\incremental`（`NSOAR_CACHE_DIR` 可覆盖），`NSOAR_NO_CACHE=1` 关闭，
+  `--log` 自动绕过；任何异常回退全量编译。文档：[工具链 §3.1](guide/04_工具链/01-tooling.html)。
 
 **编译器修复**
 
+- **mut 形参逃逸分析**：`mut` 是借用——被调方只原地读写（不整体存出）时调用点不再插入
+  晋升克隆，消除 `soar.Frame(app, …)` 每帧 614KB 泄漏（2000 帧 94MB → 21MB）。
+- 内联值结构体字段被**覆盖赋值**时改用 `emitReleaseDesc`（此前 `emitDropDesc` 会把宿主本体当
+  独立静态对象释放 → `App.win = win.clone()` 后 App 全变 0）。
 - 递归泛型结构体特化（`Node<M>` 含 `children []Node<M>`）先登记占位表，避免栈溢出。
 - 跨包泛型调用形参短名与实参规范名按末尾段比较（`View<M>` ↔ `soar.View<Msg>`）。
 - `[]u8` 等窄标量数组克隆步长（DescScalar1/2/4 宽度）；字段链纯值结构体实参改用栈复制，消除每次调用泄漏。
+- `embed` 相对路径按**声明该 embed 的文件**解析（导入包里的 `embed("font_cjk.bin")` 此前找不到文件）。
 
 ## v0.0.1 — 2026-12-16
 

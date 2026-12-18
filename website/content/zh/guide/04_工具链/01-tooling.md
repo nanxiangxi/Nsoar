@@ -107,6 +107,17 @@ nsoar run main.nsr -- --flag x     # `--` 之后的参数传给程序
 
 `run` 等价于：用 `build` 编译到系统临时目录 → 执行产物 → 清理临时目录。编译失败原样打印诊断并以非零码退出；程序非零退出时透传程序退出码。`run` 不接受 `-o`。
 
+## 3.1 增量编译（构建缓存）
+
+`nsoar build` / `nsoar run` 默认带**内容指纹缓存**：源码没改时直接复用上次产物，跳过前端、语义、NIR、LLVM 与链接。
+
+- **指纹** = 本次构建读到的全部源文件内容（入口 + 项目内 `.nsr` + `pkg/deps` + 标准库 `.nsr`）+ `nsoar.mod` / `nsoar.lock` + 编译选项（`--target` / `--asan` / `--debug` / `--backend` 等）+ 编译器自身（版本 + 可执行文件大小与时间戳）。
+- 指纹相同且产物仍在 → 命中（命中信息只在 `--verbose` 下打印）。改动任何参与构建的源文件、清单或换编译器，指纹立即失配并走全量编译。
+- 缓存目录：Windows `%LOCALAPPDATA%\nsoar\incremental`，其它 `$XDG_CACHE_HOME/nsoar/incremental` 或 `~/.cache/nsoar/incremental`；可用 `NSOAR_CACHE_DIR` 覆盖。目录内每个键一份 `<key>.json`（记录）与 `<key>.exe`（产物副本）。
+- 命中时若 `-o` 指定的输出路径与上次不同（`nsoar run` 每次都是新的临时目录），从未命中时的「重新编译」变为直接复制产物，仍是几十毫秒级。
+- 关闭：`NSOAR_NO_CACHE=1`；`--log <stages>` 自动绕过缓存（要看到阶段产物就必须全量编译）。`--verbose` 仍走缓存，只是会把命中信息打印出来。
+- 缓存只是加速，不参与正确性：读不到缓存、写缓存失败、目录不可写一律回退到全量编译。
+
 ## 4. `nsoar test`
 
 ```text

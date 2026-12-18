@@ -339,6 +339,17 @@ func CompileProject(startDir string, opts Options) (*CompileResult, error) {
 		progressf("  日志目录: %s\n", logCfg.dir)
 	}
 
+	// 增量编译：指纹 = 入口/项目源 + nsoar.mod/lock + std（全部）+ 编译选项 + 编译器自身。
+	// 命中则直接复用上次产物（跳过全部前端与代码生成）。任何异常回退全量编译。
+	if incrementalEnabled() && !logCfg.enabled && !opts.DiagnoseOnly {
+		if key, exe, ok := incrementalFingerprintProject(proj, mainFiles, opts); ok {
+			if rec, hit := incrementalLookup(key, exe); hit {
+				progressf("增量编译命中缓存：%s\n", rec.ExePath)
+				return &CompileResult{ExePath: rec.ExePath}, nil
+			}
+			_ = key
+		}
+	}
 	program, parseErrCount, err := mergeMainFiles(mainFiles, logCfg)
 	if err != nil {
 		return nil, err
@@ -351,7 +362,14 @@ func CompileProject(startDir string, opts Options) (*CompileResult, error) {
 	}
 
 	outputBase := projectOutputBase(entryDir, mainFiles, proj)
-	return compileProgram(program, parseErrCount, mainFiles[0], outputBase, cfg, loader, logCfg, true)
+	startedAt := time.Now()
+	res, err := compileProgram(program, parseErrCount, mainFiles[0], outputBase, cfg, loader, logCfg, true)
+	if err == nil && res != nil && incrementalEnabled() && !logCfg.enabled && !opts.DiagnoseOnly {
+		if key, _, ok := incrementalFingerprintProject(proj, mainFiles, opts); ok && res.ExePath != "" {
+			incrementalStore(key, res.ExePath, len(mainFiles), time.Since(startedAt))
+		}
+	}
+	return res, err
 }
 
 // targetFromPlatform 把 codegen 平台名（windows-amd64）映射为模块过滤目标。
@@ -840,12 +858,29 @@ func CompileWith(filePath string, opts Options) (*CompileResult, error) {
 		progressf("  日志目录: %s\n", logCfg.dir)
 	}
 
+	// 增量编译（单文件模式）：指纹 = 该文件 + 项目内源文件 + std + nsoar.mod/lock + 选项 + 编译器。
+	if incrementalEnabled() && !logCfg.enabled && !opts.DiagnoseOnly {
+		if key, exe, ok := incrementalFingerprintSingle(filePath, loader, opts); ok {
+			if rec, hit := incrementalLookup(key, exe); hit {
+				progressf("增量编译命中缓存：%s\n", rec.ExePath)
+				return &CompileResult{ExePath: rec.ExePath}, nil
+			}
+		}
+	}
+
 	program, parseErrCount, err := parseSingleFile(filePath, logCfg)
 	if err != nil {
 		return nil, err
 	}
 	outputBase := strings.TrimSuffix(filePath, filepath.Ext(filePath))
-	return compileProgram(program, parseErrCount, filePath, outputBase, cfg, loader, logCfg, false)
+	startedAt := time.Now()
+	res, err := compileProgram(program, parseErrCount, filePath, outputBase, cfg, loader, logCfg, false)
+	if err == nil && res != nil && incrementalEnabled() && !logCfg.enabled && !opts.DiagnoseOnly && res.ExePath != "" {
+		if key, _, ok := incrementalFingerprintSingle(filePath, loader, opts); ok {
+			incrementalStore(key, res.ExePath, 1, time.Since(startedAt))
+		}
+	}
+	return res, err
 }
 
 // CompilePackage 把一个包的**全部源文件合并为一个编译单元**并编译，
@@ -2141,7 +2176,7 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	// `-Wl,-mllvm,...`（会报 "unrecognised emulation mode: llvm"）。
 	// 只要系统里有 ld.lld 就显式切过去；随附工具链本身已默认用 lld，
 	// 重复传这个开关也是无害的。
-	if (platform.OS == "linux" || platform.OS == "freebsd" || platform.OS == "netbsd") {
+	if platform.OS == "linux" || platform.OS == "freebsd" || platform.OS == "netbsd" {
 		if _, err := exec.LookPath("ld.lld"); err == nil {
 			clangArgs = append(clangArgs, "-fuse-ld=lld")
 		}

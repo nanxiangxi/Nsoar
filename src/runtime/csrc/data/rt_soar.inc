@@ -583,6 +583,9 @@ void nsoar_soar_window_present(int64_t id, const void* pixels, int64_t w, int64_
     }
     HDC memdc = CreateCompatibleDC(hdc);
     if (win->transparent) {
+        /* 必须先把 DIB 选进内存 DC，否则 UpdateLayeredWindow 的 HDC 没有位图
+         * → 全黑（实测：透明窗口整个显示为纯黑）。 */
+        if (memdc != NULL) SelectObject(memdc, hbm);
         /* 分层窗口：整帧用 UpdateLayeredWindow 提交（需要预乘 alpha） */
         unsigned char* pm = (unsigned char*)malloc((size_t)w * (size_t)h * 4);
         if (pm != NULL) {
