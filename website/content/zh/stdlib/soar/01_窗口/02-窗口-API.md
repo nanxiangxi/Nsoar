@@ -30,27 +30,30 @@ enum WindowState
 
 ## `Window` 方法（低层）
 
+平台列写「全部」= Windows / Linux X11 / macOS 都有实现（移动端走宿主表面，见
+[窗口选项](01-窗口选项.md) 的「平台矩阵」与「移动端」两节）。
+
 | 方法 | 说明 | 平台 |
 |---|---|---|
 | `Valid()` | 句柄有效 | 全部 |
 | `IsOpen()` | 未收到 Close | 全部 |
 | `Width()` / `Height()` | 客户区尺寸 | 全部 |
-| `X()` / `Y()` | 窗口左上角屏幕坐标 | Win32/X11 |
+| `X()` / `Y()` | 窗口左上角屏幕坐标（左上原点） | 全部 |
 | `State() : WindowState` | 当前状态 | 全部 |
-| `IsActive()` | 前台激活 | Win32 |
+| `IsActive()` | 前台激活 | 全部 |
 | `IsVisible()` | 当前可见 | 全部 |
 | `SetTitle(t)` | 改标题 | 全部 |
-| `SetPos(x, y)` / `SetSize(w, h)` | 位置 / 客户区尺寸 | Win32/X11 |
-| `SetMinMax(minw, minh, maxw, maxh)` | 尺寸约束 | Win32 |
-| `Show()` / `Hide()` | 显示 / 隐藏 | Win32/X11 |
-| `Minimize()` / `Maximize()` / `Restore()` | 状态切换 | Win32（X11 部分） |
-| `Fullscreen()` / `UnFullscreen()` | 全屏切换 | Win32 |
-| `Center()` | 屏幕居中 | Win32 |
-| `Focus()` | 提到前台并聚焦 | Win32/X11 |
-| `SetTopmost(on)` | 置顶 | Win32/X11 |
-| `SetResizable(on)` | 可缩放 | Win32 |
-| `SetTransparent(on)` | 透明窗口开关（分层窗口） | Win32 |
-| `BeginDrag()` | 自绘标题栏按下 → 系统拖动 | Win32 |
+| `SetPos(x, y)` / `SetSize(w, h)` | 位置 / 客户区尺寸 | 全部 |
+| `SetMinMax(minw, minh, maxw, maxh)` | 尺寸约束 | 全部 |
+| `Show()` / `Hide()` | 显示 / 隐藏 | 全部 |
+| `Minimize()` / `Maximize()` / `Restore()` | 状态切换（X11 走 EWMH） | 全部 |
+| `Fullscreen()` / `UnFullscreen()` | 全屏切换（X11 走 EWMH） | 全部 |
+| `Center()` | 屏幕居中 | 全部 |
+| `Focus()` | 提到前台并聚焦 | 全部 |
+| `SetTopmost(on)` | 置顶（X11 仅 Raise，窗管决定是否真的置顶） | 全部 |
+| `SetResizable(on)` | 可缩放 | 全部 |
+| `SetTransparent(on)` | 透明窗口开关（Win32 分层窗口 / X11 需 32 位 visual） | 全部 |
+| `BeginDrag()` | 自绘标题栏按下 → 系统拖动（X11 走 `_NET_WM_MOVERESIZE`） | 全部 |
 | `PollEvent() : Event` | 取一个事件（非阻塞） | 全部 |
 | `Present(cv Canvas)` | 提交像素到窗口 | 全部 |
 | `Close()` | 销毁窗口（幂等） | 全部 |

@@ -21,6 +21,12 @@ layout: page
 - CSS 颜色：CSS Color 4 语法（`rgb(r g b / a)`、百分比 alpha）+ alpha 合成（`Color.Blend`、`Canvas.SetPixel` 写回 alpha）。
 - **透明窗口**：`transparent: true` → Win32 `WS_EX_LAYERED | WS_EX_TOOLWINDOW` + 预乘 alpha
   `UpdateLayeredWindow`；`rgb(255 255 255 / 0)` 不再显示为纯黑（修 `present` 未把 DIB 选进内存 DC 导致全黑）。
+- **原生层跨平台**：平台层按后端拆分 `src/runtime/csrc/data/rt_soar_*.inc`
+  （`rt_soar.inc` 只留契约 + 按平台 `#include`）：
+  **Windows（Win32）· Linux（X11，dlopen libX11）· macOS（Cocoa via objc runtime，纯 C）·
+  iOS / Android / HarmonyOS（宿主注入表面 `nsoar_soar_surface_*`）**。
+  X11 后端补齐无头（Motif hints）、透明（32 位 ARGB visual + 预乘 alpha）、
+  EWMH 最大化/全屏/拖动、最小最大尺寸、居中、FocusIn/Out → Activate/Deactivate、滚轮。
 - 文档：[soar GUI 标准库](stdlib/soar/00-overview.html)（窗口 / view! 与 CSS / App 驱动 子文档）。
 
 **工具链**

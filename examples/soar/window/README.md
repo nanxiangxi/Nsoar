@@ -1,18 +1,27 @@
-# soar window demo（M3 可运行）
+# soar window demo（view! + CSS + 组件）
 
-Win32 窗口 + `soar.Canvas` 软件光栅化自绘的最小可用示例：
+`soar` GUI 标准库的最小可用示例：`view!` 声明视图树、`app.css` 决定外观、
+`soar.Frame(app, view)` 布局/绘制/命中。
 
 ```bash
+nsoar run                        # 在 examples/soar/window 目录下
 nsoar run examples/soar/window/main.nsr
 ```
 
-- 打开一个 640×400 窗口（标题 "Soar Window Demo"）；
-- 用 `Canvas` 画圆角面板、圆、点阵文字，`win.Present(cv)` 提交到窗口；
-- 事件循环：`win.PollEvent()` 返回 `soar.Event`（点击计数，关闭按钮退出）。
+- 一个 480×320 的无头窗口（`frameless: true`：没有系统标题栏，框架也不自绘装饰）；
+- 视图里三个按钮：`+1` / `-1` / `关闭`（`on_click={Msg.…}` → `Frame` 返回 `[]Msg`）；
+- 外观完全由 `app.css` 决定（CSS 子集：类选择器、变量、圆角、边框、字号、gap）；
+- 关掉：点「关闭」按钮（置 `m.quit` → 主循环 `break`）。
 
-涉及 API（M3）：`soar.NewWindow / Window.Valid / IsOpen / PollEvent / Present / Close`、
-`soar.Event`、`soar.Canvas`（Clear/FillRect/FillRoundRect/FillCircle/DrawText）、
-`soar.Color`、`soar.Font` / `BuiltinFont()`、`soar.SleepMs`。
+窗口后端（`src/runtime/csrc/data/rt_soar_*.inc`）覆盖：
 
-> 仅 Windows 平台实现了窗口后端（`src/runtime/csrc/data/rt_soar.inc` 的 Win32 部分）；
-> Linux/macOS 后端待 M6。
+| 平台 | 后端 |
+|---|---|
+| Windows | `rt_soar_win32.inc`（Win32） |
+| Linux | `rt_soar_x11.inc`（X11，dlopen libX11） |
+| macOS | `rt_soar_macos.inc`（Cocoa via objc runtime） |
+| iOS / Android / HarmonyOS | `rt_soar_surface.inc`（宿主注入表面） |
+
+Linux 上跑法同 Windows；WSLg / Xvfb 可用 `DISPLAY=:0`（或 `DISPLAY=:99`）验证。
+移动端由宿主 App 粘合层把表面交进来（`nsoar_soar_surface_attach/set_buffer/push`），
+详见 `website/content/zh/stdlib/soar/01_窗口/01-窗口选项.md`。
