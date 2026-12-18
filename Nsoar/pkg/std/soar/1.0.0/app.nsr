@@ -214,6 +214,14 @@ impl App
         }
     }
 
+    fn self mut SetTransparent(on bool)
+    {
+        if self.win.handle != 0
+        {
+            self.win.SetTransparent(on)
+        }
+    }
+
     fn self mut Maximize()
     {
         if self.win.handle != 0
@@ -635,6 +643,7 @@ fn Frame<M>(mut app App, v View<M>) : []M
                 spec.min_height = n.min_height
                 spec.max_width = n.max_width
                 spec.max_height = n.max_height
+                spec.transparent = n.transparent
                 i = v.nodes.len()
             }
             else
@@ -650,7 +659,9 @@ fn Frame<M>(mut app App, v View<M>) : []M
     }
     val w := app.cv.width
     val h := app.cv.height
-    app.cv.Clear(Color.RGB(18, 22, 30))
+    // 清屏为**透明**：让 window 节点自己的 CSS background-color 决定底色；
+    // 若用户把 window 背景设为透明（alpha 0），画布保持透明 → 透明窗口透出桌面。
+    app.cv.Clear(Color.Transparent())
     // 框架不画任何窗口装饰（标题栏/关闭按钮）——frameless 时由用户自绘。
     val barH := 0
     val mut i := 0

@@ -36,6 +36,7 @@ struct WindowSpec
     start_maximized bool
     start_minimized bool
     centered bool
+    transparent bool
     min_width i64
     min_height i64
     max_width i64
@@ -58,6 +59,7 @@ fn DefaultWindowSpec() : WindowSpec
         start_maximized: false
         start_minimized: false
         centered: false
+        transparent: false
         min_width: 0
         min_height: 0
         max_width: 0
@@ -96,6 +98,10 @@ fn WindowFlags(spec WindowSpec) : i64
     if spec.centered
     {
         f = f + 64
+    }
+    if spec.transparent
+    {
+        f = f + 128
     }
     r> f
 }
@@ -418,6 +424,21 @@ impl Window
         if self.handle != 0
         {
             __soar_window_focus(self.handle)
+        }
+    }
+
+    // SetTransparent 透明窗口开关（Win32：WS_EX_LAYERED 分层窗口，
+    // 画布的 alpha 直接透出桌面；窗口背景需由 CSS 设成透明色）。
+    fn self mut SetTransparent(on bool)
+    {
+        if self.handle != 0
+        {
+            val mut v := 0
+            if on
+            {
+                v = 1
+            }
+            __soar_window_set_transparent(self.handle, v)
         }
     }
 

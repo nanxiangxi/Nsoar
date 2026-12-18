@@ -167,15 +167,36 @@ fn CssParseColor(s string) : Color
         if lp >= 0 && rp > lp
         {
             val inner := strlib.SubStr(t, lp + 1, rp - lp - 1)
-            val parts := strlib.Split(inner, ",")
+            // CSS Color 4 语法：rgb(255 255 255 / 0) / rgb(0 0 0 / 50%)
+            val slash := strlib.IndexByte(inner, 47)
+            val mut colorPart := inner
+            val mut alphaPart := ""
+            if slash >= 0
+            {
+                colorPart = strlib.SubStr(inner, 0, slash)
+                alphaPart = strlib.TrimSpace(strlib.SubStr(inner, slash + 1, inner.len() - slash - 1))
+            }
+            val mut parts := strlib.Split(colorPart, ",")
+            if parts.len() == 1
+            {
+                parts = strlib.Fields(colorPart)
+            }
             if parts.len() >= 3
             {
                 val rr := strlib.ToInt(strlib.TrimSpace(parts[0]))
                 val gg := strlib.ToInt(strlib.TrimSpace(parts[1]))
                 val bb := strlib.ToInt(strlib.TrimSpace(parts[2]))
-                if parts.len() >= 4
+                val mut aa := -1
+                if alphaPart.len() > 0
                 {
-                    val aa := strlib.ToInt(strlib.TrimSpace(parts[3]))
+                    aa = CssParseAlpha(alphaPart)
+                }
+                else if parts.len() >= 4
+                {
+                    aa = CssParseAlpha(parts[3])
+                }
+                if aa >= 0
+                {
                     r> Color.RGBA(rr, gg, bb, aa)
                 }
                 r> Color.RGB(rr, gg, bb)
@@ -183,6 +204,45 @@ fn CssParseColor(s string) : Color
         }
     }
     r> Color.Black()
+}
+
+// CssParseAlpha 解析 alpha 分量：0..1 小数（0.5）、百分比（50%）或 0..255 整数。
+fn CssParseAlpha(s string) : i64
+{
+    val t := strlib.TrimSpace(s)
+    if t.len() == 0
+    {
+        r> -1
+    }
+    if strlib.EndsWith(t, "%")
+    {
+        val v := strlib.ToFloat(strlib.SubStr(t, 0, t.len() - 1))
+        val mut p := i64(v * 255.0 / 100.0 + 0.5)
+        if p < 0
+        {
+            p = 0
+        }
+        if p > 255
+        {
+            p = 255
+        }
+        r> p
+    }
+    if strlib.Index(t, ".") >= 0
+    {
+        val v := strlib.ToFloat(t)
+        val mut p := i64(v * 255.0 + 0.5)
+        if p < 0
+        {
+            p = 0
+        }
+        if p > 255
+        {
+            p = 255
+        }
+        r> p
+    }
+    r> strlib.ToInt(t)
 }
 
 fn CssResolveVar(v string, sheet CssSheet) : string

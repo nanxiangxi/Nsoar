@@ -406,6 +406,8 @@ func (p *Parser) buildViewElem(e *viewElem, msg string) Expr {
 			fields["max_width"] = p.viewIntAttr(a)
 		case "max_height":
 			fields["max_height"] = p.viewIntAttr(a)
+		case "transparent":
+			fields["transparent"] = p.viewBoolAttr(a)
 		case "checked":
 			fields["checked"] = p.viewBoolAttr(a)
 		case "disabled":

@@ -362,14 +362,18 @@ article table {
   font-size: 14.5px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  overflow: hidden;
+  overflow-x: auto;
+  display: block;          /* 表格过宽时可横向滚动，不挤压列到逐字换行 */
 }
+article table thead, article table tbody { display: table; width: 100%; table-layout: auto; }
 article th, article td {
   border-bottom: 1px solid var(--border);
   padding: 8px 12px;
   text-align: left;
   vertical-align: top;
+  word-break: keep-all;    /* 中文列名（如「平台」）不被压成竖排 */
 }
+article td code, article th code { white-space: nowrap; }
 article th { background: var(--bg-soft); font-weight: 600; }
 article tr:last-child td { border-bottom: none; }
 article hr { border: none; border-top: 1px solid var(--border); margin: 2em 0; }

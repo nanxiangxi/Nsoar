@@ -37,6 +37,7 @@ typedef struct NsoarSoarWindow {
     int focused;
     int framed;
     int resizable;
+    int transparent;  /* 1 = 透明窗口（WS_EX_LAYERED + UpdateLayeredWindow） */
     int64_t restore_x, restore_y, restore_w, restore_h;
     NsoarSoarEvent q[NSOAR_SOAR_QUEUE];
     int qhead;
@@ -204,6 +205,7 @@ int64_t nsoar_soar_window_create_full(const char* title, int64_t w, int64_t h, i
     }
     if (!(flags & 8)) style |= WS_VISIBLE;
     DWORD exstyle = (flags & 4) ? WS_EX_TOPMOST : 0;
+    if (flags & 128) exstyle |= WS_EX_LAYERED | WS_EX_TOOLWINDOW;
     int cw = (int)w, ch = (int)h;
     int cx = (x >= 0) ? (int)x : CW_USEDEFAULT;
     int cy = (y >= 0) ? (int)y : CW_USEDEFAULT;
@@ -225,6 +227,7 @@ int64_t nsoar_soar_window_create_full(const char* title, int64_t w, int64_t h, i
     win->active = 0;
     win->framed = (flags & 1) ? 1 : 0;
     win->resizable = (flags & 2) ? 1 : 0;
+    win->transparent = (flags & 128) ? 1 : 0;
     SetWindowTextW(hwnd, wt);
     RECT cr;
     if (GetClientRect(hwnd, &cr)) {
@@ -397,6 +400,18 @@ void nsoar_soar_window_set_topmost(int64_t id, int64_t on)
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
+void nsoar_soar_window_set_transparent(int64_t id, int64_t on)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    w->transparent = on ? 1 : 0;
+    LONG_PTR ex = GetWindowLongPtrW(w->hwnd, GWL_EXSTYLE);
+    if (on) ex |= (WS_EX_LAYERED | WS_EX_TOOLWINDOW);
+    else ex &= ~(LONG_PTR)(WS_EX_LAYERED | WS_EX_TOOLWINDOW);
+    SetWindowLongPtrW(w->hwnd, GWL_EXSTYLE, ex);
+    SetWindowPos(w->hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+}
+
 void nsoar_soar_window_fullscreen(int64_t id)
 {
     NsoarSoarWindow* w = nsoar_soar_get(id);
@@ -567,6 +582,40 @@ void nsoar_soar_window_present(int64_t id, const void* pixels, int64_t w, int64_
         }
     }
     HDC memdc = CreateCompatibleDC(hdc);
+    if (win->transparent) {
+        /* 分层窗口：整帧用 UpdateLayeredWindow 提交（需要预乘 alpha） */
+        unsigned char* pm = (unsigned char*)malloc((size_t)w * (size_t)h * 4);
+        if (pm != NULL) {
+            const unsigned char* src = (const unsigned char*)pixels;
+            size_t n = (size_t)w * (size_t)h;
+            for (size_t i = 0; i < n; i++) {
+                unsigned int a = src[i * 4 + 3];
+                /* 预乘：c * a / 255；DIB 是 BGRA */
+                pm[i * 4 + 0] = (unsigned char)((src[i * 4 + 2] * a + 127) / 255);
+                pm[i * 4 + 1] = (unsigned char)((src[i * 4 + 1] * a + 127) / 255);
+                pm[i * 4 + 2] = (unsigned char)((src[i * 4 + 0] * a + 127) / 255);
+                pm[i * 4 + 3] = (unsigned char)a;
+            }
+            /* 覆盖 DIB 的 bits（CreateDIBSection 的 bits 已按 BGRA 拷好）→ 直接用 premultiplied */
+            memcpy(bits, pm, n * 4);
+            free(pm);
+        }
+        POINT ptDst = {0, 0};
+        SIZE sz = {(LONG)w, (LONG)h};
+        POINT ptSrc = {0, 0};
+        BLENDFUNCTION bf;
+        bf.BlendOp = AC_SRC_OVER;
+        bf.BlendFlags = 0;
+        bf.SourceConstantAlpha = 255;
+        bf.AlphaFormat = AC_SRC_ALPHA;
+        RECT wr;
+        if (GetWindowRect(win->hwnd, &wr)) { ptDst.x = wr.left; ptDst.y = wr.top; }
+        UpdateLayeredWindow(win->hwnd, NULL, &ptDst, &sz, memdc, &ptSrc, 0, &bf, ULW_ALPHA);
+        if (memdc != NULL) { DeleteDC(memdc); }
+        DeleteObject(hbm);
+        ReleaseDC(win->hwnd, hdc);
+        return;
+    }
     if (memdc != NULL) {
         HGDIOBJ old = SelectObject(memdc, hbm);
         BitBlt(hdc, 0, 0, (int)w, (int)h, memdc, 0, 0, SRCCOPY);
@@ -958,6 +1007,11 @@ void nsoar_soar_window_set_resizable(int64_t id, int64_t on)
     (void)id; (void)on;
 }
 
+void nsoar_soar_window_set_transparent(int64_t id, int64_t on)
+{
+    (void)id; (void)on; /* X11 透明需 32 位 visual + compositor，待接入 */
+}
+
 void nsoar_soar_window_fullscreen(int64_t id)
 {
     NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
@@ -1165,6 +1219,7 @@ void nsoar_soar_window_restore(int64_t id) { (void)id; }
 void nsoar_soar_window_focus(int64_t id) { (void)id; }
 void nsoar_soar_window_set_topmost(int64_t id, int64_t on) { (void)id; (void)on; }
 void nsoar_soar_window_set_resizable(int64_t id, int64_t on) { (void)id; (void)on; }
+void nsoar_soar_window_set_transparent(int64_t id, int64_t on) { (void)id; (void)on; }
 void nsoar_soar_window_fullscreen(int64_t id) { (void)id; }
 void nsoar_soar_window_unfullscreen(int64_t id) { (void)id; }
 void nsoar_soar_window_center(int64_t id) { (void)id; }

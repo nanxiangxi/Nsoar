@@ -41,6 +41,7 @@ struct Node<M>
     min_height i64
     max_width i64
     max_height i64
+    transparent bool
     children []Node<M>
 }
 

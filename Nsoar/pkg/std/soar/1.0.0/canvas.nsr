@@ -153,11 +153,11 @@ impl Canvas
         }
         val off := (y * self.width + x) * 4
         val dst := Color { r: self.pixels[off], g: self.pixels[off + 1], b: self.pixels[off + 2], a: self.pixels[off + 3] }
-        val out := c.Over(dst)
+        val out := c.Blend(dst)
         self.pixels[off] = out.r
         self.pixels[off + 1] = out.g
         self.pixels[off + 2] = out.b
-        self.pixels[off + 3] = u8(255)
+        self.pixels[off + 3] = out.a
     }
 
     fn self GetPixel(x i64, y i64) : Color

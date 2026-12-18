@@ -35,6 +35,7 @@ intrinsic fn __soar_window_set_resizable(id i64, on i64)
 intrinsic fn __soar_window_fullscreen(id i64)
 intrinsic fn __soar_window_unfullscreen(id i64)
 intrinsic fn __soar_window_center(id i64)
+intrinsic fn __soar_window_set_transparent(id i64, on i64)
 intrinsic fn __soar_window_width(id i64) : i64
 intrinsic fn __soar_window_height(id i64) : i64
 intrinsic fn __soar_window_poll_event(id i64) : i64

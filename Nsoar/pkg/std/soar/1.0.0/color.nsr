@@ -61,6 +61,33 @@ impl Color
         r> Color { r: self.r, g: self.g, b: self.b, a: clampU8(a) }
     }
 
+    // Blend 把 self 以 source-over 混合到（可能带 alpha 的）目标 dst 上，返回带 alpha 的结果。
+    //   aOut = As + Ad*(1-As)
+    //   cOut = (Cs*As + Cd*Ad*(1-As)) / aOut
+    fn self Blend(dst Color) : Color
+    {
+        if self.a == u8(255)
+        {
+            r> Color { r: self.r, g: self.g, b: self.b, a: u8(255) }
+        }
+        if self.a == u8(0)
+        {
+            r> dst
+        }
+        val sa := f64(self.a) / 255.0
+        val da := f64(dst.a) / 255.0
+        val inv := 1.0 - sa
+        val oa := sa + da * inv
+        if oa <= 0.0
+        {
+            r> Color { r: u8(0), g: u8(0), b: u8(0), a: u8(0) }
+        }
+        val rr := (f64(self.r) * sa + f64(dst.r) * da * inv) / oa
+        val gg := (f64(self.g) * sa + f64(dst.g) * da * inv) / oa
+        val bb := (f64(self.b) * sa + f64(dst.b) * da * inv) / oa
+        r> Color { r: clampU8(i64(rr + 0.5)), g: clampU8(i64(gg + 0.5)), b: clampU8(i64(bb + 0.5)), a: clampU8(i64(oa * 255.0 + 0.5)) }
+    }
+
     // Over 把 self 以 source-over 混合到不透明目标 dst 上，返回不透明结果。
     fn self Over(dst Color) : Color
     {

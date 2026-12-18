@@ -49,6 +49,7 @@ enum WindowState
 | `Focus()` | 提到前台并聚焦 | Win32/X11 |
 | `SetTopmost(on)` | 置顶 | Win32/X11 |
 | `SetResizable(on)` | 可缩放 | Win32 |
+| `SetTransparent(on)` | 透明窗口开关（分层窗口） | Win32 |
 | `BeginDrag()` | 自绘标题栏按下 → 系统拖动 | Win32 |
 | `PollEvent() : Event` | 取一个事件（非阻塞） | 全部 |
 | `Present(cv Canvas)` | 提交像素到窗口 | 全部 |
