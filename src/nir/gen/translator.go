@@ -135,6 +135,9 @@ type Translator struct {
 	// isMutParam 判断形参是否声明为 `mut` 可变借用（D309）。与只读参数的
 	// 区别：mut 参数允许被修改，但**所有权仍在调用方**。
 	isMutParam func(funcName string, index int) bool
+	// isMutParamEscape 判断 mut 形参是否会逃出被调方（false = 只在函数内原地
+	// 读写 → 调用点不插晋升克隆；nil 视为 true 保守）。
+	isMutParamEscape func(funcName string, index int) bool
 	// 语义标记表：Ownership/逃逸判定（结构体栈本体/arena）；nil 则全部走堆
 	markers *semantic.MemoryMarkers
 	// 泛型特化体的内存标记表：特化函数名 → 该特化专属的 marker 表。
@@ -867,6 +870,7 @@ func Translate(program *parser.Program, sourceFile string,
 	onSpecialize func(fn *parser.FnStmt, typeParams map[string]string, sourceName string),
 	isReadOnlyParam func(funcName string, index int) bool,
 	isMutParam func(funcName string, index int) bool,
+	isMutParamEscape func(funcName string, index int) bool,
 	markers *semantic.MemoryMarkers,
 	isFuncInherited func(funcName string) bool,
 	returnOrigin func(funcName string) (semantic.ReturnKind, int, bool),
@@ -882,6 +886,7 @@ func Translate(program *parser.Program, sourceFile string,
 		onSpecialize:          onSpecialize,
 		isReadOnlyParam:       isReadOnlyParam,
 		isMutParam:            isMutParam,
+		isMutParamEscape:      isMutParamEscape,
 		markers:               markers,
 		varRegion:             make(map[string]bool),
 		varRegionIDs:          make(map[string]int),

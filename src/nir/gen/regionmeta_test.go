@@ -40,7 +40,7 @@ fn g() : i64 {
 	if prog == nil {
 		t.Fatal("解析失败")
 	}
-	mod, errs := Translate(prog, "t.nsr", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, false, nil)
+	mod, errs := Translate(prog, "t.nsr", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, false, nil)
 	if len(errs) > 0 {
 		t.Fatalf("翻译错误: %v", errs)
 	}

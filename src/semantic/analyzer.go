@@ -120,6 +120,8 @@ type Analyzer struct {
 	// `Type.method`，而 analyzeFn 只拿得到裸方法名。
 	currentImplType string
 	// mutParams 每个函数的「哪些形参是 mut 可变借用」（D309）
+	// mutParamEscapes 每个 mut 形参是否逃出被调方（true = 需要调用点晋升克隆）
+	mutParamEscapes map[string][]bool
 	mutParams map[string][]bool
 	// heldLocks 当前已加锁但未解锁的锁变量（08_并发生命周期模型 §6.2）。
 	// 键是锁变量名，值记录加锁位置（诊断用）。遇到挂起调用（`!`）时
@@ -313,6 +315,7 @@ func (a *Analyzer) Analyze(program *parser.Program) (*parser.Program, *MemoryMar
 
 	// 参数效果分析（只读参数在调用点不转移所有权）
 	a.computeParamEffects()
+	a.computeMutParamEscapes()
 
 	// 第二遍：分析语义
 	a.analyzeProgram(program)

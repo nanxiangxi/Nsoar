@@ -100,6 +100,7 @@ func (a *Analyzer) loadPackageSymbols(importPath, pkgName string, pos core.Sourc
 	// 移动处理，把只读参数误报成所有权转移。主程序声明收集完成后
 	// Analyze 会再算一次覆盖全部函数。
 	a.computeParamEffects()
+	a.computeMutParamEscapes()
 	a.analyzePackageFiles(pkgName, resolved.Name, files)
 }
 

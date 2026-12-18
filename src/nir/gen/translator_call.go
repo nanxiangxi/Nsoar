@@ -1892,8 +1892,19 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 				// 仅当**数组实参真的在 arena 里**时走这条路；结构体/Map 的
 				// arena 值仍按原逻辑晋升（它们没有 push 路径，被调方会按堆
 				// 描述 free 本体）。
-				if promoted, did := t.promoteArenaArgForMut(block, arg, argVal); did {
-					block.AddInst(&nir.WriteInst{Name: slot, Val: promoted})
+				// mut 形参是**借用**：只有当被调方真的把该形参存出（进容器/字段/
+				// 返回/整体别名）时才需要把 arena 实参晋升成独立副本；纯粹在
+				// 函数内原地读写的（如 soar.Frame(mut app App, ...)）不克隆。
+				// 否则循环里每帧深拷贝整个 App（含 Canvas 像素 614KB）→ 每帧
+				// 泄漏 614KB（编译器缺陷，2000 帧 1.2GB）。
+				mustPromote := true
+				if t.isMutParamEscape != nil {
+					mustPromote = t.isMutParamEscape(effectName, pi)
+				}
+				if mustPromote {
+					if promoted, did := t.promoteArenaArgForMut(block, arg, argVal); did {
+						block.AddInst(&nir.WriteInst{Name: slot, Val: promoted})
+					}
 				}
 			}
 			if addr, ok := t.mutateAddressOfPlace(fn, block, arg); ok {

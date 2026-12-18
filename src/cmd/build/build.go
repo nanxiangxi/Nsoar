@@ -1207,9 +1207,11 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	}
 	var readOnlyParam func(funcName string, index int) bool
 	var mutParam func(funcName string, index int) bool
+	var mutParamEscapes func(funcName string, index int) bool
 	if analyzer != nil {
 		readOnlyParam = analyzer.IsReadOnlyParam
 		mutParam = analyzer.IsMutParam
+		mutParamEscapes = analyzer.MutParamEscapes
 	}
 	// 运行时结构体偏移 → 编译期常量（见 offsetProbeValues）。
 	// 探针失败不阻断构建：退回普通调用（发布构建仍由 ThinLTO 折叠）。
@@ -1244,7 +1246,7 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	if cfg.runtimeKernel {
 		opts = append(opts, nirgen.WithRuntimeKernel(true))
 	}
-	nir1, genErrs := nirgen.Translate(program, filePath, onSpecialize, readOnlyParam, mutParam, markers, analyzer.IsFuncInherited, analyzer.ReturnOriginOf, analyzer.StringReturnFresh, analyzer.InheritedReturnTypes(), analyzer.StructDroppersGet, analyzer.StructClonersGet, backend != "fibers", analyzer.GlobalEnv(), opts...)
+	nir1, genErrs := nirgen.Translate(program, filePath, onSpecialize, readOnlyParam, mutParam, mutParamEscapes, markers, analyzer.IsFuncInherited, analyzer.ReturnOriginOf, analyzer.StringReturnFresh, analyzer.InheritedReturnTypes(), analyzer.StructDroppersGet, analyzer.StructClonersGet, backend != "fibers", analyzer.GlobalEnv(), opts...)
 	// 用户析构/克隆 ID → 函数名：NIR 降级据此把 desc 的 'D' token 变成直接调用。
 	if nir1 != nil {
 		nir1.DropperFuncs = analyzer.DroppersByID()
