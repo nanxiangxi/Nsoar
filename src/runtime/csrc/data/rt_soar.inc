@@ -31,10 +31,13 @@ typedef struct NsoarSoarWindow {
     int64_t height;
     int closed;
     int64_t minw, minh, maxw, maxh;
-    int64_t state;   /* 0 normal 1 minimized 2 maximized */
+    int64_t state;   /* 0 normal 1 minimized 2 maximized 4 fullscreen 位 */
     int active;      /* 1 = 前台激活 */
     int visible;
     int focused;
+    int framed;
+    int resizable;
+    int64_t restore_x, restore_y, restore_w, restore_h;
     NsoarSoarEvent q[NSOAR_SOAR_QUEUE];
     int qhead;
     int qtail;
@@ -220,6 +223,8 @@ int64_t nsoar_soar_window_create_full(const char* title, int64_t w, int64_t h, i
     win->visible = (flags & 8) ? 0 : 1;
     win->state = 0;
     win->active = 0;
+    win->framed = (flags & 1) ? 1 : 0;
+    win->resizable = (flags & 2) ? 1 : 0;
     SetWindowTextW(hwnd, wt);
     RECT cr;
     if (GetClientRect(hwnd, &cr)) {
@@ -227,6 +232,20 @@ int64_t nsoar_soar_window_create_full(const char* title, int64_t w, int64_t h, i
         win->height = (int64_t)(cr.bottom - cr.top);
     }
     if (!(flags & 8)) { ShowWindow(hwnd, SW_SHOW); UpdateWindow(hwnd); }
+    if (flags & 16) { ShowWindow(hwnd, SW_SHOWMAXIMIZED); win->state = 2; }
+    else if (flags & 32) { ShowWindow(hwnd, SW_SHOWMINIMIZED); win->state = 1; }
+    if (flags & 64) {
+        /* 居中：屏幕工作区居中 */
+        int sw = GetSystemMetrics(0), sh = GetSystemMetrics(1);
+        RECT wr;
+        if (GetWindowRect(hwnd, &wr)) {
+            int ww = (int)(wr.right - wr.left), wh = (int)(wr.bottom - wr.top);
+            int nx = (sw - ww) / 2, ny = (sh - wh) / 2;
+            if (nx < 0) nx = 0;
+            if (ny < 0) ny = 0;
+            SetWindowPos(hwnd, NULL, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
     return (int64_t)(slot + 1);
 }
 
@@ -280,6 +299,7 @@ int64_t nsoar_soar_window_state(int64_t id)
 {
     NsoarSoarWindow* w = nsoar_soar_get(id);
     if (w == NULL) return 0;
+    if ((w->state & 4) != 0) return 4;
     return w->state;
 }
 
@@ -377,10 +397,66 @@ void nsoar_soar_window_set_topmost(int64_t id, int64_t on)
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
+void nsoar_soar_window_fullscreen(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    /* 记录还原尺寸（首次进入全屏） */
+    if ((w->state & 4) == 0) {
+        RECT wr;
+        if (GetWindowRect(w->hwnd, &wr)) {
+            w->restore_x = (int64_t)wr.left;
+            w->restore_y = (int64_t)wr.top;
+            w->restore_w = (int64_t)(wr.right - wr.left);
+            w->restore_h = (int64_t)(wr.bottom - wr.top);
+        }
+    }
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromWindow(w->hwnd, 2 /* MONITOR_DEFAULTTONEAREST */), &mi)) {
+        SetWindowLongPtrW(w->hwnd, GWL_STYLE, (LONG_PTR)(WS_POPUP | WS_VISIBLE));
+        SetWindowPos(w->hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                     mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED);
+    }
+    w->state = 4; /* fullscreen 位 */
+}
+
+void nsoar_soar_window_unfullscreen(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    if ((w->state & 4) == 0) return;
+    /* 恢复有头样式 */
+    DWORD st = WS_POPUP;
+    if (w->framed) st = WS_OVERLAPPEDWINDOW;
+    if (w->resizable) st |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+    SetWindowLongPtrW(w->hwnd, GWL_STYLE, (LONG_PTR)(st | WS_VISIBLE));
+    SetWindowPos(w->hwnd, NULL, (int)w->restore_x, (int)w->restore_y,
+                 (int)w->restore_w, (int)w->restore_h, SWP_FRAMECHANGED);
+    w->state = 0;
+}
+
+void nsoar_soar_window_center(int64_t id)
+{
+    NsoarSoarWindow* w = nsoar_soar_get(id);
+    if (w == NULL || w->hwnd == NULL) return;
+    int sw = GetSystemMetrics(0), sh = GetSystemMetrics(1);
+    RECT wr;
+    if (GetWindowRect(w->hwnd, &wr)) {
+        int ww = (int)(wr.right - wr.left), wh = (int)(wr.bottom - wr.top);
+        int nx = (sw - ww) / 2, ny = (sh - wh) / 2;
+        if (nx < 0) nx = 0;
+        if (ny < 0) ny = 0;
+        SetWindowPos(w->hwnd, NULL, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 void nsoar_soar_window_set_resizable(int64_t id, int64_t on)
 {
     NsoarSoarWindow* w = nsoar_soar_get(id);
     if (w == NULL || w->hwnd == NULL) return;
+    w->resizable = on ? 1 : 0;
     DWORD st = (DWORD)GetWindowLongPtrW(w->hwnd, GWL_STYLE);
     if (on) st |= (WS_THICKFRAME | WS_MAXIMIZEBOX);
     else st &= ~(DWORD)(WS_THICKFRAME | WS_MAXIMIZEBOX);
@@ -882,6 +958,25 @@ void nsoar_soar_window_set_resizable(int64_t id, int64_t on)
     (void)id; (void)on;
 }
 
+void nsoar_soar_window_fullscreen(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    w->state = 4;
+}
+
+void nsoar_soar_window_unfullscreen(int64_t id)
+{
+    NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
+    if (w == NULL || w->win == 0) return;
+    w->state = 0;
+}
+
+void nsoar_soar_window_center(int64_t id)
+{
+    (void)id;
+}
+
 int64_t nsoar_soar_window_width(int64_t id)
 {
     NsoarSoarX11Window* w = nsoar_soar_x11_get(id);
@@ -1070,6 +1165,9 @@ void nsoar_soar_window_restore(int64_t id) { (void)id; }
 void nsoar_soar_window_focus(int64_t id) { (void)id; }
 void nsoar_soar_window_set_topmost(int64_t id, int64_t on) { (void)id; (void)on; }
 void nsoar_soar_window_set_resizable(int64_t id, int64_t on) { (void)id; (void)on; }
+void nsoar_soar_window_fullscreen(int64_t id) { (void)id; }
+void nsoar_soar_window_unfullscreen(int64_t id) { (void)id; }
+void nsoar_soar_window_center(int64_t id) { (void)id; }
 int64_t nsoar_soar_window_width(int64_t id) { (void)id; return 0; }
 int64_t nsoar_soar_window_height(int64_t id) { (void)id; return 0; }
 int64_t nsoar_soar_window_poll_event(int64_t id) { (void)id; return 0; }

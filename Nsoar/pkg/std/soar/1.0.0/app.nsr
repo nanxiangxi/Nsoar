@@ -190,6 +190,30 @@ impl App
         }
     }
 
+    fn self mut Fullscreen()
+    {
+        if self.win.handle != 0
+        {
+            self.win.Fullscreen()
+        }
+    }
+
+    fn self mut UnFullscreen()
+    {
+        if self.win.handle != 0
+        {
+            self.win.UnFullscreen()
+        }
+    }
+
+    fn self mut Center()
+    {
+        if self.win.handle != 0
+        {
+            self.win.Center()
+        }
+    }
+
     fn self mut Maximize()
     {
         if self.win.handle != 0

@@ -19,7 +19,7 @@ title: view! 与 CSS
 
 通用属性：`id`、`class`、`style`、`title`、`name`、`value`、`placeholder`、
 `width`、`height`、`checked`、`disabled`、`hidden`、`on_click`、`on_input`。
-`<window>` 额外窗口属性见 [窗口](01_窗口/00-窗口选项.md)。
+`<window>` 额外窗口属性见 [窗口选项](01_窗口/01-窗口选项.md)。
 
 ## CSS 子集
 
