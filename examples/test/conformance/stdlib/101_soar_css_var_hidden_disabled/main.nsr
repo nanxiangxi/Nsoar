@@ -1,0 +1,70 @@
+// 设计来源: docs/开发流程/GUI/06-M1-实现进展.md（M4 第十四批后审计修复）
+// 设计要求: CSS var() 多值/嵌套/fallback 解析；hidden = display:none；disabled 不接收点击
+// 判定点: padding: var(--py) var(--px) 两个值都展开；--a: var(--b) 递归展开；--loop 自引用不死循环；
+//         hidden 的节点样式 display_none=true；disabled 的 <button> 点击不产生 Msg
+// 回归点: var() 旧实现只解析第一个、用「值串里第一个 )」截断 → 多值 padding/margin 全 0；
+//         hidden/disabled 在 layout 里没人读
+package main
+
+impt "fmt"
+impt "soar"
+
+enum Msg
+{
+    Click
+}
+
+fn b2s(b bool) : string
+{
+    if b
+    {
+        r> "1"
+    }
+    r> "0"
+}
+
+fn cols(st soar.Style) : string
+{
+    r> fmt.ToString(st.pad_t) + " " + fmt.ToString(st.pad_r) + " " + fmt.ToString(st.pad_b) + " " + fmt.ToString(st.pad_l)
+}
+
+fn view() : soar.View<Msg>
+{
+    r> view! {
+        <div class="row">
+            <button class="k" disabled={true} on_click={Msg.Click}>no</button>
+            <button class="k" disabled={false} on_click={Msg.Click}>yes</button>
+        </div>
+    }
+}
+
+fn main()
+{
+    // --- CSS var()：多值 + fallback + 嵌套 + 自引用防死循环 ---
+    val sh := soar.ParseCss(":root { --py: 8px; --px: 16px; --n: var(--px); --loop: var(--loop); } .b { padding: var(--py) var(--px); } .c { padding: var(--n) var(--missing, 4px); } .d { padding: var(--loop, 3px); }")
+    val mut sheet := sh
+    val stb := soar.ResolveStyle0("div", "", "b", "", false, false, sheet, soar.DefaultStyle(), [])
+    fmt.Println(cols(stb))
+    val stc := soar.ResolveStyle0("div", "", "c", "", false, false, sheet, soar.DefaultStyle(), [])
+    fmt.Println(cols(stc))
+    val std := soar.ResolveStyle0("div", "", "d", "", false, false, sheet, soar.DefaultStyle(), [])
+    fmt.Println(cols(std))
+
+    // --- hidden = display:none（hidden 参数进 ResolveStyle0）---
+    val sh2 := soar.ParseCss(".row { gap: 10px; } .k { width: 20px; height: 10px; }")
+    val mut s2 := sh2
+    val rowHidden := soar.ResolveStyle0("div", "", "row", "", false, true, s2, soar.DefaultStyle(), [])
+    fmt.Println(b2s(rowHidden.display_none))
+    val rowVisible := soar.ResolveStyle0("div", "", "row", "", false, false, s2, soar.DefaultStyle(), [])
+    fmt.Println(b2s(rowVisible.display_none))
+
+    // --- disabled 属性经 view! 落到 Node 上（layout 侧靠它拦截点击）---
+    val v := view()
+    for root in v.nodes
+    {
+        for c in root.children
+        {
+            fmt.Println(b2s(c.disabled))
+        }
+    }
+}

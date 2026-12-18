@@ -140,9 +140,16 @@ static LRESULT CALLBACK nsoar_soar_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARA
     case WM_SIZE:
         w->width = (int64_t)(short)LOWORD(lp);
         w->height = (int64_t)(short)HIWORD(lp);
-        if (wp == 2) w->state = 2;        /* SIZE_MAXIMIZED */
-        else if (wp == 1) w->state = 1;   /* SIZE_MINIMIZED */
-        else w->state = 0;
+        /* state 同一个字段兼表 0 normal / 1 minimized / 2 maximized 与
+         * 全屏位 4（fullscreen 置位，unfullscreen 要求它）。**不能无条件
+         * 覆盖**：全屏期间 SetWindowPos 必然带来一次 WM_SIZE，把 4 抹掉后
+         * unfullscreen 的 `if ((state & 4) == 0) return;` 就再也进不去 →
+         * 全屏无法退出（样式/还原矩形都不恢复）。 */
+        if ((w->state & 4) == 0) {
+            if (wp == 2) w->state = 2;        /* SIZE_MAXIMIZED */
+            else if (wp == 1) w->state = 1;   /* SIZE_MINIMIZED */
+            else w->state = 0;
+        }
         nsoar_soar_push(w, 7, 0, 0, 0, 0);
         w->q[w->qtail].w = w->width;
         w->q[w->qtail].h = w->height;

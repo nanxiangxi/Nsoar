@@ -245,38 +245,131 @@ fn CssParseAlpha(s string) : i64
     r> strlib.ToInt(t)
 }
 
+// CssResolveVar 把 CSS 值里的 var(--name[, fallback]) 替换为变量值。
+//
+// 修（2026-12-18）：旧实现有两个 bug——
+//   ① `close := strlib.IndexByte(v, 41)` 找的是**整个值串里第一个 `)`**，
+//      而不是 `var(` 之后那个 → `padding: var(--a) var(--b)` 会被截成
+//      `var(--a)` 的右括号（甚至更早）；多值简写（padding/margin 1-4 值）
+//      全是这种形态 → 解析成 0。
+//   ② 只处理第一个 var()、也不递归：`var(--a) var(--b)` 第二个不展开；
+//      `--a: var(--b)` 只展开一层。
+// 现在：从 `var(` 起点往后找配对的 `)`（数括号深度），循环处理所有 var()，
+// 并对替换出来的值再展开（`--a: var(--b)` 递归）。
+// 自引用（`--a: var(--a)`）按 CSS 规范「无效 → 用 fallback」：递归时带一个
+// 「正在展开的变量名」列表 visiting，遇到已在列表里的名字就不展开它（直接
+// 用 fallback / 空串），否则会指数级递归（实测 64^8 挂死）。
+fn CssResolveVarDepth(v string, sheet CssSheet, visiting []string) : string
+{
+    val mut cur := v
+    val mut guard := 0
+    for (guard < 64)
+    {
+        val idx := strlib.Index(cur, "var(")
+        if idx < 0
+        {
+            r> cur
+        }
+        // 从 `var(` 之后找配对的 `)`（数括号深度）
+        val mut p := idx + 4
+        val mut depthParen := 1
+        val n := cur.len()
+        for (p < n)
+        {
+            if depthParen == 0
+            {
+                break
+            }
+            val b := strlib.ByteAt(cur, p)
+            if b == 40
+            {
+                depthParen = depthParen + 1
+            }
+            if b == 41
+            {
+                depthParen = depthParen - 1
+            }
+            p = p + 1
+        }
+        if depthParen != 0
+        {
+            r> cur
+        }
+        val close := p - 1
+        val inner := strlib.TrimSpace(strlib.SubStr(cur, idx + 4, close - idx - 4))
+        val mut namev := inner
+        val mut fallback := ""
+        val comma := strlib.IndexByte(inner, 44)
+        if comma >= 0
+        {
+            namev = strlib.TrimSpace(strlib.SubStr(inner, 0, comma))
+            fallback = strlib.TrimSpace(strlib.SubStr(inner, comma + 1, inner.len() - comma - 1))
+        }
+        val mut out := fallback
+        val mut found := false
+        val mut i := 0
+        for (i < sheet.vnames.len())
+        {
+            if sheet.vnames[i] == namev
+            {
+                out = sheet.vvals[i]
+                found = true
+            }
+            i = i + 1
+        }
+        // 自引用检测：namev 已在本链上展开过 → 不用它的值，改用 fallback
+        val mut cycle := false
+        for nm in visiting
+        {
+            if nm == namev
+            {
+                cycle = true
+            }
+        }
+        if cycle
+        {
+            out = ""
+            if fallback != ""
+            {
+                out = CssResolveVarDepth(fallback, sheet, visiting)
+            }
+            cur = strlib.SubStr(cur, 0, idx) + out + strlib.SubStr(cur, close + 1, cur.len() - close - 1)
+            guard = guard + 1
+            continue
+        }
+        // 替换值本身可能还带 var()（`--a: var(--b)`）→ 递归展开（带 visiting 链）
+        if found
+        {
+            // 直接自引用（`--a: var(--a)`）→ 用本层 fallback（CSS：自引用无效）
+            if strlib.Index(out, "var(" + namev) >= 0
+            {
+                out = ""
+                if fallback != ""
+                {
+                    out = CssResolveVarDepth(fallback, sheet, visiting)
+                }
+            }
+            else
+            {
+                val mut vis2 := visiting.clone()
+                vis2.push(namev)
+                out = CssResolveVarDepth(out, sheet, vis2)
+                // 间接自引用（--a→--b→--a）内层会回空串：这层有 fallback 就用它
+                if out == "" && fallback != ""
+                {
+                    out = CssResolveVarDepth(fallback, sheet, visiting)
+                }
+            }
+        }
+        cur = strlib.SubStr(cur, 0, idx) + out + strlib.SubStr(cur, close + 1, cur.len() - close - 1)
+        guard = guard + 1
+    }
+    r> cur
+}
+
 fn CssResolveVar(v string, sheet CssSheet) : string
 {
-    val idx := strlib.Index(v, "var(")
-    if idx < 0
-    {
-        r> v
-    }
-    val close := strlib.IndexByte(v, 41)
-    if close < 0
-    {
-        r> v
-    }
-    val inner := strlib.TrimSpace(strlib.SubStr(v, idx + 4, close - idx - 4))
-    val mut namev := inner
-    val mut fallback := ""
-    val comma := strlib.IndexByte(inner, 44)
-    if comma >= 0
-    {
-        namev = strlib.TrimSpace(strlib.SubStr(inner, 0, comma))
-        fallback = strlib.TrimSpace(strlib.SubStr(inner, comma + 1, inner.len() - comma - 1))
-    }
-    val mut out := fallback
-    val mut i := 0
-    for (i < sheet.vnames.len())
-    {
-        if sheet.vnames[i] == namev
-        {
-            out = sheet.vvals[i]
-        }
-        i = i + 1
-    }
-    r> strlib.SubStr(v, 0, idx) + out + strlib.SubStr(v, close + 1, v.len() - close - 1)
+    r> CssResolveVarDepth(v, sheet, [])
 }
 
 // ---- 解析 ----
@@ -858,12 +951,15 @@ fn CssApplyDeclBlock(mut st Style, block string, sheet CssSheet)
 }
 
 // ResolveStyle0 计算节点样式：继承 → 匹配规则级联（按优先级/顺序）→ 内联 style。
-fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bool, mut sheet CssSheet, parent Style, anc []string) : Style
+fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bool, hidden bool, mut sheet CssSheet, parent Style, anc []string) : Style
 {
     val mut st Style = DefaultStyle()
     st.fg = parent.fg
     st.has_fg = parent.has_fg
     st.font_size = parent.font_size
+    // text-align 要继承：文本永远落在 #text 子节点里（`<div class="center">…</div>`
+    // 的样式挂在 div 上、绘制发生在子 #text 上）→ 不继承就完全无效。
+    st.text_align = parent.text_align
 
     val desc := CssDesc(tag, id, cls)
     val mut idx []i64 = []
@@ -932,11 +1028,18 @@ fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bo
         val cdis2 := st.fg.WithAlpha(120)
         CssSetColor(st.fg, cdis2)
     }
+    // hidden 属性 = display:none（设计文档 §1.3）。
+    if hidden
+    {
+        st.display_none = true
+    }
     r> st
 }
 
 // ResolveStyle 泛型包装：把 Node<M> 的字段交给非泛型的 ResolveStyle0。
+// `hidden` 按设计文档 §1.3 = display:none（此前只对 <window> 生效，普通元素
+// 的 hidden 没人读 → 写 hidden 的元素照常显示/命中）。
 fn ResolveStyle<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string) : Style
 {
-    r> ResolveStyle0(n.tag, n.id, n.cls, n.style, n.disabled, sheet, parent, anc)
+    r> ResolveStyle0(n.tag, n.id, n.cls, n.style, n.disabled, n.hidden, sheet, parent, anc)
 }

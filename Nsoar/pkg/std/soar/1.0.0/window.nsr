@@ -212,6 +212,18 @@ impl Window
         {
             r> Event.TextInput(strlib.FromRune(__soar_window_event_key(self.handle)))
         }
+        if code == 10
+        {
+            r> Event.Backspace
+        }
+        if code == 11
+        {
+            r> Event.Enter
+        }
+        if code == 12
+        {
+            r> Event.Escape
+        }
         if code == 7
         {
             r> Event.Resized(__soar_window_width(self.handle), __soar_window_height(self.handle))

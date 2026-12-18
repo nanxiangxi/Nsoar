@@ -34,14 +34,25 @@ struct Node<M>
     on_input fn(string) : M
     frameless bool
     resizable bool
+    // has_resizable 区分「没写 resizable」与「写了 resizable={false}」：
+    // WindowSpec.resizable 的默认是 true，直接 `spec.resizable = n.resizable`
+    // 会把「没写」也变成 false（文档写默认 true，用户看到的是不可缩放）。
+    has_resizable bool
     always_on_top bool
     x i64
     y i64
+    // has_x / has_y：x={0} 与「没写 x」必须能区分（WindowSpec 用 -1 =
+    // 由系统决定；直接把 0 当「没写」就放不到屏幕左上角）。
+    has_x bool
+    has_y bool
     min_width i64
     min_height i64
     max_width i64
     max_height i64
     transparent bool
+    centered bool
+    start_maximized bool
+    start_minimized bool
     children []Node<M>
 }
 
