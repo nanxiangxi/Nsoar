@@ -30,6 +30,12 @@ layout: page
 - 文档：[soar GUI 标准库](stdlib/soar/00-overview.html)（窗口 / view! 与 CSS / App 驱动 子文档）。
 - **`view!` 控制流**：`{ if cond { … } else { … } }`（含 `else if` 链）与 `{ for x in xs { … } }`
   （含 `for i, x in xs`）——解析期展开为局部 `[]Node<M>` 收集器 + push；与 `{expr}` 插值共存。
+- **审计修复**（4 视角代码审计）：`PollEvent` 补事件码 10/11/12（Backspace/Enter/Escape 此前全丢且
+  会提前中止 `Input.Pump`）；`App.BeginFrame` 跟进窗口缩放（画布/布局/命中随客户区尺寸变化）；
+  CSS `var()` 支持多值/递归/自引用回退（此前只解析第一个、用值串里第一个 `)` 截断）；
+  `hidden` = `display:none`；`disabled` 不触发点击；`display:none` 子节点不占 gap；`text-align` 继承；
+  `<window>` 的 `resizable` 默认 true 不再被覆盖、补 `centered`/`start_maximized`/`start_minimized`、
+  `x={0}`/`y={0}` 可表达；Win32 全屏位不再被 `WM_SIZE` 冲掉（`UnFullscreen` 可用了）。
 
 **工具链**
 
