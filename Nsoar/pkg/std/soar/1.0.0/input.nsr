@@ -69,6 +69,7 @@ impl Input
         self.backspace = false
         self.enter = false
         self.escape = false
+        self.key = 0
         self.key_pressed = false
     }
 

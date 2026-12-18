@@ -721,8 +721,26 @@ void nsoar_soar_window_set_resizable(int64_t id, int64_t on)
         sh.max_height = (int)w->height;
         p_XSetWMNormalHints(g_x11_dpy, w->win, &sh);
         if (p_XFlush != NULL) p_XFlush(g_x11_dpy);
-    } else if (on) {
-        nsoar_soar_window_set_minmax(id, w->minw, w->minh, w->maxw, w->maxh);
+    } else if (on && p_XSetWMNormalHints != NULL) {
+        /* 恢复可缩放：把 min/max 写回构造时声明的约束。**即使它们全是 0
+         * 也要写**（flags 只有 0 → 清掉上一轮 set_resizable(false) 留下的
+         * min=max=当前尺寸）——原实现走 set_minmax 在「min/max 全 0 时一条
+         * 属性都不写」→ 关掉再开就再也拖不动了。 */
+        NsoarXSizeHints sh;
+        memset(&sh, 0, sizeof(sh));
+        sh.flags = 0;
+        if (w->minw > 0 && w->minh > 0) {
+            sh.flags |= NSOAR_X_PMIN_SIZE;
+            sh.min_width = (int)w->minw;
+            sh.min_height = (int)w->minh;
+        }
+        if (w->maxw > 0 && w->maxh > 0) {
+            sh.flags |= NSOAR_X_PMAX_SIZE;
+            sh.max_width = (int)w->maxw;
+            sh.max_height = (int)w->maxh;
+        }
+        p_XSetWMNormalHints(g_x11_dpy, w->win, &sh);
+        if (p_XFlush != NULL) p_XFlush(g_x11_dpy);
     }
 }
 
@@ -792,10 +810,35 @@ int64_t nsoar_soar_window_poll_event(int64_t id)
         memset(evbuf, 0, sizeof(evbuf));
         p_XNextEvent(g_x11_dpy, evbuf);
         int type = *(int*)evbuf;
+        /* 事件按窗口分派：多个 soar 窗口共用一个 Display，XNextEvent 取到的是
+         * 所有窗口的事件。不过滤会把别的窗口的鼠标/键盘记到本窗口名下
+         * （多窗口时全乱）。各事件的 window 字段偏移不同（实测 Xlib 布局）：
+         *   绝大多数事件 window@32，但 ConfigureNotify 的 window@40
+         *   （它 32 处是 event 窗口）。
+         * 目标窗口不是轮询窗口时，把事件**放进那个窗口的队列**（它有自己
+         * 的 poll 循环），而不是丢掉（否则那个窗口永远收不到）。 */
+        unsigned long evwin = 0;
+        if (type == 22) {
+            evwin = *(unsigned long*)(evbuf + 40);   /* ConfigureNotify: window@40 */
+        } else {
+            /* Key/Button/Motion/Expose/Focus/ClientMessage：window@32 */
+            evwin = *(unsigned long*)(evbuf + 32);
+        }
+        NsoarSoarX11Window* tgt = w;
+        if (evwin != 0 && evwin != w->win) {
+            tgt = NULL;
+            for (int ti = 0; ti < NSOAR_SOAR_MAX_WINDOWS; ti++) {
+                if (g_soar_x11_windows[ti].win == evwin) {
+                    tgt = &g_soar_x11_windows[ti];
+                    break;
+                }
+            }
+            if (tgt == NULL) continue;  /* 不认识的窗口（X 自建/已销毁）：丢 */
+        }
         if (type == 6) { /* MotionNotify: x@64 y@68 */
             int x = *(int*)(evbuf + 64);
             int y = *(int*)(evbuf + 68);
-            nsoar_soar_x11_push(w, 1, x, y, 0, 0);
+            nsoar_soar_x11_push(tgt, 1, x, y, 0, 0);
         } else if (type == 4 || type == 5) { /* ButtonPress / ButtonRelease */
             int x = *(int*)(evbuf + 64);
             int y = *(int*)(evbuf + 68);
@@ -807,51 +850,64 @@ int64_t nsoar_soar_window_poll_event(int64_t id)
             else if (b == 5) mb = 5;
             if (b == 4 || b == 5) {
                 /* 滚轮：X11 把滚动编成 button 4（上）/5（下）按下 */
-                if (type == 4) nsoar_soar_x11_push(w, 4, 0, 0, 0, b == 4 ? 1 : -1);
+                if (type == 4) nsoar_soar_x11_push(tgt, 4, 0, 0, 0, b == 4 ? 1 : -1);
                 continue;
             }
-            nsoar_soar_x11_push(w, type == 4 ? 2 : 3, x, y, mb, 0);
+            nsoar_soar_x11_push(tgt, type == 4 ? 2 : 3, x, y, mb, 0);
         } else if (type == 2 || type == 3) { /* KeyPress / KeyRelease */
             unsigned int kc = *(unsigned int*)(evbuf + 84);
-            nsoar_soar_x11_push(w, type == 2 ? 5 : 6, 0, 0, 0, (int64_t)kc);
+            nsoar_soar_x11_push(tgt, type == 2 ? 5 : 6, 0, 0, 0, (int64_t)kc);
             if (type == 2) {
                 /* X11 keycode: 22 BackSpace, 36 Return, 9 Escape */
-                if (kc == 22) nsoar_soar_x11_push(w, 10, 0, 0, 0, 0);
-                else if (kc == 36) nsoar_soar_x11_push(w, 11, 0, 0, 0, 0);
-                else if (kc == 9) nsoar_soar_x11_push(w, 12, 0, 0, 0, 0);
+                if (kc == 22) nsoar_soar_x11_push(tgt, 10, 0, 0, 0, 0);
+                else if (kc == 36) nsoar_soar_x11_push(tgt, 11, 0, 0, 0, 0);
+                else if (kc == 9) nsoar_soar_x11_push(tgt, 12, 0, 0, 0, 0);
             }
             if (type == 2 && p_XLookupString != NULL) {
                 char kbuf[16];
                 memset(kbuf, 0, sizeof(kbuf));
                 int kn = p_XLookupString((void*)evbuf, kbuf, 15, NULL, NULL);
                 if (kn > 0) {
-                    unsigned char ch = (unsigned char)kbuf[0];
-                    if (ch >= 32) nsoar_soar_x11_push(w, 9, 0, 0, 0, (int64_t)ch);
+                    /* 解码第一个 UTF-8 码点（此前只取 1 字节：非 ASCII 输入变乱码） */
+                    int len = 1;
+                    unsigned char c0 = (unsigned char)kbuf[0];
+                    if ((c0 & 0xE0) == 0xC0) len = 2;
+                    else if ((c0 & 0xF0) == 0xE0) len = 3;
+                    else if ((c0 & 0xF8) == 0xF0) len = 4;
+                    if (len > kn) len = kn;
+                    int64_t cp = 0;
+                    if (len >= 4) cp = ((int64_t)(c0 & 0x07) << 18) | ((int64_t)(kbuf[1] & 0x3F) << 12) |
+                           ((int64_t)(kbuf[2] & 0x3F) << 6) | (int64_t)(kbuf[3] & 0x3F);
+                    else if (len == 3) cp = ((int64_t)(c0 & 0x0F) << 12) | ((int64_t)(kbuf[1] & 0x3F) << 6) |
+                           (int64_t)(kbuf[2] & 0x3F);
+                    else if (len == 2) cp = ((int64_t)(c0 & 0x1F) << 6) | (int64_t)(kbuf[1] & 0x3F);
+                    else cp = (int64_t)c0;
+                    if (cp >= 32) nsoar_soar_x11_push(tgt, 9, 0, 0, 0, cp);
                 }
             }
         } else if (type == 9) { /* FocusIn → activate */
-            w->active = 1;
-            nsoar_soar_x11_push(w, 13, 0, 0, 0, 0);
+            tgt->active = 1;
+            nsoar_soar_x11_push(tgt, 13, 0, 0, 0, 0);
         } else if (type == 10) { /* FocusOut → deactivate */
-            w->active = 0;
-            nsoar_soar_x11_push(w, 14, 0, 0, 0, 0);
+            tgt->active = 0;
+            nsoar_soar_x11_push(tgt, 14, 0, 0, 0, 0);
         } else if (type == 22) { /* ConfigureNotify: x@48 y@52 width@56 height@60 */
             int nx = *(int*)(evbuf + 48);
             int ny = *(int*)(evbuf + 52);
             int ww = *(int*)(evbuf + 56);
             int hh = *(int*)(evbuf + 60);
-            w->x = nx;
-            w->y = ny;
+            tgt->x = nx;
+            tgt->y = ny;
             if (ww > 0 && hh > 0) {
-                w->width = ww;
-                w->height = hh;
+                tgt->width = ww;
+                tgt->height = hh;
             }
-            nsoar_soar_x11_push(w, 7, 0, 0, 0, 0);
+            nsoar_soar_x11_push(tgt, 7, 0, 0, 0, 0);
         } else if (type == 33) { /* ClientMessage（WM_DELETE_WINDOW） */
             NsoarXClientMessage* cm = (NsoarXClientMessage*)evbuf;
             if (cm->message_type == g_atom_wm_protocols && cm->data[0] == (long)g_atom_wm_delete) {
-                w->closed = 1;
-                nsoar_soar_x11_push(w, 8, 0, 0, 0, 0);
+                tgt->closed = 1;
+                nsoar_soar_x11_push(tgt, 8, 0, 0, 0, 0);
             }
         }
     }
