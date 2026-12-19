@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §12（cstr）
+// 设计要求: extern fn 可以返回 `cstr`（C 的 char*）。cstr 只能：与 nil 比较、
+//           `.isNull()` 判空、`.toString()` 复制成 Nsoar string、传回 extern fn。
+//           不可解引用、不可算术。生命周期是借用（要留住就 toString 复制）。
+// 判定点: getenv 返回的 cstr 能 toString 得到 PATH，非空（len > 0）；未设变量 == nil
+package main
+impt "fmt"
+
+extern fn getenv(name string) : cstr
+
+fn main()
+{
+    val v := getenv("PATH")
+    val s := v.toString()
+    if s.len() > 0 {
+        fmt.Println("path ok")
+    }
+    val n := getenv("NSOAR_NO_SUCH_VAR_XYZ_987")
+    if n == nil {
+        fmt.Println("nil ok")
+    }
+    fmt.Println(fmt.ToString(v.isNull()))
+}

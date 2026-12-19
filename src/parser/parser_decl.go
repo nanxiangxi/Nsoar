@@ -468,13 +468,32 @@ func (p *Parser) parseIntrinsicStmt() *FnStmt {
 //   - extern fn 名称(参数) : 返回类型   外部函数（无函数体）
 //   - extern val 名称 类型              只读外部全局变量
 //   - extern mut 名称 类型              可写外部全局变量
-// 三者共同点：由外部（C）定义、声明名即链接符号名、读写/调用在 unsafe 内。
+//   - extern type 名称                  不透明外部句柄（C 侧类型）
+// 共同点：由外部（C）定义、声明名即链接符号名。
 func (p *Parser) parseExternStmt() Stmt {
 	kwPos := p.curToken.Pos
 	p.nextToken() // 跳过 extern
 	// extern val / extern mut：外部全局变量声明（§9）
 	if p.curIs(lexer.VAL) || p.curIs(lexer.MUT) {
 		return p.parseExternVar(kwPos)
+	}
+	// extern type 名称：不透明外部句柄（C 侧类型）。
+	if p.curIs(lexer.TYPE) {
+		p.nextToken() // 跳过 type
+		ts := &ExternTypeStmt{}
+		ts.ID = p.idGen.Next()
+		ts.Pos = kwPos
+		ts.Name = p.parseIdentifierName()
+		return ts
+	}
+	// extern struct 名称 { ... }：C 布局结构体（文档 20_extern.md §16）。
+	if p.curIs(lexer.STRUCT) {
+		ss := p.parseStructStmt()
+		if ss != nil {
+			ss.IsExtern = true
+			ss.Pos = kwPos
+		}
+		return ss
 	}
 	stmt := p.parseFnStmt()
 	if stmt == nil {

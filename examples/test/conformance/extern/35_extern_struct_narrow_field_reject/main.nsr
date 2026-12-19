@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §16
+// 设计要求: extern struct 字段必须是 8 字节槽标量（i64/u64/f64/isize/usize）/
+//           extern type / 嵌套 extern struct。窄标量（i32 的 C 宽 4 字节，
+//           Nsoar 槽 8 字节）→ 布局不一致 → 编译错误。
+// 判定点: extern struct 有 i32 字段 → 编译失败
+package main
+
+extern struct Bad
+{
+    x i32
+    y i64
+}
+
+fn main()
+{
+}

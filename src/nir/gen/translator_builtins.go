@@ -446,6 +446,19 @@ func (t *Translator) inferCallReturnType(expr *parser.CallExpr) string {
 		// Shared<string>.len()：句柄自动解引用后取字符串长度
 		isSharedStr := strings.HasPrefix(recvType, "shared_") &&
 			strings.TrimPrefix(recvType, "shared_") == "string"
+		// C char*（FFI 回程类型）：.toString() → string；.isNull() → bool
+		if recvType == "cstr" {
+			switch rightName {
+			case "toString":
+				return "string"
+			case "isNull":
+				return "bool"
+			}
+		}
+		// 不透明外部句柄：.isNull() → bool
+		if t.externTypeNames[recvType] && rightName == "isNull" {
+			return "bool"
+		}
 		switch rightName {
 		case "len":
 			if isArr || isMap || isStr || isSharedStr {

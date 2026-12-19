@@ -604,6 +604,10 @@ func (t *Translator) nirTypeOfSource(src string) string {
 	if src == "ptr" {
 		return "ptr"
 	}
+	// C 的 char*（FFI 回程类型）：NIR 层就是一个 i8*（与 ptr 同宽同表示）。
+	if src == "cstr" {
+		return "cstr"
+	}
 	if strings.HasPrefix(src, "ptr<") && strings.HasSuffix(src, ">") {
 		return "ptr_" + t.nirTypeOfSource(src[len("ptr<"):len(src)-1])
 	}

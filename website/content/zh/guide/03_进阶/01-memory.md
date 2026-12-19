@@ -297,8 +297,10 @@ call void @nsoar_region_release(i64 %mark) ; 再整段回退区域水位
 ## 10. 边界与限制
 
 - 语言中没有 `unsafe`，没有裸指针与 `free`；指针、地址、手动释放无法在用户代码中表达。
+  调用 C 库走 [`extern` 声明](../02_语法/17-ffi.html)（`extern fn` / `extern type` / `extern struct`），
+  它同样是**声明式契约**：不暴露地址，所有权/生命周期仍由编译器检查（`take` / 泄漏报错）。
 - 底层能力（内存分配、块表访问等）为编译器内部 IR 原语，由静态证明驱动并经过编译器的安全校验；标准库属于信任计算基（TCB），其内部访问保留运行期检查。
 - **泄漏优先于悬垂**：编译器无法证明时，宁可少回收，不可多回收。
 - 语言不提供 GC：不存在垃圾回收停顿；`string` 与 `Shared<T>` 由引用计数管理。
 
-相关章节：[数组](../02_语法/09-arrays.html)、[结构体](../02_语法/11-structs.html)、[并发（ESC）](02-concurrency.html)、[闭包](03-closures.html)。
+相关章节：[数组](../02_语法/09-arrays.html)、[结构体](../02_语法/11-structs.html)、[C 互操作（FFI）](../02_语法/17-ffi.html)、[并发（ESC）](02-concurrency.html)、[闭包](03-closures.html)。

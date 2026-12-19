@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §16
+// 设计要求: extern struct 不能作 extern fn 的返回类型（按值返回 C 结构体的
+//           ABI 各平台不同）→ 编译错误；要拿结果用 `out` 出参。
+// 判定点: extern fn f() : Timeval 编译失败
+package main
+
+extern struct Timeval
+{
+    tv_sec i64
+    tv_usec i64
+}
+
+extern fn gettv() : Timeval
+
+fn main()
+{
+}

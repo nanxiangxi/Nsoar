@@ -63,7 +63,7 @@ nsoar build path/to/project    # 指定项目目录
 | `--backend states\|fibers` | 调度后端：默认 `states`（无栈状态机），`fibers` 为有栈回退 |
 | `--asan` | 地址消毒器构建（等价 `--sanitize=address`） |
 | `--sanitize <name>` | 指定消毒器（`address` / 其他 LLVM sanitizer 名）；`none` 关闭 |
-| `--link-lib <name>` | 追加 `-l<name>`，供 `extern fn` 链接外部库；可重复 |
+| `--link-lib <name>` | 追加 `-l<name>`，供 `extern fn` 链接外部库；可重复（也可在 `nsoar.mod` 的 `[link]` 段声明——见 [C 互操作（FFI）](../02_语法/17-ffi.html)）|
 | `--platforms` | 列出支持的目标平台 |
 | `--deny-unsafe` | 已废弃（用户语法已无 `unsafe`），接受但无效果 |
 

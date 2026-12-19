@@ -1,0 +1,19 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §14（C 回调）
+// 设计要求: extern fn 的形参类型可以写函数类型 `fn(i64, i64) : i64`，表示
+//           这是一个 C 函数指针。实参必须是**不捕获的具名顶层函数**——编译器
+//           取它的代码地址（裸函数指针，C 调用约定）传过去，不走闭包对象 ABI。
+// 判定点: C 侧调用回调，把 mymul(6,7) == 42 返回
+package main
+impt "fmt"
+
+extern fn nsoar_cb_apply(cb fn(i64, i64) : i64, a i64, b i64) : i64
+
+fn mymul(a i64, b i64) : i64
+{
+    r> a * b
+}
+
+fn main()
+{
+    fmt.Println(fmt.ToString(nsoar_cb_apply(mymul, 6, 7)))
+}

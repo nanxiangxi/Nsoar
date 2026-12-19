@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §15（out 出参）
+// 设计要求: extern fn 的形参可以写 `out db DB`（出参）：C 侧是 `DB**`，
+//           调用点传实参变量的槽地址，C 往槽里写句柄 → 调用后变量持有值。
+//           等价于 C 的 `int open_db(DB** out)` 惯例（sqlite3_open 等都长这样）。
+// 判定点: nsoar_out_open(db) 之后 db 可用（nsoar_out_tag(db) == 0）
+package main
+impt "fmt"
+
+extern type DB
+extern fn nsoar_out_open(out db DB) : i32
+extern fn nsoar_out_tag(db DB) : i32
+extern fn nsoar_out_close(take db DB) : i32
+
+fn main()
+{
+    val mut db DB
+    val rc := nsoar_out_open(db)
+    fmt.Println(fmt.ToString(i64(rc)) + " " + fmt.ToString(i64(nsoar_out_tag(db))))
+    nsoar_out_close(db)
+}

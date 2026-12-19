@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §15
+// 设计要求: out 形参（与 mut 同形）要求实参是可写左值（val mut 变量）。
+//           `val db`（不可变）传给 out → 编译错误。
+// 判定点: out 实参是不可变 val → 编译失败
+package main
+
+extern type DB
+extern fn nsoar_out_open(out db DB) : i32
+
+fn main()
+{
+    val db DB
+    val rc := nsoar_out_open(db)
+    val _ := rc
+}

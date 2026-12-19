@@ -1233,6 +1233,20 @@ func builtinMethodType(recv *core.Type, method string) *core.Type {
 		return core.I64Type
 	}
 	switch recv.Kind {
+	case core.TypeCStr:
+		// C 的 char*：`.toString()` 复制成 Nsoar string（strlen + 复制一次）；
+		// `.isNull()` 判空（也可写 `c == nil`）。
+		switch method {
+		case "toString":
+			return core.StringType
+		case "isNull":
+			return core.BoolType
+		}
+	case core.TypeExtern:
+		// 不透明外部句柄：只能判空（也可写 `h == nil`）。
+		if method == "isNull" {
+			return core.BoolType
+		}
 	case core.TypePtr:
 		// 裸指针方法（文档 01_语法/19_unsafe.md §4）。
 		// load/store/offset/cast 只能在 unsafe 块内调用（analyzer 检查），
@@ -1345,6 +1359,10 @@ func builtinMethodList(t *core.Type) string {
 		return "len, has, get, set, del, keys, values"
 	case core.TypePtr:
 		return "load, store, offset, cast, isNull"
+	case core.TypeCStr:
+		return "toString, isNull"
+	case core.TypeExtern:
+		return "isNull"
 	case core.TypeShared:
 		return "get, len"
 	case core.TypeString:

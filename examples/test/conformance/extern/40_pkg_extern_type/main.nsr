@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §11
+// 设计要求: `extern type` 在**第三方/内部包**里同样可用（不只是 std）——
+//           包加载器的类型壳登记此前只认 struct/enum，漏了 extern type →
+//           包内 `fn Open() : FILE` 报「FILE 未定义」。
+// 判定点: 跨包调用 lib.Open/lib.Close（extern type 句柄）编译通过并运行
+package main
+impt "fmt"
+impt "exttypepkg/lib"
+
+fn main()
+{
+    val f := lib.Open("nope-nope")
+    fmt.Println(fmt.ToString(lib.Close(f)))
+}

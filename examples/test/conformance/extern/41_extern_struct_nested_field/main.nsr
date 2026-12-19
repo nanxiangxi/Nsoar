@@ -1,0 +1,30 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §16
+// 设计要求: extern struct 可以嵌套（sockaddr_in 里嵌 in_addr）。回归点：
+//           `val mut o Outer`（Outer.inner 是内联值结构体）的零值初始化曾走
+//           struct.new 生成拥有型令牌、struct.set 遇 Inline 不消费 → S8 L1
+//           误报「令牌未闭合」，把「嵌套 extern struct 作实参」整条路径拒绝编译。
+// 判定点: C 填 sockaddr_in 后 Nsoar 侧读到 sin_port=80 / sin_addr=0x0100007f
+package main
+impt "fmt"
+
+extern struct InAddr
+{
+    s_addr i64
+}
+
+extern struct SockAddrIn
+{
+    sin_family i64
+    sin_port i64
+    sin_addr InAddr
+}
+
+extern fn sa_fill(sa SockAddrIn) : i32
+extern fn sa_addr(sa SockAddrIn) : i64
+
+fn main()
+{
+    val mut sa SockAddrIn
+    sa_fill(sa)
+    fmt.Println(fmt.ToString(sa.sin_port) + " " + fmt.ToString(sa_addr(sa)))
+}

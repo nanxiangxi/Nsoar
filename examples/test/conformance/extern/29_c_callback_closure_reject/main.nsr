@@ -1,0 +1,14 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §14
+// 设计要求: C 回调实参必须是不捕获的具名顶层函数。闭包（对象地址，非代码
+//           地址）不能作回调 → 编译错误。
+// 判定点: 把闭包变量传给 extern fn 的回调形参 → 编译失败
+package main
+
+extern fn nsoar_cb_apply(cb fn(i64, i64) : i64, a i64, b i64) : i64
+
+fn main()
+{
+    val k := 2
+    val f := fn(a i64, b i64) : i64 { r> (a + b) * k }
+    val _ := nsoar_cb_apply(f, 3, 4)
+}

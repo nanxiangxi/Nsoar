@@ -283,6 +283,8 @@ func mapTypeToLLVM(typ string) string {
 		return "i1"
 	case "string":
 		return "i8*"
+	case "cstr":
+		return "i8*"
 	case "void":
 		return "void"
 	default:

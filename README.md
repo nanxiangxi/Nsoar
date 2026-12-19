@@ -17,6 +17,7 @@ Nsoar 是一门静态类型、编译期内存安全的编程语言。语言的�
 - **结构化并发（ESC）**：`scope` / `try_scope` / `spawn` / `Chan<T>` / `select` / `Shared<T>`，挂起效果用 `!` 显式标记，任务不会活过它的作用域。
 - **泛型与接口约束**：`<T: Display>` 约束 + 编译期单态化，零运行时开销。
 - **跨平台**：Windows / macOS / Linux 已支持，Android / iOS / HarmonyOS 等目标可交叉编译。
+- **C 互操作（FFI）**：`extern fn` / `extern type` / `extern struct` / `cstr` / `[]u8` 缓冲 / C 回调 / `out` 出参；**仍然没有 `unsafe`、没有指针**——`extern` 声明即契约，所有权与生命周期（`take` / 泄漏检查）仍由编译期证明。第三方包可自带绑定（`nsoar.mod [link] libs`）。
 - **标准库**：28 个包（`fmt` / `strlib` / `os` / `io` / `json` / `net` / `http` / `tls` / `crypto` / `sync` / `regexp` …）。
 
 ## 安装

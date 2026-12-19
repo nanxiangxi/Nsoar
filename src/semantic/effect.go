@@ -236,6 +236,13 @@ func (a *Analyzer) isReadOnlyParam(funcName string, index int) bool {
 	if funcName == "" {
 		return false
 	}
+	// extern fn 的形参所有权契约：**默认借用（只读），`take` 才消耗**
+	// （文档 20_extern.md §11.2）。extern 声明没有函数体、不进 paramEffects
+	// 表，所以在这里按声明直接判定——否则 `extern fn fgetc(f FILE)` 的实参
+	// 会被当成「移动」，同一句柄无法连续传给两次 C 调用。
+	if eff, ok := a.externParamEffect(funcName, index); ok {
+		return eff
+	}
 	effects, ok := a.paramEffects[funcName]
 	if !ok && a.currentPkg != "" {
 		// 包内以未限定名调用同包函数（`NextId(xs)`）：效果表以限定名
@@ -279,6 +286,11 @@ func (a *Analyzer) IsReadOnlyParam(funcName string, index int) bool {
 // 下标基准与调用点一致：方法的 flags 已为接收者前置一个 false，
 // 因此 `self` 占 0、显式形参从 1 开始，与翻译器的实参下标相同。
 func (a *Analyzer) IsMutParam(funcName string, index int) bool {
+	// extern 的 out 出参（文档 20_extern.md §15）：C 往实参变量的槽里写值，
+	// 与 mut 可变借用同形（要求可写左值、调用后看到修改、所有权仍在调用方）。
+	if a.externOutParam(funcName, index) {
+		return true
+	}
 	flags, ok := a.mutParamFlags(funcName)
 	if !ok || index < 0 || index >= len(flags) {
 		return false

@@ -382,6 +382,13 @@ func (a *Analyzer) declareTypeSymbol(sym *Symbol, label string, pos core.SourceP
 // collectTypeAliases 预收集类型别名（支持别名引用另一别名，多轮直到收敛）。
 // 目标仍无法解析的别名留给第二遍 analyzeTypeAlias 报错。
 func (a *Analyzer) collectTypeAliases(program *parser.Program) {
+	// extern type 名称：不透明外部句柄，先于别名/结构体登记（别名可指向它，
+	// 函数签名也可以引用它）。
+	for _, stmt := range program.Stmts {
+		if ts, ok := stmt.(*parser.ExternTypeStmt); ok && ts.Name != nil && ts.Name.Value != "" {
+			a.collectExternTypeDecl(ts)
+		}
+	}
 	var pending []*parser.TypeAliasStmt
 	for _, stmt := range program.Stmts {
 		if ta, ok := stmt.(*parser.TypeAliasStmt); ok {
@@ -411,6 +418,27 @@ func (a *Analyzer) collectTypeAliases(program *parser.Program) {
 		pending = next
 	}
 }
+
+// collectExternTypeDecl 登记 `extern type NAME`（FFI 不透明外部句柄）。
+//
+// 语义：值是一个机器字（C 指针宽度），Nsoar 侧只能持有/比较相等/传回
+// extern fn/存字段容器，不可解引用/算术/转整数。名字即 C 类型名。
+// 同一符号可跨包重复声明（与 extern fn 一致：链接符号是全局的）。
+func (a *Analyzer) collectExternTypeDecl(ts *parser.ExternTypeStmt) {
+	name := ts.Name.Value
+	// 同名重复声明：一致时静默接受（不同包各写 `extern type FILE` 是常态）。
+	if prev := a.st.Resolve(name); prev != nil && prev.Kind == SymStruct &&
+		prev.Type != nil && prev.Type.Kind == core.TypeExtern {
+		return
+	}
+	a.declareTypeSymbol(&Symbol{
+		Name:        name,
+		Kind:        SymStruct, // 复用类型符号类：ResolveTypeName 经 sym.Type 返回
+		Type:        core.NewExternType(name),
+		ExportLevel: core.ExportAll, // C 类型名是全局的（无文件私有）
+	}, "extern 类型", ts.Name.GetPos())
+}
+
 
 // collectStmt 收集单个语句的声明
 func (a *Analyzer) collectStmt(stmt parser.Stmt) {
@@ -803,6 +831,10 @@ func (a *Analyzer) registerStructShell(stmt *parser.StructStmt) {
 
 	structType := core.NewStructType(name, nil)
 	structType.Pkg = declPkg
+	// extern struct：C 布局结构体（文档 20_extern.md §16）。
+	if stmt.IsExtern {
+		structType.CStruct = true
+	}
 	exportLevel := getExportLevel(name)
 	a.declareTypeSymbol(&Symbol{
 		Name:        name,
@@ -851,9 +883,51 @@ func (a *Analyzer) collectStructDecl(stmt *parser.StructStmt) {
 		})
 	}
 	sym.Type.Fields = fields
+	// extern struct（C 布局结构体）：字段只允许 8 字节槽标量 / extern type /
+	// 嵌套 extern struct —— 这样 Nsoar 的 8 字节槽布局与 C 结构体一致
+	// （无 padding 差异）。宽度不一致（i32 是 4 字节但槽是 8）会错位 → 拒绝。
+	if stmt.IsExtern {
+		for i, f := range stmt.Fields {
+			if i >= len(fields) {
+				break
+			}
+			if ok, why := a.externStructFieldAllowed(fields[i].Type); !ok {
+				pos := stmt.GetPos()
+				if f.Name != nil {
+					pos = f.Name.GetPos()
+				}
+				a.diags.Error(pos, "extern struct 字段 '%s' 类型不合法：%s", f.Name.Value, why)
+			}
+		}
+	}
 	if a.RecordTypes {
 		a.declFacts.recordStruct(stmt, sym, a.currentPkg)
 	}
+}
+
+// externStructFieldAllowed 校验 extern struct 的字段类型：必须是 C 布局
+// 无歧义且与 Nsoar 8 字节槽一致的标量 / extern type / 嵌套 extern struct。
+func (a *Analyzer) externStructFieldAllowed(t *core.Type) (bool, string) {
+	if t == nil {
+		return false, ""
+	}
+	switch t.Kind {
+	case core.TypeI64, core.TypeU64, core.TypeF64, core.TypeExtern, core.TypeCStr:
+		// 8 字节槽，与 C 的 long long / double / 指针 / char* 一致。
+		return true, ""
+	case core.TypeI8, core.TypeI16, core.TypeI32,
+		core.TypeU8, core.TypeU16, core.TypeU32, core.TypeF32, core.TypeBool:
+		// 窄类型：Nsoar 的槽是 8 字节（宽于 C 的 4/2/1）→ 布局不一致，拒绝。
+		return false, "窄标量（8 字节槽）与 C 布局不一致；extern struct 字段请用 i64/u64/f64/isize/usize"
+	case core.TypeString:
+		return false, "string 不能作 extern struct 字段（ARC 不归 C）"
+	case core.TypeStruct:
+		if t.CStruct {
+			return true, ""
+		}
+		return false, "只能嵌套 extern struct（普通 Nsoar 结构体的布局不由 C 决定）"
+	}
+	return false, t.String() + " 不能作 extern struct 字段"
 }
 
 // checkStructFieldTypes 校验结构体字段类型均已定义。

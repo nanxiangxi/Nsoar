@@ -1,0 +1,16 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §10
+// 设计要求: extern type 句柄必须被消耗（take / 返回 / 存字段容器），
+//           离开作用域仍未消耗 → 编译错误（C 侧资源泄漏）。
+// 判定点: 只 fopen 不 fclose → 编译错误
+package main
+
+extern type FILE
+extern fn fopen(path string, mode string) : FILE
+
+fn main()
+{
+    val f := fopen("x", "r")
+    if f == f {
+        val _ := 1
+    }
+}

@@ -33,7 +33,7 @@ func (t *Translator) registerExternFunction(stmt *parser.FnStmt) {
 	if len(stmt.ReturnTypes) == 1 {
 		fn.ReturnType = t.nirTypeOfSource(stmt.ReturnTypes[0].Value)
 	}
-	for _, p := range stmt.Params {
+	for i, p := range stmt.Params {
 		pt := "i64"
 		if p.Type != nil {
 			pt = t.nirTypeOfSource(p.Type.Value)
@@ -42,11 +42,47 @@ func (t *Translator) registerExternFunction(stmt *parser.FnStmt) {
 		if p.Name != nil {
 			name = p.Name.Value
 		}
+		// []u8 密集字节缓冲（文档 20_extern.md §13）：C 侧是 uint8_t*，
+		// 按数据段指针（i8*）传。调用点负责把句柄解析成数据指针。
+		if p.Type != nil && t.isExternBytesType(p.Type.Value) {
+			if t.externBytesParams[stmt.Name.Value] == nil {
+				t.externBytesParams[stmt.Name.Value] = make(map[int]bool)
+			}
+			t.externBytesParams[stmt.Name.Value][i] = true
+			pt = "i8*"
+		}
+		// C 回调（文档 20_extern.md §14）：fn 形参在 C 侧是裸函数指针（i8*）。
+		// 调用点把具名函数取**代码地址**传（PtrToIntInst），不走闭包对象 ABI。
+		if p.Type != nil && strings.HasPrefix(p.Type.Value, "fn_") {
+			if t.externCallbackParams[stmt.Name.Value] == nil {
+				t.externCallbackParams[stmt.Name.Value] = make(map[int]bool)
+			}
+			t.externCallbackParams[stmt.Name.Value][i] = true
+			pt = "i8*"
+		}
+		// out 出参（文档 20_extern.md §15）：C 侧是 T**，调用点传实参变量的
+		// 槽地址。复用 mut 形参 ABI（按引用传递，NIR Param.IsMut → codegen 发
+		// `T**`）：C 往槽里写句柄后，调用方原变量就持有值。
+		if p.IsOut {
+			if t.externOutParams[stmt.Name.Value] == nil {
+				t.externOutParams[stmt.Name.Value] = make(map[int]bool)
+			}
+			t.externOutParams[stmt.Name.Value][i] = true
+			fn.AddMutParam(name, t.normalizeConcurrencyType(pt))
+			continue
+		}
 		fn.AddParam(name, t.normalizeConcurrencyType(pt))
 	}
 	// 空函数体 + 非 intrinsic：codegen 走「declare」分支（见 emitFunction）。
 	t.module.AddFunction(fn)
 	t.externFuncs[stmt.Name.Value] = true
+}
+
+// isExternBytesType 源码类型名是否为「[]u8 密集字节缓冲」（extern 边界的
+// 唯一允许数组形态）。
+func (t *Translator) isExternBytesType(src string) bool {
+	s := strings.TrimSpace(src)
+	return s == "[]u8" || s == "[]byte" || s == "[]uint8"
 }
 
 // registerFunction 注册函数签名

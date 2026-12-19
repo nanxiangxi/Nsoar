@@ -118,6 +118,9 @@ nsoar = "0.1"
 [excludes]
 "testdata/**"
 "*.tmp"
+
+[link]
+libs = ["sqlite3"]
 ```
 
 | 字段 | 说明 |
@@ -128,6 +131,7 @@ nsoar = "0.1"
 | `[dependencies]` | 导入路径 → 版本约束；内部包可省 |
 | `[replacements]` | 导入路径 → 替换目标（`目标路径[@版本]`） |
 | `[excludes]` | 排除的 glob |
+| `[link]` | `libs = [...]`：`extern fn` 要链接的 C 库（→ `-l<name>`）；见 [C 互操作（FFI）](17-ffi.html) |
 
 版本约束：`1.0`（精确）、`^1.2.0`（兼容）、`~1.5.0`（补丁）、`latest`（最高）。
 
@@ -162,4 +166,4 @@ nsoar build --locked            # 严格校验 nsoar.lock
 | 循环导入 | 包循环依赖: a → b → a |
 | 包名与目录名不一致 | 包名与导入路径末段不一致 |
 
-下一章：[内存管理](../03_进阶/01-memory.html)。
+下一章：[C 互操作（FFI）](17-ffi.html)。

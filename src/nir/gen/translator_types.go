@@ -49,7 +49,7 @@ func isReadOnlyScalarType(t string) bool {
 	if t == "" {
 		return false
 	}
-	if t == "string" || t == "bool" {
+	if t == "string" || t == "bool" || t == "cstr" {
 		return true
 	}
 	if _, ok := parseNirNumeric(t); ok {

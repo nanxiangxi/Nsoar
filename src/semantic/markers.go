@@ -49,6 +49,10 @@ type NodeMarker struct {
 	// 值类型）：唯一所有者、恰好一次消费；编译器隐式插入 move/copy，
 	// 用户不感知（设计-线性核心与隐式借用）。
 	Linear bool
+	// ExternHandle 该变量持有**不透明外部句柄**（extern type NAME）的所有权：
+	// 它必须在某处被消耗（传给 `take` 形参 / 返回 / 存入容器/字段 / 显式
+	// 释放），否则离开作用域即泄漏 C 侧资源。语义层据此在出口报 L1 类错误。
+	ExternHandle bool
 	// IterSnapshot for-in 遍历期间宿主体被破坏性改写：翻译器先复制迭代集合，
 	// 对快照遍历（线性核心：不再要求用户改代码/报借用错误）。
 	IterSnapshot bool
