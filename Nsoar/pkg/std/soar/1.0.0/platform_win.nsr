@@ -1,0 +1,1434 @@
+//build: windows
+package soar
+
+// ============================================================================
+// platform_win.nsr —— soar 平台层：Windows（Win32），**纯 Nsoar**。
+//
+// 为什么不再放 C 运行时（rt_soar_win32.inc）：FFI（extern fn / extern type /
+// 回调 / out 出参）已经完备，Win32 API 都能直接绑定——窗口平台层是**算法层**
+// （窗口表 / 事件环形队列 / 消息翻译 / 像素提交），按 D238 的结论属于「必须
+// 迁 Nsoar」的那一层。留在 C 里会每加一个功能就往运行时加代码（用户明确否决）。
+//
+// 这里只用两条 Nsoar 特权源原语：`ptr`（Win32 HANDLE/结构体指针）与
+// `mem.*`（按 C 偏移读写结构体、取结构体/函数地址）。**没有 C 代码**。
+//
+// 布局与常量（WNDCLASSW 72 字节等）是在 mingw 头上用 offsetof 实测出来的，
+// 不是手算的——错一个字节就是静默错位。
+//
+// 事件编码与其它后端一致（见 platform.nsr）：
+//   0 none 1 move 2 down 3 up 4 wheel 5 key_down 6 key_up 7 resize 8 close
+//   9 text_input 10 backspace 11 enter 12 escape 13 activate 14 deactivate
+// flags（WindowFlags）：bit0 有头 | bit1 可缩放 | bit2 置顶 | bit3 初始隐藏
+//   bit4 初始最大化 | bit5 初始最小化 | bit6 居中 | bit7 透明
+// state：0 normal 1 minimized 2 maximized 4 fullscreen（位）
+// ============================================================================
+
+// ---- Win32 API 绑定（extern fn，符号名为 C 名）----------------------------
+
+extern fn GetModuleHandleW(lpModuleName ptr) : ptr
+extern fn RegisterClassW(lpWndClass ptr) : u16
+extern fn CreateWindowExW(exstyle u32, className ptr, winName ptr, style u32, x i32, y i32, w i32, h i32, parent ptr, menu ptr, inst ptr, param ptr) : ptr
+extern fn DestroyWindow(hwnd ptr) : i32
+extern fn ShowWindow(hwnd ptr, nCmdShow i32) : i32
+extern fn UpdateWindow(hwnd ptr) : i32
+extern fn SetWindowTextW(hwnd ptr, text ptr) : i32
+extern fn GetClientRect(hwnd ptr, rect ptr) : i32
+extern fn GetWindowRect(hwnd ptr, rect ptr) : i32
+extern fn GetSystemMetrics(nIndex i32) : i32
+extern fn SetWindowPos(hwnd ptr, after ptr, x i32, y i32, cx i32, cy i32, flags u32) : i32
+extern fn AdjustWindowRectEx(rect ptr, style u32, menu i32, exstyle u32) : i32
+extern fn GetWindowLongPtrW(hwnd ptr, index i32) : i64
+extern fn SetWindowLongPtrW(hwnd ptr, index i32, v i64) : i64
+extern fn IsWindowVisible(hwnd ptr) : i32
+extern fn SetForegroundWindow(hwnd ptr) : i32
+extern fn SetFocus(hwnd ptr) : ptr
+extern fn ReleaseCapture() : i32
+extern fn SendMessageW(hwnd ptr, msg u32, wp i64, lp i64) : i64
+extern fn GetMonitorInfoW(hmon ptr, info ptr) : i32
+extern fn MonitorFromWindow(hwnd ptr, flags u32) : ptr
+extern fn GetDC(hwnd ptr) : ptr
+extern fn ReleaseDC(hwnd ptr, hdc ptr) : i32
+extern fn CreateCompatibleDC(hdc ptr) : ptr
+extern fn DeleteDC(hdc ptr) : i32
+extern fn SelectObject(hdc ptr, obj ptr) : ptr
+extern fn DeleteObject(obj ptr) : i32
+extern fn CreateDIBSection(hdc ptr, bmi ptr, usage u32, bits ptr, section ptr, off u32) : ptr
+extern fn BitBlt(dst ptr, x i32, y i32, w i32, h i32, src ptr, sx i32, sy i32, rop u32) : i32
+extern fn UpdateLayeredWindow(hwnd ptr, dst ptr, dstpt ptr, size ptr, src ptr, srcpt ptr, key u32, blend ptr, flags u32) : i32
+extern fn PeekMessageW(msg ptr, hwnd ptr, min u32, max u32, remove u32) : i32
+extern fn TranslateMessage(msg ptr) : i32
+extern fn DispatchMessageW(msg ptr) : i64
+extern fn DefWindowProcW(hwnd ptr, msg u32, wp i64, lp i64) : i64
+extern fn PostQuitMessage(code i32)
+extern fn GetCursorPos(pt ptr) : i32
+extern fn BeginPaint(hwnd ptr, ps ptr) : ptr
+extern fn EndPaint(hwnd ptr, ps ptr) : i32
+extern fn Sleep(ms u32)
+
+// ---- 常量（从 mingw 头 offsetof / 宏值实测）-------------------------------
+
+// 窗口样式
+// WS_POPUP=0x80000000 WS_VISIBLE=0x10000000 WS_OVERLAPPEDWINDOW=0x00CF0000
+// WS_THICKFRAME=0x00040000 WS_MAXIMIZEBOX=0x00010000
+// WS_EX_TOPMOST=0x8 WS_EX_LAYERED=0x80000 WS_EX_TOOLWINDOW=0x80
+// SW_SHOW=5 SW_HIDE=0 SW_MAXIMIZE=3 SW_MINIMIZE=6 SW_RESTORE=9
+// SWP_NOSIZE=1 SWP_NOMOVE=2 SWP_NOZORDER=4 SWP_NOACTIVATE=0x10 SWP_FRAMECHANGED=0x20
+// GWL_STYLE=-16 GWL_EXSTYLE=-20 GWLP_USERDATA=-21
+// HWND_TOPMOST=-1 HWND_NOTOPMOST=-2
+// CS_HREDRAW=2 CS_VREDRAW=1
+// ULW_ALPHA=2 AC_SRC_OVER=0 AC_SRC_ALPHA=1
+// VK_BACK=8 VK_RETURN=13 VK_ESCAPE=27
+// WM_SIZE=5 WM_PAINT=15 WM_CLOSE=16 WM_CHAR=258 WM_KEYDOWN=256 WM_KEYUP=257
+// WM_MOUSEMOVE=512 WM_LBUTTONDOWN=513 WM_LBUTTONUP=514 WM_RBUTTONDOWN=516
+// WM_RBUTTONUP=517 WM_MBUTTONDOWN=519 WM_MBUTTONUP=520 WM_MOUSEWHEEL=522
+// WM_ACTIVATE=6 WM_SHOWWINDOW=24 WM_ERASEBKGND=20 WM_DESTROY=2 WM_NCCREATE=129
+// WM_GETMINMAXINFO=36 WM_NCLBUTTONDOWN=161 HTCAPTION=2
+// SIZE_MAXIMIZED=2 SIZE_MINIMIZED=1
+// DIB_RGB_COLORS=0 BI_RGB=0 SRCCOPY=0x00CC0020
+// MONITOR_DEFAULTTONEAREST=2
+// SM_CXSCREEN=0 SM_CYSCREEN=1
+
+// 结构体字节偏移（x64，实测）：
+//   WNDCLASSW   : size=72  style=0 lpfnWndProc=8 cbClsExtra=16 cbWndExtra=20
+//                 hInstance=24 hIcon=32 hCursor=40 hbrBackground=48
+//                 lpszMenuName=56 lpszClassName=64
+//   MSG         : size=48 hwnd=0 message=8 wParam=16 lParam=24 time=32 pt=36
+//   RECT        : size=16 left=0 top=4 right=8 bottom=12
+//   POINT       : size=8  x=0 y=4
+//   BLENDFUNCTION: size=4 BlendOp=0 BlendFlags=1 SourceConstantAlpha=2 AlphaFormat=3
+//   BITMAPINFOHEADER: size=40 biWidth=4 biHeight=8 biPlanes=12 biBitCount=14
+//                 biCompression=16 biSizeImage=20
+//   MONITORINFO : size=40 rcMonitor=4 rcWork=20 dwFlags=36
+//   MINMAXINFO  : size=40 ptMaxSize=8 ptMaxPosition=16 ptMinTrackSize=24
+//                 ptMaxTrackSize=32
+//   PAINTSTRUCT : size=72 hdc=0 fErase=8 rcPaint=12
+
+// ---- 窗口表 ----------------------------------------------------------------
+
+struct Win32Slot
+{
+    hwnd i64
+    width i64
+    height i64
+    closed i64
+    minw i64
+    minh i64
+    maxw i64
+    maxh i64
+    state i64
+    active i64
+    visible i64
+    framed i64
+    resizable i64
+    transparent i64
+    restore_x i64
+    restore_y i64
+    restore_w i64
+    restore_h i64
+    evq []i64
+    qhead i64
+    qtail i64
+    last_code i64
+    last_x i64
+    last_y i64
+    last_button i64
+    last_key i64
+    last_w i64
+    last_h i64
+}
+
+val Win32MaxWindows i64 = 16
+val Win32Queue i64 = 256
+
+val mut gWin32 []Win32Slot = []
+val mut gWin32Ready bool = false
+val mut gWin32ClassReg bool = false
+// gWin32Atom 注册的窗口类原子（u16）。CreateWindowExW 的类名参数可以直接传
+// 这个原子值（lpClassName 的低 16 位是 atom 时 Win32 按原子解释）——
+// 传 i64(atom) 而不是指针。
+val mut gWin32Atom i64 = 0
+
+// 全局共享的像素临时缓冲（present 用：BGRA 目标位图由系统提供，我们自己的
+// 预乘缓冲只在透明窗口用）。
+val mut gWin32Pm ptr = mem.intToPtr(0)
+val mut gWin32PmSize i64 = 0
+
+fn win32Reset() : bool
+{
+    if gWin32Ready
+    {
+        r> true
+    }
+    gWin32 = []
+    val mut i := 0
+    for (i < Win32MaxWindows)
+    {
+        gWin32.push(Win32Slot {
+            hwnd: 0
+            width: 0
+            height: 0
+            closed: 0
+            minw: 0
+            minh: 0
+            maxw: 0
+            maxh: 0
+            state: 0
+            active: 0
+            visible: 0
+            framed: 0
+            resizable: 0
+            transparent: 0
+            restore_x: 0
+            restore_y: 0
+            restore_w: 0
+            restore_h: 0
+            evq: []
+            qhead: 0
+            qtail: 0
+            last_code: 0
+            last_x: 0
+            last_y: 0
+            last_button: 0
+            last_key: 0
+            last_w: 0
+            last_h: 0
+        })
+        i = i + 1
+    }
+    gWin32Ready = true
+    r> true
+}
+
+fn win32Get(id i64) : i64
+{
+    if id < 1 || id > Win32MaxWindows
+    {
+        r> 0
+    }
+    r> id - 1
+}
+
+// win32Push 向一个槽的事件队列追加一个事件（code/x/y/button/key），
+// 满时丢弃新事件（与 C 版一致）。w/h 由 poll 时补。
+//
+// **直接按字段读写**（`gWin32[slot].evq.push(...)`），不要 `val mut s := gWin32[slot]`
+// 再整体写回——那会复制整条槽（含 []i64 数组）→ S7 泄漏（临时拥有型没归宿）。
+fn win32Push(slot i64, code i64, x i64, y i64, button i64, key i64)
+{
+    if slot < 0 || slot >= gWin32.len()
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val next := (gWin32[slot].qtail + 1) % Win32Queue
+    if next == gWin32[slot].qhead
+    {
+        r>
+    }
+    gWin32[slot].evq.push(code)
+    gWin32[slot].evq.push(x)
+    gWin32[slot].evq.push(y)
+    gWin32[slot].evq.push(button)
+    gWin32[slot].evq.push(key)
+    gWin32[slot].qtail = next
+}
+
+// ---- 结构体读写辅助 ---------------------------------------------------------
+
+fn win32PutU32(buf ptr, off i64, v i64)
+{
+    buf.offset(off).cast<u32>().store(u32(v))
+}
+
+fn win32PutI32(buf ptr, off i64, v i64)
+{
+    buf.offset(off).cast<i32>().store(i32(v))
+}
+
+fn win32PutI64(buf ptr, off i64, v i64)
+{
+    buf.offset(off).cast<i64>().store(v)
+}
+
+fn win32GetI32(buf ptr, off i64) : i64
+{
+    r> i64(buf.offset(off).cast<i32>().load())
+}
+
+fn win32GetI64(buf ptr, off i64) : i64
+{
+    r> buf.offset(off).cast<i64>().load()
+}
+
+// win32WideBuff 把 UTF-8 字符串转成 UTF-16LE 写入一块新分配的缓冲（以 0 结尾）。
+// Win32 W 系列 API 要 UTF-16；Nsoar 字符串是 UTF-8 → 逐码点转。
+// 返回缓冲指针；调用方负责 mem.free。
+fn win32WideBuff(s string) : ptr
+{
+    val n := s.len()
+    // 最坏情况：每个字节 1 个 UTF-16 码元 + 结尾 0 → 2*n+2 字节（够）
+    val buf := mem.zeroed(n * 2 + 4)
+    val mut i := 0
+    val mut out := i64(0)
+    for (i < n)
+    {
+        val w, cp := strlib.RuneAt(s, i)
+        if w <= 0
+        {
+            i = i + 1
+        }
+        else
+        {
+            i = i + w
+        }
+        val mut c := cp
+        if c < 0
+        {
+            c = 0xFFFD
+        }
+        if c >= 0x10000
+        {
+            // 代理对
+            val v := c - 0x10000
+            buf.offset(out).cast<u16>().store(u16(0xD800 + (v >> 10)))
+            buf.offset(out + 2).cast<u16>().store(u16(0xDC00 + (v & 0x3FF)))
+            out = out + 4
+        }
+        else
+        {
+            buf.offset(out).cast<u16>().store(u16(c))
+            out = out + 2
+        }
+    }
+    buf.offset(out).cast<u16>().store(u16(0))
+    r> buf
+}
+
+// ---- 窗口过程（回调）--------------------------------------------------------
+
+fn win32WndProc(hwnd i64, msg i64, wp i64, lp i64) : i64
+{
+    // 从 GWLP_USERDATA 取槽位索引（WM_NCCREATE 时写入）
+    val slotp := GetWindowLongPtrW(mem.intToPtr(hwnd), -21)
+    if msg == 2
+    {
+        // WM_DESTROY（窗口被销毁）——由 DestroyWindow 触发
+        PostQuitMessage(0)
+        r> 0
+    }
+    if msg == 129
+    {
+        // WM_NCCREATE：lp 指向 CREATESTRUCTW，lpCreateParams 在偏移 0
+        val slot := win32GetI64(mem.intToPtr(lp), 0)
+        SetWindowLongPtrW(mem.intToPtr(hwnd), -21, slot)
+        r> 1
+    }
+    if slotp < 0 || slotp >= gWin32.len()
+    {
+        r> DefWindowProcW(mem.intToPtr(hwnd), u32(msg), wp, lp)
+    }
+    if msg == 16
+    {
+        // WM_CLOSE
+        gWin32[slotp].closed = 1
+        win32Push(slotp, 8, 0, 0, 0, 0)
+        r> 0
+    }
+    if msg == 20
+    {
+        // WM_ERASEBKGND：框架自绘 → 说「已擦」
+        r> 1
+    }
+    if msg == 15
+    {
+        // WM_PAINT：什么都不画（帧由 present 提交）
+        val ps := mem.zeroed(72)
+        val _hdc := BeginPaint(mem.intToPtr(hwnd), ps)
+        val _ep := EndPaint(mem.intToPtr(hwnd), ps)
+        r> 0
+    }
+    if msg == 512
+    {
+        // WM_MOUSEMOVE
+        win32Push(slotp, 1, win32Sign16(lp & 0xFFFF), win32Sign16((lp >> 16) & 0xFFFF), 0, 0)
+        r> 0
+    }
+    if msg == 513 || msg == 516 || msg == 519
+    {
+        val mut b := i64(1)
+        if msg == 516
+        {
+            b = 2
+        }
+        if msg == 519
+        {
+            b = 3
+        }
+        win32Push(slotp, 2, win32Sign16(lp & 0xFFFF), win32Sign16((lp >> 16) & 0xFFFF), b, 0)
+        r> 0
+    }
+    if msg == 514 || msg == 517 || msg == 520
+    {
+        val mut b := i64(1)
+        if msg == 517
+        {
+            b = 2
+        }
+        if msg == 520
+        {
+            b = 3
+        }
+        win32Push(slotp, 3, win32Sign16(lp & 0xFFFF), win32Sign16((lp >> 16) & 0xFFFF), b, 0)
+        r> 0
+    }
+    if msg == 522
+    {
+        // WM_MOUSEWHEEL：HIWORD(wp)/120
+        val dy := win32Sign16((wp >> 16) & 0xFFFF) / 120
+        win32Push(slotp, 4, 0, 0, 0, dy)
+        r> 0
+    }
+    if msg == 256
+    {
+        // WM_KEYDOWN
+        win32Push(slotp, 5, 0, 0, 0, wp)
+        if wp == 8
+        {
+            win32Push(slotp, 10, 0, 0, 0, 0)
+        }
+        if wp == 13
+        {
+            win32Push(slotp, 11, 0, 0, 0, 0)
+        }
+        if wp == 27
+        {
+            win32Push(slotp, 12, 0, 0, 0, 0)
+        }
+        r> 0
+    }
+    if msg == 257
+    {
+        win32Push(slotp, 6, 0, 0, 0, wp)
+        r> 0
+    }
+    if msg == 258
+    {
+        // WM_CHAR
+        if wp >= 32
+        {
+            win32Push(slotp, 9, 0, 0, 0, wp)
+        }
+        r> 0
+    }
+    if msg == 5
+    {
+        // WM_SIZE
+        val ww := win32Sign16(lp & 0xFFFF)
+        val hh := win32Sign16((lp >> 16) & 0xFFFF)
+        gWin32[slotp].width = ww
+        gWin32[slotp].height = hh
+        // state 兼表 0/1/2 与全屏位 4：全屏期间不能覆盖（否则 unfullscreen 失效）
+        if (gWin32[slotp].state & 4) == 0
+        {
+            if wp == 2
+            {
+                gWin32[slotp].state = 2
+            }
+            else if wp == 1
+            {
+                gWin32[slotp].state = 1
+            }
+            else
+            {
+                gWin32[slotp].state = 0
+            }
+        }
+        win32Push(slotp, 7, 0, 0, 0, 0)
+        r> 0
+    }
+    if msg == 6
+    {
+        // WM_ACTIVATE
+        if (wp & 0xFFFF) != 0
+        {
+            gWin32[slotp].active = 1
+            win32Push(slotp, 13, 0, 0, 0, 0)
+        }
+        else
+        {
+            gWin32[slotp].active = 0
+            win32Push(slotp, 14, 0, 0, 0, 0)
+        }
+        r> 0
+    }
+    if msg == 24
+    {
+        // WM_SHOWWINDOW
+        if wp != 0
+        {
+            gWin32[slotp].visible = 1
+        }
+        else
+        {
+            gWin32[slotp].visible = 0
+        }
+        r> 0
+    }
+    if msg == 36
+    {
+        // WM_GETMINMAXINFO
+        val mmi := mem.intToPtr(lp)
+        if gWin32[slotp].minw > 0
+        {
+            win32PutI32(mmi, 24, gWin32[slotp].minw)
+        }
+        if gWin32[slotp].minh > 0
+        {
+            win32PutI32(mmi, 28, gWin32[slotp].minh)
+        }
+        if gWin32[slotp].maxw > 0
+        {
+            win32PutI32(mmi, 32, gWin32[slotp].maxw)
+        }
+        if gWin32[slotp].maxh > 0
+        {
+            win32PutI32(mmi, 36, gWin32[slotp].maxh)
+        }
+        r> 0
+    }
+    r> DefWindowProcW(mem.intToPtr(hwnd), u32(msg), wp, lp)
+}
+
+// win32Sign16 把 16 位无符号数按有符号解释（Win32 坐标是 short）。
+fn win32Sign16(v i64) : i64
+{
+    val s := v & 0xFFFF
+    if s >= 32768
+    {
+        r> s - 65536
+    }
+    r> s
+}
+
+// ---- 窗口创建 ---------------------------------------------------------------
+
+// win32RegisterClass 注册窗口类（一次）。窗口过程用 mem.addressOf 取代码地址。
+fn win32RegisterClass()
+{
+    if gWin32ClassReg
+    {
+        r>
+    }
+    val wc := mem.zeroed(72) // WNDCLASSW size=72
+    win32PutU32(wc, 0, 2 | 1) // style = CS_HREDRAW|CS_VREDRAW
+    win32PutI64(wc, 8, mem.ptrToInt(mem.addressOf(win32WndProc))) // lpfnWndProc@8
+    win32PutI64(wc, 24, mem.ptrToInt(GetModuleHandleW(mem.intToPtr(0)))) // hInstance@24
+    // hCursor = LoadCursor(NULL, IDC_ARROW=32512) 省略 → 默认箭头（Win32 会给）
+    val cls := win32WideBuff("NsoarSoarWindow")
+    win32PutI64(wc, 64, mem.ptrToInt(cls)) // lpszClassName@64
+    val atom := RegisterClassW(wc)
+    mem.free(cls)
+    if atom != 0
+    {
+        gWin32Atom = i64(atom)
+        gWin32ClassReg = true
+    }
+}
+
+// win32FindSlot 找空槽（hwnd==0）；没有返回 -1。
+fn win32FindSlot() : i64
+{
+    val mut i := 0
+    for (i < gWin32.len())
+    {
+        if gWin32[i].hwnd == 0
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// win32CreateFull 创建窗口（对应 __soar_window_create_full）。
+fn win32CreateFull(title string, w i64, h i64, flags i64, x i64, y i64, minw i64, minh i64, maxw i64, maxh i64) : i64
+{
+    val _r := win32Reset()
+    win32RegisterClass()
+    if !gWin32ClassReg
+    {
+        r> 0
+    }
+    val slot := win32FindSlot()
+    if slot < 0
+    {
+        r> 0
+    }
+    val mut cw := w
+    val mut ch := h
+    val mut style := i64(0x80000000) // WS_POPUP
+    if (flags & 1) != 0
+    {
+        style = 0x00CF0000 // WS_OVERLAPPEDWINDOW
+        if (flags & 2) == 0
+        {
+            style = style & (0x00CF0000 ^ 0x00040000) // & ~WS_THICKFRAME（用 ^ 掩码）
+            style = style & (0x00CF0000 ^ 0x00010000) // & ~WS_MAXIMIZEBOX
+        }
+    }
+    if (flags & 8) == 0
+    {
+        style = style | 0x10000000 // WS_VISIBLE
+    }
+    val mut exstyle := i64(0)
+    if (flags & 4) != 0
+    {
+        exstyle = 0x8 // WS_EX_TOPMOST
+    }
+    if (flags & 128) != 0
+    {
+        exstyle = exstyle | 0x80000 | 0x80 // WS_EX_LAYERED | WS_EX_TOOLWINDOW
+    }
+    val mut cx := x
+    val mut cy := y
+    if x < 0
+    {
+        cx = -2147483648 + 0x800000 // CW_USEDEFAULT(0x80000000 as int32 = -2147483648) → 直接用 -2147483648
+        cx = -2147483648
+    }
+    if y < 0
+    {
+        cy = -2147483648
+    }
+    if (flags & 1) != 0
+    {
+        // 有头窗口：按客户区尺寸反推窗口外框（AdjustWindowRectEx）
+        val r := mem.zeroed(16)
+        win32PutI32(r, 0, 0)
+        win32PutI32(r, 4, 0)
+        win32PutI32(r, 8, w)
+        win32PutI32(r, 12, h)
+        val _adj := AdjustWindowRectEx(r, u32(style), 0, u32(exstyle))
+        cw = win32GetI32(r, 8) - win32GetI32(r, 0)
+        ch = win32GetI32(r, 12) - win32GetI32(r, 4)
+        mem.free(r)
+    }
+    val wt := win32WideBuff(title)
+    // lpParam 传 slot 索引（WM_NCCREATE 里存进 GWLP_USERDATA）
+    val hw := CreateWindowExW(u32(exstyle), mem.intToPtr(gWin32Atom), wt, u32(style), i32(cx), i32(cy), i32(cw), i32(ch), mem.intToPtr(0), mem.intToPtr(0), mem.intToPtr(0), mem.intToPtr(slot))
+    mem.free(wt)
+    if hw.isNull()
+    {
+        r> 0
+    }
+    gWin32[slot].hwnd = mem.ptrToInt(hw)
+    gWin32[slot].minw = minw
+    gWin32[slot].minh = minh
+    gWin32[slot].maxw = maxw
+    gWin32[slot].maxh = maxh
+    gWin32[slot].visible = 1
+    if (flags & 8) != 0
+    {
+        gWin32[slot].visible = 0
+    }
+    gWin32[slot].state = 0
+    gWin32[slot].active = 0
+    gWin32[slot].framed = 0
+    if (flags & 1) != 0
+    {
+        gWin32[slot].framed = 1
+    }
+    gWin32[slot].resizable = 0
+    if (flags & 2) != 0
+    {
+        gWin32[slot].resizable = 1
+    }
+    gWin32[slot].transparent = 0
+    if (flags & 128) != 0
+    {
+        gWin32[slot].transparent = 1
+    }
+    gWin32[slot].evq = []
+    gWin32[slot].qhead = 0
+    gWin32[slot].qtail = 0
+    val _st := SetWindowTextW(hw, wt)
+    val cr := mem.zeroed(16)
+    if GetClientRect(hw, cr) != 0
+    {
+        gWin32[slot].width = win32GetI32(cr, 8) - win32GetI32(cr, 0)
+        gWin32[slot].height = win32GetI32(cr, 12) - win32GetI32(cr, 4)
+    }
+    mem.free(cr)
+    if (flags & 8) == 0
+    {
+        val _sw := ShowWindow(hw, 5) // SW_SHOW
+        val _uw := UpdateWindow(hw)
+    }
+    if (flags & 16) != 0
+    {
+        val _swm := ShowWindow(hw, 3) // SW_MAXIMIZE
+        gWin32[slot].state = 2
+    }
+    if (flags & 32) != 0
+    {
+        val _swi := ShowWindow(hw, 6) // SW_MINIMIZE
+        gWin32[slot].state = 1
+    }
+    if (flags & 64) != 0
+    {
+        // 居中
+        val wr := mem.zeroed(16)
+        if GetWindowRect(hw, wr) != 0
+        {
+            val sw := i64(GetSystemMetrics(0))
+            val sh := i64(GetSystemMetrics(1))
+            val ww := win32GetI32(wr, 8) - win32GetI32(wr, 0)
+            val wh := win32GetI32(wr, 12) - win32GetI32(wr, 4)
+            val mut nx := (sw - ww) / 2
+            val mut ny := (sh - wh) / 2
+            if nx < 0
+            {
+                nx = 0
+            }
+            if ny < 0
+            {
+                ny = 0
+            }
+            val _spw := SetWindowPos(hw, mem.intToPtr(0), i32(nx), i32(ny), 0, 0, u32(1 | 4 | 16))
+        }
+        mem.free(wr)
+    }
+    r> slot + 1
+}
+
+// ---- 窗口操作 ---------------------------------------------------------------
+
+fn win32Hwnd(slot i64) : ptr
+{
+    r> mem.intToPtr(gWin32[slot].hwnd)
+}
+
+fn win32Destroy(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd != 0
+    {
+        val _dw := DestroyWindow(win32Hwnd(slot))
+        gWin32[slot].hwnd = 0
+    }
+    gWin32[slot].evq = []
+    gWin32[slot].qhead = 0
+    gWin32[slot].qtail = 0
+    gWin32[slot].closed = 0
+    gWin32[slot].state = 0
+}
+
+fn win32SetTitle(id i64, title string)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val wt := win32WideBuff(title)
+    val _st := SetWindowTextW(win32Hwnd(slot), wt)
+    mem.free(wt)
+}
+
+fn win32Drag(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val _rc := ReleaseCapture()
+    val _sm := SendMessageW(win32Hwnd(slot), 161, 2, 0) // WM_NCLBUTTONDOWN / HTCAPTION
+}
+
+fn win32X(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r> 0
+    }
+    val r := mem.zeroed(16)
+    val mut out := i64(0)
+    if GetWindowRect(win32Hwnd(slot), r) != 0
+    {
+        out = win32GetI32(r, 0)
+    }
+    mem.free(r)
+    r> out
+}
+
+fn win32Y(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r> 0
+    }
+    val r := mem.zeroed(16)
+    val mut out := i64(0)
+    if GetWindowRect(win32Hwnd(slot), r) != 0
+    {
+        out = win32GetI32(r, 4)
+    }
+    mem.free(r)
+    r> out
+}
+
+fn win32State(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    if (gWin32[slot].state & 4) != 0
+    {
+        r> 4
+    }
+    r> gWin32[slot].state
+}
+
+fn win32Active(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gWin32[slot].active
+}
+
+fn win32Visible(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r> 0
+    }
+    if IsWindowVisible(win32Hwnd(slot)) != 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+fn win32SetPos(id i64, x i64, y i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val _spw := SetWindowPos(win32Hwnd(slot), mem.intToPtr(0), i32(x), i32(y), 0, 0, u32(1 | 4 | 16))
+}
+
+fn win32SetSize(id i64, cw i64, ch i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0 || cw <= 0 || ch <= 0
+    {
+        r>
+    }
+    val hw := win32Hwnd(slot)
+    val style := i64(GetWindowLongPtrW(hw, -16))
+    val exstyle := i64(GetWindowLongPtrW(hw, -20))
+    val r := mem.zeroed(16)
+    win32PutI32(r, 0, 0)
+    win32PutI32(r, 4, 0)
+    win32PutI32(r, 8, cw)
+    win32PutI32(r, 12, ch)
+    val _adj := AdjustWindowRectEx(r, u32(style), 0, u32(exstyle))
+    val ww := win32GetI32(r, 8) - win32GetI32(r, 0)
+    val wh := win32GetI32(r, 12) - win32GetI32(r, 4)
+    mem.free(r)
+    val _spw := SetWindowPos(hw, mem.intToPtr(0), 0, 0, i32(ww), i32(wh), u32(2 | 4 | 16))
+    gWin32[slot].width = cw
+    gWin32[slot].height = ch
+}
+
+fn win32SetMinMax(id i64, minw i64, minh i64, maxw i64, maxh i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    gWin32[slot].minw = minw
+    gWin32[slot].minh = minh
+    gWin32[slot].maxw = maxw
+    gWin32[slot].maxh = maxh
+}
+
+fn win32Show(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val _sw := ShowWindow(win32Hwnd(slot), 5)
+    gWin32[slot].visible = 1
+}
+
+fn win32Hide(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val _sw := ShowWindow(win32Hwnd(slot), 0)
+    gWin32[slot].visible = 0
+}
+
+fn win32Minimize(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val _sw := ShowWindow(win32Hwnd(slot), 6)
+}
+
+fn win32Maximize(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val _sw := ShowWindow(win32Hwnd(slot), 3)
+}
+
+fn win32Restore(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val _sw := ShowWindow(win32Hwnd(slot), 9)
+}
+
+fn win32Focus(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val hw := win32Hwnd(slot)
+    val _sw := ShowWindow(hw, 5)
+    val _fg := SetForegroundWindow(hw)
+    val _sf := SetFocus(hw)
+}
+
+fn win32SetTopmost(id i64, on i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val mut after := i64(-2) // HWND_NOTOPMOST
+    if on != 0
+    {
+        after = -1 // HWND_TOPMOST
+    }
+    val _spw := SetWindowPos(win32Hwnd(slot), mem.intToPtr(after), 0, 0, 0, 0, u32(2 | 1 | 16))
+}
+
+fn win32SetTransparent(id i64, on i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val hw := win32Hwnd(slot)
+    if on != 0
+    {
+        gWin32[slot].transparent = 1
+    }
+    else
+    {
+        gWin32[slot].transparent = 0
+    }
+    val ex := i64(GetWindowLongPtrW(hw, -20))
+    val mut nex := ex
+    if on != 0
+    {
+        nex = ex | 0x80000 | 0x80
+    }
+    else
+    {
+        nex = ex & (0xFFFFFFFF ^ (i64(0x80000) | i64(0x80)))
+    }
+    val _sl := SetWindowLongPtrW(hw, -20, nex)
+    val _spw := SetWindowPos(hw, mem.intToPtr(0), 0, 0, 0, 0, u32(2 | 1 | 4 | 0x20))
+}
+
+fn win32Fullscreen(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val hw := win32Hwnd(slot)
+    if (gWin32[slot].state & 4) == 0
+    {
+        val wr := mem.zeroed(16)
+        if GetWindowRect(hw, wr) != 0
+        {
+            gWin32[slot].restore_x = win32GetI32(wr, 0)
+            gWin32[slot].restore_y = win32GetI32(wr, 4)
+            gWin32[slot].restore_w = win32GetI32(wr, 8) - win32GetI32(wr, 0)
+            gWin32[slot].restore_h = win32GetI32(wr, 12) - win32GetI32(wr, 4)
+        }
+        mem.free(wr)
+    }
+    val mi := mem.zeroed(40) // MONITORINFO
+    win32PutI32(mi, 0, 40)   // cbSize
+    if GetMonitorInfoW(MonitorFromWindow(hw, 2), mi) != 0
+    {
+        val _sl := SetWindowLongPtrW(hw, -16, 0x80000000 | 0x10000000) // WS_POPUP|WS_VISIBLE
+        val _spw := SetWindowPos(hw, mem.intToPtr(-1), i32(win32GetI32(mi, 4)), i32(win32GetI32(mi, 8)), i32(win32GetI32(mi, 12) - win32GetI32(mi, 4)), i32(win32GetI32(mi, 16) - win32GetI32(mi, 8)), u32(0x20))
+    }
+    mem.free(mi)
+    gWin32[slot].state = 4
+}
+
+fn win32Unfullscreen(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    if (gWin32[slot].state & 4) == 0
+    {
+        r>
+    }
+    val hw := win32Hwnd(slot)
+    val mut st := i64(0x80000000) // WS_POPUP
+    if gWin32[slot].framed != 0
+    {
+        st = 0x00CF0000
+    }
+    if gWin32[slot].resizable != 0
+    {
+        st = st | 0x00040000 | 0x00010000
+    }
+    val _sl := SetWindowLongPtrW(hw, -16, st | 0x10000000)
+    val _spw := SetWindowPos(hw, mem.intToPtr(0), i32(gWin32[slot].restore_x), i32(gWin32[slot].restore_y), i32(gWin32[slot].restore_w), i32(gWin32[slot].restore_h), u32(0x20))
+    gWin32[slot].state = 0
+}
+
+fn win32Center(id i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val hw := win32Hwnd(slot)
+    val wr := mem.zeroed(16)
+    if GetWindowRect(hw, wr) != 0
+    {
+        val sw := i64(GetSystemMetrics(0))
+        val sh := i64(GetSystemMetrics(1))
+        val ww := win32GetI32(wr, 8) - win32GetI32(wr, 0)
+        val wh := win32GetI32(wr, 12) - win32GetI32(wr, 4)
+        val mut nx := (sw - ww) / 2
+        val mut ny := (sh - wh) / 2
+        if nx < 0
+        {
+            nx = 0
+        }
+        if ny < 0
+        {
+            ny = 0
+        }
+        val _spw := SetWindowPos(hw, mem.intToPtr(0), i32(nx), i32(ny), 0, 0, u32(1 | 4 | 16))
+    }
+    mem.free(wr)
+}
+
+fn win32SetResizable(id i64, on i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    val hw := win32Hwnd(slot)
+    if on != 0
+    {
+        gWin32[slot].resizable = 1
+    }
+    else
+    {
+        gWin32[slot].resizable = 0
+    }
+    val st := i64(GetWindowLongPtrW(hw, -16))
+    val mut nst := st
+    if on != 0
+    {
+        nst = st | 0x00040000 | 0x00010000
+    }
+    else
+    {
+        nst = st & (0xFFFFFFFF ^ (i64(0x00040000) | i64(0x00010000)))
+    }
+    val _sl := SetWindowLongPtrW(hw, -16, nst)
+    val _spw := SetWindowPos(hw, mem.intToPtr(0), 0, 0, 0, 0, u32(2 | 1 | 4 | 0x20))
+}
+
+fn win32Width(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gWin32[slot].width
+}
+
+fn win32Height(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gWin32[slot].height
+}
+
+fn win32IsClosed(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 1
+    }
+    r> gWin32[slot].closed
+}
+
+fn win32EventX(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gWin32[slot].last_x
+}
+
+fn win32EventY(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gWin32[slot].last_y
+}
+
+fn win32EventButton(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gWin32[slot].last_button
+}
+
+fn win32EventKey(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gWin32[slot].last_key
+}
+
+// ---- 事件泵 -----------------------------------------------------------------
+
+// win32PollEvent 泵一次 Win32 消息并取一个事件（无事件返回 0）。
+// 有事件时把 code 记进槽并返回；事件参数用 win32EventX/Y/Button/Key 取。
+fn win32PollEvent(id i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r> 0
+    }
+    val hw := win32Hwnd(slot)
+    val msg := mem.zeroed(48) // MSG size=48
+    val mut go := true
+    for go
+    {
+        val got := PeekMessageW(msg, hw, 0, 0, 1) // PM_REMOVE=1
+        if got == 0
+        {
+            go = false
+        }
+        else
+        {
+            val _tm := TranslateMessage(msg)
+            val _dm := DispatchMessageW(msg)
+        }
+    }
+    mem.free(msg)
+    if gWin32[slot].qhead != gWin32[slot].qtail
+    {
+        val base := gWin32[slot].qhead * 5
+        gWin32[slot].last_code = gWin32[slot].evq[base]
+        gWin32[slot].last_x = gWin32[slot].evq[base + 1]
+        gWin32[slot].last_y = gWin32[slot].evq[base + 2]
+        gWin32[slot].last_button = gWin32[slot].evq[base + 3]
+        gWin32[slot].last_key = gWin32[slot].evq[base + 4]
+        gWin32[slot].qhead = (gWin32[slot].qhead + 1) % Win32Queue
+        gWin32[slot].last_w = gWin32[slot].width
+        gWin32[slot].last_h = gWin32[slot].height
+        r> gWin32[slot].last_code
+    }
+    r> 0
+}
+
+// ---- 帧提交（present）-------------------------------------------------------
+
+// win32Present 把 RGBA8888 画布提交到窗口。
+//   · 普通：CreateDIBSection(32bpp, top-down) → RGBA→BGRA 写入 bits → BitBlt。
+//   · 透明（transparent）：预乘 BGRA 写进 DIB → UpdateLayeredWindow（ULW_ALPHA）。
+fn win32Present(id i64, pixels ptr, w i64, h i64)
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r>
+    }
+    if w <= 0 || h <= 0
+    {
+        r>
+    }
+    if pixels.isNull()
+    {
+        r>
+    }
+    val hw := win32Hwnd(slot)
+    val hdc := GetDC(hw)
+    if hdc.isNull()
+    {
+        r>
+    }
+    val bmi := mem.zeroed(44) // BITMAPINFO（header 40 + colors 4）
+    win32PutU32(bmi, 0, 40)   // biSize
+    win32PutI32(bmi, 4, w)    // biWidth
+    win32PutI32(bmi, 8, 0 - h) // biHeight = -h（top-down）
+    win32PutU32(bmi, 12, 1)   // biPlanes
+    win32PutU32(bmi, 14, 32)  // biBitCount
+    win32PutU32(bmi, 16, 0)   // biCompression = BI_RGB
+    val bits := mem.zeroed(8)
+    val hbm := CreateDIBSection(hdc, bmi, 0, bits, mem.intToPtr(0), 0)
+    mem.free(bmi)
+    if hbm.isNull()
+    {
+        mem.free(bits)
+        val _rd := ReleaseDC(hw, hdc)
+        r>
+    }
+    val dst := mem.loadPtr(bits) // 系统位数缓冲指针
+    val n := w * h
+    if gWin32[slot].transparent != 0
+    {
+        // 预乘 BGRA
+        val mut i := i64(0)
+        for (i < n)
+        {
+            val a := i64(pixels.cast<u8>().offset(i * 4 + 3).load())
+            val rv := (i64(pixels.cast<u8>().offset(i * 4 + 0).load()) * a + 127) / 255
+            val gv := (i64(pixels.cast<u8>().offset(i * 4 + 1).load()) * a + 127) / 255
+            val bv := (i64(pixels.cast<u8>().offset(i * 4 + 2).load()) * a + 127) / 255
+            dst.cast<u8>().offset(i * 4 + 0).store(u8(bv))
+            dst.cast<u8>().offset(i * 4 + 1).store(u8(gv))
+            dst.cast<u8>().offset(i * 4 + 2).store(u8(rv))
+            dst.cast<u8>().offset(i * 4 + 3).store(u8(a))
+            i = i + 1
+        }
+    }
+    else
+    {
+        // 换 R/B（RGBA→BGRA）
+        val mut i := i64(0)
+        for (i < n)
+        {
+            dst.cast<u8>().offset(i * 4 + 0).store(pixels.cast<u8>().offset(i * 4 + 2).load())
+            dst.cast<u8>().offset(i * 4 + 1).store(pixels.cast<u8>().offset(i * 4 + 1).load())
+            dst.cast<u8>().offset(i * 4 + 2).store(pixels.cast<u8>().offset(i * 4 + 0).load())
+            dst.cast<u8>().offset(i * 4 + 3).store(pixels.cast<u8>().offset(i * 4 + 3).load())
+            i = i + 1
+        }
+    }
+    val memdc := CreateCompatibleDC(hdc)
+    if gWin32[slot].transparent != 0
+    {
+        if !memdc.isNull()
+        {
+            val _so := SelectObject(memdc, hbm)
+        }
+        // UpdateLayeredWindow 需要屏幕坐标的 ptDst、大小、源 0,0
+        val ptDst := mem.zeroed(8)
+        val sz := mem.zeroed(8)
+        val ptSrc := mem.zeroed(8)
+        val bf := mem.zeroed(4)
+        val wr := mem.zeroed(16)
+        if GetWindowRect(hw, wr) != 0
+        {
+            win32PutI32(ptDst, 0, win32GetI32(wr, 0))
+            win32PutI32(ptDst, 4, win32GetI32(wr, 4))
+        }
+        mem.free(wr)
+        win32PutI32(sz, 0, w)
+        win32PutI32(sz, 4, h)
+        win32PutU32(bf, 0, 0)  // BlendOp = AC_SRC_OVER
+        win32PutU32(bf, 1, 0)  // BlendFlags
+        win32PutU32(bf, 2, 255) // SourceConstantAlpha
+        win32PutU32(bf, 3, 1)  // AlphaFormat = AC_SRC_ALPHA
+        val _ulw := UpdateLayeredWindow(hw, mem.intToPtr(0), ptDst, sz, memdc, ptSrc, 0, bf, 2) // ULW_ALPHA=2
+        mem.free(ptDst)
+        mem.free(sz)
+        mem.free(ptSrc)
+        mem.free(bf)
+        if !memdc.isNull()
+        {
+            val _dd := DeleteDC(memdc)
+        }
+        val _do := DeleteObject(hbm)
+        val _rd := ReleaseDC(hw, hdc)
+        mem.free(bits)
+        r>
+    }
+    if !memdc.isNull()
+    {
+        val old := SelectObject(memdc, hbm)
+        val _bb := BitBlt(hdc, 0, 0, i32(w), i32(h), memdc, 0, 0, u32(0x00CC0020)) // SRCCOPY
+        val _so2 := SelectObject(memdc, old)
+        val _dd := DeleteDC(memdc)
+    }
+    val _do := DeleteObject(hbm)
+    val _rd := ReleaseDC(hw, hdc)
+    mem.free(bits)
+}
+
+// ---- 休眠 -------------------------------------------------------------------
+
+fn win32SleepMs(ms i64)
+{
+    if ms <= 0
+    {
+        r>
+    }
+    Sleep(u32(ms))
+}
