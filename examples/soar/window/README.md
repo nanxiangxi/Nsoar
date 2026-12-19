@@ -13,11 +13,11 @@ nsoar run examples/soar/window/main.nsr
 - 外观完全由 `app.css` 决定（CSS 子集：类选择器、变量、圆角、边框、字号、gap）；
 - 关掉：点「关闭」按钮（置 `m.quit` → 主循环 `break`）。
 
-窗口后端（`src/runtime/csrc/data/rt_soar_*.inc`）覆盖：
+窗口后端（按平台分文件）覆盖：
 
 | 平台 | 后端 |
 |---|---|
-| Windows | `rt_soar_win32.inc`（Win32） |
+| Windows | `Nsoar/pkg/std/soar/1.0.0/platform_win.nsr`（**纯 Nsoar**，`extern fn` 绑 Win32） |
 | Linux | `rt_soar_x11.inc`（X11，dlopen libX11） |
 | macOS | `rt_soar_macos.inc`（Cocoa via objc runtime） |
 | iOS / Android / HarmonyOS | `rt_soar_surface.inc`（宿主注入表面） |
