@@ -58,6 +58,9 @@ type ModFile struct {
 	Dependencies map[string]string // 依赖声明（包名 → 版本约束）
 	Replacements map[string]string // 替换声明（包名 → 目标[@版本]）
 	Excludes     []string          // 排除模式
+	// LinkLibs [link] libs = [...]：extern fn 需要链接的 C 库（→ -l<name>）。
+	// 绑定包声明 `[link] libs = ["sqlite3"]` 后，用户不用手写 --link-lib。
+	LinkLibs []string
 
 	Path string // 清单文件路径（解析后填充；仅用于诊断）
 }
@@ -127,7 +130,7 @@ func ParseModContent(content string) (*ModFile, []ModDiagnostic) {
 			}
 			name := strings.TrimSpace(line[1 : len(line)-1])
 			switch name {
-			case "dependencies", "replacements", "excludes":
+			case "dependencies", "replacements", "excludes", "link":
 				if prev, ok := seenSection[name]; ok {
 					diags = append(diags, ModDiagnostic{lineNo,
 						fmt.Sprintf("重复的段 [%s]（首次出现在第 %d 行）", name, prev)})
@@ -155,6 +158,29 @@ func ParseModContent(content string) (*ModFile, []ModDiagnostic) {
 				continue
 			}
 			mod.Excludes = append(mod.Excludes, pattern)
+		case "link":
+			// [link] libs = ["sqlite3", "z"]：extern fn 需要的 C 库。
+			// 也接受每行一个库名的简写（无 '='）：单行 `sqlite3` 等价 libs。
+			if !strings.Contains(line, "=") {
+				if lib := unquoteModValue(line); lib != "" {
+					mod.LinkLibs = append(mod.LinkLibs, lib)
+				}
+				continue
+			}
+			key, value, ok := parseModKeyValue(line)
+			if !ok {
+				diags = append(diags, ModDiagnostic{lineNo, "无法解析的行 '" + line + "'（期望 libs = [\"name\", ...]）"})
+				continue
+			}
+			if key != "libs" {
+				diags = append(diags, ModDiagnostic{lineNo, "[link] 段只支持 'libs = [\"name\", ...]'，得到键 '" + key + "'"})
+				continue
+			}
+			for _, lib := range parseModStringList(value) {
+				if lib != "" {
+					mod.LinkLibs = append(mod.LinkLibs, lib)
+				}
+			}
 		default:
 			key, value, ok := parseModKeyValue(line)
 			if !ok {
@@ -562,6 +588,40 @@ func unquoteModValue(s string) string {
 		b.WriteByte(inner[i])
 	}
 	return b.String()
+}
+
+// parseModStringList 解析 `["a", "b"]` 形式的字符串列表值；
+// 非列表形式（裸字符串）按单元素返回。
+func parseModStringList(s string) []string {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 || s[0] != '[' || s[len(s)-1] != ']' {
+		if v := unquoteModValue(s); v != "" {
+			return []string{v}
+		}
+		return nil
+	}
+	inner := s[1 : len(s)-1]
+	var out []string
+	inQuote := false
+	start := -1
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if c == '\\' && inQuote {
+			i++
+			continue
+		}
+		if c == '"' {
+			inQuote = !inQuote
+			if inQuote {
+				start = i
+			} else if start >= 0 {
+				out = append(out, unquoteModValue(inner[start:i+1]))
+				start = -1
+			}
+			continue
+		}
+	}
+	return out
 }
 
 // quoteModValue 生成带引号的清单值。

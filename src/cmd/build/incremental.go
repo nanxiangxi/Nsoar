@@ -340,11 +340,29 @@ func incrementalFingerprintProject(proj *module.Project, mainFiles []string, opt
 	if runtimeGOOS() == "windows" && !strings.HasSuffix(strings.ToLower(exePath), ".exe") {
 		exePath += ".exe"
 	}
+	// --extra-obj 的目标文件（含 .c 源）也进指纹：改 .c 内容必须让缓存失效
+	// （否则 `--extra-obj foo.c` 改了源码还会拿到旧 exe）。
+	files = append(files, extraObjFiles(opts)...)
 	key, err := incrementalKey(files, incrementalOptionsSig(opts))
 	if err != nil {
 		return "", "", false
 	}
 	return key, exePath, true
+}
+
+// extraObjFiles 返回 --extra-obj 给出的文件里**存在**的那些（进缓存指纹
+// 用：内容哈希由 incrementalKey 负责读）。.c 源与其产出的 .o 都算。
+func extraObjFiles(opts Options) []string {
+	var out []string
+	for _, f := range opts.ExtraObjs {
+		if f == "" {
+			continue
+		}
+		if _, err := os.Stat(f); err == nil {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // stdlibDirForCache 定位标准库根（<安装根>/pkg/std 或源码树 Nsoar/pkg/std）。
@@ -437,6 +455,7 @@ func incrementalFingerprintSingle(filePath string, loader *module.Loader, opts O
 	if runtimeGOOS() == "windows" && !strings.HasSuffix(strings.ToLower(exePath), ".exe") {
 		exePath += ".exe"
 	}
+	files = append(files, extraObjFiles(opts)...)
 	key, err := incrementalKey(files, incrementalOptionsSig(opts))
 	if err != nil {
 		return "", "", false

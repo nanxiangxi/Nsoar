@@ -223,3 +223,28 @@ func TestNsoarVersionCompat(t *testing.T) {
 		}
 	}
 }
+
+// TestParseModLinkLibs `[link] libs = [...]` 段（extern fn 需要的 C 库）。
+func TestParseModLinkLibs(t *testing.T) {
+	content := `name = "ffibind"
+version = "1.0.0"
+
+[link]
+libs = ["sqlite3", "m"]
+`
+	mod, diags := ParseModContent(content)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+	if len(mod.LinkLibs) != 2 || mod.LinkLibs[0] != "sqlite3" || mod.LinkLibs[1] != "m" {
+		t.Fatalf("LinkLibs = %v, want [sqlite3 m]", mod.LinkLibs)
+	}
+	// 每行一个库名的简写也接受
+	mod2, diags2 := ParseModContent("name = \"p\"\nversion = \"1.0.0\"\n[link]\nsqlite3\nz\n")
+	if len(diags2) != 0 {
+		t.Fatalf("unexpected diagnostics: %v", diags2)
+	}
+	if len(mod2.LinkLibs) != 2 || mod2.LinkLibs[0] != "sqlite3" || mod2.LinkLibs[1] != "z" {
+		t.Fatalf("LinkLibs (bare) = %v, want [sqlite3 z]", mod2.LinkLibs)
+	}
+}

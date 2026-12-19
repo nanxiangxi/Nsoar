@@ -42,6 +42,21 @@ const (
 	TypeTask   // 任务句柄：ElemType 有效（Task<T>）
 	TypeChan   // 通道句柄：ElemType 有效（Chan<T>）
 	TypeShared // 只读共享值：ElemType 有效（Shared<T>）
+
+	// TypeExtern 不透明外部句柄（`extern type NAME`，FFI 边界类型）。
+	// 值是一个机器字（C 的指针宽度），由 C 侧提供；Nsoar 侧**不可解引用、
+	// 不可算术、不可转整数**——只能持有、比较相等、传回 extern fn、
+	// 存进字段/容器。Name 是 C 侧类型名（如 FILE / sqlite3），参与类型
+	// 身份（不同类型的句柄不能互换）。
+	TypeExtern
+
+	// TypeCStr C 侧裸 `char*`（NUL 终止的字节串）——**FFI 回程类型**。
+	// 用于 `extern fn getenv(name string) : cstr` 这类「C 返回字符串」的
+	// 声明：值是一个 i8*，Nsoar 侧只能 (a) 与 nil 比较、(b) 用 `.toString()`
+	// 复制成 Nsoar string（strlen + 复制一次）、(c) 原样传回 extern fn。
+	// 它**不可解引用、不可算术**；生命周期是借用（只在当次调用/表达式有效），
+	// 要留住就必须 `.toString()`。
+	TypeCStr
 )
 
 // Type 统一类型表示
@@ -62,6 +77,11 @@ type Type struct {
 	// 调用使用 sret ABI）。仅闭包/函数值类型会用到。
 	MultiReturns []*Type
 	HeapBody     bool // 结构体本体恒为堆分配（内建 Option<T>；见 NewOptionType）
+	// CStruct 该结构体是 `extern struct NAME { ... }`（C 布局结构体，
+	// 文档 20_extern.md §16）。字段被限为 8 字节槽标量 / `extern type` /
+	// 嵌套 `extern struct`，因此它的内存布局天然与 C 结构体一致
+	// （无 padding 差异）。可跨 extern 边界（按**指针**传：C 的 `X*`）。
+	CStruct bool
 	// Pkg 声明该类型的包名（跨包同名类型的 desc 表 key 必须区分，
 	// 否则 `parser.Case` 与用户 `Case` 共用同一个 @N 索引 → 释放错描述）。
 	Pkg string
@@ -146,6 +166,7 @@ var (
 	VoidType   = &Type{Kind: TypeVoid}
 	NeverType  = &Type{Kind: TypeNever}
 	PtrType    = &Type{Kind: TypePtr}
+	CStrType   = &Type{Kind: TypeCStr}
 )
 
 // ============================================================================
@@ -229,6 +250,17 @@ func NewSharedType(elem *Type) *Type {
 // 裸指针是位拷贝的值类型：不参与 move/drop，仅携带解引用时的元素类型。
 func NewPtrType(elem *Type) *Type {
 	return &Type{Kind: TypePtr, ElemType: elem}
+}
+
+// NewExternType 创建不透明外部句柄类型（`extern type NAME`）。
+// name 是 C 侧类型名（如 FILE / sqlite3），参与类型身份。
+func NewExternType(name string) *Type {
+	return &Type{Kind: TypeExtern, Name: name}
+}
+
+// IsExternType 判断是否为不透明外部句柄类型。
+func (t *Type) IsExternType() bool {
+	return t != nil && t.Kind == TypeExtern
 }
 
 // PtrElem 返回裸指针的元素类型（裸 `ptr` 视为按字节的 u8）。
@@ -405,6 +437,10 @@ func (t *Type) String() string {
 		return "Chan<" + t.ElemType.String() + ">"
 	case TypeShared:
 		return "Shared<" + t.ElemType.String() + ">"
+	case TypeExtern:
+		return "extern " + t.Name
+	case TypeCStr:
+		return "cstr"
 	case TypeFunc:
 		params := ""
 		for i, p := range t.ParamTypes {
@@ -481,6 +517,9 @@ func (t *Type) Equals(other *Type) bool {
 		return t.Name == other.Name || sameTypeNameTolerant(t.Name, other.Name)
 	case TypeTask, TypeChan, TypeShared:
 		return t.ElemType.Equals(other.ElemType)
+	case TypeExtern:
+		// 不透明外部句柄按名字比较（FILE 与 sqlite3 是不同类型）。
+		return t.Name == other.Name
 	case TypePtr:
 		// ptr<T> 的元素类型参与类型身份（ptr<int> 与 ptr<string> 是不同类型）；
 		// 裸 `ptr` 与 `ptr<u8>` 视为同一类型。
@@ -623,6 +662,8 @@ func ResolveTypeName(name string) *Type {
 		return BoolType
 	case "string":
 		return StringType
+	case "cstr":
+		return CStrType
 	case "void":
 		return VoidType
 	case "ptr":

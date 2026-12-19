@@ -1094,6 +1094,13 @@ func parseSingleFile(filePath string, logCfg logConfig) (*parser.Program, int, e
 // outputBase 决定 .ll / 可执行文件 / 临时目标的输出路径（不含扩展名）。
 func compileProgram(program *parser.Program, parseErrCount int, filePath, outputBase string, cfg compileConfig, loader *module.Loader, logCfg logConfig, projectMode bool) (*CompileResult, error) {
 	targetPlatform := cfg.targetPlatform
+	// 绑定包在 nsoar.mod 里声明的 [link] libs：extern fn 需要的 C 库。
+	// 用户不用手写 --link-lib（文档 20_extern.md §4）；命令行仍可追加。
+	if loader != nil {
+		if mod := loader.Mod(); mod != nil && len(mod.LinkLibs) > 0 {
+			cfg.linkLibs = append(append([]string(nil), mod.LinkLibs...), cfg.linkLibs...)
+		}
+	}
 	// 目标平台字长（D313）：`isize`/`usize` 按它解析成 int64/int32。
 	// 必须在语义分析**之前**设置——ResolveTypeName 在分析期就被调用。
 	p, err := codegen.GetPlatform(targetPlatform)

@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §15
+// 设计要求: extern type 句柄可以赋 `nil`（清空空句柄，幂等 Close 惯用法）；
+//           `val mut f` + `f = nil` 编译通过、赋 nil 后不再有泄漏义务。
+// 判定点: fclose(f) → f = nil → 编译通过（无泄漏报错）
+package main
+impt "fmt"
+
+extern type FILE
+extern fn fopen(p string, m string) : FILE
+extern fn fclose(take f FILE) : i32
+
+fn main()
+{
+    val mut f := fopen("x", "r")
+    fclose(f)
+    f = nil
+    fmt.Println(f == nil)
+}

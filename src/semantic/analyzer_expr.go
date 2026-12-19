@@ -1250,6 +1250,32 @@ func (a *Analyzer) analyzeCallExpr(expr *parser.CallExpr) {
 				"可变借用参数需要可写左值实参（变量、结构体字段、数组元素或全局变量），"+
 					"字面量/调用结果/Map 元素没有存储位置")
 		}
+		// 字段访问实参传给 extern 的 take 形参（`fclose(h.f)`）：该字段的
+		// extern 句柄已被消耗 → 清掉宿主变量的 ExternHandle 泄漏义务
+		// （宿主 struct 本身的 desc 释放不了句柄，见 20_extern.md §11.3）。
+		if a.externTakeParam(funcName, pi) {
+			if field, owner, ok := fieldOfReceiver(arg); ok && owner != nil {
+				_ = field
+				if st := a.bc.GetVariableState(owner.Value); st != nil && st.AllocNodeID != core.InvalidNodeID {
+					if m := a.markers.Get(st.AllocNodeID); m != nil {
+						m.ExternHandle = false
+					}
+				}
+			}
+		}
+		// extern 的「C 会写它」形参（`[]u8` 字节缓冲 / `extern struct` 结构体）：
+		// 实参必须是**可写变量**（`val mut`）——C 拿到的是数据指针、会就地写；
+		// 让不可变的 `val` 被写穿会违背 Nsoar 的不可变语义（文档 20_extern.md
+		// §13/§16）。只做语义检查，不改 ABI。
+		if a.externWritesThroughParam(funcName, pi) {
+			if id, ok := arg.(*parser.Identifier); ok {
+				if sym := a.st.Resolve(id.Value); sym != nil && !sym.IsParam &&
+					(sym.Kind == SymConstant || (sym.Kind == SymVariable && !sym.IsMut)) {
+					a.diags.Error(id.GetPos(),
+						"C 会通过指针写这个实参（%s 形参给的是数据指针）；请把它声明为可写变量（val mut）", "extern")
+				}
+			}
+		}
 		// 如果参数是变量，检查是否需要借用
 		if id, ok := arg.(*parser.Identifier); ok {
 			if sym := a.st.Resolve(id.Value); sym != nil {

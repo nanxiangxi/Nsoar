@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §16（extern struct）
+// 设计要求: `extern struct NAME { ... }` 是 C 布局结构体（字段限 8 字节槽
+//           标量 / extern type / 嵌套 extern struct）→ 可跨 extern 边界，
+//           按**指针**传（C 的 `struct X*`）。字段读写按 C 偏移。
+// 判定点: C 往结构体写 tv_sec=12345/tv_usec=678 后，Nsoar 侧读到一致
+package main
+impt "fmt"
+
+extern struct Timeval
+{
+    tv_sec i64
+    tv_usec i64
+}
+
+extern fn tv_fill(tv Timeval) : i32
+extern fn tv_sum(tv Timeval) : i64
+
+fn main()
+{
+    val mut tv := Timeval { tv_sec: 0, tv_usec: 0 }
+    tv_fill(tv)
+    fmt.Println(fmt.ToString(tv.tv_sec) + " " + fmt.ToString(tv_sum(tv)))
+}

@@ -1,0 +1,18 @@
+package lib
+
+// 第三方/内部包里的 extern type：同样要登记成类型符号（包加载器此前只认
+// struct/enum → 包内 `fn Open() : FILE` 解析失败）。
+extern type FILE
+
+extern fn fopen(p string, m string) : FILE
+extern fn fclose(take f FILE) : i32
+
+fn Open(p string) : FILE
+{
+    r> fopen(p, "r")
+}
+
+fn Close(f FILE) : i32
+{
+    r> fclose(f)
+}

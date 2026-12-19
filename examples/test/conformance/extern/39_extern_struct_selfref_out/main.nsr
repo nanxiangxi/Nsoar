@@ -1,0 +1,23 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §16
+// 设计要求: extern struct 可以有**自引用**字段（链表节点 / addrinfo.next），
+//           通过 out 出参从 C 拿指针；同一 struct 既可作 out 目标也可作形参。
+//           回归点：zeroNIRValue 对自引用 extern struct 曾无限递归 → 编译器栈溢出。
+// 判定点: head_out(h) 拿到 head(port=80)；port_of(h) == 80
+package main
+impt "fmt"
+
+extern struct Node
+{
+    next Node
+    port i64
+}
+
+extern fn head_out(out h Node) : i32
+extern fn port_of(n Node) : i64
+
+fn main()
+{
+    val mut h Node
+    head_out(h)
+    fmt.Println(fmt.ToString(h.port) + " " + fmt.ToString(port_of(h)))
+}

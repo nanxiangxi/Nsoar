@@ -5,6 +5,27 @@ layout: page
 
 ## 开发中（0.1.0-dev）
 
+**C 互操作（FFI）：无 `unsafe`、无指针的 FFI**
+
+- **`extern type NAME`**：不透明外部句柄（`FILE*` / `sqlite3*` …）。移动类型；一个机器字，
+  不可解引用/算术/转整数；可持有、`==`/`!=`、传回 extern fn、存字段/容器、赋 `nil`。
+  形参默认**借用**，写 `take` 才**消耗**；离开作用域未消耗 → 编译错误（容器/字段里的
+  句柄同样检查）。
+- **`cstr`**：C `char*` 回程类型（`extern fn getenv(...) : cstr`）→ `.toString()` 复制成
+  string、`== nil`、`.isNull()`。
+- **`[]u8` 缓冲入参**：密集字节数组，按数据段指针传 C（只允许入参，返回拒绝；实参须 `val mut`）。
+- **C 回调**：`extern fn` 形参写函数类型 `fn(...) : T` → 具名顶层函数取代码地址传
+  （闭包/挂起函数拒绝；签名限纯标量）。
+- **`out` 出参**：`extern fn open_db(out db DB) : i32`（C 侧 `T**`）→ 传实参变量槽地址，
+  C 写完变量就有值。
+- **`extern struct NAME { ... }`**：C 布局结构体（字段限 8 字节槽标量 / extern type /
+  嵌套 extern struct），按指针跨边界；可自引用；不能作返回类型。
+- **`nsoar.mod [link] libs = [...]`**：绑定包声明要链的 C 库，用户零配置。
+- 第三方/内部包也能写 `extern` 绑定（`extern type`/`extern struct`/`extern fn`/`[link]`）。
+- 新增 21 个符合性用例 `extern/21..41`；文档：[C 互操作（FFI）](guide/02_语法/17-ffi.html)、[工具链 §2.3](guide/04_工具链/01-tooling.html)、[包与模块 §5](guide/02_语法/16-packages.html)。
+- 修复：`--extra-obj` 的 `.c` 内容未进增量缓存指纹；嵌套值结构体零值 S8 误报；
+  `extern fn` 返回函数指针被当闭包调用；第三方包 `extern type` 未登记。
+
 **soar GUI 标准库（自绘、跨平台）**
 
 - 新增 `soar` 标准库：`view!` 视图语法（解析期展开为 `soar.View<M>`/`soar.Node<M>`）、

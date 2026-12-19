@@ -503,7 +503,14 @@ func (cg *Codegen) emitFunction(fn *nir.Function) {
 			if i > 0 {
 				params += ", "
 			}
-			params += cg.llvmType(param.Type)
+			llType := cg.llvmType(param.Type)
+			if param.IsMut {
+				// extern 的 `mut` / `out` 形参：C 侧是 `T**`（指向指针槽）。
+				// 与 define 分支同一 ABI 约定（文档 20_extern.md §15）。
+				params += llType + "*"
+				continue
+			}
+			params += llType
 		}
 		retType := cg.llvmType(fn.ReturnType)
 		cg.output.WriteString(fmt.Sprintf("declare %s @%s(%s)\n", retType, llName, params))
@@ -3457,11 +3464,16 @@ func (cg *Codegen) emitWrite(inst *nir.WriteInst) {
 		cg.output.WriteString(fmt.Sprintf("  store %s %s, %s** %%%s\n", llType, cg.resolve(inst.Val), llType, inst.Name))
 		return
 	}
+	// nil 字面量（`NilLit` → i64 常量 0）写进指针槽（extern type / cstr 等 i8*）：
+	// LLVM 的 `store i8* 0` 非法，改写为 null 常量（`f = nil` 清空空句柄，§15）。
+	if ci, isZero := inst.Val.(*nir.ConstInt); isZero && ci.Val == 0 && (llType == "i8*" || llType == "ptr") {
+		cg.output.WriteString(fmt.Sprintf("  store %s null, %s* %%%s\n", llType, llType, inst.Name))
+		return
+	}
 	cg.output.WriteString(fmt.Sprintf("  store %s %s, %s* %%%s\n", llType, cg.resolve(inst.Val), llType, inst.Name))
 }
 
 // --- 高级语义指令发射 ---
-
 func (cg *Codegen) emitArrPush(inst *nir.ArrPushInst) {
 	// MAL 句柄编码：push 走句柄版运行时函数（数组身份 i64，数据段 slot 或
 	// 堆句柄）。inline 快路径前先 handle_to_ptr 把句柄解析为 i8* 做指针算术。

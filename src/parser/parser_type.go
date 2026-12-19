@@ -385,6 +385,28 @@ func (p *Parser) parseOneParam() (Param, bool) {
 		isMut = true
 		p.nextToken()
 	}
+	// 消耗性参数 `take f FILE`（仅 extern fn 声明有效，见 20_extern.md）：
+	// `take` 是**上下文修饰符**（不是关键字，避免与同名变量/函数冲突）。
+	// 只有「take + 标识符 + 类型起始 token」才当修饰符解析；`take i64` 这种
+	// 「参数名叫 take」仍按普通参数解析。
+	isTake := false
+	if p.curIs(lexer.IDENT) && p.curToken.Literal == "take" && p.peekIs(lexer.IDENT) {
+		// 看 peek2 是否为类型起始（否则 `take x` 的两段式是 [名字 take][类型 x]）。
+		if p.peek2IsTypeStart() {
+			isTake = true
+			p.nextToken()
+		}
+	}
+	// 出参 `out db sqlite3`（仅 extern fn 声明有效，20_extern.md §15）：
+	// 与 take 同样是**上下文修饰符**，`out` 作普通参数名（`out ptr` 两段式）
+	// 仍按普通参数解析——只有「out + 标识符 + 类型起始」才当修饰符。
+	isOut := false
+	if p.curIs(lexer.IDENT) && p.curToken.Literal == "out" && p.peekIs(lexer.IDENT) {
+		if p.peek2IsTypeStart() {
+			isOut = true
+			p.nextToken()
+		}
+	}
 	name := p.parseIdentifierName()
 	typeName := &Identifier{}
 	if p.curIs(lexer.COLON) {
@@ -399,7 +421,16 @@ func (p *Parser) parseOneParam() (Param, bool) {
 	if name.Value == "" {
 		return Param{}, false
 	}
-	return Param{Name: name, Type: typeName, IsMut: isMut}, true
+	return Param{Name: name, Type: typeName, IsMut: isMut, IsTake: isTake, IsOut: isOut}, true
+}
+
+// peek2IsTypeStart 第二个前瞻 token 是否是类型起始（用于 take 修饰符消歧）。
+func (p *Parser) peek2IsTypeStart() bool {
+	if p.pos >= len(p.tokens) {
+		return false
+	}
+	t := p.tokens[p.pos].Type
+	return t == lexer.IDENT || t == lexer.LBRACKET || t == lexer.FN || t.IsTypeKeyword()
 }
 
 // tokenTypeName 返回 Token 类型的可读名称

@@ -1,0 +1,13 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §13
+// 设计要求: `[]u8` 作 extern 入参时 C 会通过数据指针写它 → 实参必须是
+//           可写变量（val mut）；传不可变的 `val` → 编译错误（否则 val 被写穿）。
+// 判定点: val b []u8 传给 extern fn 的 []u8 形参 → 编译失败
+package main
+
+extern fn memset(dst []u8, c i32, n i64) : i64
+
+fn main()
+{
+    val b []u8 = [0, 0, 0, 0]
+    memset(b, 65, 4)
+}

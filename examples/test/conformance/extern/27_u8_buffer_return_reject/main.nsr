@@ -1,0 +1,11 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §13
+// 设计要求: []u8 只能作 extern 入参，不能作返回类型（C 的 uint8_t* 不带
+//           Nsoar 数组头）→ 编译错误
+// 判定点: extern fn f() : []u8 编译失败
+package main
+
+extern fn getbuf() : []u8
+
+fn main()
+{
+}

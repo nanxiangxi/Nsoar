@@ -208,6 +208,20 @@ fn stringCopyNew(src ptr) : ptr
     r> stringNew(src, strLen(src))
 }
 
+// cstrToString 把 C 的 NUL 终止 char* 复制成 Nsoar string（`cstr.toString()`）。
+// 返回 NULL → 空字符串（安全；调用方也可先 `c == nil` 判空）。
+// 复制一次（strlen + nsoar_string_new）：C 的缓冲区生命周期不归 Nsoar，
+// 要留住就必须复制（文档 20_extern.md §12）。
+linkname("nsoar_cstr_to_string")
+fn cstrToString(p ptr) : ptr
+{
+    if p.isNull()
+    {
+        r> stringNew(nilStr(), 0)
+    }
+    r> stringNew(p, cstrLen(p))
+}
+
 linkname("nsoar_string_concat")
 fn stringConcat(lhs ptr, rhs ptr) : ptr
 {

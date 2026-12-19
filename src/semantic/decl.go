@@ -63,7 +63,25 @@ func (a *Analyzer) LinearViolations() []string {
 	}
 	var out []string
 	for _, m := range a.markers.All() {
-		if m == nil || !m.Linear {
+		if m == nil {
+			continue
+		}
+		// 不透明外部句柄：离开作用域仍未消耗（未 take / 未返回 / 未入容器字段）
+		// 即泄漏一份 C 侧资源。这一条与 Linear 核心独立：extern 句柄没有
+		// DropType（desc 是标量），下面的「无可释放字段」豁免不能把它放过。
+		// 注意：**不能**用 NeedDrop 豁免——数组/结构体的 drop 不释放 extern
+		// 句柄（desc 是标量）。唯一合法的「已处理」是全交给用户 `fn drop`
+		// （DropperFn，例如带 Close 的资源包装——作者负责）。
+		if m.ExternHandle {
+			if m.IsMoved || m.Captured || m.InCalleeRegion() || m.Ownership == OwnAsBorrow ||
+				m.BorrowView || m.DropperFn != "" {
+				continue
+			}
+			out = append(out, fmt.Sprintf("%s: 外部句柄 %s 未被消耗（extern type 资源泄漏；请把它交给 take 形参、返回、存入字段/容器，或调用其释放函数）",
+				m.FuncName, m.VarName))
+			continue
+		}
+		if !m.Linear {
 			continue
 		}
 		if m.BorrowView || m.Captured || m.IsMoved || m.NeedDrop || m.DropperFn != "" || m.PooledFree {
@@ -105,6 +123,59 @@ func (a *Analyzer) typeIsLinear(t *core.Type) bool {
 		if a.structDropper(descKeyOf(t)) != "" {
 			return true
 		}
+	}
+	return false
+}
+
+// typeContainsExternHandle 判断类型是否（递归）含有不透明外部句柄
+// （`extern type`）—— 直接是、或是含它的结构体字段 / 数组元素 / Map 值。
+//
+// 用于 extern 句柄泄漏检查的「容器」一侧：`val xs []FILE` / `struct S{f FILE}`
+// 这些绑定持有的句柄同样必须被消耗（文档 20_extern.md §11.3）。
+// 只按**值字段**递归（不跟 Map 键，键是哈希用的值）。
+func (a *Analyzer) typeContainsExternHandle(t *core.Type, seen map[*core.Type]bool) bool {
+	if t == nil {
+		return false
+	}
+	switch t.Kind {
+	case core.TypeExtern:
+		return true
+	case core.TypeArray:
+		return a.typeContainsExternHandle(t.ElemType, seen)
+	case core.TypeMap:
+		return a.typeContainsExternHandle(t.ValueType, seen)
+	case core.TypeStruct:
+		if seen == nil {
+			seen = make(map[*core.Type]bool)
+		}
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		defer delete(seen, t)
+		for _, f := range t.Fields {
+			if a.typeContainsExternHandle(f.Type, seen) {
+				return true
+			}
+		}
+		return false
+	case core.TypeEnum:
+		if seen == nil {
+			seen = make(map[*core.Type]bool)
+		}
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		defer delete(seen, t)
+		for _, v := range t.Variants {
+			for _, f := range v.Fields {
+				if a.typeContainsExternHandle(f.Type, seen) {
+					return true
+				}
+			}
+		}
+		return false
 	}
 	return false
 }
@@ -166,6 +237,13 @@ func (a *Analyzer) declareVar(name string, nodeID core.NodeID, pos core.SourcePo
 	// 用户不可见：仅驱动编译器的 move/copy/借用 elaboration 与校验。
 	if m := a.markers.GetOrCreate(nodeID); m != nil {
 		m.Linear = a.typeIsLinear(valType)
+		// 不透明外部句柄（extern type）必须被消耗（take / 返回 / 存字段容器），
+		// 否则离开作用域即泄漏 C 侧资源（FILE* / sqlite3* …）。
+		// 含句柄的容器/结构体（`[]FILE` / `struct{f FILE}`）也一样——它们持有
+		// 的句柄同样必须被取出消耗（文档 20_extern.md §11.3）。
+		if valType != nil && a.typeContainsExternHandle(valType, nil) {
+			m.ExternHandle = true
+		}
 	}
 
 	// ---- 3. 释放方式 ----

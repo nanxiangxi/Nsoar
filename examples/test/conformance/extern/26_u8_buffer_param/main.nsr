@@ -1,0 +1,17 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §13（[]u8 缓冲区入参）
+// 设计要求: extern fn 可以接收 `[]u8`（密集字节缓冲，1 字节元素）——对应 C 的
+//           uint8_t*。编译器自动把数组句柄解析成数据段指针、按 i8* 传。
+//           C 写入缓冲区后 Nsoar 侧可见；[]u8 不能作返回类型（C 的 uint8_t*
+//           不带 Nsoar 数组头）。
+// 判定点: memset 填 65 到 buf[0..4] 后，Nsoar 侧读到 65
+package main
+impt "fmt"
+
+extern fn memset(dst []u8, c i32, n i64) : i64
+
+fn main()
+{
+    val mut b []u8 = [0, 0, 0, 0]
+    memset(b, 65, 4)
+    fmt.Println(fmt.ToString(i64(b[0])) + "," + fmt.ToString(i64(b[3])))
+}

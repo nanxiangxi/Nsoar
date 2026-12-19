@@ -347,6 +347,21 @@ type Translator struct {
 	// extern 声明不走包限定/名字改写，符号名就是声明名；本表用于让
 	// 调用点（含包内调用）还原到真实符号，不被 qualifySourceFuncName 改写。
 	externFuncs map[string]bool
+	// externTypeNames `extern type NAME` 的名字集合（NIR 类型名 = C 类型名）。
+	// 用于 builtin 方法判定（.isNull()）与「类型名是不是 extern 句柄」。
+	externTypeNames map[string]bool
+	// externBytesParams extern 函数名 → 「哪些形参是 []u8 密集字节缓冲」。
+	// 这类形参在 C 侧是 `uint8_t*`（数据段指针）：调用点要先把数组句柄
+	// 解析成数据指针（ArrDerefInst）。文档 20_extern.md §13。
+	externBytesParams map[string]map[int]bool
+	// externCallbackParams extern 函数名 → 「哪些形参是 C 回调函数指针」。
+	// 这类形参在 C 侧是裸函数指针（i8*）：调用点把具名函数取**代码地址**
+	// （PtrToIntInst/FuncRef）传，而不是走闭包对象 ABI。文档 20_extern.md §14。
+	externCallbackParams map[string]map[int]bool
+	// externOutParams extern 函数名 → 「哪些形参是 out 出参」（`out db sqlite3`）。
+	// C 侧是 `T**`；调用点把实参变量的槽地址传过去（与 mut 同形），
+	// C 往槽里写句柄，调用后该变量就持有值。文档 20_extern.md §15。
+	externOutParams map[string]map[int]bool
 	// 包加载器（build 注入；nil 时使用兼容解析路径）
 	pkgLoader *module.Loader
 	// 文件路径 → 语义分析阶段已解析的包 AST。
@@ -933,6 +948,10 @@ func Translate(program *parser.Program, sourceFile string,
 		structPkg:             make(map[string]string),
 		loadedPkgNames:        make(map[string]bool),
 		externFuncs:           make(map[string]bool),
+		externTypeNames:       make(map[string]bool),
+		externBytesParams:     make(map[string]map[int]bool),
+		externCallbackParams:  make(map[string]map[int]bool),
+		externOutParams:       make(map[string]map[int]bool),
 		pkgAliasTargets:       make(map[string]string),
 		pkgResolved:           make(map[string]*module.ResolvedPackage),
 		pkgFiles:              make(map[string][]packageFileAST),
@@ -1009,6 +1028,7 @@ func Translate(program *parser.Program, sourceFile string,
 	t.typeNames["f64"] = "f64"
 	t.typeNames["bool"] = "i1"
 	t.typeNames["string"] = "string"
+	t.typeNames["cstr"] = "cstr"
 
 	// 内置类型自动实现 Display 接口（无需用户手写 impl）。
 	builtinTypes := []string{
@@ -1109,6 +1129,12 @@ func Translate(program *parser.Program, sourceFile string,
 		case *parser.TypeAliasStmt:
 			// 收集类型别名
 			t.typeNames[s.Name.Value] = s.Target.Value
+		case *parser.ExternTypeStmt:
+			// 不透明外部句柄：NIR 类型名就是 C 类型名（如 FILE）。
+			if s.Name != nil && s.Name.Value != "" {
+				t.typeNames[s.Name.Value] = s.Name.Value
+				t.externTypeNames[s.Name.Value] = true
+			}
 		case *parser.InterfaceStmt:
 			// 收集接口定义
 			t.interfaceDefs[s.Name.Value] = s.Methods

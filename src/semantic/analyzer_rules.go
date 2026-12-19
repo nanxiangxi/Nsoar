@@ -632,6 +632,14 @@ func (a *Analyzer) isMoveType(t *core.Type) bool {
 
 		return true
 	}
+	// 不透明外部句柄（`extern type NAME`）按**移动类型**处理：它代表 C 侧的
+	// 资源所有权（FILE* / sqlite3* …）。一次移交后原变量不可再用——这就是
+	// 「ffi 安全」在 Nsoar 侧的落点：`fclose(f)` 之后再 `fgetc(f)` 是编译
+	// 错误（与 `val x := arr` 后 x 不能用同理）。要在同一调用里复用句柄，
+	// 绑定作者在声明里把该形参标注为 `borrow`（见 extern.go）。
+	if t.Kind == core.TypeExtern {
+		return true
+	}
 	return core.IsRegionOwner(t, nil)
 }
 
@@ -894,11 +902,17 @@ func (a *Analyzer) checkInfixOperatorTypes(op string, leftType, rightType *core.
 			return
 		}
 		// 比较运算：两侧类型必须一致；数值类型允许拓宽比较（int 与 float）
-		// 例外：裸指针与 nil 比较（`p == nil` / `p != nil`）——nil 是
+		// 例外一：裸指针与 nil 比较（`p == nil` / `p != nil`）——nil 是
 		// 「任意指针的空值」，不需要与 ptr<T> 的元素类型精确匹配。
+		// 例外二：不透明外部句柄（extern type）与 cstr 也允许与 nil 比较——
+		// C 的 `fopen(...) == NULL` / `getenv(...) == NULL` 是标准写法。
 		ptrNilCompare := (op == "==" || op == "!=") &&
 			((leftType.Kind == core.TypePtr && isNilExpr(rightExpr)) ||
-				(rightType.Kind == core.TypePtr && isNilExpr(leftExpr)))
+				(rightType.Kind == core.TypePtr && isNilExpr(leftExpr)) ||
+				(leftType.Kind == core.TypeExtern && isNilExpr(rightExpr)) ||
+				(rightType.Kind == core.TypeExtern && isNilExpr(leftExpr)) ||
+				(leftType.Kind == core.TypeCStr && isNilExpr(rightExpr)) ||
+				(rightType.Kind == core.TypeCStr && isNilExpr(leftExpr)))
 		if !ptrNilCompare && !leftType.Equals(rightType) && !(leftType.IsNumeric() && rightType.IsNumeric()) {
 			a.diags.Error(pos, "比较运算 '%s' 要求相同类型，得到 '%s' 和 '%s'",
 				op, leftType.String(), rightType.String())
@@ -1101,7 +1115,11 @@ func (a *Analyzer) analyzeAssignOwnership(expr *parser.AssignExpr) {
 	rightType := InferExprType(expr.Right, a.st)
 	if leftType != nil && rightType != nil &&
 		!a.checkBigLiteralTarget(expr.Right, leftType, expr.Right.GetPos()) {
-		if !leftType.Equals(rightType) && !a.isTypeCompatible(rightType, leftType) &&
+		// nil 字面量（`InferExprType(NilLit) = ptr`）可以赋给不透明外部句柄
+		// 与 cstr（`f = nil` 清空空句柄——幂等 Close 的惯用法，文档 §15）。
+		nilToExtern := isNilExpr(expr.Right) &&
+			(leftType.Kind == core.TypeExtern || leftType.Kind == core.TypeCStr)
+		if !nilToExtern && !leftType.Equals(rightType) && !a.isTypeCompatible(rightType, leftType) &&
 			!a.literalCompatHandled(expr.Right, leftType, expr.GetPos()) {
 			a.diags.Error(expr.GetPos(), "赋值类型不兼容: 不能将 '%s' 赋值给 '%s'",
 				rightType.String(), leftType.String())
@@ -1151,6 +1169,16 @@ func (a *Analyzer) analyzeAssignOwnership(expr *parser.AssignExpr) {
 		// `=` 重新初始化左侧变量：恢复 valid（此前 move 后重新赋值仍报错/不释放）
 		if expr.Operator == "=" {
 			a.bc.ResetVariable(leftID.Value)
+			// 赋 `nil` 给外部句柄/cstr：这是「清空空句柄」（幂等 Close 的
+			// 惯用法，文档 §15），不是「又拿了一个新句柄」→ 清掉 ExternHandle
+			// 泄漏义务，别让 ResetVariable 复活出一个未消耗的义务。
+			if isNilExpr(expr.Right) {
+				if st := a.bc.GetVariableState(leftID.Value); st != nil && st.AllocNodeID != core.InvalidNodeID {
+					if m := a.markers.Get(st.AllocNodeID); m != nil {
+						m.ExternHandle = false
+					}
+				}
+			}
 			// 右侧是 arena 值（被调方帧变量或内联继承调用）→ 左侧也不 drop
 			ref := a.sourceIsCalleeRegion(expr.Right)
 			if !ref {

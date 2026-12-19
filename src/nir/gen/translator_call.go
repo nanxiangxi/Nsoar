@@ -750,6 +750,46 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 			}
 		}
 
+		// C char*（FFI 回程类型，文档 20_extern.md §12）：.toString() / .isNull()。
+		// cstr 的 NIR 类型名就是 "cstr"（LLVM i8*）。
+		if !recvIsStruct && t.inferTypeFromExprWithContext(infix.Left) == "cstr" {
+			switch rightName {
+			case "isNull":
+				if len(expr.Args) == 0 {
+					p := t.translateExpr(fn, block, infix.Left)
+					vr := &nir.VirtualRegister{ID: t.builder.NewVR()}
+					block.AddInst(&nir.ICmpInst{
+						Result: vr, Cond: "eq", LHS: p, RHS: &nir.ConstInt{Val: 0}, Typ: "cstr",
+					})
+					return vr
+				}
+			case "toString":
+				if len(expr.Args) == 0 {
+					p := t.translateExpr(fn, block, infix.Left)
+					vr := &nir.VirtualRegister{ID: t.builder.NewVR()}
+					block.AddInst(&nir.CallInst{
+						Result: vr, Func: "nsoar_cstr_to_string",
+						Args: []nir.Value{p}, RetType: "string", StringFresh: true,
+					})
+					t.stampLastCall(block)
+					return vr
+				}
+			}
+		}
+
+		// 不透明外部句柄（extern type）：.isNull() → 与 0 比较（句柄是 i8*）。
+		if !recvIsStruct && t.externTypeNames[t.inferTypeFromExprWithContext(infix.Left)] {
+			if rightName == "isNull" && len(expr.Args) == 0 {
+				p := t.translateExpr(fn, block, infix.Left)
+				vr := &nir.VirtualRegister{ID: t.builder.NewVR()}
+				block.AddInst(&nir.ICmpInst{
+					Result: vr, Cond: "eq", LHS: p, RHS: &nir.ConstInt{Val: 0},
+					Typ: t.inferTypeFromExprWithContext(infix.Left),
+				})
+				return vr
+			}
+		}
+
 		// 裸指针方法（文档 01_语法/19_unsafe.md §4）：isNull/load/store/offset/cast。
 		// 语义层已校验这些方法只在 unsafe 块内调用（isNull 除外）。
 		if !recvIsStruct {
@@ -1775,6 +1815,26 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 			// mut 实参下一步取的是**槽地址**（global_addr），按值读出来的
 			// 克隆是死代码 → 临时泄漏。按「变更根」读取，直接用全局本体。
 			argVal = t.translateRootForMutation(fn, block, arg)
+		} else if cb := t.externCallbackParams[funcName]; cb != nil && cb[i] {
+			// C 回调实参（文档 20_extern.md §14）：具名顶层函数取**代码地址**
+			// （PtrToIntInst/FuncRef）作为裸函数指针传，不走闭包对象 ABI。
+			// 要求是不捕获的具名函数（语义层已校验）；这里只看标识符。
+			cbName := ""
+			if id, isID := arg.(*parser.Identifier); isID {
+				cbName = id.Value
+			} else if nm, ok := dottedFunctionName(arg); ok {
+				cbName = nm
+			}
+			sym := t.resolveFuncCodeSymbol(cbName)
+			if sym != "" {
+				vr := &nir.VirtualRegister{ID: t.builder.NewVR()}
+				block.AddInst(&nir.PtrToIntInst{
+					Result: vr, Ptr: &nir.FunctionRef{Name: sym}, Typ: "i64",
+				})
+				argVal = vr
+			} else {
+				argVal = t.translateExpr(fn, block, arg)
+			}
 		} else {
 			if argReadOnly {
 				if sl, ok := arg.(*parser.StructLit); ok {
@@ -2178,6 +2238,17 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 					expanded = true
 				}
 			}
+		}
+		// extern fn 的 []u8 密集字节缓冲形参（文档 20_extern.md §13）：
+		// C 侧是 uint8_t*，调用点把数组句柄解析成数据段指针（ArrDerefInst）。
+		if bp := t.externBytesParams[funcName]; bp != nil && bp[i] && !expanded {
+			dp := t.builder.NewVR()
+			block.AddInst(&nir.ArrDerefInst{
+				Result: &nir.VirtualRegister{ID: dp},
+				Arr:    argVal,
+			})
+			args = append(args, &nir.VirtualRegister{ID: dp})
+			expanded = true
 		}
 		if !expanded {
 			args = append(args, argVal)

@@ -3,6 +3,30 @@ title: Changelog
 layout: page
 ---
 
+## In development (0.1.0-dev)
+
+**C interop (FFI) — no `unsafe`, no pointers**
+
+- **`extern type NAME`**: opaque external handle (`FILE*`, `sqlite3*`, …). Move type; one
+  machine word; no deref/arithmetic/int-cast; can be held, compared, passed back to `extern fn`,
+  stored in fields/containers, assigned `nil`. Parameters are borrowed by default; `take`
+  consumes. An unconsumed handle at scope exit is a compile error (containers/fields too).
+- **`cstr`**: C `char*` return type (`extern fn getenv(...) : cstr`) — `.toString()` copies to a
+  Nsoar string; `== nil`, `.isNull()`.
+- **`[]u8` buffer parameter**: dense byte array passed as a data pointer (input only, returns
+  rejected; argument must be `val mut`).
+- **C callbacks**: write a function type `fn(...) : T` as an `extern fn` parameter — a named
+  top-level function's code address is passed (closures / suspending functions rejected;
+  signature limited to scalars).
+- **`out` parameter**: `extern fn open_db(out db DB) : i32` (C `T**`) — the variable's slot
+  address is passed and C fills it in place.
+- **`extern struct NAME { ... }`**: C-layout struct (fields restricted to 8-byte-slot scalars /
+  extern type / nested extern struct), passed by pointer; may be self-referential; cannot be a
+  return type.
+- **`nsoar.mod [link] libs = [...]`**: a binding package declares the C libraries to link.
+- Third-party packages can write `extern` bindings too.
+- 21 new conformance cases `extern/21..41`.
+
 ## v0.0.1 — 2026-12-16
 
 First public release.

@@ -1,0 +1,15 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §11.3
+// 设计要求: 容器里的 extern 句柄同样必须被消耗——`[]FILE` 元素 push 进来
+//           后不 fclose，离开作用域 → 编译错误（C 侧资源泄漏）。
+// 判定点: push(fopen(..)) 不释放 → 编译失败
+package main
+
+extern type FILE
+extern fn fopen(p string, m string) : FILE
+
+fn main()
+{
+    val mut xs []FILE = []
+    xs.push(fopen("x", "r"))
+    xs.len()
+}

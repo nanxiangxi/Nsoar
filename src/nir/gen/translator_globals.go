@@ -1030,7 +1030,15 @@ func (t *Translator) resolveVarName(name string) string {
 
 // zeroNIRValue 局部零值：数组/Map 构造空容器，结构体递归构造字段，
 // 标量/字符串返回 nil（由 LLVM zeroinitializer 承担）。
+//
+// 带**环保护**：自引用结构体（`struct Node { next Node }` / extern struct
+// 的 next 指针字段）若是外部的值语义路径会无限递归 → 栈溢出。已在解析
+// 路径中见到环时，该字段退化成 0（nil 指针 / 零值）。
 func (t *Translator) zeroNIRValue(block *nir.BasicBlock, typ string) nir.Value {
+	return t.zeroNIRValueSeen(block, typ, nil)
+}
+
+func (t *Translator) zeroNIRValueSeen(block *nir.BasicBlock, typ string, seen map[string]bool) nir.Value {
 	switch {
 	case isArrayNIRType(typ):
 		elem, n, isSlice, _ := parseArrayNIRType(typ)
@@ -1058,6 +1066,15 @@ func (t *Translator) zeroNIRValue(block *nir.BasicBlock, typ string) nir.Value {
 	if !isStruct {
 		return nil
 	}
+	// 环保护：该类型已在递归栈上 → 返回 nil（调用方会填 0）。
+	if seen == nil {
+		seen = make(map[string]bool)
+	}
+	if seen[typ] {
+		return nil
+	}
+	seen[typ] = true
+	defer delete(seen, typ)
 	idx := t.structFieldIndices[typ]
 	names := make([]string, len(idx))
 	for name, i := range idx {
@@ -1067,7 +1084,25 @@ func (t *Translator) zeroNIRValue(block *nir.BasicBlock, typ string) nir.Value {
 	}
 	vals := make([]nir.Value, len(names))
 	for i, name := range names {
-		if iv := t.zeroNIRValue(block, fields[name]); iv != nil {
+		ft := fields[name]
+		// 内联值结构体字段的零值：**栈 blob**（与字面量路径同形）。
+		// 走 zeroNIRValue 的 struct.new 会创建一份拥有型令牌，而 struct.set
+		// 遇 FieldDrop.Inline 直接 return（不消费该令牌）→ S8 L1 误报「令牌
+		// 未闭合」（`val mut o Outer` 且 Outer.inner 是内联值结构体 → 拒绝编译）。
+		if _, inline := t.valueStructSize(ft); inline && !t.isHandleType(ft) {
+			if sz := t.stackStructBodySize(ft); sz > 0 {
+				vr := &nir.VirtualRegister{ID: t.builder.NewVR()}
+				block.AddInst(&nir.StackAllocInst{Result: vr, Size: sz})
+				block.AddInst(&nir.CallInst{
+					Func:    "nsoar_memzero",
+					Args:    []nir.Value{vr, &nir.ConstInt{Val: sz}},
+					RetType: "void",
+				})
+				vals[i] = vr
+				continue
+			}
+		}
+		if iv := t.zeroNIRValueSeen(block, ft, seen); iv != nil {
 			vals[i] = iv
 		} else {
 			vals[i] = &nir.ConstInt{Val: 0}

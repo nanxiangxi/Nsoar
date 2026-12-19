@@ -1,0 +1,18 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §10
+// 设计要求: extern type 句柄按移动类型处理；`take` 形参消耗所有权 →
+//           调用后原变量不可再用（fclose 后再 fgetc 必须编译失败）。
+// 判定点: fclose(f) 之后再用 f → 编译错误
+package main
+
+extern type FILE
+extern fn fopen(path string, mode string) : FILE
+extern fn fclose(take f FILE) : i32
+extern fn fgetc(f FILE) : i32
+
+fn main()
+{
+    val f := fopen("x", "r")
+    fclose(f)
+    val c := fgetc(f)
+    val _ := c
+}

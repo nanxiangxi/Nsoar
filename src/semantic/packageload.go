@@ -241,6 +241,13 @@ func (a *Analyzer) registerPackageTypeShells(pkgName, canonicalPkg string, files
 				if a.st.ResolveInCurrent(s.Name.Value) == nil {
 					a.collectEnumDecl(s)
 				}
+			case *parser.ExternTypeStmt:
+				// 第三方/内部包的 `extern type NAME`：与主程序同样登记为类型符号
+				// （否则包内引用该类型名解析失败，例如 `fn Open() : FILE`）。
+				if s.Name == nil || s.Name.Value == "" {
+					continue
+				}
+				a.collectExternTypeDecl(s)
 			case *parser.InterfaceStmt:
 				// 接口可跨包使用：登记限定名 pkg.Interface，并保留短名
 				// 作为兼容键（不带包限定时按首个登记者解析）。
@@ -293,6 +300,11 @@ func declTypeName(stmt parser.Stmt) string {
 		if s.Name != nil {
 			return s.Name.Value
 		}
+	case *parser.ExternTypeStmt:
+		// extern type（外部句柄类型）也要被包内类型发布流程认作类型名）。
+		if s.Name != nil {
+			return s.Name.Value
+		}
 	}
 	return ""
 }
@@ -320,6 +332,13 @@ func (a *Analyzer) publishPackageTypes(pkgName, canonicalPkg string, files []pac
 				}
 				name = s.Name.Value
 				kind = SymEnum
+			case *parser.ExternTypeStmt:
+				// extern type 也要发布（跨包用 `pkg.FILE` 或短名都能解析）。
+				if s.Name == nil {
+					continue
+				}
+				name = s.Name.Value
+				kind = SymStruct
 			default:
 				continue
 			}

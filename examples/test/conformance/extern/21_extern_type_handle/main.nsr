@@ -1,0 +1,29 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §11（extern type）
+// 设计要求: extern type NAME 声明一个**不透明外部句柄**（C 侧类型）。
+//           值是一个机器字（指针宽度），可持有、比较相等、传回 extern fn、
+//           存进字段/容器；不可解引用/算术/转整数。返回的句柄按**移动类型**
+//           处理——默认借用形参可反复传，`take` 形参消耗所有权。
+// 判定点: fopen → fputs → 存进字段 → fclose 链通过，文件内容回读一致
+package main
+impt "fmt"
+impt "os"
+
+extern type FILE
+extern fn fopen(path string, mode string) : FILE
+extern fn fclose(take f FILE) : i32
+extern fn fputs(s string, f FILE) : i32
+
+struct Holder {
+    f FILE
+}
+
+fn main()
+{
+    val path := "ext21_out.txt"
+    val f := fopen(path, "w")
+    fputs("hello extern type", f)
+    val h := Holder { f: f }
+    fclose(h.f)
+    fmt.Println(os.ReadFile(path))
+    os.RemoveFile(path)
+}

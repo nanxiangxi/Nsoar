@@ -135,6 +135,17 @@ type Param struct {
 	Name  *Identifier
 	Type  *Identifier
 	IsMut bool
+	// IsTake 参数为**消耗性**（`take f FILE`）：仅用于 extern fn 声明——
+	// 调用方把该实参的所有权交出去（与「普通参数在变更时移动」同义），
+	// 调用后原变量不可再用。默认（无 take）对 extern fn 为**借用**：
+	// 调用后源变量仍可用。见 docs/语言文档/01_语法/20_extern.md。
+	IsTake bool
+	// IsOut 参数为**出参**（`out db sqlite3`）：仅用于 extern fn 声明——
+	// C 侧是 `sqlite3**`（指向一个指针槽），C 往那个地址写一个句柄。
+	// 调用点：把实参变量（`extern type` 或标量/`cstr`）的**槽地址**传过去，
+	// 调用后从槽里读出值并回填给变量（`db = <从槽里读出>`）。
+	// 文档 20_extern.md §15。
+	IsOut bool
 }
 
 // TypeParam 泛型类型参数（支持约束）
@@ -150,6 +161,10 @@ type StructStmt struct {
 	Name       *Identifier
 	TypeParams []*TypeParam // 泛型类型参数列表 <T: Display, U>
 	Fields     []StructFieldDef
+	// IsExtern 该结构体是 `extern struct NAME { ... }`：**C 布局结构体**
+	// （文档 20_extern.md §16）。字段限 8 字节槽标量 / extern type /
+	// 嵌套 extern struct → 布局与 C 一致、可跨 extern 边界（按指针传）。
+	IsExtern bool
 }
 
 // StructFieldDef 结构体字段定义
@@ -172,6 +187,16 @@ type TypeAliasStmt struct {
 	nodeBase
 	Name   *Identifier // 别名名称
 	Target *Identifier // 目标类型
+}
+
+// ExternTypeStmt 不透明外部句柄声明（`extern type NAME`，FFI 边界类型）。
+//
+// 它是一个 **C 侧类型**（如 FILE、sqlite3）：Nsoar 侧只持有句柄本身，
+// 不解引用、不算术、不转整数；只能比较相等、传回 extern fn、存进
+// 字段/容器。名字即 C 类型名（与 extern fn 一致，不做包限定改名）。
+type ExternTypeStmt struct {
+	nodeBase
+	Name *Identifier // C 侧类型名
 }
 
 // InterfaceStmt 接口声明
@@ -584,7 +609,8 @@ func (*StructStmt) stmtNode()    {}
 func (*EnumStmt) stmtNode()      {}
 func (*ErrorStmt) stmtNode()     {}
 func (*ImplStmt) stmtNode()      {}
-func (*TypeAliasStmt) stmtNode() {}
+func (*TypeAliasStmt) stmtNode()   {}
+func (*ExternTypeStmt) stmtNode()  {}
 func (*DeferStmt) stmtNode()     {}
 func (*InterfaceStmt) stmtNode() {}
 func (*IfStmt) stmtNode()        {}

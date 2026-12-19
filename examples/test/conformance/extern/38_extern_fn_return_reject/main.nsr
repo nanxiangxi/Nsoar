@@ -1,0 +1,12 @@
+// 设计来源: docs/语言文档/01_语法/20_extern.md §14.2
+// 设计要求: C 返回的函数指针不能写成 fn(...) 返回类型——Nsoar 的函数值是
+//           **闭包对象**（[thunk][captures]），不是代码地址，按闭包调用会去
+//           load 槽 0 → 崩溃。改用 i64 接裸指针。
+// 判定点: extern fn f() : fn(i64) : i64 → 编译失败
+package main
+
+extern fn get_handler() : fn(i64) : i64
+
+fn main()
+{
+}
