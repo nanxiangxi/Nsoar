@@ -1,0 +1,235 @@
+//build: windows
+package soar
+
+// ============================================================================
+// platform_win_bind.nsr —— Windows 上的 `__soar_*` 平台原语：**纯 Nsoar 实现**
+// 委托给 platform_win.nsr（extern fn 绑 Win32）。
+//
+// 为什么拆两套：
+//   · 非 Windows（X11 / macOS / 移动端表面）仍是 C 后端的 intrinsic 声明
+//     （platform.nsr，带 `//build: !windows`）—— 那些平台还没迁。
+//   · Windows 这一套是 Nsoar 自己写的（D238：算法层必须迁 Nsoar），
+//     与 C 版函数一一同名同签名，window.nsr 的调用点零改动。
+// 两边同一个事件码表 / flags 语义（见 platform.nsr 顶部注释）。
+// ============================================================================
+
+linkname("nsoar_soar_window_create_full")
+fn __soar_window_create_full(title string, w i64, h i64, flags i64, x i64, y i64, minw i64, minh i64, maxw i64, maxh i64) : i64
+{
+    r> win32CreateFull(title, w, h, flags, x, y, minw, minh, maxw, maxh)
+}
+
+linkname("nsoar_soar_window_create_ex")
+fn __soar_window_create_ex(title string, w i64, h i64, flags i64) : i64
+{
+    r> win32CreateFull(title, w, h, flags, -1, -1, 0, 0, 0, 0)
+}
+
+linkname("nsoar_soar_window_create")
+fn __soar_window_create(title string, w i64, h i64) : i64
+{
+    r> win32CreateFull(title, w, h, 0, -1, -1, 0, 0, 0, 0)
+}
+
+linkname("nsoar_soar_window_destroy")
+fn __soar_window_destroy(id i64)
+{
+    win32Destroy(id)
+}
+
+linkname("nsoar_soar_window_set_title")
+fn __soar_window_set_title(id i64, title string)
+{
+    win32SetTitle(id, title)
+}
+
+linkname("nsoar_soar_window_drag")
+fn __soar_window_drag(id i64)
+{
+    win32Drag(id)
+}
+
+linkname("nsoar_soar_window_x")
+fn __soar_window_x(id i64) : i64
+{
+    r> win32X(id)
+}
+
+linkname("nsoar_soar_window_y")
+fn __soar_window_y(id i64) : i64
+{
+    r> win32Y(id)
+}
+
+linkname("nsoar_soar_window_state")
+fn __soar_window_state(id i64) : i64
+{
+    r> win32State(id)
+}
+
+linkname("nsoar_soar_window_active")
+fn __soar_window_active(id i64) : i64
+{
+    r> win32Active(id)
+}
+
+linkname("nsoar_soar_window_visible")
+fn __soar_window_visible(id i64) : i64
+{
+    r> win32Visible(id)
+}
+
+linkname("nsoar_soar_window_set_pos")
+fn __soar_window_set_pos(id i64, x i64, y i64)
+{
+    win32SetPos(id, x, y)
+}
+
+linkname("nsoar_soar_window_set_size")
+fn __soar_window_set_size(id i64, w i64, h i64)
+{
+    win32SetSize(id, w, h)
+}
+
+linkname("nsoar_soar_window_set_minmax")
+fn __soar_window_set_minmax(id i64, minw i64, minh i64, maxw i64, maxh i64)
+{
+    win32SetMinMax(id, minw, minh, maxw, maxh)
+}
+
+linkname("nsoar_soar_window_show")
+fn __soar_window_show(id i64)
+{
+    win32Show(id)
+}
+
+linkname("nsoar_soar_window_hide")
+fn __soar_window_hide(id i64)
+{
+    win32Hide(id)
+}
+
+linkname("nsoar_soar_window_minimize")
+fn __soar_window_minimize(id i64)
+{
+    win32Minimize(id)
+}
+
+linkname("nsoar_soar_window_maximize")
+fn __soar_window_maximize(id i64)
+{
+    win32Maximize(id)
+}
+
+linkname("nsoar_soar_window_restore")
+fn __soar_window_restore(id i64)
+{
+    win32Restore(id)
+}
+
+linkname("nsoar_soar_window_focus")
+fn __soar_window_focus(id i64)
+{
+    win32Focus(id)
+}
+
+linkname("nsoar_soar_window_set_topmost")
+fn __soar_window_set_topmost(id i64, on i64)
+{
+    win32SetTopmost(id, on)
+}
+
+linkname("nsoar_soar_window_set_resizable")
+fn __soar_window_set_resizable(id i64, on i64)
+{
+    win32SetResizable(id, on)
+}
+
+linkname("nsoar_soar_window_fullscreen")
+fn __soar_window_fullscreen(id i64)
+{
+    win32Fullscreen(id)
+}
+
+linkname("nsoar_soar_window_unfullscreen")
+fn __soar_window_unfullscreen(id i64)
+{
+    win32Unfullscreen(id)
+}
+
+linkname("nsoar_soar_window_center")
+fn __soar_window_center(id i64)
+{
+    win32Center(id)
+}
+
+linkname("nsoar_soar_window_set_transparent")
+fn __soar_window_set_transparent(id i64, on i64)
+{
+    win32SetTransparent(id, on)
+}
+
+linkname("nsoar_soar_window_width")
+fn __soar_window_width(id i64) : i64
+{
+    r> win32Width(id)
+}
+
+linkname("nsoar_soar_window_height")
+fn __soar_window_height(id i64) : i64
+{
+    r> win32Height(id)
+}
+
+linkname("nsoar_soar_window_poll_event")
+fn __soar_window_poll_event(id i64) : i64
+{
+    r> win32PollEvent(id)
+}
+
+linkname("nsoar_soar_window_event_x")
+fn __soar_window_event_x(id i64) : i64
+{
+    r> win32EventX(id)
+}
+
+linkname("nsoar_soar_window_event_y")
+fn __soar_window_event_y(id i64) : i64
+{
+    r> win32EventY(id)
+}
+
+linkname("nsoar_soar_window_event_button")
+fn __soar_window_event_button(id i64) : i64
+{
+    r> win32EventButton(id)
+}
+
+linkname("nsoar_soar_window_event_key")
+fn __soar_window_event_key(id i64) : i64
+{
+    r> win32EventKey(id)
+}
+
+linkname("nsoar_soar_window_is_closed")
+fn __soar_window_is_closed(id i64) : i64
+{
+    r> win32IsClosed(id)
+}
+
+linkname("nsoar_soar_window_present")
+fn __soar_window_present(id i64, pixels ptr, w i64, h i64)
+{
+    win32Present(id, pixels, w, h)
+}
+
+linkname("nsoar_soar_sleep_ms")
+fn __soar_sleep_ms(ms i64)
+{
+    win32SleepMs(ms)
+}
+
+fn ZzWinProbe() : i64
+{
+    r> 7
+}

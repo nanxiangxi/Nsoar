@@ -1,16 +1,19 @@
 /* ============================================================================
- * rt_soar.inc —— soar GUI 平台层入口（平台无关的契约 + 后端分发）
+ * rt_soar.inc —— soar GUI 平台层入口：**非 Windows 平台**的后端分发
  *
- * 由标准库 soar 的 intrinsic（platform.nsr：__soar_window_*）调用，
- * 符号名：nsoar_soar_*。每个后端实现同一套符号，语义一致。
+ * 每个后端实现同一套符号 `nsoar_soar_*`（由 soar 的 intrinsic
+ * `platform.nsr` 的 `__soar_window_*` 调用），语义一致。
  *
- * 后端文件（同一目录，按目标平台由本文件的 #if 选择）：
- *   rt_soar_win32.inc   Windows（Win32）                       —— 完整
+ * ⚠️ **Windows 已经不在这里了**：Win32 平台层已迁到 Nsoar 自己写的
+ * `Nsoar/pkg/std/soar/1.0.0/platform_win.nsr`（extern fn 绑 Win32 API，
+ * `//build: windows`）。D238 结论：窗口平台层是**算法层**（窗口表 / 事件
+ * 环形队列 / 消息翻译 / 像素提交），必须用 Nsoar 写，不得留在 C 运行时。
+ * 以后 X11 / macOS / 移动端表面同样迁走后，本文件整体删除。
+ *
+ * 剩余后端（同一目录，按目标平台 #include）：
  *   rt_soar_x11.inc     Linux（X11，dlopen libX11）            —— 完整
  *   rt_soar_macos.inc   macOS（Cocoa，objc runtime，无 ObjC 源码）—— 完整
  *   rt_soar_surface.inc iOS / Android / HarmonyOS / 其它       —— 宿主注入表面
- *                        （移动端窗口属于宿主：系统把可绘制的 surface 交给
- *                          框架，框架往 surface 里提交帧；事件由粘合层推入）
  *
  * 统一事件编码（nsoar_soar_window_poll_event 返回值）：
  *   0 none, 1 mouse_move, 2 mouse_down, 3 mouse_up, 4 wheel,
@@ -27,7 +30,9 @@
 
 #if defined(_WIN32)
 
-#include "rt_soar_win32.inc"
+/* Windows：soar 平台层在 Nsoar 侧（platform_win.nsr，extern fn 绑 Win32）。
+ * 本文件在 Windows 上不提供任何 nsoar_soar_* 符号 —— 少一段 C 就少一份
+ * 「每加一个功能就往运行时加代码」。 */
 
 #elif defined(__APPLE__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
 
@@ -43,7 +48,9 @@
 
 #endif
 
-/* 兼容入口（所有后端通用）。 */
+#if !defined(_WIN32)
+
+/* 兼容入口（所有非 Windows 后端通用）。 */
 
 int64_t nsoar_soar_window_create_ex(const char* title, int64_t w, int64_t h, int64_t flags)
 {
@@ -55,3 +62,5 @@ int64_t nsoar_soar_window_create(const char* title, int64_t w, int64_t h)
 {
     return nsoar_soar_window_create_ex(title, w, h, 0);
 }
+
+#endif

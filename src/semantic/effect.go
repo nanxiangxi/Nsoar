@@ -413,13 +413,12 @@ func (w *effectWalker) paramIsValueStruct() bool {
 		if p.Name == nil || p.Name.Value != w.param || p.Type == nil {
 			continue
 		}
-		t := w.a.resolveTypeNameAt(p.Type.Value, p.Type.GetPos())
-		if t == nil {
-			// 跨文件类型（本包其它文件定义的结构体）在效果分析早期可能
-			// 还没进当前文件的局部解析路径；用符号表全局解析兜底。
-			// 查不到就保守返回 false（按移动类型处理，不误复制）。
-			t = ResolveTypeName(p.Type.Value, w.a.st)
-		}
+		// 这里只做「是不是值结构体」的**查询**，不是类型检查点：不能用带诊断的
+		// resolveTypeNameAt —— computeParamEffects 在主程序窗口（inStdlib=false）
+		// 会再次遍历**所有包**（含 std）的 fnAsts，于是标准库里的 `ptr` 形参
+		// 会被误报「裸指针类型…用户代码不可使用」（实测在 std 里加一个
+		// `fn f(p ptr)` 就炸，虽然 std 是特权源）。用无语义的 ResolveTypeName。
+		t := ResolveTypeName(p.Type.Value, w.a.st)
 		if t == nil {
 			return false
 		}
