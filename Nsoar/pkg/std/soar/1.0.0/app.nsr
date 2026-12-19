@@ -21,6 +21,9 @@ package soar
 // 简化的 flex 布局，画到 App 的 Canvas，按 on_click 产生 Msg。
 // ============================================================================
 
+impt "fmt"
+impt "strlib"
+
 struct AppOptions
 {
     style string
@@ -29,11 +32,38 @@ struct AppOptions
     height i64
 }
 
+// EditState 文本输入编辑状态（跨帧保留；Frame 期间更新）。
+//
+// 视图树每帧重建（view! 是纯函数），所以「哪个输入框在编辑、缓冲里是什么」不能
+// 放在 Node 上，要由 App 持有：
+//   focus   当前聚焦的输入框 key（"" = 无焦点）
+//   buffer  正在编辑的文本（聚焦期间它是权威值，覆盖 node.value）
+//   seq     本帧遍历序号（每个 input 节点一次 ++ → 稳定的隐式 key）
+//   hit     本帧是否有点击落在某个输入框上（没有 → 失焦）
+struct EditState
+{
+    focus string
+    buffer string
+    seq i64
+    hit bool
+}
+
+fn NewEditState() : EditState
+{
+    r> EditState {
+        focus: ""
+        buffer: ""
+        seq: 0
+        hit: false
+    }
+}
+
 struct App
 {
     win Window
     cv Canvas
     inp Input
+    ed EditState
     mut sheet CssSheet
     title string
     width i64
@@ -65,6 +95,7 @@ fn NewApp(opts AppOptions) : App
         win: Window { handle: 0, width: 0, height: 0 }
         cv: Canvas.New(w, h)
         inp: NewInput()
+        ed: NewEditState()
         sheet: ParseCss(DefaultCSS() + "
 " + opts.style)
         title: title
@@ -335,6 +366,59 @@ fn AppendStr(a []string, s string) : []string
     r> out
 }
 
+// ---- 文本输入（on_input）----------------------------------------------------
+//
+// 视图树每帧重建，所以编辑态（谁聚焦、缓冲内容）挂在 App.ed 上（跨帧保留）：
+//   · 点击 input 框 → focus = 该框的 key；之后输入都进 buffer
+//   · 聚焦期间 buffer 是权威值（覆盖 node.value），输入后调 on_input(新文本) 产生 Msg
+//   · 点击别处（本帧没有任何 input 被点中）→ 失焦
+
+// EditKey 输入框的稳定 key：显式 id 优先，否则用本帧遍历序号（隐含 key）。
+fn EditKey<M>(n Node<M>, seq i64) : string
+{
+    if n.id != ""
+    {
+        r> n.id
+    }
+    r> "@" + fmt.ToString(seq)
+}
+
+// DropLastRune 去掉字符串最后一个 UTF-8 码点（退格按字符删，不按字节）。
+fn DropLastRune(s string) : string
+{
+    val n := s.len()
+    if n == 0
+    {
+        r> s
+    }
+    val mut i := n - 1
+    for (i > 0)
+    {
+        val b := strlib.ByteAt(s, i)
+        if (b & 0xC0) != 0x80
+        {
+            break
+        }
+        i = i - 1
+    }
+    r> strlib.SubStr(s, 0, i)
+}
+
+// EditApply 把本帧输入施加到缓冲上（追加文本 / 退格），返回新文本。
+fn EditApply(buf string, inp Input) : string
+{
+    val mut out := buf
+    if inp.text != ""
+    {
+        out = out + inp.text
+    }
+    if inp.backspace
+    {
+        out = DropLastRune(out)
+    }
+    r> out
+}
+
 // MeasureNodeS 计算子树外框尺寸；st 为已解析好的本节点样式（避免重复 ResolveStyle）。
 fn MeasureNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string) : Sz
 {
@@ -405,7 +489,8 @@ fn MeasureNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string) : Sz
 }
 
 // PlaceNodeS 布局+绘制（st 为已解析样式）；返回 true 表示点击已被本子树消费。
-fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y i64, w i64, h i64, mut cv Canvas, inp Input, mut msgs []M) : bool
+// ed 是 App 的编辑态（跨帧保留，mut 借用：聚焦的输入框、缓冲、本帧序号）。
+fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y i64, w i64, h i64, mut cv Canvas, inp Input, mut msgs []M, mut ed EditState) : bool
 {
     if st.display_none
     {
@@ -429,6 +514,65 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y
     val iw := w - st.pad_l - st.pad_r - 2 * st.border_w
     val ih := h - st.pad_t - st.pad_b - 2 * st.border_w
     val mut consumed := false
+    // input 节点：自绘文本输入框（文本 / 占位符 / 光标）+ 聚焦 + on_input 消息。
+    // 编辑态挂在 App 上（ed）：点击聚焦 → 本帧输入进缓冲 → 调 on_input(新文本)。
+    if n.tag == "input"
+    {
+        ed.seq = ed.seq + 1
+        val key := EditKey(n, ed.seq)
+        val mut text := n.value
+        if ed.focus == key
+        {
+            text = ed.buffer
+        }
+        if inp.ClickedIn(x, y, w, h) && !n.disabled
+        {
+            ed.focus = key
+            ed.hit = true
+            if n.value != ed.buffer
+            {
+                ed.buffer = n.value
+            }
+            text = ed.buffer
+        }
+        // 聚焦中：施加本帧输入（文本 / 退格），变化了才发 on_input
+        val mut edited := text
+        if ed.focus == key && !n.disabled
+        {
+            edited = EditApply(ed.buffer, inp)
+            if edited != ed.buffer
+            {
+                ed.buffer = edited
+                if n.has_input
+                {
+                    msgs.push(n.on_input(edited))
+                    consumed = true
+                }
+            }
+            else
+            {
+                ed.buffer = edited
+            }
+        }
+        // 绘制：占位符（未输入时）/ 文本 / 聚焦光标
+        val fs := st.font_size
+        val mut shown := edited
+        val mut shownColor := st.fg
+        if edited == "" && n.placeholder != ""
+        {
+            shown = n.placeholder
+            shownColor = st.fg.WithAlpha(110)
+        }
+        val th := TextHH(shown, fs)
+        val ty := iy + (ih - th) / 2
+        cv.DrawText(ix, ty, shown, FontOf(fs), shownColor)
+        if ed.focus == key
+        {
+            val cx := ix + TextW(edited, fs)
+            cv.FillRect(cx, ty, 1, th, st.fg)
+        }
+        r> consumed
+    }
     if n.tag == "#text" || (n.children.len() == 0 && n.text != "")
     {
         val tw := TextW(n.text, st.font_size)
@@ -447,7 +591,7 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y
         // disabled 节点不接收点击（设计文档 §1.3：disabled = 不接收事件）。
         if n.has_click && !n.disabled && inp.ClickedIn(x, y, w, h)
         {
-            msgs.push(n.on_click)
+            msgs.push(n.on_click.clone())
             consumed = true
         }
         r> consumed
@@ -606,7 +750,7 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y
             }
             val c := kids[i]
             val cst2 := ResolveStyle(c, sheet, st, anc2)
-            val ccons := PlaceNodeS<M>(c, sheet, cst2, anc2, cx, cy, cws[i], chs[i], cv, inp, msgs)
+            val ccons := PlaceNodeS<M>(c, sheet, cst2, anc2, cx, cy, cws[i], chs[i], cv, inp, msgs, ed)
             if ccons
             {
                 consumed = true
@@ -616,7 +760,7 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y
     }
     if !consumed && n.has_click && !n.disabled && inp.ClickedIn(x, y, w, h)
     {
-        msgs.push(n.on_click)
+        msgs.push(n.on_click.clone())
         consumed = true
     }
     r> consumed
@@ -705,13 +849,21 @@ fn Frame<M>(mut app App, v View<M>) : []M
     app.cv.Clear(Color.Transparent())
     // 框架不画任何窗口装饰（标题栏/关闭按钮）——frameless 时由用户自绘。
     val barH := 0
+    // 编辑态：每帧重置遍历序号/命中标记；本帧没有 input 被点中 = 失焦。
+    app.ed.seq = 0
+    app.ed.hit = false
     val mut i := 0
     for (i < v.nodes.len())
     {
         val n := v.nodes[i]
         val st := ResolveStyle(n, app.sheet, DefaultStyle(), [])
-        val cons := PlaceNodeS<M>(n, app.sheet, st, [], 0, barH, w, h - barH, app.cv, app.inp, msgs)
+        val cons := PlaceNodeS<M>(n, app.sheet, st, [], 0, barH, w, h - barH, app.cv, app.inp, msgs, app.ed)
         i = i + 1
+    }
+    // 失焦：有聚焦框且本帧点在了别处（inp.clicked 且没有任何 input 命中）。
+    if app.inp.clicked && !app.ed.hit && app.ed.focus != ""
+    {
+        app.ed.focus = ""
     }
     r> msgs
 }

@@ -236,6 +236,10 @@ func (a *Analyzer) isReadOnlyParam(funcName string, index int) bool {
 	if funcName == "" {
 		return false
 	}
+	// 带类型实参的调用名（`soar.Frame<Msg>`）：登记键不带 `<...>`。
+	if i := strings.IndexByte(funcName, '<'); i > 0 {
+		funcName = funcName[:i]
+	}
 	// extern fn 的形参所有权契约：**默认借用（只读），`take` 才消耗**
 	// （文档 20_extern.md §11.2）。extern 声明没有函数体、不进 paramEffects
 	// 表，所以在这里按声明直接判定——否则 `extern fn fgetc(f FILE)` 的实参
@@ -300,6 +304,11 @@ func (a *Analyzer) IsMutParam(funcName string, index int) bool {
 
 // mutParamFlags 按限定名查 mut 形参标记表（含包前缀/后缀兜底）。
 func (a *Analyzer) mutParamFlags(funcName string) ([]bool, bool) {
+	// 调用点给的 effectName 可能是带类型实参的形态（`soar.Frame<Msg>`）——
+	// 登记键是 `Frame` / `soar.Frame`。不剥 `<...>` 就落空（IsMutParam 返 false）。
+	if i := strings.IndexByte(funcName, '<'); i > 0 {
+		funcName = funcName[:i]
+	}
 	if flags, ok := a.mutParams[funcName]; ok {
 		return flags, true
 	}

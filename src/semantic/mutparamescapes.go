@@ -25,6 +25,7 @@ package semantic
 
 import (
 	"Nsoar/parser"
+	"strings"
 )
 
 // mutParamEscapes 表：函数名 → 每个形参位（含 self 前置）是否逃出。
@@ -94,6 +95,13 @@ func (a *Analyzer) computeMutParamEscapes() {
 // MutParamEscapes 判断第 index 个 mut 形参是否会逃出被调方。
 // 未知函数/未登记 → true（保守：保留原来的晋升克隆）。
 func (a *Analyzer) MutParamEscapes(funcName string, index int) bool {
+	// 调用点给的可能是**带类型实参的名字**（`soar.Frame<Msg>`，显式写
+	// `soar.Frame<Msg>(app, view())` 时 effectName 就是它），而登记键是
+	// `Frame` / `soar.Frame`。剥掉 `<...>` 再查，否则落空 → 保守判逃逸 →
+	// 又插回 `Frame(app, view())` 每帧深克隆 App 的克隆（S8 报 token 未闭合）。
+	if i := strings.IndexByte(funcName, '<'); i > 0 {
+		funcName = funcName[:i]
+	}
 	if esc, ok := a.mutParamEscapes[funcName]; ok {
 		if index >= 0 && index < len(esc) {
 			return esc[index]
@@ -107,10 +115,32 @@ func (a *Analyzer) MutParamEscapes(funcName string, index int) bool {
 			}
 			return true
 		}
+		// 调用点给的可能是**包限定名**（`soar.Frame<Msg>(…)` 的 effectName 是
+		// `soar.Frame`），而登记键是裸名 `Frame`。不去前缀就会落空 →
+		// 保守判「逃逸」→ 调用点重新开始插入晋升克隆：`Frame(app, view())`
+		// 每帧深克隆 App(614KB) 的那个泄漏又回来了（S8 也报 token 未闭合）。
+		if strings.HasPrefix(funcName, a.currentPkg+".") {
+			if esc, ok := a.mutParamEscapes[strings.TrimPrefix(funcName, a.currentPkg+".")]; ok {
+				if index >= 0 && index < len(esc) {
+					return esc[index]
+				}
+				return true
+			}
+		}
 	}
 	for key, esc := range a.mutParamEscapes {
 		if key == funcName || len(key) > len(funcName) && key[len(key)-len(funcName)-1] == '.' &&
 			key[len(key)-len(funcName):] == funcName {
+			if index >= 0 && index < len(esc) {
+				return esc[index]
+			}
+			return true
+		}
+	}
+	// 调用点给的是**包限定名**（`soar.Frame`），登记键是裸名（`Frame`）：
+	// 按最后一段再查一次（与 effect.go 的 mutParamFlags 对包限定名的处理一致）。
+	if i := strings.LastIndexByte(funcName, '.'); i >= 0 && i+1 < len(funcName) {
+		if esc, ok := a.mutParamEscapes[funcName[i+1:]]; ok {
 			if index >= 0 && index < len(esc) {
 				return esc[index]
 			}
