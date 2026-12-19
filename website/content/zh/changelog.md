@@ -48,6 +48,11 @@ layout: page
   iOS / Android / HarmonyOS（宿主注入表面 `nsoar_soar_surface_*`）**。
   X11 后端补齐无头（Motif hints）、透明（32 位 ARGB visual + 预乘 alpha）、
   EWMH 最大化/全屏/拖动、最小最大尺寸、居中、FocusIn/Out → Activate/Deactivate、滚轮。
+- **Win32 平台层迁到纯 Nsoar**：`soar/1.0.0/platform_win.nsr`（`//build: windows`）用 `extern fn`
+  直接绑 Win32 API（`RegisterClassW` / `CreateWindowExW` / `PeekMessageW` / `UpdateLayeredWindow` /
+  `CreateDIBSection` 等），窗口表 / 事件环 / 消息翻译 / 帧提交全用 Nsoar 写；`platform_win_bind.nsr`
+  把 `__soar_*` 平台原语以 `linkname` 挂到 `nsoar_soar_*` 符号（`window.nsr` 调用点零改动）。
+  `platform.nsr`（C 后端 intrinsic 声明）加 `//build: !windows`；**删除 `rt_soar_win32.inc`（641 行 C）**。
 - 文档：[soar GUI 标准库](stdlib/soar/00-overview.html)（窗口 / view! 与 CSS / App 驱动 子文档）。
 - **`view!` 控制流**：`{ if cond { … } else { … } }`（含 `else if` 链）与 `{ for x in xs { … } }`
   （含 `for i, x in xs`）——解析期展开为局部 `[]Node<M>` 收集器 + push；与 `{expr}` 插值共存。
