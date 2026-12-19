@@ -76,6 +76,7 @@ fn DefaultCSS() : string
     s = s + ".card { background-color: #1e2530; border-radius: 12px; padding: 16px; gap: 8px; }\n"
     s = s + "button { background-color: #334155; color: #e2e8f0; padding: 8px 16px; border-radius: 8px; font-size: 16px; }\n"
     s = s + "button.primary { background-color: #3b82f6; color: white; }\n"
+    s = s + "input { background-color: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 8px 12px; font-size: 16px; }\n"
     s = s + ".muted { color: #94a3b8; }\n"
     s = s + ".text-sm { font-size: 8px; } .text-md { font-size: 16px; } .text-lg { font-size: 24px; }\n"
     s = s + ".items-center { align-items: center; } .justify-center { justify-content: center; }\n"

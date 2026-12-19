@@ -790,6 +790,36 @@ func (t *Translator) topScopeRegionID() int {
 	return t.declScopes[len(t.declScopes)-1].regionID
 }
 
+// srcRegionOfExpr 取值来源（被读的变量/容器）所在 region 的编译期编号。
+//
+// 用于 promoteArenaArg 的 SrcRegion：persistelide 要拿它和宿主 region 做
+// 「区间包含」证明（§4.2）。字段读取 `n.on_click` / 索引 `arr[i]` 的值来源
+// 是**被读对象**的 region，不是当前（可能是更内层的 if/循环分支）作用域的
+// region——用 topScopeRegionID 会得到内层 id（如 2），与宿主 1 不相含 →
+// 消除失败 → 严格持久化误拒（`msgs.push(n.on_click)` 带载荷枚举 / `arr[0]`
+// 这类完全合法的写法）。
+// 找不到来源（字面量/调用等）→ 退回 topScopeRegionID（与旧行为一致）。
+func (t *Translator) srcRegionOfExpr(e parser.Expr) int {
+	switch x := e.(type) {
+	case *parser.Identifier:
+		if id, ok := t.varRegionIDs[x.Value]; ok && id > 0 {
+			return id
+		}
+		// 非数组局部（值结构体/带载荷枚举等）在 fnVarScope 里登记了「声明作用域 region」，
+		// 这也正是它本体所在 region（struct.new 用 arenaRegionID 同源）。
+		if id, ok := t.fnVarScope[x.Value]; ok && id > 0 {
+			return id
+		}
+	case *parser.InfixExpr:
+		if x.Operator == "." {
+			return t.srcRegionOfExpr(x.Left)
+		}
+	case *parser.IndexExpr:
+		return t.srcRegionOfExpr(x.Left)
+	}
+	return t.topScopeRegionID()
+}
+
 // closeScopePush 作用域翻译完成、push 决策定型时调用（必须在 popDeclScope 之前）：
 // 若该层发射了 push，回填注册于此层的所有提前退出点（各需多弹一层 mark）。
 // 纯编译期回填——运行时只看到 Pops 准确的 region.release 序列。

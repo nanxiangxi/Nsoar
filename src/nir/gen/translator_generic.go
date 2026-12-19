@@ -491,6 +491,18 @@ func (t *Translator) sourceTypeName(nirType string) string {
 	case "f32":
 		return "f32"
 	}
+	// 带载荷枚举的 NIR 类型名是 `<Enum>_tagged`，而源码里写的是 `<Enum>`
+	// （`Enum` 带载荷时译者把类型名加 `_tagged` 后缀，见 enumTaggedTypeName）。
+	// 反查源码名必须剥掉这个后缀：否则泛型特化时 `M` 被填成 `Msg_tagged`，
+	// 语义层 `ResolveTypeName("Msg_tagged")` 查不到 → 回退 i64 →
+	// 「类型参数 'M' 的推断冲突: 先前推断为 'Msg_tagged'，此处为 'i64'」
+	// （递归/嵌套泛型里传一个带载荷的 Msg 就会炸）。
+	if strings.HasSuffix(nirType, "_tagged") {
+		base := strings.TrimSuffix(nirType, "_tagged")
+		if t.enumVariantOrder[base] != nil {
+			return base
+		}
+	}
 	return nirType // string/结构体/枚举/别名目标等原样传递
 }
 

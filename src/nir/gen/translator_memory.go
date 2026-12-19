@@ -312,7 +312,7 @@ func (t *Translator) promoteArenaArg(fn *nir.Function, block *nir.BasicBlock, ex
 		if t.isFieldValueHeapType(typ) {
 			if dt := t.cloneTypeFor(typ); !descIsLazy(dt) {
 				return t.emitArenaClone(block, val, arenaDesc{Type: dt, Promote: true, Pos: expr.GetPos(),
-					PromoteKind: kind}), true
+					PromoteKind: kind, SrcRegion: t.srcRegionOfExpr(e.Left)}), true
 			}
 		}
 	case *parser.InfixExpr:
@@ -333,7 +333,7 @@ func (t *Translator) promoteArenaArg(fn *nir.Function, block *nir.BasicBlock, ex
 		if t.isFieldValueHeapType(typ) && t.isMoveStructNIR(typ) {
 			if dt := t.cloneTypeFor(typ); !descIsLazy(dt) {
 				return t.emitArenaClone(block, val, arenaDesc{Type: dt, Promote: true, Pos: expr.GetPos(),
-					PromoteKind: kind}), true
+					PromoteKind: kind, SrcRegion: t.srcRegionOfExpr(e.Left)}), true
 			}
 		}
 	case *parser.CallExpr:

@@ -1,0 +1,79 @@
+// 设计来源: docs/开发流程/GUI/06-M1-实现进展.md（on_input 接线）
+// 设计要求: view! 的 <input>/on_input 真正接线——点击聚焦、输入进缓冲、调 on_input(新文本) 发 Msg、
+//           失焦、placeholder、退格按码点删
+// 判定点: 点击 input → 聚焦（App.ed.focus = id）；输入 "ab" → Frame 返回 Msg.SetName("ab")；
+//         退格删一个字符；点别处失焦；disabled 的 input 不聚焦
+// 回归点: on_input 是 Node 字段但 Frame/PlaceNodeS 从不读它（回调从未接线）
+package main
+impt "fmt"
+impt "soar"
+enum Msg
+{
+    SetName(s string)
+    Click
+}
+struct Model
+{
+    name string
+    disabledInput bool
+}
+impl Model
+{
+    fn self view() : soar.View<Msg>
+    {
+        r> view! {
+            <div class="root">
+                <input id="name" value={self.name} placeholder="type here" on_input={Msg.SetName} />
+                <button on_click={Msg.Click}>go</button>
+            </div>
+        }
+    }
+}
+fn main()
+{
+    val mut app := soar.NewApp(soar.AppOptions { style: "" })
+    app.cv.Resize(300, 100)
+    app.opened = true
+    app.win = soar.Window { handle: 1, width: 300, height: 100 }
+    val mut m := Model { name: "", disabledInput: false }
+    // 第一帧：点击 input（坐标 20,10）
+    app.inp.clicked = true
+    app.inp.click_x = 20
+    app.inp.click_y = 10
+    app.inp.mouse_x = 20
+    app.inp.mouse_y = 10
+    val msgs := soar.Frame<Msg>(app, m.view())
+    fmt.Println("focus=" + app.ed.focus + " n=" + fmt.ToString(msgs.len()))
+    // 第二帧：输入 "ab" → on_input("ab")
+    app.inp.clicked = false
+    app.inp.text = "ab"
+    val msgs2 := soar.Frame<Msg>(app, m.view())
+    fmt.Println("buf=" + app.ed.buffer + " n=" + fmt.ToString(msgs2.len()))
+    for msg in msgs2
+    {
+        match msg
+        {
+            Msg.SetName(s) => { fmt.Println("SetName=" + s) }
+            Msg.Click => { fmt.Println("Click") }
+        }
+    }
+    // 第三帧：退格
+    app.inp.text = ""
+    app.inp.backspace = true
+    val msgs3 := soar.Frame<Msg>(app, m.view())
+    for msg in msgs3
+    {
+        match msg
+        {
+            Msg.SetName(s) => { fmt.Println("Back=" + s) }
+            Msg.Click => { fmt.Println("Click") }
+        }
+    }
+    // 第四帧：点空白处（不在 input 内）→ 失焦
+    app.inp.backspace = false
+    app.inp.clicked = true
+    app.inp.click_x = 299
+    app.inp.click_y = 99
+    val msgs4 := soar.Frame<Msg>(app, m.view())
+    fmt.Println("focus2=[" + app.ed.focus + "] n=" + fmt.ToString(msgs4.len()))
+}
