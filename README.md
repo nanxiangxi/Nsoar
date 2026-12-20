@@ -4,7 +4,7 @@
 
 Nsoar 是一门静态类型、编译期内存安全的编程语言。语言的抽象层建立在物理内存之上：地址、指针、手动释放这些概念被整体消除，只留下值、数组、Map、结构体、字符串与它们的复制、移动；越界、悬垂、双重释放、泄漏与数据竞争在编译期被拒绝。
 
-- 官网与文档：[www.nsaor.cc](https://www.nsaor.cc)
+- 官网与文档：[www.nsoar.cc](https://www.nsoar.cc)
 - 编译器：Go 实现（`src/`），后端为 LLVM
 - 许可证：[MIT](LICENSE)
 
@@ -36,7 +36,7 @@ powershell -c "irm https://github.com/nanxiangxi/Nsoar/releases/latest/download/
 
 也可以从 [Releases](https://github.com/nanxiangxi/Nsoar/releases) 手动下载 `nsoar-v<version>-<platform>.zip`。安装脚本会把编译器解压到 `~/.nsoar` 并把 `bin/` 加入 PATH；重新打开终端后，直接执行 `nsoar` 即可。
 
-发布压缩包含编译器（`bin/`）、标准库源码（`pkg/std/`）与预编译运行时（`lib/runtime/<triple>/`，Rust 风格 sysroot）；运行时源码也内嵌在编译器里作为回退。压缩包**不包含** LLVM 工具链。安装脚本安装完成后会先检查：已有可用的 `clang` / `lld` / `llvm-ar` 就直接用（不重复安装）；没有才尝试自动安装（Linux 用系统包管理器，macOS 用 Xcode 命令行工具 / Homebrew，Windows 用 winget 安装 llvm-mingw）；自动安装失败再给出手动安装提示。安装后用 `nsoar doctor` 检查环境。详见[下载与安装](https://www.nsaor.cc/zh/download.html)。
+发布压缩包含编译器（`bin/`）、标准库源码（`pkg/std/`）与预编译运行时（`lib/runtime/<triple>/`，Rust 风格 sysroot）；运行时源码也内嵌在编译器里作为回退。压缩包**不包含** LLVM 工具链。安装脚本安装完成后会先检查：已有可用的 `clang` / `lld` / `llvm-ar` 就直接用（不重复安装）；没有才尝试自动安装（Linux 用系统包管理器，macOS 用 Xcode 命令行工具 / Homebrew，Windows 用 winget 安装 llvm-mingw）；自动安装失败再给出手动安装提示。安装后用 `nsoar doctor` 检查环境。详见[下载与安装](https://www.nsoar.cc/zh/download.html)。
 
 ## 第一个程序
 

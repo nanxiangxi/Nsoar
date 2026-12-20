@@ -77,4 +77,4 @@ curl -fsSIL https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v
 bash website/build.sh
 ```
 
-把 `website/dist/` 发布到静态托管（GitHub Pages）。`website/CNAME`（`www.nsaor.cc`）会随构建复制为 `dist/CNAME`。
+把 `website/dist/` 发布到静态托管（GitHub Pages）。`website/CNAME`（`www.nsoar.cc`）会随构建复制为 `dist/CNAME`。
