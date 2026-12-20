@@ -100,7 +100,16 @@ for plat in $PLATFORMS; do
     ( cd "$ROOT/src" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" "$GO" build -trimpath \
         -ldflags "-s -w -X Nsoar/module.BuildChannel=release" -o "$stage/bin/nsoar$ext" . )
 
-    cp -R "$ROOT/Nsoar/pkg/std" "$stage/pkg/std"
+    # 只打包标准库**源码**（.nsr 与 nsoar.mod）。直接 cp -R 会把本地 `nsoar std`
+    # 留下的 build-log-*/（.gitignore 忽略、体积大）一起塞进发布包。
+    while IFS= read -r -d '' f; do
+        case "$f" in
+            *.nsr|*nsoar.mod) ;;
+            *) continue ;;
+        esac
+        mkdir -p "$stage/$(dirname "$f")"
+        cp "$ROOT/Nsoar/$f" "$stage/$f"
+    done < <( cd "$ROOT/Nsoar" && find pkg/std -type f -print0 )
 
     # 预编译运行时（Rust 风格 sysroot）：NSOAR_RUNTIME_BUNDLES 下每个 <triple>/ 由
     # `nsoar runtime bundle --out <dir>/<triple>` 生成；按 triple 放进对应平台包。
