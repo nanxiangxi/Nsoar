@@ -273,7 +273,14 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 					t.optionElemSrcHint = savedOptSrc
 				} else if sl, isStructLit := stmt.Values[i].(*parser.StructLit); isStructLit &&
 					!t.isHandleType(t.structLitLookupName(sl)) &&
-					t.canStackStruct(name) {
+					t.canStackStruct(name) &&
+					// **区域继承函数里的局部值结构体不进栈**：返回路径会把它
+					// `clone_desc` 成静态堆本体（`r> s` 复制语义），而调用方按
+					// `Own=callee-region` 不释放 → 每轮泄漏一份本体
+					// （`fn mk(): S { val mut s := S{...}; s.a = ...; r> s }`
+					// 实测 30 万轮 32MB）。走 arena → 随返回 region 移交给
+					// 调用方作用域回收，与 `r> S{...}` 字面量同一处置。
+					!t.curFnInherited {
 					initVal = t.translateStructLitStack(fn, block, sl)
 					if initVal == nil { // 超限回退堆分配
 						initVal = t.translateExpr(fn, block, stmt.Values[i])
@@ -308,6 +315,17 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 					t.mapKeyHint = savedMapKeyHint
 					t.enumInstanceHint = savedEnumHint
 					t.intExprHint = savedIntHint
+					// 区域继承函数里的局部结构体字面量：translateStructLit 已
+					// 置 pendingArena 分配进本函数 arena。登记 arenaValDepth，
+					// 让 `r> s` 的 arenaExprDepth 识别它是 arena 值（跳过
+					// 「值结构体返回值复制」的 clone_desc —— 那份 clone 是
+					// 静态堆本体，调用方按 callee-region 不释放 → 每轮泄漏）。
+					if t.curFnInherited {
+						if _, isStructLit := stmt.Values[i].(*parser.StructLit); isStructLit {
+							t.arenaValDepth[name.Value] = len(t.declScopes) - 1
+							t.varRegion[name.Value] = true
+						}
+					}
 				}
 
 				// 如果表达式设置了 switchMergeBlock（如错误处理），切换到新块
@@ -485,8 +503,20 @@ func (t *Translator) translateVal(fn *nir.Function, block *nir.BasicBlock, stmt 
 			t.isBorrowedElemExpr(stmt.Values[i]) && t.isFieldValueHeapType(typ) &&
 			(rootInline || !t.borrowViewNoClone(name.GetID())) {
 			if dt := t.cloneTypeFor(typ); !descIsLazy(dt) {
-				initVal = t.emitArenaClone(block, initVal, arenaDesc{Type: dt})
-				clonedInit = true
+				// **内联值结构体**（字段全标量、槽内字节）：按值复制到栈槽。
+				// 走 `emitArenaClone` 会深克隆出一个独立堆本体，而值结构体
+				// 没有 drop → 每轮循环泄漏一份本体（`val csz := t.sizes[i]`
+				// 实测出现；soar 的 StBuild 命中，20k 帧 8MB→48MB）。
+				if dt.Inline {
+					if copied := t.emitValueStructCopy(block, initVal, typ); copied != nil {
+						initVal = copied
+						clonedInit = true
+					}
+				}
+				if !clonedInit {
+					initVal = t.emitArenaClone(block, initVal, arenaDesc{Type: dt})
+					clonedInit = true
+				}
 			}
 		}
 

@@ -1,0 +1,47 @@
+// 区域继承函数里的**局部结构体字面量**：`val mut s := S{...}; s.a = ...; r> s`。
+// 此前 s 走栈本体（OwnOnStack），return 处「值结构体返回值复制」把它
+// clone_desc 成静态堆本体，而调用方按 Own=callee-region 不释放 → 每轮泄漏
+// 一份本体（30 万轮 32MB）。修复：继承函数里局部结构体字面量走本函数
+// arena（`struct_arena_nz`），return 时跳过「值结构体返回值复制」。
+// 另含 arenaDescs 同型（`val mut st := DefaultStyle(); r> st`）。
+// 判定：8MB 上限下平内存。
+package main
+impt "fmt"
+
+struct Sz
+{
+    w i64
+    h i64
+}
+
+fn mk() : Sz
+{
+    val mut s := Sz { w: 1, h: 2 }
+    s.w = s.w + 1
+    r> s
+}
+
+struct Node
+{
+    name string
+}
+
+fn mkNode() : Node
+{
+    val mut n := Node { name: "a" }
+    r> n
+}
+
+fn main()
+{
+    val mut i := 0
+    val mut acc := 0
+    for i < 300000
+    {
+        val v := mk()
+        val t := mkNode()
+        acc = acc + v.w + t.name.len()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(acc))
+}

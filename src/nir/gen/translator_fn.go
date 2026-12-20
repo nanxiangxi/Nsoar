@@ -914,7 +914,7 @@ func (t *Translator) translateFunction(stmt *parser.FnStmt) {
 	// 继承函数的返回路径用 `region.transfer(fn_marker)` 把尾段移交给调用方，
 	// 不再靠「不 push」把整帧并进调用方（那会导致 mark 无法配对、深层作用域
 	// 无法按轮回收）。
-	inheritedFn := t.isFuncInherited != nil && t.isFuncInherited(fn.Name)
+	inheritedFn := t.fnIsInherited(fn.Name)
 	fn.Inherited = inheritedFn
 	savedCurFnInherited := t.curFnInherited
 	t.curFnInherited = inheritedFn

@@ -313,3 +313,97 @@ func TestOwnedAccountingTempArenaExempt(t *testing.T) {
 		}
 	}
 }
+
+// R5（fail-closed）：释放义务按**类型事实**推导，不采信语义层的 NeedDrop。
+//
+// 场景（2026-12-21 的真实泄漏）：区域继承函数返回含 `[]i64` 字段的结构体。
+// 语义层曾把 `NeedDrop` 判成 false（`dropTypeNeedsRelease` 只看「堆内容」，
+// 对纯标量元素数组返回 false）→ R1 的 `if !marker.NeedDrop { continue }`
+// 直接跳过整条变量 → 泄漏被静默放行（回退该修复后探针仍 rc=0）。
+//
+// R5 独立于 NeedDrop：类型的 DropType 说「含独立堆内容/容器本体」、变量
+// 又没被 move/捕获/借用、也没出现在任何释放点 → 报错。
+func TestOwnedAccountingTypeBasedCoverageIgnoresNeedDrop(t *testing.T) {
+	// 结构体含一个标量元素数组字段（本体是静态 region 的独立分配）。
+	arrDT := &core.DropType{Kind: core.DescArray, Elem: &core.DropType{Kind: core.DescScalar}}
+	treeDT := &core.DropType{Kind: core.DescStruct, Fields: []*core.DropType{arrDT}}
+
+	m := nir.NewModule("t")
+	fn := nir.NewFunction("f", "void")
+	b := fn.NewBlock("entry")
+	b.AddInst(&nir.ValDeclInst{Name: "t", Typ: "Tree"})
+	b.SetTerminator(&nir.ReturnInst{})
+	m.AddFunction(fn)
+
+	mm := semantic.NewMemoryMarkers()
+	id := core.NodeID(7)
+	mm.Set(id, &semantic.NodeMarker{
+		NodeID:   id,
+		VarName:  "t",
+		FuncName: "f",
+		// 关键：语义层判错成「不需要释放」。
+		NeedDrop:   false,
+		DropKind:   core.DropStruct,
+		DropType:   treeDT,
+		Ownership:  semantic.OwnInCalleeRegion,
+		OwnershipSet: true,
+	})
+	vs := VerifyOwnedAccounting(m, mm, nil)
+	found := false
+	for _, v := range vs {
+		if v.Var == "t" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("类型含容器本体但无任何释放点（NeedDrop=false 是语义层判错）→ R5 必须报错；得到 %v", vs)
+	}
+}
+
+// R5 不误报：类型不含独立堆内容（纯标量结构体）时无需释放点。
+func TestOwnedAccountingTypeBasedCoverageScalarStructExempt(t *testing.T) {
+	scalarDT := &core.DropType{Kind: core.DescScalar}
+	pointDT := &core.DropType{Kind: core.DescStruct, Fields: []*core.DropType{scalarDT}}
+
+	m := nir.NewModule("t")
+	fn := nir.NewFunction("f", "void")
+	b := fn.NewBlock("entry")
+	b.AddInst(&nir.ValDeclInst{Name: "p", Typ: "Point"})
+	b.SetTerminator(&nir.ReturnInst{})
+	m.AddFunction(fn)
+
+	mm := semantic.NewMemoryMarkers()
+	id := core.NodeID(8)
+	mm.Set(id, &semantic.NodeMarker{
+		NodeID: id, VarName: "p", FuncName: "f",
+		DropType: pointDT, Ownership: semantic.OwnOnStack, OwnershipSet: true,
+	})
+	for _, v := range VerifyOwnedAccounting(m, mm, nil) {
+		if v.Var == "p" {
+			t.Fatalf("纯标量结构体不应报 R5：%v", v)
+		}
+	}
+}
+
+// R5 不误报：已 move 的变量（所有权在接收方）不要求释放点。
+func TestOwnedAccountingTypeBasedCoverageMovedExempt(t *testing.T) {
+	arrDT := &core.DropType{Kind: core.DescArray, Elem: &core.DropType{Kind: core.DescScalar}}
+	m := nir.NewModule("t")
+	fn := nir.NewFunction("f", "void")
+	b := fn.NewBlock("entry")
+	b.AddInst(&nir.ValDeclInst{Name: "xs", Typ: "[]i64"})
+	b.SetTerminator(&nir.ReturnInst{})
+	m.AddFunction(fn)
+
+	mm := semantic.NewMemoryMarkers()
+	id := core.NodeID(9)
+	mm.Set(id, &semantic.NodeMarker{
+		NodeID: id, VarName: "xs", FuncName: "f",
+		DropType: arrDT, IsMoved: true, DropReason: semantic.DropMove,
+	})
+	for _, v := range VerifyOwnedAccounting(m, mm, nil) {
+		if v.Var == "xs" {
+			t.Fatalf("已 move 的变量不应报 R5：%v", v)
+		}
+	}
+}

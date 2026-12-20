@@ -24,6 +24,7 @@
 package semantic
 
 import (
+	"Nsoar/core"
 	"Nsoar/parser"
 	"strings"
 )
@@ -55,7 +56,7 @@ func (a *Analyzer) computeMutParamEscapes() {
 			if idx >= len(flags) || !flags[idx] {
 				continue
 			}
-			esc[idx] = mutParamStoredOut(entry.stmt.Body, p.Name.Value)
+			esc[idx] = a.mutParamStoredOut(entry.stmt.Body, p.Name.Value)
 		}
 		a.mutParamEscapes[name] = esc
 	}
@@ -147,13 +148,31 @@ func (a *Analyzer) MutParamEscapes(funcName string, index int) bool {
 			return true
 		}
 	}
+	// **本文件私有函数**（小写开头的包级函数，05_naming.md §4）：登记键是
+	// 带文件哈希的内部唯一名 `pkg._f<hash>_name`（见 core.FilePrivateQualifiedName）。
+	// 调用点在同文件内写的是裸短名（`CssApplyDecl(...)`）——上面四种查法
+	// 全部落空 → 返回保守值 true → 每次调用都判「逃出」→ 调用点插晋升
+	// 克隆（soar Frame 循环实测每帧深克隆整份 CssSheet：8MB→32MB/20k 帧）。
+	// 与 mutParamFlags 的同款兜底（那里是同一缺陷在效果表上的表现）。
+	if a.currentFile != "" {
+		if esc, ok := a.mutParamEscapes[core.FilePrivateQualifiedName(a.currentPkg, a.currentFile, funcName)]; ok {
+			if index >= 0 && index < len(esc) {
+				return esc[index]
+			}
+			return true
+		}
+	}
 	return true
 }
 
 // mutParamStoredOut 扫描函数体，判断 named 这个 mut 形参是否被**整体存出**：
 // 整体别名、赋值右值整体、入容器/结构体字面量、整体返回、闭包捕获。
 // 只做字段读写/方法调用/读字段 → 不算存出（原地借用）。
-func mutParamStoredOut(body *parser.BlockStmt, named string) bool {
+//
+// 例外：把 named 整体当作实参传给**被调方的 mut 形参**（可变借用）不算
+// 存出——借用语义双向一致，被调方也不接管所有权；真正的逃出由传递闭包
+// 取被调方的结论。
+func (a *Analyzer) mutParamStoredOut(body *parser.BlockStmt, named string) bool {
 	found := false
 	var walk func(e parser.Expr)
 	var walkStmt func(s parser.Stmt)
@@ -216,9 +235,18 @@ func mutParamStoredOut(body *parser.BlockStmt, named string) bool {
 				walk(v)
 			}
 		case *parser.CallExpr:
-			for _, arg := range x.Args {
+			for ai, arg := range x.Args {
 				if isNamed(arg) {
-					// 作为普通函数实参整体传出：可能被存起来 → 保守算逃出
+					// 传给**被调方的 mut 形参**（可变借用）时不算逃出：
+					// 借用语义下被调方同样不接管所有权。是否真的逃出由
+					// 传递闭包（mutParamPassedToEscapingMut）取被调方的结论。
+					// 一律判逃出会让整条 mut 调用链（css.nsr 的
+					// CssResolveVar → CssApplyDecl → ResolveStyle0 → ResolveStyle
+					// 的 `mut sheet CssSheet`）全部判逃出 → 每帧深克隆整份
+					// CssSheet（soar Frame 循环实测每帧 +1~4KB，20k 帧 8MB→32MB）。
+					if a != nil && a.argIsMutParam(x.Func, ai) {
+						continue
+					}
 					found = true
 					return
 				}
@@ -548,6 +576,64 @@ func (a *Analyzer) callMutParamEscapes(fnExpr parser.Expr, argIndex int) bool {
 			qual := lid.Value + "." + right.Value
 			if a.IsMutParam(qual, argIndex) {
 				return a.MutParamEscapes(qual, argIndex)
+			}
+		}
+	}
+	return false
+}
+
+// argIsMutParam 判断调用 `fnExpr(argIndex)` 的这一位实参是否对应
+// **被调方的 mut 形参**（可变借用）。used by mutParamStoredOut：
+// 传给 mut 形参不算「整体存出」。
+//
+// 名字匹配走 mutParamFlags 的后缀兜底（表键是 `soar.CssApplyDecl` 这类
+// 包限定名，调用点写的是裸名 `CssApplyDecl`；直接 IsMutParam(裸名) 会
+// 落空 → 仍被判逃出 → 整条链每帧克隆整份 CssSheet）。
+func (a *Analyzer) argIsMutParam(fnExpr parser.Expr, argIndex int) bool {
+	switch f := fnExpr.(type) {
+	case *parser.Identifier:
+		name := f.Value
+		// 泛型调用带显式类型实参（`StBuild<M>(...)`）→ 表键无 `<...>`。
+		if i := strings.IndexByte(name, '<'); i > 0 {
+			name = name[:i]
+		}
+		if a.IsMutParam(name, argIndex) {
+			return true
+		}
+		// 包限定表键兜底（裸名 ↔ `pkg.name`）
+		return a.isMutParamBySuffix(name, argIndex)
+	case *parser.InfixExpr:
+		if f.Operator != "." {
+			return false
+		}
+		right, ok := f.Right.(*parser.Identifier)
+		if !ok {
+			return false
+		}
+		lid, ok := f.Left.(*parser.Identifier)
+		if !ok {
+			return false
+		}
+		// 方法：实参下标含 self 偏移
+		if tn, ok2 := a.localTypeOf(lid.Value); ok2 && tn != "" {
+			if a.IsMutParam(tn+"."+right.Value, argIndex+1) {
+				return true
+			}
+		}
+		// 包限定函数 pkg.f(...)
+		return a.IsMutParam(lid.Value+"."+right.Value, argIndex)
+	}
+	return false
+}
+
+// isMutParamBySuffix 按「表键以 `.name` 结尾」查 mut 形参表（裸名调用点
+// 对包限定表键的兜底；与 MutParamEscapes 的后缀扫描同规则）。
+func (a *Analyzer) isMutParamBySuffix(name string, argIndex int) bool {
+	for key, flags := range a.mutParams {
+		if len(key) > len(name) && key[len(key)-len(name)-1] == '.' &&
+			key[len(key)-len(name):] == name {
+			if argIndex >= 0 && argIndex < len(flags) {
+				return flags[argIndex]
 			}
 		}
 	}

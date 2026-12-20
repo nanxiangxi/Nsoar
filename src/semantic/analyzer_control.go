@@ -417,6 +417,9 @@ func (a *Analyzer) analyzeFor(stmt *parser.ForStmt) {
 			Pos:       stmt.IndexVar.GetPos(),
 		})
 		a.bc.RegisterVariable(stmt.IndexVar.Value, stmt.IndexVar.GetID(), stmt.IndexVar.GetPos())
+		if st := a.bc.GetVariableState(stmt.IndexVar.Value); st != nil {
+			st.IterVar = true
+		}
 		a.markers.MarkAllocWithName(stmt.IndexVar.GetID(), stmt.IndexVar.Value)
 	}
 
@@ -458,15 +461,33 @@ func (a *Analyzer) analyzeFor(stmt *parser.ForStmt) {
 
 		// 注册到借用检查器
 		a.bc.RegisterVariable(stmt.IterVar.Value, stmt.IterVar.GetID(), stmt.IterVar.GetPos())
+		// 迭代变量每轮**重新绑定**：它不算「循环外声明的持久变量」，
+		// 循环内消费它（`for c in xs { consume(c) }`）不该报「循环内转移
+		// 循环外声明的变量」。
+		if st := a.bc.GetVariableState(stmt.IterVar.Value); st != nil {
+			st.IterVar = true
+		}
 
 		// 标记分配
 		a.markers.MarkAllocWithName(stmt.IterVar.GetID(), stmt.IterVar.Value)
 
 		// §9.1 V4b：遍历区域所有者元素时，迭代变量是**借用视图**（不复制、
 		// 不拥有），宿主是词法可见的集合变量；体内破坏性改写宿主 → 错误。
+		//
+		// 遍历表达式可以是**字段链**（`for c in n.next`）或下标式
+		// （`for c in m[k].xs`）：此时宿主取最外层根变量（与 decl.go 的
+		// 借用视图绑定同一规则）。只认裸标识符会让这类迭代变量退化成
+		// 「拥有型」——一旦循环体把它交给消费型形参（`consume(c)`，被调方
+		// 内部 move 了形参字段），S8 就报 L3「借用/非拥有值被作为拥有型
+		// 实参交出」，而它其实应当是「按值物化一份副本」的借用视图。
 		host := ""
 		if id, ok := stmt.IterExpr.(*parser.Identifier); ok {
 			host = id.Value
+		}
+		if host == "" && stmt.IterExpr != nil {
+			if root := rootIdentifier(stmt.IterExpr); root != nil {
+				host = root.Value
+			}
 		}
 		if host != "" && varType != nil && a.isMoveType(varType) {
 			if st := a.bc.GetVariableState(stmt.IterVar.Value); st != nil {

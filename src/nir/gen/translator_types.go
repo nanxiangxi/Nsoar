@@ -1072,6 +1072,43 @@ func (t *Translator) heapDropTypeFor(typ string) *core.DropType {
 	return &cp
 }
 
+// fnIsInherited 判断一个 **NIR 函数名**（可能是泛型特化名 `Frame_Msg` /
+// `mk_i64`、`_dyn` 变体等）是否对应区域继承函数。
+//
+// 语义层 `IsFuncInherited` 只登记**源码名**（`Frame` / `mk`）：特化名直接
+// 查必然落空 → 特化体被当成普通函数（`arr.new` 静态分配、不 region.transfer），
+// 而调用点按语义标记 `Own=callee-region` 不释放 → 每帧泄漏一个数组
+// （soar 的 `Frame<M>` 实测 20k 帧 8MB→20MB）。
+//
+// 归一化顺序：fnSourceNames 映射 → 去 `_dyn` → 去包前缀 → 源码名。
+func (t *Translator) fnIsInherited(name string) bool {
+	if t.isFuncInherited == nil || name == "" {
+		return false
+	}
+	if t.isFuncInherited(name) {
+		return true
+	}
+	if src := t.fnSourceNames[name]; src != "" && t.isFuncInherited(src) {
+		return true
+	}
+	if strings.HasSuffix(name, "_dyn") {
+		if t.isFuncInherited(strings.TrimSuffix(name, "_dyn")) {
+			return true
+		}
+	}
+	// 带类型实参的调用名（`Frame<Msg>`）
+	if i := strings.IndexByte(name, '<'); i > 0 {
+		if t.isFuncInherited(name[:i]) {
+			return true
+		}
+	}
+	// 包限定名：试最后一段
+	if i := strings.LastIndex(name, "."); i >= 0 && t.isFuncInherited(name[i+1:]) {
+		return true
+	}
+	return false
+}
+
 // calleeInherited 该调用表达式的被调方是否是**区域继承函数**（返回值本体在
 // 调用方 arena 帧里，随 region 回收，调用方不得单独释放）。无法解析函数名时
 // 返回 false（按独立堆值对待）——S8 会在证不出归宿时报错，不会静默泄漏。
@@ -1083,13 +1120,7 @@ func (t *Translator) calleeInherited(call *parser.CallExpr) bool {
 	if name == "" {
 		return false
 	}
-	if t.isFuncInherited(name) {
-		return true
-	}
-	if i := strings.LastIndex(name, "."); i >= 0 && t.isFuncInherited(name[i+1:]) {
-		return true
-	}
-	return false
+	return t.fnIsInherited(name)
 }
 
 // tempDisposeDesc 临时拥有型值（堆/静态表示）的析构描述：dropTypeOfTemp 按

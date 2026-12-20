@@ -36,10 +36,12 @@ impl Model
     {
         r> view! {
             <window class="window"
-             title="中文测试" width={480} height={320} x={120} y={80}
-              frameless={true}
+              title="中文测试" width={480} height={320} x={120} y={80}
+              name="测试窗口1"
+              frameless={false}
               resizable={true}
               always_on_top={false}
+              transparent={false}
               min_width={320} min_height={220}>
                 <div class="root">
                     <label class="title">Nsoar GUI</label>
@@ -90,7 +92,9 @@ fn main()
             break
         }
         app.Present()
-        soar.SleepMs(16)
+        // 空闲阻塞：有新事件才画下一帧（静止时进程 0 CPU）。
+        // 要动画/定时刷新就换成 app.WaitEvents(16)（≤60FPS 的带睡眠轮询）。
+        app.WaitEvents(-1)
     }
     app.Close()
 }

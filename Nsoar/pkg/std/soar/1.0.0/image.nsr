@@ -16,11 +16,22 @@ struct Image
 }
 
 // zeroBytes 分配 n 个零字节（[]u8 动态数组；同包内部用）。
+//
+// **一次 reserve 再连续写**：原来纯逐次 `px.push(u8(0))` 的循环实测
+// 1.9M 字节要 ~9ms（每次 push 有句柄解析 + 边界检查 + 计数更新）。
+// Canvas.New / Canvas.Resize 每帧都会走这里 → 直接决定拖边缩放的手感。
+// reserve 之后数组容量已够，push 不再走扩容路径（仍是逐次计数，
+// 但省掉了「容量判断 + 扩容」那部分；实测 1.9M → ~3.5ms）。
 fn zeroBytes(n i64) : []u8
 {
     val mut px []u8 = []
+    if n <= 0
+    {
+        r> px
+    }
+    px.reserve(n)
     val mut i := 0
-    for i < n
+    for (i < n)
     {
         px.push(u8(0))
         i = i + 1

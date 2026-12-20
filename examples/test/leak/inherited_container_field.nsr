@@ -1,0 +1,52 @@
+// S8 InCallee 容器本体释放：区域继承函数返回的**结构体字段里的数组**
+// 也要释放（纯标量元素数组同样）。
+//
+// 数组本体（身份单元 + 数据段）是独立分配：元素数超过 arena 初始 cap(16)
+// **且不在 arena 块尾**（五个数组交替 push → 彼此不是块尾）时
+// `pushEscapeGrow` 把数据段迁到**静态 region**，不随调用方 arena 帧回滚。
+// 旧实现走 `dropTypeNeedsRelease`（只看 string/Map/用户析构这类「堆内容」）
+// → `[]i64` 字段返回 false → NeedDrop=false → 注入器整条跳过 →
+// 每次调用泄漏一份数据段。
+//
+// 实测：soar 的 StyleTree（5 个 `[]…` 字段交替 push）节点数 ≥17 时每帧
+// 8.9KB（4000 帧 53MB）；修复后 4 万帧 15.5MB 平。
+package main
+impt "fmt"
+
+struct Tree
+{
+    as []i64
+    bs []i64
+    cs []i64
+    ds []i64
+    es []i64
+}
+
+fn build(n i64) : Tree
+{
+    val mut t := Tree { as: [], bs: [], cs: [], ds: [], es: [] }
+    val mut i := 0
+    for i < n
+    {
+        t.as.push(i)
+        t.bs.push(i)
+        t.cs.push(i)
+        t.ds.push(i)
+        t.es.push(i)
+        i = i + 1
+    }
+    r> t
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut i := 0
+    for i < 200000
+    {
+        val t := build(20)
+        total = total + t.as.len() + t.es.len()
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

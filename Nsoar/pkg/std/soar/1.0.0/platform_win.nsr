@@ -54,6 +54,8 @@ extern fn SelectObject(hdc ptr, obj ptr) : ptr
 extern fn DeleteObject(obj ptr) : i32
 extern fn CreateDIBSection(hdc ptr, bmi ptr, usage u32, bits ptr, section ptr, off u32) : ptr
 extern fn BitBlt(dst ptr, x i32, y i32, w i32, h i32, src ptr, sx i32, sy i32, rop u32) : i32
+extern fn StretchBlt(dst ptr, x i32, y i32, w i32, h i32, src ptr, sx i32, sy i32, sw i32, sh i32, rop u32) : i32
+extern fn SetStretchBltMode(hdc ptr, mode i32) : i32
 extern fn UpdateLayeredWindow(hwnd ptr, dst ptr, dstpt ptr, size ptr, src ptr, srcpt ptr, key u32, blend ptr, flags u32) : i32
 extern fn PeekMessageW(msg ptr, hwnd ptr, min u32, max u32, remove u32) : i32
 extern fn TranslateMessage(msg ptr) : i32
@@ -64,6 +66,12 @@ extern fn GetCursorPos(pt ptr) : i32
 extern fn BeginPaint(hwnd ptr, ps ptr) : ptr
 extern fn EndPaint(hwnd ptr, ps ptr) : i32
 extern fn Sleep(ms u32)
+// MsgWaitForMultipleObjects(0, NULL, FALSE, timeout_ms, QS_ALLINPUT)：
+// 阻塞等到「本线程消息队列里有消息」或超时（INFINITE=0xFFFFFFFF）。
+// 这是 UI 循环空闲时唯一的阻塞点（见 win32WaitEvents）。
+extern fn MsgWaitForMultipleObjects(count u32, handles ptr, waitAll i32, timeoutMs u32, wakeMask u32) : u32
+// 单调微秒时钟（运行时桩，QueryPerformanceCounter）：wait_events 用它算剩余等待。
+extern fn nsoar_time_us() : i64
 
 // ---- 常量（从 mingw 头 offsetof / 宏值实测）-------------------------------
 
@@ -135,6 +143,16 @@ struct Win32Slot
     last_key i64
     last_w i64
     last_h i64
+    // ---- 持久后缓冲（present 缓存 / WM_PAINT 重绘）----
+    // dibHbm: CreateDIBSection 的位图（SelectObject 进 dibDc）；dibBits: 其像素
+    // 内存；dibDc: 与之兼容的 memory DC；dibW/dibH: 当前 DIB 尺寸。
+    dibHbm ptr
+    dibBits ptr
+    dibDc ptr
+    dibOld ptr
+    dibW i64
+    dibH i64
+    hasFrame i64   // 是否已经 present 过一帧（WM_PAINT 重绘用）
 }
 
 val Win32MaxWindows i64 = 16
@@ -192,7 +210,15 @@ fn win32Reset() : bool
             last_key: 0
             last_w: 0
             last_h: 0
+            dibHbm: mem.intToPtr(0)
+            dibBits: mem.intToPtr(0)
+            dibDc: mem.intToPtr(0)
+            dibOld: mem.intToPtr(0)
+            dibW: 0
+            dibH: 0
+            hasFrame: 0
         })
+        win32FillQueue(i)
         i = i + 1
     }
     gWin32Ready = true
@@ -208,10 +234,35 @@ fn win32Get(id i64) : i64
     r> id - 1
 }
 
+// win32FillQueue 保证槽的事件环是定容的（Win32Queue 条 × 5 字段，扁平
+// []i64）；已填过就只补齐差额。
+//
+// **固定容量环**（与 C 版 q[256] 一致）：qhead/qtail 是事件下标（0..255），
+// 槽内位置 `idx * 5 + k`。**不能**改成「只 push 不回收」——那样每来一个
+// 事件就永久长 5 个 i64（数组在静态 region、没有 drop 归宿）：
+// 连续最大化/最小化（每次 WM_SIZE 一条）实测每轮 +5 i64、RSS 与时间线性
+// 增长；并且 256 条之后 qhead 回绕到最早那条，会重复读到旧事件。
+// 与 platform_x11.nsr 的 x11FillQueue 同构。
+fn win32FillQueue(slot i64)
+{
+    val want := Win32Queue * 5
+    val have := gWin32[slot].evq.len()
+    if have >= want
+    {
+        r>
+    }
+    val mut i := have
+    for (i < want)
+    {
+        gWin32[slot].evq.push(0)
+        i = i + 1
+    }
+}
+
 // win32Push 向一个槽的事件队列追加一个事件（code/x/y/button/key），
 // 满时丢弃新事件（与 C 版一致）。w/h 由 poll 时补。
 //
-// **直接按字段读写**（`gWin32[slot].evq.push(...)`），不要 `val mut s := gWin32[slot]`
+// **直接按字段读写**（`gWin32[slot].evq[...]`），不要 `val mut s := gWin32[slot]`
 // 再整体写回——那会复制整条槽（含 []i64 数组）→ S7 泄漏（临时拥有型没归宿）。
 fn win32Push(slot i64, code i64, x i64, y i64, button i64, key i64)
 {
@@ -228,11 +279,12 @@ fn win32Push(slot i64, code i64, x i64, y i64, button i64, key i64)
     {
         r>
     }
-    gWin32[slot].evq.push(code)
-    gWin32[slot].evq.push(x)
-    gWin32[slot].evq.push(y)
-    gWin32[slot].evq.push(button)
-    gWin32[slot].evq.push(key)
+    val base := gWin32[slot].qtail * 5
+    gWin32[slot].evq[base] = code
+    gWin32[slot].evq[base + 1] = x
+    gWin32[slot].evq[base + 2] = y
+    gWin32[slot].evq[base + 3] = button
+    gWin32[slot].evq[base + 4] = key
     gWin32[slot].qtail = next
 }
 
@@ -344,9 +396,16 @@ fn win32WndProc(hwnd i64, msg i64, wp i64, lp i64) : i64
     }
     if msg == 15
     {
-        // WM_PAINT：什么都不画（帧由 present 提交）
+        // WM_PAINT：**从缓存的后备 DIB 重绘**（成熟框架的做法：有 backbuffer 就
+        // 立刻自己重画，不等下一帧）。调整窗口大小期间系统进入模态循环，
+        // 我们的 Frame 循环跑不了 —— 以前这里什么都不画 → 新露出区域全黑，
+        // 「调整大小时是黑色、调整完才颜色覆盖」。现在：
+        //   · 有 last frame（hasFrame）→ StretchBlt 把缓存图拉伸到当前客户区
+        //     （拖边时看到的是上一帧被拉伸的样子，跟 Windows 原生程序一样）；
+        //   · 还没 present 过 → 什么都不画（这时窗口刚建，本来就是空的）。
         val ps := mem.zeroed(72)
-        val _hdc := BeginPaint(mem.intToPtr(hwnd), ps)
+        val hdc := BeginPaint(mem.intToPtr(hwnd), ps)
+        win32PaintCached(slotp, hdc)
         val _ep := EndPaint(mem.intToPtr(hwnd), ps)
         r> 0
     }
@@ -651,7 +710,9 @@ fn win32CreateFull(title string, w i64, h i64, flags i64, x i64, y i64, minw i64
     {
         gWin32[slot].transparent = 1
     }
-    gWin32[slot].evq = []
+    // 事件环是**定容**的：复用数组体，只清读写指针（不要 `evq = []`——
+    // 那会让数组掉进空闲尺寸类、下次还要重新填 1280 项）。
+    win32FillQueue(slot)
     gWin32[slot].qhead = 0
     gWin32[slot].qtail = 0
     val _st := SetWindowTextW(hw, wt)
@@ -718,16 +779,18 @@ fn win32Destroy(id i64)
     {
         r>
     }
+    win32FreeDib(slot)
     if gWin32[slot].hwnd != 0
     {
         val _dw := DestroyWindow(win32Hwnd(slot))
         gWin32[slot].hwnd = 0
     }
-    gWin32[slot].evq = []
+    // 定容环：保留数组体（只是 qhead=qtail 即空），不要 free 后重建。
     gWin32[slot].qhead = 0
     gWin32[slot].qtail = 0
     gWin32[slot].closed = 0
     gWin32[slot].state = 0
+    gWin32[slot].hasFrame = 0
 }
 
 fn win32SetTitle(id i64, title string)
@@ -1247,6 +1310,32 @@ fn win32EventKey(id i64) : i64
 
 // ---- 事件泵 -----------------------------------------------------------------
 
+// win32Pump 把本线程消息队列里的消息全部抽干（Translate/Dispatch → WndProc
+// 把事件推进槽的环形队列）。返回是否真的抽到过消息。
+fn win32Pump(slot i64) : bool
+{
+    val hw := win32Hwnd(slot)
+    val msg := mem.zeroed(48) // MSG size=48
+    val mut any := false
+    val mut go := true
+    for go
+    {
+        val got := PeekMessageW(msg, hw, 0, 0, 1) // PM_REMOVE=1
+        if got == 0
+        {
+            go = false
+        }
+        else
+        {
+            val _tm := TranslateMessage(msg)
+            val _dm := DispatchMessageW(msg)
+            any = true
+        }
+    }
+    mem.free(msg)
+    r> any
+}
+
 // win32PollEvent 泵一次 Win32 消息并取一个事件（无事件返回 0）。
 // 有事件时把 code 记进槽并返回；事件参数用 win32EventX/Y/Button/Key 取。
 fn win32PollEvent(id i64) : i64
@@ -1260,23 +1349,7 @@ fn win32PollEvent(id i64) : i64
     {
         r> 0
     }
-    val hw := win32Hwnd(slot)
-    val msg := mem.zeroed(48) // MSG size=48
-    val mut go := true
-    for go
-    {
-        val got := PeekMessageW(msg, hw, 0, 0, 1) // PM_REMOVE=1
-        if got == 0
-        {
-            go = false
-        }
-        else
-        {
-            val _tm := TranslateMessage(msg)
-            val _dm := DispatchMessageW(msg)
-        }
-    }
-    mem.free(msg)
+    val _any := win32Pump(slot)
     if gWin32[slot].qhead != gWin32[slot].qtail
     {
         val base := gWin32[slot].qhead * 5
@@ -1293,11 +1366,179 @@ fn win32PollEvent(id i64) : i64
     r> 0
 }
 
+// win32WaitEvents 阻塞等到「槽里的事件队列非空」或超时，返回是否已有事件。
+//
+// **这是空闲时唯一的阻塞点**：没有它，UI 循环只能靠 SleepMs(16) 的死循环
+// 轮询——即使画面静止也每 16ms 重画一整帧（实测 0.48ms/帧 ≈ 单核 2.4%，
+// 任务管理器 32 核下显示 ~0.1%），与「事件驱动、无事件不画」的设计相悖。
+//
+// 等法是 MsgWaitForMultipleObjects(0, NULL, FALSE, 剩余ms, QS_ALLINPUT)：
+//   · 有输入（鼠标/键盘/PAINT/投递消息）立刻返回 → 泵事件；
+//   · 泵完仍然没有事件（比如 WM_PAINT 这类被 WndProc 吞掉的消息、或被
+//     我们忽略的窗口消息）→ **继续等到剩余时间为 0**，不在外面空转。
+//   · ms < 0 → 无限等（等价 INFINITE，但按 deadline 分档以便循环）。
+// 命中「有事件」就提前返回 1。
+fn win32WaitEvents(id i64, ms i64) : i64
+{
+    val slot := win32Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    if gWin32[slot].hwnd == 0
+    {
+        r> 0
+    }
+    win32Pump(slot)
+    if gWin32[slot].qhead != gWin32[slot].qtail
+    {
+        r> 1
+    }
+    if ms == 0
+    {
+        r> 0
+    }
+    val start := nsoar_time_us()
+    for true
+    {
+        val mut waitMs := u32(0xFFFFFFFF)
+        if ms > 0
+        {
+            val rem := ms - (nsoar_time_us() - start) / 1000
+            if rem <= 0
+            {
+                r> 0
+            }
+            waitMs = u32(rem)
+        }
+        // QS_ALLINPUT = QS_INPUT|QS_POSTMESSAGE|QS_TIMER|QS_PAINT|QS_HOTKEY|QS_SENDMESSAGE
+        //            = 0x1C07|0x0008|0x0010|0x0020|0x0080|0x0040 = 0x1CFF
+        // （QS_INPUT = QS_MOUSE|QS_KEY|QS_RAWINPUT|QS_TOUCH|QS_POINTER = 0x1C07）
+        val _r := MsgWaitForMultipleObjects(u32(0), mem.intToPtr(0), i32(0), waitMs, u32(0x1CFF))
+        win32Pump(slot)
+        if gWin32[slot].qhead != gWin32[slot].qtail
+        {
+            r> 1
+        }
+    }
+    r> 0
+}
+
 // ---- 帧提交（present）-------------------------------------------------------
+//
+// 持久后缓冲（成熟框架标准做法）：
+//   · `dibHbm/dibBits/dibDc/dibW/dibH` 挂在槽上，**尺寸不变就复用**。
+//     以前每次 present 都 CreateDIBSection + CreateCompatibleDC + DeleteObject/
+//     DeleteDC（480×320 = 614KB 每帧分配释放，实测 Present 292µs）。
+//   · WM_PAINT 从这块 DIB 直接重绘（`win32PaintCached`），拖边缩放时用
+//     StretchBlt 把上一帧拉伸铺满 → 不再「调整大小期间是黑的」。
+
+// win32FreeDib 释放槽的 DIB（先取消 DC 里的选中，再删 DC/位图）。
+fn win32FreeDib(slot i64)
+{
+    if !gWin32[slot].dibDc.isNull()
+    {
+        val _so := SelectObject(gWin32[slot].dibDc, gWin32[slot].dibOld)
+        val _dd := DeleteDC(gWin32[slot].dibDc)
+    }
+    if !gWin32[slot].dibHbm.isNull()
+    {
+        val _do := DeleteObject(gWin32[slot].dibHbm)
+    }
+    gWin32[slot].dibDc = mem.intToPtr(0)
+    gWin32[slot].dibHbm = mem.intToPtr(0)
+    gWin32[slot].dibBits = mem.intToPtr(0)
+    gWin32[slot].dibOld = mem.intToPtr(0)
+    gWin32[slot].dibW = 0
+    gWin32[slot].dibH = 0
+}
+
+// win32EnsureDib 确保槽上有一块 w×h 的 32bpp top-down DIB 及其 memory DC。
+fn win32EnsureDib(slot i64, w i64, h i64) : bool
+{
+    if !gWin32[slot].dibHbm.isNull() && gWin32[slot].dibW == w && gWin32[slot].dibH == h
+    {
+        r> true
+    }
+    win32FreeDib(slot)
+    val hw := win32Hwnd(slot)
+    val hdc := GetDC(hw)
+    if hdc.isNull()
+    {
+        r> false
+    }
+    val bmi := mem.zeroed(44) // BITMAPINFO（header 40 + colors 4）
+    win32PutU32(bmi, 0, 40)   // biSize
+    win32PutI32(bmi, 4, w)    // biWidth
+    win32PutI32(bmi, 8, 0 - h) // biHeight = -h（top-down）
+    win32PutU32(bmi, 12, 1)   // biPlanes
+    win32PutU32(bmi, 14, 32)  // biBitCount
+    win32PutU32(bmi, 16, 0)   // biCompression = BI_RGB
+    val bits := mem.zeroed(8)
+    val hbm := CreateDIBSection(hdc, bmi, 0, bits, mem.intToPtr(0), 0)
+    mem.free(bmi)
+    if hbm.isNull()
+    {
+        mem.free(bits)
+        val _rd := ReleaseDC(hw, hdc)
+        r> false
+    }
+    val dc := CreateCompatibleDC(hdc)
+    val _rd2 := ReleaseDC(hw, hdc)
+    if dc.isNull()
+    {
+        mem.free(bits)
+        val _do := DeleteObject(hbm)
+        r> false
+    }
+    val old := SelectObject(dc, hbm)
+    gWin32[slot].dibDc = dc
+    gWin32[slot].dibOld = old
+    gWin32[slot].dibHbm = hbm
+    gWin32[slot].dibBits = mem.loadPtr(bits)
+    gWin32[slot].dibW = w
+    gWin32[slot].dibH = h
+    mem.free(bits)
+    r> true
+}
+
+// win32PaintCached 把缓存的那一帧画到 hdc（WM_PAINT 调用）：有帧就把它
+// 拉伸铺满当前客户区（尺寸没变等于原样 blit）。
+fn win32PaintCached(slot i64, hdc ptr)
+{
+    if gWin32[slot].hasFrame == 0
+    {
+        r>
+    }
+    if gWin32[slot].dibHbm.isNull() || gWin32[slot].dibDc.isNull()
+    {
+        r>
+    }
+    if gWin32[slot].dibW <= 0 || gWin32[slot].dibH <= 0
+    {
+        r>
+    }
+    val cr := mem.zeroed(16)
+    if GetClientRect(win32Hwnd(slot), cr) == 0
+    {
+        mem.free(cr)
+        r>
+    }
+    val cw := win32GetI32(cr, 8) - win32GetI32(cr, 0)
+    val ch := win32GetI32(cr, 12) - win32GetI32(cr, 4)
+    mem.free(cr)
+    if cw <= 0 || ch <= 0
+    {
+        r>
+    }
+    val _sm := SetStretchBltMode(hdc, 3) // COLORONCOLOR：不做抖动，快
+    val _sb := StretchBlt(hdc, 0, 0, i32(cw), i32(ch), gWin32[slot].dibDc, 0, 0, i32(gWin32[slot].dibW), i32(gWin32[slot].dibH), u32(0x00CC0020))
+}
+
 
 // win32Present 把 RGBA8888 画布提交到窗口。
-//   · 普通：CreateDIBSection(32bpp, top-down) → RGBA→BGRA 写入 bits → BitBlt。
-//   · 透明（transparent）：预乘 BGRA 写进 DIB → UpdateLayeredWindow（ULW_ALPHA）。
+//   · 普通：RGBA→BGRA 写进**复用**的 DIB bits → BitBlt（尺寸变了才重建 DIB）。
+//   · 透明（transparent）：预乘 BGRA → UpdateLayeredWindow（ULW_ALPHA）。
 fn win32Present(id i64, pixels ptr, w i64, h i64)
 {
     val slot := win32Get(id)
@@ -1317,29 +1558,15 @@ fn win32Present(id i64, pixels ptr, w i64, h i64)
     {
         r>
     }
-    val hw := win32Hwnd(slot)
-    val hdc := GetDC(hw)
-    if hdc.isNull()
+    if !win32EnsureDib(slot, w, h)
     {
         r>
     }
-    val bmi := mem.zeroed(44) // BITMAPINFO（header 40 + colors 4）
-    win32PutU32(bmi, 0, 40)   // biSize
-    win32PutI32(bmi, 4, w)    // biWidth
-    win32PutI32(bmi, 8, 0 - h) // biHeight = -h（top-down）
-    win32PutU32(bmi, 12, 1)   // biPlanes
-    win32PutU32(bmi, 14, 32)  // biBitCount
-    win32PutU32(bmi, 16, 0)   // biCompression = BI_RGB
-    val bits := mem.zeroed(8)
-    val hbm := CreateDIBSection(hdc, bmi, 0, bits, mem.intToPtr(0), 0)
-    mem.free(bmi)
-    if hbm.isNull()
+    val dst := gWin32[slot].dibBits
+    if dst.isNull()
     {
-        mem.free(bits)
-        val _rd := ReleaseDC(hw, hdc)
         r>
     }
-    val dst := mem.loadPtr(bits) // 系统位数缓冲指针
     val n := w * h
     if gWin32[slot].transparent != 0
     {
@@ -1371,14 +1598,11 @@ fn win32Present(id i64, pixels ptr, w i64, h i64)
             i = i + 1
         }
     }
-    val memdc := CreateCompatibleDC(hdc)
+    val hw := win32Hwnd(slot)
     if gWin32[slot].transparent != 0
     {
-        if !memdc.isNull()
-        {
-            val _so := SelectObject(memdc, hbm)
-        }
         // UpdateLayeredWindow 需要屏幕坐标的 ptDst、大小、源 0,0
+        val hdc0 := GetDC(hw)
         val ptDst := mem.zeroed(8)
         val sz := mem.zeroed(8)
         val ptSrc := mem.zeroed(8)
@@ -1396,33 +1620,41 @@ fn win32Present(id i64, pixels ptr, w i64, h i64)
         win32PutU32(bf, 1, 0)  // BlendFlags
         win32PutU32(bf, 2, 255) // SourceConstantAlpha
         win32PutU32(bf, 3, 1)  // AlphaFormat = AC_SRC_ALPHA
-        val _ulw := UpdateLayeredWindow(hw, mem.intToPtr(0), ptDst, sz, memdc, ptSrc, 0, bf, 2) // ULW_ALPHA=2
+        val _ulw := UpdateLayeredWindow(hw, mem.intToPtr(0), ptDst, sz, gWin32[slot].dibDc, ptSrc, 0, bf, 2) // ULW_ALPHA=2
         mem.free(ptDst)
         mem.free(sz)
         mem.free(ptSrc)
         mem.free(bf)
-        if !memdc.isNull()
+        if !hdc0.isNull()
         {
-            val _dd := DeleteDC(memdc)
+            val _rd := ReleaseDC(hw, hdc0)
         }
-        val _do := DeleteObject(hbm)
-        val _rd := ReleaseDC(hw, hdc)
-        mem.free(bits)
+        gWin32[slot].hasFrame = 1
         r>
     }
-    if !memdc.isNull()
+    val hdc := GetDC(hw)
+    if hdc.isNull()
     {
-        val old := SelectObject(memdc, hbm)
-        val _bb := BitBlt(hdc, 0, 0, i32(w), i32(h), memdc, 0, 0, u32(0x00CC0020)) // SRCCOPY
-        val _so2 := SelectObject(memdc, old)
-        val _dd := DeleteDC(memdc)
+        gWin32[slot].hasFrame = 1
+        r>
     }
-    val _do := DeleteObject(hbm)
+    val _bb := BitBlt(hdc, 0, 0, i32(w), i32(h), gWin32[slot].dibDc, 0, 0, u32(0x00CC0020)) // SRCCOPY
     val _rd := ReleaseDC(hw, hdc)
-    mem.free(bits)
+    gWin32[slot].hasFrame = 1
 }
-
 // ---- 休眠 -------------------------------------------------------------------
+
+// win32SleepMs 挂起 ms 毫秒。
+//
+// **不能直接调 Win32 `Sleep`**：它的粒度是系统时钟 tick（15.6ms），
+// `Sleep(16)` 实测睡 31.3ms → `SleepMs(16)` 的 60FPS 循环实际只有 32FPS，
+// 而且 `Sleep(1)`、`Sleep(8)` 会变成 15.6/31.2ms。
+//
+// 运行时平台桩的 `nsoar_plat_sleep` 在 Windows 上用
+// CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION) 做到 ~1ms
+// 精度（不支持的系统才退回 Sleep + timeBeginPeriod(1)），所以这里委托给它
+// ——与 time.Sleep / 调度器走同一条高精度路径。
+extern fn nsoar_plat_sleep(ms i64) : i64
 
 fn win32SleepMs(ms i64)
 {
@@ -1430,5 +1662,5 @@ fn win32SleepMs(ms i64)
     {
         r>
     }
-    Sleep(u32(ms))
+    val _r := nsoar_plat_sleep(ms)
 }

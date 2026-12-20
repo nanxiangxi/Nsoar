@@ -1,0 +1,233 @@
+//build: linux
+package soar
+
+// ============================================================================
+// platform_x11_bind.nsr —— Linux/X11 上的 `__soar_*` 平台原语：**纯 Nsoar 实现**
+// 委托给 platform_x11.nsr（dlopen libX11 + mem.call）。
+//
+// 与 platform_win_bind.nsr 同构：每个 `__soar_*` 都挂 linkname("nsoar_soar_*")。
+// 不挂 linkname 的话 `__` 前缀会被 mapFuncNameDefault 映射成 nsoar_soar_*，
+// 而 isRuntimeFunc（nsoar_ 前缀）会只发 declare 不 emit define → 链接 undefined。
+// ============================================================================
+
+linkname("nsoar_soar_window_create_full")
+fn __soar_window_create_full(title string, w i64, h i64, flags i64, x i64, y i64, minw i64, minh i64, maxw i64, maxh i64) : i64
+{
+    r> x11CreateFull(title, w, h, flags, x, y, minw, minh, maxw, maxh)
+}
+
+linkname("nsoar_soar_window_create_ex")
+fn __soar_window_create_ex(title string, w i64, h i64, flags i64) : i64
+{
+    r> x11CreateFull(title, w, h, flags, -1, -1, 0, 0, 0, 0)
+}
+
+linkname("nsoar_soar_window_create")
+fn __soar_window_create(title string, w i64, h i64) : i64
+{
+    r> x11CreateFull(title, w, h, 0, -1, -1, 0, 0, 0, 0)
+}
+
+linkname("nsoar_soar_window_destroy")
+fn __soar_window_destroy(id i64)
+{
+    x11Destroy(id)
+}
+
+linkname("nsoar_soar_window_set_title")
+fn __soar_window_set_title(id i64, title string)
+{
+    x11SetTitle(id, title)
+}
+
+linkname("nsoar_soar_window_drag")
+fn __soar_window_drag(id i64)
+{
+    x11Drag(id)
+}
+
+linkname("nsoar_soar_window_x")
+fn __soar_window_x(id i64) : i64
+{
+    r> x11X(id)
+}
+
+linkname("nsoar_soar_window_y")
+fn __soar_window_y(id i64) : i64
+{
+    r> x11Y(id)
+}
+
+linkname("nsoar_soar_window_state")
+fn __soar_window_state(id i64) : i64
+{
+    r> x11State(id)
+}
+
+linkname("nsoar_soar_window_active")
+fn __soar_window_active(id i64) : i64
+{
+    r> x11Active(id)
+}
+
+linkname("nsoar_soar_window_visible")
+fn __soar_window_visible(id i64) : i64
+{
+    r> x11Visible(id)
+}
+
+linkname("nsoar_soar_window_set_pos")
+fn __soar_window_set_pos(id i64, x i64, y i64)
+{
+    x11SetPos(id, x, y)
+}
+
+linkname("nsoar_soar_window_set_size")
+fn __soar_window_set_size(id i64, w i64, h i64)
+{
+    x11SetSize(id, w, h)
+}
+
+linkname("nsoar_soar_window_set_minmax")
+fn __soar_window_set_minmax(id i64, minw i64, minh i64, maxw i64, maxh i64)
+{
+    x11SetMinMax(id, minw, minh, maxw, maxh)
+}
+
+linkname("nsoar_soar_window_show")
+fn __soar_window_show(id i64)
+{
+    x11Show(id)
+}
+
+linkname("nsoar_soar_window_hide")
+fn __soar_window_hide(id i64)
+{
+    x11Hide(id)
+}
+
+linkname("nsoar_soar_window_minimize")
+fn __soar_window_minimize(id i64)
+{
+    x11Minimize(id)
+}
+
+linkname("nsoar_soar_window_maximize")
+fn __soar_window_maximize(id i64)
+{
+    x11Maximize(id)
+}
+
+linkname("nsoar_soar_window_restore")
+fn __soar_window_restore(id i64)
+{
+    x11Restore(id)
+}
+
+linkname("nsoar_soar_window_focus")
+fn __soar_window_focus(id i64)
+{
+    x11Focus(id)
+}
+
+linkname("nsoar_soar_window_set_topmost")
+fn __soar_window_set_topmost(id i64, on i64)
+{
+    x11SetTopmost(id, on)
+}
+
+linkname("nsoar_soar_window_set_resizable")
+fn __soar_window_set_resizable(id i64, on i64)
+{
+    x11SetResizable(id, on)
+}
+
+linkname("nsoar_soar_window_fullscreen")
+fn __soar_window_fullscreen(id i64)
+{
+    x11Fullscreen(id)
+}
+
+linkname("nsoar_soar_window_unfullscreen")
+fn __soar_window_unfullscreen(id i64)
+{
+    x11Unfullscreen(id)
+}
+
+linkname("nsoar_soar_window_center")
+fn __soar_window_center(id i64)
+{
+    x11Center(id)
+}
+
+linkname("nsoar_soar_window_set_transparent")
+fn __soar_window_set_transparent(id i64, on i64)
+{
+    x11SetTransparent(id, on)
+}
+
+linkname("nsoar_soar_window_width")
+fn __soar_window_width(id i64) : i64
+{
+    r> x11Width(id)
+}
+
+linkname("nsoar_soar_window_height")
+fn __soar_window_height(id i64) : i64
+{
+    r> x11Height(id)
+}
+
+linkname("nsoar_soar_window_poll_event")
+fn __soar_window_poll_event(id i64) : i64
+{
+    r> x11PollEvent(id)
+}
+
+linkname("nsoar_soar_window_wait_events")
+fn __soar_window_wait_events(id i64, ms i64) : i64
+{
+    r> x11WaitEvents(id, ms)
+}
+
+linkname("nsoar_soar_window_event_x")
+fn __soar_window_event_x(id i64) : i64
+{
+    r> x11EventX(id)
+}
+
+linkname("nsoar_soar_window_event_y")
+fn __soar_window_event_y(id i64) : i64
+{
+    r> x11EventY(id)
+}
+
+linkname("nsoar_soar_window_event_button")
+fn __soar_window_event_button(id i64) : i64
+{
+    r> x11EventButton(id)
+}
+
+linkname("nsoar_soar_window_event_key")
+fn __soar_window_event_key(id i64) : i64
+{
+    r> x11EventKey(id)
+}
+
+linkname("nsoar_soar_window_is_closed")
+fn __soar_window_is_closed(id i64) : i64
+{
+    r> x11IsClosed(id)
+}
+
+linkname("nsoar_soar_window_present")
+fn __soar_window_present(id i64, pixels ptr, w i64, h i64)
+{
+    x11Present(id, pixels, w, h)
+}
+
+linkname("nsoar_soar_sleep_ms")
+fn __soar_sleep_ms(ms i64)
+{
+    x11SleepMs(ms)
+}

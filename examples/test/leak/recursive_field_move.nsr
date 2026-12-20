@@ -1,0 +1,48 @@
+// 递归 + 形参字段 .move()：`consume(c)` 里 `c.name.move()` 把形参字段的
+// 所有权抽走 → 被调方在函数尾释放它，调用方又 drop 整个实参结构体
+// → **双重释放**（实测 50 轮后 SEGV，ASan 报 runtime_stringAllocRaw 崩溃）。
+// 判定：8MB 上限下平内存 + 正常结束。
+package main
+impt "fmt"
+
+struct Node
+{
+    name string
+    next []Node
+}
+
+fn make(depth i64, tag string) : Node
+{
+    if depth <= 0
+    {
+        r> Node { name: tag, next: [] }
+    }
+    val sub := make(depth - 1, tag + "x")
+    val mut ks []Node = []
+    ks.push(sub)
+    r> Node { name: tag, next: ks }
+}
+
+fn consume(n Node) : i64
+{
+    val nm := n.name.move()
+    val mut t := nm.len()
+    for c in n.next
+    {
+        t = t + consume(c)
+    }
+    r> t
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut i := 0
+    for i < 500000
+    {
+        val root := make(3, fmt.ToString(i))
+        total = total + consume(root)
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

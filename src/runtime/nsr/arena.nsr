@@ -316,6 +316,10 @@ fn handleSlotToPtr(a ptr, slot i64) : ptr
     if loadI64(chunkCountSlot(a)) == 1
     {
         val b0 := mem.loadPtr(mem.loadPtr(chunksSlot(a)))
+        if b0.isNull()
+        {
+            r> nilPtrValue()
+        }
         r> blockData(b0).offset(slot)
     }
     val idx := chunkForSlot(a, slot)
@@ -325,6 +329,10 @@ fn handleSlotToPtr(a ptr, slot i64) : ptr
         r> nilPtrValue()
     }
     val b := mem.loadPtr(mem.loadPtr(chunksSlot(a)).offset(idx * 8))
+    if b.isNull()
+    {
+        r> nilPtrValue()
+    }
     val base := loadI64(mem.loadPtr(baseSlotsSlot(a)).offset(idx * 8))
     r> blockData(b).offset(slot - base)
 }
@@ -1831,6 +1839,10 @@ fn handleToPtr(h i64) : ptr
         if mem.loadI64Invariant(chunkCountSlot(a)) == 1
         {
             val b0 := mem.loadPtrInvariant(mem.loadPtrInvariant(chunksSlot(a)))
+            if b0.isNull()
+            {
+                r> nilPtrValue()
+            }
             r> blockData(b0).offset(slot)
         }
         r> handleSlotToPtr(a, slot)
@@ -1862,6 +1874,10 @@ fn handleToPtr(h i64) : ptr
     if loadI64(chunkCountSlot(a)) == 1
     {
         val b0 := mem.loadPtr(mem.loadPtr(chunksSlot(a)))
+        if b0.isNull()
+        {
+            r> nilPtrValue()
+        }
         r> blockData(b0).offset(slot)
     }
     val idx := chunkForSlot(a, slot)
@@ -1871,6 +1887,10 @@ fn handleToPtr(h i64) : ptr
         r> nilPtrValue()
     }
     val b := mem.loadPtr(mem.loadPtr(chunksSlot(a)).offset(idx * 8))
+    if b.isNull()
+    {
+        r> nilPtrValue()
+    }
     val base := loadI64(mem.loadPtr(baseSlotsSlot(a)).offset(idx * 8))
     r> blockData(b).offset(slot - base)
 }
@@ -2132,6 +2152,8 @@ fn staticResetLocked()
         mem.free(gStaticFreeHeads)
         gStaticFreeHeads = nilPtrValue()
     }
+    // 空洞表里的索引指向已销毁的静态 region → 一并清空。
+    gStaticHoleCount = 0
 }
 
 fn staticEnsureFreeHeads()
@@ -2211,6 +2233,208 @@ fn freeVerifyOn() : bool
     r> gFreeVerify != 0
 }
 
+// 静态 region 的**空洞表**：整块归还后留下的 slot 区间，供下次同规模
+// 的超大分配复用（不推进 watermark）。
+//
+// 为什么必须复用：slot 只有 32 位（`h & 0xFFFFFFFF`）。整块归还若不回收
+// slot 区间，`slotWatermark` 只增不减——4 worker 并发反复放大/缩小 30 轮
+// 即涨到 4.3GB > 2^32，截断后的 handle 解析失败 → `allocStaticZeroed`
+// 的 handleToPtr 得 nil → 段错误（实测 100% 复现）。
+//
+// 每项 16 字节 [chunkIndex:8][needBytes:8]，容量 64（一条无序数组，
+// 取用时末项填充）。全部在 static 锁内访问。
+val mut gStaticHoles ptr
+val mut gStaticHoleCount i64 = 0
+
+fn staticEnsureHoles()
+{
+    if gStaticHoles.isNull()
+    {
+        gStaticHoles = mem.zeroed(64 * 16)
+        if gStaticHoles.isNull()
+        {
+            panicMsg("静态 region 空洞表分配失败")
+        }
+    }
+}
+
+fn staticNoteHole(a ptr, idx i64, size i64)
+{
+    staticEnsureHoles()
+    if gStaticHoleCount >= 64
+    {
+        r>
+    }
+    val p := gStaticHoles.offset(gStaticHoleCount * 16)
+    storeI64(p, idx)
+    storeI64(p.offset(8), size)
+    gStaticHoleCount = gStaticHoleCount + 1
+}
+
+// staticTakeHole 找一个与 need **完全相同**的空洞（返回 chunk 索引；-1 无）。
+fn staticTakeHole(need i64) : i64
+{
+    if gStaticHoles.isNull() || gStaticHoleCount <= 0
+    {
+        r> -1
+    }
+    val mut i := 0
+    for i < gStaticHoleCount
+    {
+        val p := gStaticHoles.offset(i * 16)
+        if loadI64(p.offset(8)) == need
+        {
+            val idx := loadI64(p)
+            gStaticHoleCount = gStaticHoleCount - 1
+            if i != gStaticHoleCount
+            {
+                mem.copy(p, gStaticHoles.offset(gStaticHoleCount * 16), 16)
+            }
+            r> idx
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// staticDropHolesFrom 删除所有 chunkIndex >= from 的空洞项（chunkCount
+// 回滚后这些索引已越界/作废）。
+fn staticDropHolesFrom(from i64)
+{
+    if gStaticHoles.isNull() || gStaticHoleCount <= 0
+    {
+        r>
+    }
+    val mut i := 0
+    for i < gStaticHoleCount
+    {
+        val p := gStaticHoles.offset(i * 16)
+        if loadI64(p) >= from
+        {
+            gStaticHoleCount = gStaticHoleCount - 1
+            if i != gStaticHoleCount
+            {
+                mem.copy(p, gStaticHoles.offset(gStaticHoleCount * 16), 16)
+            }
+            // 不递增 i：换进来的项也要检查。
+        }
+        else
+        {
+            i = i + 1
+        }
+    }
+}
+
+// staticUnlinkChunk 把一块 chunk 从静态 region 的 head 链里摘除（必须在
+// mem.free(b) 之前调用——否则 head/next 指针悬垂）。
+//
+// 块链是单链表，next 存在块首字（blockNext）。摘除需要找前驱；但**大块
+// 独占 chunk 的机会很少**（每次重分配像素缓冲区一次），O(块数) 线性扫描
+// 可接受（块数通常个位数）。
+fn staticUnlinkChunk(b ptr)
+{
+    val a := staticRegion()
+    if a.isNull()
+    {
+        r>
+    }
+    val head := mem.loadPtr(headSlot(a))
+    if head == b
+    {
+        mem.storePtr(headSlot(a), mem.loadPtr(blockNext(b)))
+        r>
+    }
+    val mut prev := head
+    for !prev.isNull()
+    {
+        val nx := mem.loadPtr(blockNext(prev))
+        if nx == b
+        {
+            mem.storePtr(blockNext(prev), mem.loadPtr(blockNext(b)))
+            r>
+        }
+        prev = nx
+    }
+}
+
+// staticReleaseWholeChunk 释放一个「独占整块 chunk」的超大静态对象，
+// 把整块 chunk 归还系统（mem.free）。返回 true 表示已整块归还（调用方
+// 不要再把它挂进 size-class 空闲链）。
+//
+// 调用方必须已持 static 锁。条件（任一不满足 → 返回 false，退回原路径）：
+//   1. 该对象在静态 region 的某块 chunk 里；
+//   2. 它是**该 chunk 的唯一对象**：对象块头即 chunk 数据起点，且它的占用
+//      （24B 头 + sz）正好等于 chunk 的 used（chunk 里没有别的分配）；
+//   3. chunk 的 slot 范围里没有其它对象引用（由 2 保证）。
+//
+// 归还后块表该槽的 chunks[i] 置 nil（base_slots 不变 → 二分查找的单调性
+// 不被破坏）；任何还拿着旧句柄的 deref 读到 nil → handleToPtr 返回 nil
+// （安全，而不是随机内存）。
+fn staticReleaseWholeChunk(raw ptr, sz i64) : bool
+{
+    val a := staticRegion()
+    if a.isNull()
+    {
+        r> false
+    }
+    val n := loadI64(chunkCountSlot(a))
+    if n <= 0
+    {
+        r> false
+    }
+    val need := sz + 24
+    val chunks := mem.loadPtr(chunksSlot(a))
+    val mut i := 0
+    for i < n
+    {
+        val b := mem.loadPtr(chunks.offset(i * 8))
+        if !b.isNull()
+        {
+            val base := blockData(b)
+            // 对象必须在块首（chunk 里唯一分配的对象的 24B 头即块首）。
+            if mem.ptrToInt(base) == mem.ptrToInt(raw)
+            {
+                if i64(loadI64(blockUsed(b))) != need
+                {
+                    r> false // 该 chunk 里还有其它对象 → 不能整块归还
+                }
+                staticUnlinkChunk(b)
+                mem.free(b)
+                if i == n - 1
+                {
+                    // 最后一个 chunk：直接回滚（slot 水位也一起退回来）。
+                    val baseI := loadI64(mem.loadPtr(baseSlotsSlot(a)).offset(i * 8))
+                    mem.storePtr(chunks.offset(i * 8), nilPtrValue())
+                    storeI64(chunkCountSlot(a), n - 1)
+                    storeI64(slotWatermarkSlot(a), baseI)
+                    // 回滚把 idx == n-1 的槽位作废 → 空洞表里指向它的项必须
+                    // 一并删掉，否则以后 chunkCount 涨回来时会把新块写进
+                    // 一个「本应属于别的 chunk」的越界索引。
+                    staticDropHolesFrom(n - 1)
+                    val hd := mem.loadPtr(headSlot(a))
+                    if !hd.isNull()
+                    {
+                        storeI64(blockUsed(hd), loadI64(blockCap(hd)))
+                    }
+                    r> true
+                }
+                mem.storePtr(chunks.offset(i * 8), nilPtrValue())
+                staticNoteHole(a, i, need)
+                // head 被摘后的不变量修复：见函数头注释。
+                val hd := mem.loadPtr(headSlot(a))
+                if !hd.isNull()
+                {
+                    storeI64(blockUsed(hd), loadI64(blockCap(hd)))
+                }
+                r> true
+            }
+        }
+        i = i + 1
+    }
+    r> false
+}
+
+
 // staticFreePtr 释放一个静态分配（p 必须是 allocStatic 返回的数据指针）。
 // 幂等性由调用方保证：仿射所有权下每个对象只 drop 一次。
 fn staticFreePtr(p ptr)
@@ -2242,9 +2466,32 @@ fn staticFreePtr(p ptr)
         staticLockExit()
         r>
     }
+    // 巨型对象（>256KB）独占的 chunk：整块归还系统。
+    //
+    // 背景（用户实测 2026-12-20）：soar GUI 最大化后恢复原尺寸，RSS 从
+    // 4MB 涨到 21MB 且**永不下降**（重复最大化/恢复也不再增长）。原因是
+    // Canvas 的像素数组（1920×1040×4 ≈ 8MB）经 `arrayReserveStatic` 在
+    // **静态 region** 分配了 2/4/8/16MB 四个独占 chunk（arenaAllocCold 对
+    // >256KB 的请求给 cap=size+4095）；恢复原尺寸时旧数据段 `staticFreePtr`
+    // 只把它挂进 size-class 空闲链——而 16MB 的 size class 永远不会有同
+    // 尺寸请求，于是这 31MB **既不归还也不复用**。整区销毁（staticReset）
+    // 又因全局静态对象常驻（gStaticLive > 0）永不触发。
+    //
+    // 归还是安全的（幂等性由仿射所有权保证，每个对象只 drop 一次）：
+    //   · 只对「整块 chunk 里只有这一个对象」成立时才做；
+    //   · 块表条目换成占位空块（base_slot 保持单调 → 二分查找不破）；
+    //   · 大小已计入 gStaticFreeBytes（供 staticTrimThreshold 判断）。
     val cls := staticSizeClass(sz)
     staticLeakBump(cls, -1)
     staticLeakCheck(cls)
+    if sz > 262144
+    {
+        if staticReleaseWholeChunk(raw, sz)
+        {
+            staticLockExit()
+            r>
+        }
+    }
     // 诊断（NSOAR_FREE_VERIFY=1）：同一块被二次释放会让空闲链出现重复项，
     // 之后两次分配拿到同一块 → 两个对象互相覆盖（表现为随机段错误）。
     // 这里 O(n) 扫描本类空闲链，命中即 panic 报出大小类。
@@ -2339,6 +2586,66 @@ fn allocStatic(size i64) : i64
         staticLockExit()
         r> reused
     }
+    // 超大对象（>256KB）用**独占 chunk**：直接 mem.alloc 一个刚好的块，
+    // 登记进块表（slot 由水位推进），chunk 的 used == cap == sz+24。
+    // 这样释放时 staticReleaseWholeChunk 能把整块归还系统——否则它会被
+    // 塞进 arenaAllocCold 开的大块里（cap=size+4095）并被后续小分配填满，
+    // 释放后只能进 size-class 空闲链，永不归还（soar GUI 最大化→恢复
+    // 常驻 31MB 的根因）。
+    if sz > 262144
+    {
+        val needB := sz + 24
+        // 先看有没有同规模空洞（整块归还留下的 slot 区间）：复用它 →
+        // 不推进 watermark（slot 是 32 位，见 gStaticHoles 注释）。
+        val holeIdx := staticTakeHole(needB)
+        if holeIdx >= 0
+        {
+            val blkH := mem.alloc(24 + sz + 24)
+            if blkH.isNull()
+            {
+                staticLockExit()
+                r> 0
+            }
+            storeI64(blkH.offset(8), needB)
+            storeI64(blkH.offset(16), needB)
+            mem.storePtr(blockNext(blkH), mem.loadPtr(headSlot(a)))
+            mem.storePtr(headSlot(a), blkH)
+            // 复用原 chunk 索引：chunks[i] 指回新块，base_slots[i] 不变。
+            mem.storePtr(mem.loadPtr(chunksSlot(a)).offset(holeIdx * 8), blkH)
+            val baseH := loadI64(mem.loadPtr(baseSlotsSlot(a)).offset(holeIdx * 8))
+            val rawH := blockData(blkH)
+            storeI64(rawH, 0)
+            val dataSlotH := baseH + 24
+            storeI64(rawH.offset(8), dataSlotH)
+            storeI64(rawH.offset(16), sz)
+            gStaticLive = gStaticLive + 1
+            staticLeakBump(staticSizeClass(sz), 1)
+            staticLockExit()
+            r> (tag << 32) | dataSlotH
+        }
+        val slotO := loadI64(slotWatermarkSlot(a))
+        val blk := mem.alloc(24 + sz + 24)
+        if blk.isNull()
+        {
+            staticLockExit()
+            r> 0
+        }
+        storeI64(blk.offset(8), sz + 24)  // cap（刚好装下这个对象）
+        storeI64(blk.offset(16), sz + 24) // used == cap → 「整块只有它」
+        mem.storePtr(blockNext(blk), mem.loadPtr(headSlot(a)))
+        mem.storePtr(headSlot(a), blk)
+        registerChunk(a, blk, slotO)
+        storeI64(slotWatermarkSlot(a), slotO + sz + 24)
+        val rawO := blockData(blk)
+        storeI64(rawO, 0)
+        val dataSlotO := slotO + 24
+        storeI64(rawO.offset(8), dataSlotO)
+        storeI64(rawO.offset(16), sz)
+        gStaticLive = gStaticLive + 1
+        staticLeakBump(staticSizeClass(sz), 1)
+        staticLockExit()
+        r> (tag << 32) | dataSlotO
+    }
     val slot := loadI64(slotWatermarkSlot(a))
     val raw := arenaAllocIn(a, sz + 24)
     if raw.isNull()
@@ -2430,14 +2737,17 @@ fn findInRegion(a ptr, p ptr) : i64
     for i < count
     {
         val b := mem.loadPtr(mem.loadPtr(chunksSlot(a)).offset(i * 8))
-        val base := loadI64(mem.loadPtr(baseSlotsSlot(a)).offset(i * 8))
-        val data := blockData(b)
-        val d0 := mem.ptrToInt(data)
-        val pv := mem.ptrToInt(p)
-        val cap := loadI64(blockCap(b))
-        if pv >= d0 && pv < d0 + cap
+        if !b.isNull()
         {
-            r> (tag << 32) | (base + (pv - d0))
+            val base := loadI64(mem.loadPtr(baseSlotsSlot(a)).offset(i * 8))
+            val data := blockData(b)
+            val d0 := mem.ptrToInt(data)
+            val pv := mem.ptrToInt(p)
+            val cap := loadI64(blockCap(b))
+            if pv >= d0 && pv < d0 + cap
+            {
+                r> (tag << 32) | (base + (pv - d0))
+            }
         }
         i = i + 1
     }

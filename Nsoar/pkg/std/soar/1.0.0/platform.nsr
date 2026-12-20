@@ -1,14 +1,20 @@
-//build: !windows
+//build: !windows && !linux
 package soar
 
 // ============================================================================
-// platform.nsr —— 平台层（私有 intrinsic，M3 最小实现：Win32）
+// platform.nsr —— 平台层（私有 intrinsic）：**剩余的 C 后端**（macOS / 移动端表面）
 //
 // 符号映射：intrinsic __soar_window_create → C 运行时 nsoar_soar_window_create。
 // 事件的整数编码与 rt_soar.inc 一致：
 //   0 none, 1 mouse_move, 2 mouse_down, 3 mouse_up, 4 wheel,
-//   5 key_down, 6 key_up, 7 resize, 8 close
-// 非 Windows 平台目前为空实现（window_create 返回 0）。
+//   5 key_down, 6 key_up, 7 resize, 8 close,
+//   9 text_input 10 backspace 11 enter 12 escape 13 activate 14 deactivate
+//
+// 已经在 Nsoar 侧实现的平台：
+//   · Windows  → platform_win.nsr  + platform_win_bind.nsr （//build: windows）
+//   · Linux    → platform_x11.nsr  + platform_x11_bind.nsr （//build: linux）
+// 所以本文件（C 后端 intrinsic 声明）只在 macOS / Android / iOS / HarmonyOS
+// 等还没迁的平台生效。
 // ============================================================================
 
 intrinsic fn __soar_window_create(title string, w i64, h i64) : i64
@@ -40,6 +46,7 @@ intrinsic fn __soar_window_set_transparent(id i64, on i64)
 intrinsic fn __soar_window_width(id i64) : i64
 intrinsic fn __soar_window_height(id i64) : i64
 intrinsic fn __soar_window_poll_event(id i64) : i64
+intrinsic fn __soar_window_wait_events(id i64, ms i64) : i64
 intrinsic fn __soar_window_event_x(id i64) : i64
 intrinsic fn __soar_window_event_y(id i64) : i64
 intrinsic fn __soar_window_event_button(id i64) : i64

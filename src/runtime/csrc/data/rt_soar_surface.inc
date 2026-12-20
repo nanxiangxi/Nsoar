@@ -321,6 +321,30 @@ int64_t nsoar_soar_window_poll_event(int64_t id)
     return 0;
 }
 
+/* 等事件：移动端没有「阻塞等宿主推事件」的入口（事件由粘合层 push 进来，
+ * 无任何可等的句柄）→ 按 16ms 一档睡到有事件或超时；ms < 0 = 无限等。
+ * **必须循环**：只睡一档就返回 0 的话，上层会当作「没事件」继续画下一帧
+ * （= 60FPS 空转，与 WaitEvents 的目的相反）。
+ * 返回 1 = 队列里有事件。 */
+int64_t nsoar_soar_window_wait_events(int64_t id, int64_t ms)
+{
+    NsoarSoarSurfaceWindow* w = nsoar_soar_surface_get(id);
+    if (w == NULL || !w->used) return 0;
+    if (w->qhead != w->qtail) return 1;
+    if (ms == 0) return 0;
+    long long left = ms < 0 ? -1 : ms;
+    while (left != 0) {
+        long long step = (left < 0 || left > 16) ? 16 : left;
+        struct timespec ts;
+        ts.tv_sec = (time_t)(step / 1000);
+        ts.tv_nsec = (long)((step % 1000) * 1000000L);
+        nanosleep(&ts, NULL);
+        if (w->qhead != w->qtail) return 1;
+        if (left > 0) left -= step;
+    }
+    return w->qhead != w->qtail ? 1 : 0;
+}
+
 int64_t nsoar_soar_window_event_x(int64_t id)
 {
     NsoarSoarSurfaceWindow* w = nsoar_soar_surface_get(id);

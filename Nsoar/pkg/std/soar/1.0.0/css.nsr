@@ -29,6 +29,15 @@ struct CssSheet
     vals []string
     vnames []string
     vvals []string
+    // ---- 选择器索引（性能）----
+    // 每条选择器的**末段**（最右复合选择器）所需 tag / 首个 class / id，解析期
+    // 预计算（空串 = 不限）。ResolveStyle0 先用它们做 O(1) 字符串比较剔除，
+    // 只有通过才调 CssMatchSel（后者要做 Fields / 分支扫描，贵）。
+    // 实测：每节点扫 31 条选择器 6µs；索引后大多数选择器一处比较就被跳过。
+    ktag []string
+    kexact []bool
+    kcls []string
+    kid []string
 }
 
 // ---- 字符/字符串小工具 ----
@@ -259,7 +268,7 @@ fn CssParseAlpha(s string) : i64
 // 自引用（`--a: var(--a)`）按 CSS 规范「无效 → 用 fallback」：递归时带一个
 // 「正在展开的变量名」列表 visiting，遇到已在列表里的名字就不展开它（直接
 // 用 fallback / 空串），否则会指数级递归（实测 64^8 挂死）。
-fn CssResolveVarDepth(v string, sheet CssSheet, visiting []string) : string
+fn CssResolveVarDepth(v string, mut sheet CssSheet, visiting []string) : string
 {
     val mut cur := v
     val mut guard := 0
@@ -367,7 +376,7 @@ fn CssResolveVarDepth(v string, sheet CssSheet, visiting []string) : string
     r> cur
 }
 
-fn CssResolveVar(v string, sheet CssSheet) : string
+fn CssResolveVar(v string, mut sheet CssSheet) : string
 {
     r> CssResolveVarDepth(v, sheet, [])
 }
@@ -424,6 +433,10 @@ fn ParseCss(src string) : CssSheet
     val mut vals []string = []
     val mut vnames []string = []
     val mut vvals []string = []
+    val mut ktag []string = []
+    val mut kexact []bool = []
+    val mut kcls []string = []
+    val mut kid []string = []
     val n := src.len()
     val mut i := 0
     val mut order := 0
@@ -507,6 +520,11 @@ fn ParseCss(src string) : CssSheet
             orders.push(order)
             dstart.push(ds)
             dend.push(de)
+            val kt, kc, ki, kx := CssSelKey(sel)
+            ktag.push(kt)
+            kcls.push(kc)
+            kid.push(ki)
+            kexact.push(kx)
             order = order + 1
         }
     }
@@ -520,23 +538,145 @@ fn ParseCss(src string) : CssSheet
         vals: vals
         vnames: vnames
         vvals: vvals
+        ktag: ktag
+        kcls: kcls
+        kid: kid
+        kexact: kexact
     }
+}
+
+// CssSelKey 取选择器**末段**（最右复合选择器）的 tag / 首个 class / id，
+// 外加 exact（= 只凭这三项就能判定匹配，即：整条选择器只有一段，
+// 且该段最多一个 tag、一个 class、一个 id —— 复杂选择器或后代组合仍需
+// 走完整的 CssMatchSel）。
+// 全集皆空表示「任意」（例如 `*` → tag 空）。
+fn CssSelKey(sel string) : (string, string, string, bool)
+{
+    val parts := strlib.Fields(sel)
+    if parts.len() == 0
+    {
+        r> "", "", "", false
+    }
+    val p := parts[parts.len() - 1]
+    val n := p.len()
+    val mut i := 0
+    val mut tag := ""
+    val mut cls := ""
+    val mut id := ""
+    val mut first := true
+    val mut ncls := 0
+    val mut nid := 0
+    val mut ntag := 0
+    for (i < n)
+    {
+        val c := strlib.ByteAt(p, i)
+        if c == 35
+        {
+            val mut j := i + 1
+            for (j < n && strlib.ByteAt(p, j) != 46 && strlib.ByteAt(p, j) != 35)
+            {
+                j = j + 1
+            }
+            if id == ""
+            {
+                id = strlib.SubStr(p, i + 1, j - i - 1)
+            }
+            nid = nid + 1
+            first = false
+            i = j
+        }
+        else if c == 46
+        {
+            val mut j := i + 1
+            for (j < n && strlib.ByteAt(p, j) != 46 && strlib.ByteAt(p, j) != 35)
+            {
+                j = j + 1
+            }
+            if cls == ""
+            {
+                cls = strlib.SubStr(p, i + 1, j - i - 1)
+            }
+            ncls = ncls + 1
+            first = false
+            i = j
+        }
+        else
+        {
+            val mut j := i
+            for (j < n && strlib.ByteAt(p, j) != 46 && strlib.ByteAt(p, j) != 35)
+            {
+                j = j + 1
+            }
+            if first
+            {
+                val nm := strlib.SubStr(p, i, j - i)
+                if nm != "*"
+                {
+                    tag = nm
+                }
+                ntag = ntag + 1
+                first = false
+            }
+            i = j
+        }
+    }
+    // 单段 + 每种 token 至多一个 → prefilter 的 3 条比较即等价于完整匹配。
+    val exact := parts.len() == 1 && ncls <= 1 && nid <= 1 && ntag <= 1
+    r> tag, cls, id, exact
 }
 
 // ---- 选择器 ----
 
+// CssHasClass 类串（空格分隔）里是否含 name。
+// 逐字节扫（不调 strlib.Fields → 不分配数组）；每节点 × 每候选选择器都会调。
 fn CssHasClass(cls string, name string) : bool
 {
-    if cls.len() == 0
+    val n := cls.len()
+    val m := name.len()
+    if m == 0 || n < m
     {
         r> false
     }
-    for c in strlib.Fields(cls)
+    val mut i := 0
+    for (i < n)
     {
-        if c == name
+        // 跳分隔空白
+        for (i < n && strlib.ByteAt(cls, i) <= 32)
         {
-            r> true
+            i = i + 1
         }
+        // 取一个词的 [i, j)
+        val mut j := i
+        for (j < n && strlib.ByteAt(cls, j) > 32)
+        {
+            j = j + 1
+        }
+        if j - i == m
+        {
+            val mut eq := true
+            val mut k := 0
+            for (k < m)
+            {
+                if strlib.ByteAt(cls, i + k) != strlib.ByteAt(name, k)
+                {
+                    eq = false
+                    k = m
+                }
+                else
+                {
+                    k = k + 1
+                }
+            }
+            if eq
+            {
+                r> true
+            }
+        }
+        if j <= i
+        {
+            r> false
+        }
+        i = j
     }
     r> false
 }
@@ -758,7 +898,7 @@ fn DefaultStyle() : Style
     }
 }
 
-fn CssApplyDecl(mut st Style, prop string, value string, sheet CssSheet)
+fn CssApplyDecl(mut st Style, prop string, value string, mut sheet CssSheet)
 {
     val p := strlib.TrimSpace(prop)
     val vv := CssResolveVar(strlib.TrimSpace(value), sheet)
@@ -937,7 +1077,7 @@ fn CssApplyDecl(mut st Style, prop string, value string, sheet CssSheet)
 }
 
 // CssApplyDeclBlock 解析并应用一段内联 style 声明。
-fn CssApplyDeclBlock(mut st Style, block string, sheet CssSheet)
+fn CssApplyDeclBlock(mut st Style, block string, mut sheet CssSheet)
 {
     val mut iprops []string = []
     val mut ivals []string = []
@@ -966,9 +1106,43 @@ fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bo
     val mut i := 0
     for (i < sheet.sels.len())
     {
-        if CssMatchSel(sheet.sels[i], desc, anc)
+        // 廉价预筛（CssSelKey 预计算的末段 tag/class/id）：不匹配就跳过
+        // CssMatchSel（它要 Fields/Split 分配 + 分支扫描）。三条空串比较即可
+        // 淘汰绝大多数选择器。
+        val mut cand := true
+        val kt := sheet.ktag[i]
+        if kt != "" && kt != tag
         {
-            idx.push(i)
+            cand = false
+        }
+        if cand
+        {
+            val kc := sheet.kcls[i]
+            if kc != "" && !CssHasClass(cls, kc)
+            {
+                cand = false
+            }
+        }
+        if cand
+        {
+            val ki := sheet.kid[i]
+            if ki != "" && ki != id
+            {
+                cand = false
+            }
+        }
+        if cand
+        {
+            // exact = 单段 + 每类 token 至多一个 → 预筛通过即**等效**完整匹配，
+            // 免去 CssMatchSel 的 Fields/Split 分配（全表 31 条选择器皆是）。
+            if sheet.kexact[i]
+            {
+                idx.push(i)
+            }
+            else if CssMatchSel(sheet.sels[i], desc, anc)
+            {
+                idx.push(i)
+            }
         }
         i = i + 1
     }

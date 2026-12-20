@@ -24,10 +24,22 @@ for app.IsOpen()
     val msgs := soar.Frame(app, m.view())  // 声明/创建窗口 → CSS 计算 → 布局 → 绘制 → 命中 → []Msg
     for msg in msgs { m.update(msg) }
     app.Present()                          // 提交位图到窗口
-    soar.SleepMs(16)                       // ~60FPS
+    app.WaitEvents(-1)                     // 空闲阻塞：有新事件才画下一帧（静止时 0 CPU）
 }
 app.Close()
 ```
+
+`WaitEvents(ms)` 是**空闲时的阻塞点**：
+
+| 参数 | 行为 |
+|---|---|
+| `-1` | 无限等（纯事件驱动：画面静止时进程不占 CPU、不重画） |
+| `0` | 立刻返回（纯探测：等价「先轮询一次」） |
+| `n > 0` | 最多等 n 毫秒后返回（有动画/定时刷新时用） |
+
+返回值 `bool` = 「等到了事件」。**不要用 `SleepMs(16)` 死循环**当空闲策略：
+那样即使画面静止也每 16ms 重画一整帧（实测 0.48ms/帧 ≈ 单核 2.4% 的空闲
+CPU）。需要 60FPS 动画时用 `WaitEvents(16)`（带睡眠，直到 16ms 才有下一帧）。
 
 ## App 方法
 
@@ -36,6 +48,7 @@ app.Close()
 | `IsOpen()` | 窗口未创建前返回 true；创建后看窗口是否关闭 |
 | `BeginFrame()` | 每帧开始：`inp.BeginFrame()` + `inp.Pump(win)` |
 | `Present()` | 把画布呈现到窗口 |
+| `WaitEvents(ms) : bool` | 阻塞等事件（`-1` 无限 / `0` 探测 / `n` 超时）；空闲阻塞点 |
 | `Close()` | 关闭窗口（之后 `IsOpen()` 为 false；`Frame` 不再重建窗口） |
 | `WindowName()` | 窗口名（`<window name="main">` 声明） |
 | `GetWindow() : Window` | 取低层窗口对象 |
@@ -43,6 +56,8 @@ app.Close()
 | `SetTopmost(on)` / `SetResizable(on)` | 置顶 / 可缩放 |
 | `Minimize()` / `Maximize()` / `Restore()` | 窗口状态 |
 | `Focus()` / `Show()` / `Hide()` | 聚焦 / 显示 / 隐藏 |
+
+低层 `Window.WaitEvents(ms) : bool` 同签名同语义（`App.WaitEvents` 只是转发）。
 
 ## Frame<M>(app, view) : []M
 

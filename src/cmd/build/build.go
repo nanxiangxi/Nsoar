@@ -897,11 +897,33 @@ func CompilePackage(pkgName string, files []string, opts Options) (*CompileResul
 		return nil, fmt.Errorf("包 %s 没有源文件", pkgName)
 	}
 	cfg := opts.config()
+	// 按 `//build:` 平台条件过滤（与项目构建同一条规则，module.PackageFileFilter）。
+	// `nsoar std` 是把包目录下**全部** .nsr 交给这里合并的；不过滤的话
+	// `//build: windows` 与 `//build: linux` 两套平台实现会被合并进同一编译
+	// 单元 → `__soar_*` 重复定义（X11 迁移后实测）。
+	target := targetFromPlatform(opts.TargetPlatform)
+	if target.OS == "" {
+		target = module.DefaultTarget()
+	}
+	kept := make([]string, 0, len(files))
+	for _, f := range files {
+		ok, _, err := module.FileMatchesTarget(f, target)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			kept = append(kept, f)
+		}
+	}
+	if len(kept) == 0 {
+		return nil, fmt.Errorf("包 %s 没有适用于目标平台 %s 的源文件", pkgName, target.String())
+	}
+	files = kept
 	// CompileSourcePackage 的语义就是「多文件合并成一个包编译单元」，
 	// 文件私有可见性规则不适用。在这里强制打开，调用方不必传。
 	cfg.mergedPackage = true
 	loader := module.NewStandaloneLoader(files[0], module.LoaderOptions{
-		Target: targetFromPlatform(opts.TargetPlatform),
+		Target: target,
 	})
 	logCfg := parseLogConfig(opts.LogStages, files[0])
 	if logCfg.enabled {

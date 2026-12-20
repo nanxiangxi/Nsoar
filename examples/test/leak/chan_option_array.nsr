@@ -1,0 +1,31 @@
+// S7/S8 门禁补：`chan.recv()!` 的 `Option<[]i64>`（FrameBody 本体）里的
+// **容器本体**（数组数据段）必须释放。
+//
+// 场景：`val m := ch.recv()!` 得到的 Option 本体在**任务帧**里（FrameBody：
+// 没有配对的池分配，本体不 free），但它的 `value` 是 `[]i64`——数组本体
+// 是独立分配（静态 region），不随帧回滚。
+// `dropTypeNeedsRelease` 对纯标量元素数组返回 false → NeedDrop=false →
+// 每轮 recv 的数组数据段没人释放。实测 40 万轮 @8MB 撞上限
+// （`arena 分配失败`）；修复后 8MB 平。
+package main
+impt "fmt"
+
+fn main()
+{
+    val ch Chan<[]i64> = chan.new(2)
+    val mut total := 0
+    val mut i := 0
+    for i < 60000
+    {
+        val a []i64 = [1, 2, 3]
+        ch.send(a.move())!
+        val m := ch.recv()!
+        if m.ok
+        {
+            total = total + m.value.len()
+        }
+        i = i + 1
+    }
+    ch.close()
+    fmt.Println("done " + fmt.ToString(total))
+}

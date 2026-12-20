@@ -90,6 +90,12 @@ type BorrowVariableState struct {
 	// 函数值调用不转移实参所有权）。不拥有、不释放；在转移位置由翻译器
 	// 按借用视图物化独立副本（closureBorrowParams）。
 	BorrowedFromClosure bool
+	// IterVar 该变量是 for-in 的迭代/索引变量（每轮迭代**重新绑定**一个
+	// 新值，不是循环外声明的持久变量）。所以「循环内移动循环外变量」的
+	// 诊断对它不适用：`for c in xs { consume(c) }` 里 consume 若消费了
+	// 形参（比如 move 了它的字段），移动的是**本轮**的迭代绑定。
+	// 见 loopMoveDiag 的跳过条件。
+	IterVar bool
 	// RegionOwnerBody 该值的类型是**区域所有者**（core.IsRegionOwner）：
 	// 结构体带数组/Map 字段、带载荷枚举、泛型实例。翻译层对这类值用
 	// struct.new 在 region 中分配本体（句柄表示），本体**不在栈帧内**——
@@ -359,8 +365,17 @@ func (bc *BorrowChecker) finalizeOwned(state *BorrowVariableState, pos core.Sour
 		// 区域继承返回的结构体都泄漏这些字段（实测 `NewChecker` 返回的
 		// Checker 有多个 Map 字段，单文件即泄漏数十个 Map header）。
 		// 线性所有权的「恰好一次释放」对字段同样成立。
+		//
+		// **容器本体**（数组的 cell+数据段、Map header）同样是独立分配：
+		// 区域继承函数里的数组在扩容时若不在块尾会逃逸到静态 region
+		// （`pushEscapeGrow`），不随调用方帧回滚。`dropTypeNeedsRelease`
+		// 只看「堆内容」（string/func/Map/用户析构），对 `[]i64` 这类纯标量
+		// 元素数组返回 false → 此前 NeedDrop=false，注入器整条跳过 →
+		// 每帧泄漏（实测 soar 的 StyleTree 5 个 `[]…` 字段：节点数 ≥17 触发
+		// 扩容逃逸 → 8.9KB/帧）。必须连同容器本体一起判。
 		m.OwnershipSet = true
-		m.NeedDrop = dropTypeNeedsRelease(state.DropType)
+		m.NeedDrop = dropTypeNeedsRelease(state.DropType) ||
+			dropTypeHasOwnedContainerIn(state.DropType, map[*core.DropType]bool{})
 	} else if state.EverMoved {
 		m.Ownership = OwnOnHeap
 		m.OwnershipSet = true
@@ -377,9 +392,30 @@ func (bc *BorrowChecker) finalizeOwned(state *BorrowVariableState, pos core.Sour
 			// 漏掉就是每个含这类字段的局部结构体都泄漏（实测 Checker 的
 			// 多个 Map 字段泄漏 32 字节 header，单文件即超 100 个）。
 			// 线性所有权的「恰好一次释放」对字段同样成立。
+			//
+			// **容器本体**同样必须算（与 InCalleeRegion 分支同一处修正）：
+			// `chan.recv()!` 得到的 `Option<[]i64>` 本体在任务帧里
+			// （FrameBody）——`dropTypeNeedsRelease` 对纯标量元素数组返回
+			// false → NeedDrop=false → 每轮 recv 的 `[]i64` 数据段没人释放。
+			// 实测 40 万轮 @8MB 撞上限（`arena 分配失败`）。
 			m.Ownership = OwnOnStack
 			m.OwnershipSet = true
-			m.NeedDrop = dropTypeNeedsRelease(state.DropType)
+			m.NeedDrop = dropTypeNeedsRelease(state.DropType) ||
+				dropTypeHasOwnedContainerIn(state.DropType, map[*core.DropType]bool{})
+			// 帧内本体是 **stackalloc**（`chanRecvInto` 的 16 字节缓冲），
+			// 不是运行时 Option 池的块 → 描述必须去掉 Pooled：否则
+			// descfunc 生成的 structdrop 末尾会调 `nsoar_option_free(p)`，
+			// 对栈地址 free → ASan bad-free（实测 `chan.recv()!` 2 万轮
+			// 崩溃，WSL ASan: attempting free on address which was not
+			// malloc()-ed）。只释放字段（value 槽里的容器本体）。
+			if m.NeedDrop && m.DropType != nil && m.DropType.Pooled {
+				cp := *m.DropType
+				cp.Pooled = false
+				if bc.allocFragID != nil {
+					cp.FragID = bc.allocFragID(&cp)
+				}
+				m.DropType = &cp
+			}
 		} else if state.DropType != nil && state.DropType.Pooled {
 			// 内建 Option<T>：本体由运行时对象池分配，**任何** Option 绑定
 			// （无论载荷是否是标量）都必须走 nsoar_option_free 归还池块。
@@ -797,7 +833,11 @@ func (bc *BorrowChecker) moveVariableInner(name string, nodeID core.NodeID, pos 
 	//
 	// 所以不能在这里直接拒绝：登记到 loopMoves，ResetVariable 时移除，
 	// ExitLoop 时仍剩下的才报错。
-	if bc.loopDepth > state.DeclLoopDepth && !bc.suppressLoopMove {
+	//
+	// **for-in 迭代/索引变量除外**：它们每轮迭代都**重新绑定**一个新值
+	// （不是循环外声明的持久变量）——`for c in xs { consume(c) }` 里
+	// consume 消费形参（例如 move 了它的字段），移动的是**本轮**绑定。
+	if bc.loopDepth > state.DeclLoopDepth && !bc.suppressLoopMove && !state.IterVar {
 		bc.markLoopMove(name, pos)
 	}
 

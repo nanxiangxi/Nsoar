@@ -187,6 +187,12 @@ fn __soar_window_poll_event(id i64) : i64
     r> win32PollEvent(id)
 }
 
+linkname("nsoar_soar_window_wait_events")
+fn __soar_window_wait_events(id i64, ms i64) : i64
+{
+    r> win32WaitEvents(id, ms)
+}
+
 linkname("nsoar_soar_window_event_x")
 fn __soar_window_event_x(id i64) : i64
 {

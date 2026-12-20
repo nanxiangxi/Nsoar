@@ -225,8 +225,19 @@ func (t *Translator) emitDropOldValue(block *nir.BasicBlock, name string) {
 	if t.varRegion[name] {
 		return // 作用域 arena：region 回滚整体回收
 	}
-	if _, isArena := t.arenaDescs[name]; isArena {
-		return // 被调方帧值：随 arena 帧回收
+	if d, isArena := t.arenaDescs[name]; isArena {
+		// 区域继承值：本体随 arena 帧回收，但**字段里的堆资源**
+		// （字符串 ARC / Map / 克隆出的容器）不随回滚释放。覆盖写入
+		// 丢掉这份旧值后必须只释放字段（`release_desc`：不 free 本体）。
+		// 漏掉时每轮赋值泄漏一整套字段（`parts = Fields(...)` 覆盖
+		// `Split(...)` 的结果，实测 20 万轮 8MB 上限 OOM）。
+		if d.Type == nil || descIsLazy(d.Type) || d.Type.Inline {
+			return
+		}
+		rvr := &nir.VirtualRegister{ID: t.builder.NewVR()}
+		block.AddInst(&nir.ValRefInst{Result: rvr, Name: name, Typ: typ})
+		t.emitReleaseDesc(block, rvr, "", d.Type)
+		return
 	}
 	if t.structDropper != nil && t.structDropper(typ) != "" {
 		return // 资源包装按身份共享，不在此处释放（sync.*）
@@ -310,11 +321,30 @@ func (t *Translator) translateAssignExpr(fn *nir.Function, block *nir.BasicBlock
 				m.DropType != nil && !m.DropType.Pooled && !descIsLazy(m.DropType) {
 				typ := t.inferTypeFromExprWithContext(expr.Right)
 				if typ != "string" && !isNumericNIRType(typ) && !isFnNIRType(typ) {
-					rightVal = t.emitArenaClone(block, rightVal, arenaDesc{
-						Type:      m.DropType,
-						Pos:       expr.GetPos(),
-						SrcRegion: t.topScopeRegionID(),
-					})
+					// **内联值结构体**（字段全标量、按值语义）：按值复制到栈槽。
+					// 走 emitArenaClone 会深克隆出独立堆本体，而值结构体的
+					// marker NeedDrop=false（栈本体）→ 永不释放 → 每轮泄漏
+					// 一份 32B 本体（soar 的 `shownColor = st.fg.WithAlpha(110)`
+					// 实测 20k 帧 8MB→48MB；隔离复现 `c = c.withA(9)` 32MB 都撑不住）。
+					if m.DropType.Inline {
+						if copied := t.emitValueStructCopy(block, rightVal, typ); copied != nil {
+							rightVal = copied
+						}
+					} else {
+						// 克隆只复制字段；**克隆源的字段资源**（字符串/容器）
+						// 不会随 arena 帧回滚释放 —— 源是调用的临时值、无别名，
+						// 克隆后立刻只释放字段（`nsoar_release_desc[_h]`：
+						// 不 free 本体，本体由 region 回收）。
+						// 漏掉时每轮泄漏一整套字段（`parts = strlib.Fields(...)`
+						// 实测 30 万轮 OOM；soar 的 CssParseColor 命中同一条路径）。
+						srcVal := rightVal
+						rightVal = t.emitArenaClone(block, rightVal, arenaDesc{
+							Type:      m.DropType,
+							Pos:       expr.GetPos(),
+							SrcRegion: t.topScopeRegionID(),
+						})
+						t.emitReleaseDesc(block, srcVal, "", m.DropType)
+					}
 				}
 			}
 		}
@@ -628,9 +658,22 @@ func (t *Translator) translateAssignExpr(fn *nir.Function, block *nir.BasicBlock
 			fieldValCopied := rightVal != prevFieldVal
 			// 借用视图作为右值（obj2.f / arr[i]）：字段持有独立所有权，先深克隆，
 			// 否则字段与原视图共享同一堆对象 → 收尾时双重释放。
+			//
+			// **内联值结构体**例外：按值语义复制到字段槽（`inlinecopy`），
+			// 深克隆会分配独立堆本体而值结构体没有 drop → 每轮泄漏一份
+			// （`s.fg = p.fg` 实测 30 万轮 16MB；`ResolveStyle0` 的
+			// `st.fg = parent.fg` 命中同一条）。
 			if !fieldValCopied && t.isBorrowedElemExpr(expr.Right) && t.isFieldValueHeapType(fieldType) {
 				if dt := t.cloneTypeFor(fieldType); !descIsLazy(dt) {
-					rightVal = t.emitArenaClone(block, rightVal, arenaDesc{Type: dt})
+					if dt.Inline {
+						if copied := t.emitValueStructCopy(block, rightVal, fieldType); copied != nil {
+							rightVal = copied
+							fieldValCopied = true
+						}
+					}
+					if !fieldValCopied {
+						rightVal = t.emitArenaClone(block, rightVal, arenaDesc{Type: dt})
+					}
 				}
 			}
 			// arena 值作为右值（区域继承函数返回的本体在调用方帧里）：

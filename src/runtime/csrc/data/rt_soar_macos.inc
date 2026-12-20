@@ -680,6 +680,34 @@ int64_t nsoar_soar_window_poll_event(int64_t id)
     return 0;
 }
 
+/* 等事件：队列非空立刻返回 1；否则按 16ms 一档睡到有事件或超时。
+ *
+ * macOS 的阻塞等要走 `nextEventMatchingMask:untilDate:`，那条路径的翻译逻辑
+ * 已经写在 nsoar_soar_window_poll_event 里（它每次都先立即 pump 一次）。
+ * 这里不复制那段翻译（避免两份 Event 解码错位），只做「睡一档再看」：
+ * 调用方下一轮 PollEvent 会把事件取走。**必须循环到有事件或超时**——
+ * 只睡一档就返回 0 的话，上层会当作「没事件」继续画下一帧（= 60FPS 空转）。
+ * ms < 0 = 无限等（一档一档来，直到有事件）。
+ * 返回 1 = 队列里有事件。 */
+int64_t nsoar_soar_window_wait_events(int64_t id, int64_t ms)
+{
+    NsoarSoarMacWindow* w = nsoar_soar_mac_get(id);
+    if (w == NULL || w->win == NULL) return 0;
+    if (w->qhead != w->qtail) return 1;
+    if (ms == 0) return 0;
+    long long left = ms < 0 ? -1 : ms;
+    while (left != 0) {
+        long long step = (left < 0 || left > 16) ? 16 : left;
+        struct timespec ts;
+        ts.tv_sec = (time_t)(step / 1000);
+        ts.tv_nsec = (long)((step % 1000) * 1000000L);
+        nanosleep(&ts, NULL);
+        if (w->qhead != w->qtail) return 1;
+        if (left > 0) left -= step;
+    }
+    return w->qhead != w->qtail ? 1 : 0;
+}
+
 int64_t nsoar_soar_window_event_x(int64_t id)
 {
     NsoarSoarMacWindow* w = nsoar_soar_mac_get(id);

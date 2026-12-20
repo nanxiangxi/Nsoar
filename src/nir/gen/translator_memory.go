@@ -356,7 +356,7 @@ func (t *Translator) promoteArenaArg(fn *nir.Function, block *nir.BasicBlock, ex
 		// （NIR 类型串上的递归引用退化为惰性，欠释放安全方向）。
 		if id, ok := e.Func.(*parser.Identifier); ok && t.isFuncInherited != nil {
 			callee := id.Value
-			if t.isFuncInherited(callee) || (t.currentPkg != "" && t.isFuncInherited(t.currentPkg+"."+callee)) {
+			if t.fnIsInherited(callee) || (t.currentPkg != "" && t.fnIsInherited(t.currentPkg+"."+callee)) {
 				retType := t.inferTypeFromExprWithContext(expr)
 				if retType != "" {
 					dt := t.nirTypeToDropType(retType)
@@ -1499,7 +1499,7 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 				return
 			}
 		}
-		inherited := t.isFuncInherited != nil && t.isFuncInherited(fn.Name)
+		inherited := t.fnIsInherited(fn.Name)
 		// 通过 ValRef 取 __retptr 的**值**：状态机函数里参数是帧槽，
 		// 直接引用变量名会拿到槽地址而不是缓冲指针。
 		retPtrVR := &nir.VirtualRegister{ID: t.builder.NewVR()}
@@ -1580,7 +1580,7 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 
 	// 区域继承：返回字面量且函数退出不回收帧 → 字面量分配进作用域 arena
 	// （对象由调用方作用域回收——递归构建树/数组的前提）
-	inheritedFn := t.isFuncInherited != nil && t.isFuncInherited(fn.Name)
+	inheritedFn := t.fnIsInherited(fn.Name)
 	if len(stmt.Values) > 0 && inheritedFn {
 		// 带用户析构的结构体是**资源包装**（sync.*）：返回值会被调用方长期
 		// 持有、跨任务传递，本体必须在静态 region（struct.new）而不是调用方
@@ -1659,8 +1659,30 @@ func (t *Translator) translateReturn(fn *nir.Function, block *nir.BasicBlock, st
 	// 它的打包在下方 `fn.ErrorType != ""` 分支里单独处理；这里按结构体复制
 	// 会把错误索引/成功值槽打乱（实测 esc/103 的 `%tmp.4` ptr vs i16）。
 	if fn.ErrorType == "" {
+		// **arena 局部值结构体（区域继承函数）**：本体已在 arena 帧里，
+		// 随 region.transfer 移交调用方作用域回收 —— 再 clone 出一份静态堆
+		// 本体就没人释放（`fn mk(): S { val mut s := S{...}; r> s }` 实测
+		// 30 万轮 32MB；`ResolveStyle0` 的 `r> st` 命中同一条，st 来自
+		// `DefaultStyle()`（区域继承调用，arenaDescs））。此处跳过
+		// 「值结构体返回值复制」。
+		//
+		// **只在区域继承函数里生效**：非继承函数退出时作用域 arena 会
+		// region_release 回滚，返回 arena 本体指针就是悬垂（soar 的
+		// `ResolveStyle0` 每帧返回的 Style 被回滚 → 调用方读到复用内存，
+		// 整窗样式错乱）。那种场合必须照旧克隆成静态堆本体。
+		arenaLocal := false
+		if inheritedFn {
+			if id, ok := stmt.Values[0].(*parser.Identifier); ok {
+				if t.varRegion[id.Value] {
+					arenaLocal = true
+				} else if _, isArena := t.arenaDescs[id.Value]; isArena {
+					arenaLocal = true
+				}
+			}
+		}
 		if _, isStruct := t.structFields[fn.ReturnType]; isStruct && !t.isMoveStructNIR(fn.ReturnType) &&
 			(t.structDropper == nil || t.structDropper(fn.ReturnType) == "") &&
+			!arenaLocal &&
 			!t.isFreshStructExpr(stmt.Values[0]) && !t.isFreshEnumValueExpr(stmt.Values[0]) &&
 			// 字段/下标是借用视图：adjustFieldReturnValue 已经按源所有权
 			// 「搬移（置零源字段）或深拷贝」处理，这里再克隆会多一份

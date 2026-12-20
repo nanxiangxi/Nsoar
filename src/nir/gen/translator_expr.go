@@ -737,8 +737,8 @@ func (t *Translator) translateSpawn(fn *nir.Function, block *nir.BasicBlock, exp
 					if !ok {
 						continue
 					}
-					if t.isFuncInherited(c.Func) ||
-						(t.currentPkg != "" && t.isFuncInherited(t.currentPkg+"."+c.Func)) {
+					if t.fnIsInherited(c.Func) ||
+						(t.currentPkg != "" && t.fnIsInherited(t.currentPkg+"."+c.Func)) {
 						arenaResult = 1
 					}
 				}

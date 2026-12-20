@@ -1,0 +1,32 @@
+// S8 try_scope 结果槽来源摘要：`val a := try_scope { y> x }; r> a` 的返回
+// 摘要必须是 fresh（区域继承），不能是 static。
+//
+// 结果槽的 ValDecl 初值是标量占位（`0`/`[]`），真值由 `write` 写入。
+// 旧实现只沿 ValDecl.Init 回溯 → 摘要成 static → 调用方按 RegionSrcStatic
+// 判「非新建」→ 唯一所有者证明失败 → S7 报「区域继承值的字段有独立堆
+// 内容，但注入器跳过了释放」（conformance memory/34）。
+package main
+impt "fmt"
+
+fn make() : []i64
+{
+    val a := try_scope {
+        val mut x := []i64{1, 2}
+        y> x
+    }
+    r> a
+}
+
+fn main()
+{
+    val mut total := 0
+    val mut i := 0
+    for i < 200000
+    {
+        val b := make()
+        assume(b.len() > 1)
+        total = total + b.len() + b[1]
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

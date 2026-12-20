@@ -295,6 +295,25 @@ func VerifyOwnedAccounting(m *nir.Module, markers *semantic.MemoryMarkers,
 		}
 		// ---- R4：临时拥有型对象必须被转移（无变量承载） ----
 		out = append(out, verifyTemporaryOwnership(fn, fi)...)
+		// ---- R5：类型驱动的释放覆盖（**不依赖语义层 NeedDrop 结论**） ----
+		//
+		// R1 的前提是「语义层说这个变量需要释放」。语义层一旦把
+		// `NeedDrop` 判错（典型：`dropTypeNeedsRelease` 只看「堆内容」，
+		// 对纯标量元素数组 `[]i64` 返回 false → 区域继承返回的结构体的
+		// 容器字段本体被整条跳过），R1 就**看不见**这条变量 —— 泄漏被
+		// 静默放行。
+		//
+		// 实测（2026-12-21）：把 InCallee 分支的 `dropTypeHasOwnedContainerIn`
+		// 回退成 `dropTypeNeedsRelease`，`leak/inherited_container_field` 的
+		// 探针依然 **rc=0**（S7 与 S8 都没报）——「无泄漏」全靠人工修对
+		// 那一行，不是证明出来的。
+		//
+		// R5 把判据换成**类型事实**：类型本身带着「有没有独立堆内容 /
+		// 容器本体」的 DropType（与 NeedDrop 无关，是类型描述）。若类型
+		// 确有这类内容、变量仍持有所有权（未 move / 未捕获 / 非借用视图 /
+		// 非 region 本体），就**必须**在某个 DropInst 或释放原语里出现；
+		// 否则报错。这样「语义层漏标」会从「静默泄漏」变成编译错误。
+		out = append(out, verifyDropCoverageByType(fn, fi, mks, seen)...)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Func != out[j].Func {
@@ -302,6 +321,152 @@ func VerifyOwnedAccounting(m *nir.Module, markers *semantic.MemoryMarkers,
 		}
 		return out[i].Var < out[j].Var
 	})
+	return out
+}
+
+// verifyDropCoverageByType R5：按**类型事实**复核释放覆盖（fail-closed）。
+//
+// 与 R1 的分工：R1 问「语义层说该释放的，释放了吗」；R5 问「类型说有
+// 独立堆内容/容器本体的，释放了吗」——后者不采信 NeedDrop，所以语义层
+// 判错时 R5 仍然报错（把静默泄漏变成编译失败）。
+//
+// 豁免条件（都与「这个变量是否需要自己释放」有关，不是标记的结论）：
+//   - 未在本函数声明（同名/特化表）/ 已被 DropInst 或释放原语释放过；
+//   - 借用视图（ValDeclInst.BorrowSlot / Ownership==OwnAsBorrow）：不拥有；
+//   - 已 move（IsMoved）/ 被捕获（Captured）：所有权在别处；
+//   - 类型不含独立堆内容（DropType 全标量 / inline 值结构体无字段资源）；
+//   - 纯栈本体且无字段资源（DropType 判定）。
+func verifyDropCoverageByType(fn *nir.Function, fi *fnOwnershipInfo,
+	mks []*semantic.NodeMarker, seen map[string]bool) []OwnershipViolation {
+	// 释放点集合：DropInst 的 VarName + 释放原语第一实参对应的变量名。
+	released := make(map[string]bool)
+	for name := range fi.dropped {
+		released[name] = true
+	}
+	releasedByCall := releasedVarsByPrimitive(fn)
+
+	// 同一变量名可能有多条 marker（声明点 + 该变量的借用/使用点）。
+	// **必须聚合**：只取「碰到的第一条」会因 map 遍历无序而随机误报
+	// （实测 compress.ZipCreate 的 `val f := files[i]`：借用视图标记
+	//  BorrowView=true 与别的同名的标记混杂，取到后者就报泄漏）。
+	byVar := make(map[string][]*semantic.NodeMarker)
+	for _, mk := range mks {
+		if mk == nil || mk.VarName == "" {
+			continue
+		}
+		byVar[mk.VarName] = append(byVar[mk.VarName], mk)
+	}
+
+	var out []OwnershipViolation
+	for name, group := range byVar {
+		if name == "" || !fi.declared[name] {
+			continue // 未在本函数声明
+		}
+		if released[name] || releasedByCall[name] {
+			continue // 已释放
+		}
+		if fi.borrowSlot[name] {
+			continue // 借用视图不拥有对象
+		}
+		// 任一 marker 说明「所有权不在本变量」→ 豁免。
+		exempt := false
+		var decl *semantic.NodeMarker
+		for _, mk := range group {
+			if mk.Ownership == semantic.OwnAsBorrow || mk.BorrowView ||
+				mk.IsMoved || mk.Captured ||
+				mk.DropperFn != "" || mk.PooledFree {
+				exempt = true
+				break
+			}
+			// 类型描述以「作用域结束释放」那条（声明点）为准。
+			if mk.DropType != nil && (decl == nil || mk.DropReason == semantic.DropScopeEnd) {
+				if decl == nil || mk.DropReason == semantic.DropScopeEnd {
+					decl = mk
+				}
+			}
+		}
+		if exempt {
+			continue
+		}
+		if decl == nil || decl.DropType == nil {
+			continue // 没有类型描述 → 由 R3 报「漏标」
+		}
+		// **归属必须确实是「持有堆资源」**：语义层给元素/字段读出（值副本、
+		// 借用视图）的 marker 是 OwnershipSet=false（未定型）或
+		// 不持有资源的归属 —— 这类变量本来就不负责释放（实测
+		// `val f := files[i]`（ZipFile 值结构体）与 `val p := ps[0]`）。
+		// 只有「语义层明确判为拥有型」的变量才进入 R5 的义务集合。
+		if !decl.OwnershipSet || !decl.Ownership.OwnsHeapResource() {
+			continue
+		}
+		hasHeap := semantic.DropTypeNeedsRelease(decl.DropType) ||
+			semantic.DropTypeHasOwnedContainer(decl.DropType)
+		if !hasHeap {
+			continue // 类型本身不含独立堆内容（纯标量/内联值无字段资源）
+		}
+		key := fn.Name + "\x00" + name
+		if seen[key] {
+			continue // R1 已报同一条（去重）
+		}
+		seen[key] = true
+		out = append(out, OwnershipViolation{
+			Func: fn.Name,
+			File: fn.File,
+			Var:  name,
+			Kind: decl.DropKind,
+			Reason: fmt.Sprintf("类型含独立堆内容/容器本体，但该变量没有任何释放点"+
+				"（语义层 NeedDrop=%v droptype=%v；R5 按类型事实判定 → 泄漏）",
+				decl.NeedDrop, string(decl.DropKind)),
+		})
+	}
+	return out
+}
+
+// releasedVarsByPrimitive 直接调释放原语（nsoar_release_desc / drop_desc /
+// free_body / array_free_storage / option_free / closure_release …）时，
+// 第一实参对应的变量名集合。
+func releasedVarsByPrimitive(fn *nir.Function) map[string]bool {
+	out := make(map[string]bool)
+	if fn == nil {
+		return out
+	}
+	// VR → 变量名（ValRef / ValDecl 的结果）。
+	vrName := make(map[int]string)
+	vrAddr := make(map[int]string)
+	for _, b := range fn.Blocks {
+		for i, inst := range b.Instrs {
+			switch x := inst.(type) {
+			case *nir.ValRefInst:
+				if x.Result != nil && x.Name != "" {
+					vrName[x.Result.ID] = x.Name
+				}
+			case *nir.ValAddrInst:
+				if x.Result != nil && x.Name != "" {
+					vrAddr[x.Result.ID] = x.Name
+				}
+			case *nir.CallInst:
+				if !dropPrimitive(x.Func) || len(x.Args) == 0 {
+					continue
+				}
+				_ = i
+				switch a := x.Args[0].(type) {
+				case *nir.VarRef:
+					if a.Name != "" {
+						out[a.Name] = true
+					}
+				case *nir.VirtualRegister:
+					if a != nil {
+						if n, ok := vrName[a.ID]; ok {
+							out[n] = true
+						}
+						if n, ok := vrAddr[a.ID]; ok {
+							out[n] = true
+						}
+					}
+				}
+			}
+		}
+	}
 	return out
 }
 

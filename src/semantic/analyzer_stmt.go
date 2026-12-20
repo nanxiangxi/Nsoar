@@ -1021,9 +1021,28 @@ func (a *Analyzer) analyzeFn(stmt *parser.FnStmt) {
 }
 
 // fnHasRegionVars 判断函数是否标记了作用域 arena 变量
+//
+// 名字要对得上**跨包限定名**：标记里的 FuncName 是裸名（`ResolveStyle0`），
+// 而导入方调用点给的是 `soar.ResolveStyle0`。精确比较会漏判 → 该函数被当作
+// 区域继承（返回 Fresh）→ 调用方按 OwnInCalleeRegion 不释放，而它实际返回
+// 的是堆克隆 → 每帧每节点泄漏一份本体（soar 的 ResolveStyle0 实测）。
+// 匹配规则与 return_summary 的 fnAstForName 后缀匹配一致。
 func (a *Analyzer) fnHasRegionVars(funcName string) bool {
+	if a == nil || funcName == "" {
+		return false
+	}
+	short := funcName
+	if i := strings.LastIndexByte(short, '.'); i >= 0 {
+		short = short[i+1:]
+	}
 	for _, m := range a.markers.All() {
-		if m.InLocalRegion() && m.FuncName == funcName {
+		if !m.InLocalRegion() || m.FuncName == "" {
+			continue
+		}
+		if m.FuncName == funcName || m.FuncName == short {
+			return true
+		}
+		if strings.HasSuffix(funcName, "."+m.FuncName) {
 			return true
 		}
 	}
@@ -1471,6 +1490,56 @@ func (a *Analyzer) AnalyzeSpecializedFunc(fn *parser.FnStmt, typeParams map[stri
 			continue
 		}
 		a.defineGlobalShort(gi.Name, gi)
+	}
+	// 包内**函数**的短名：同一条理由缺了它。包体分析用逐文件作用域
+	// （analyzePackageFiles 里 EnterScope/ExitScope），分析完就退出，短名
+	// 不再可见；特化体在调用点分析，此时 `val x := AppendStr(...)` 里的
+	// 短名解析失败 → 类型推断退化成 i64 → DropKind=""、NeedDrop=false →
+	// 该变量永不释放（soar 的 StBuild 里 `val anc2 := AppendStr(anc, …)`
+	// 每帧泄漏一个 []string：每节点一次）。
+	//
+	// 只登记**包级函数**（键 `pkg.Name`、无接收者）：方法键是
+	// `pkg.Type.method`，短名 `method` 绝不能在包作用域里可见，否则
+	// `x.toString()` 会被解析成包级函数 `fmt.toString`（实测炸掉 fmt）。
+	//
+	// **intrinsic（`__` 前缀）不登记**：它们不需要短名——调用点的存在性
+	// 检查已按 AllowIntrinsic 放行。登记了反而有害：`__print` 在符号表里
+	// 带签名，于是实参类型检查开始生效，而 `x.toString()` 的语义层返回
+	// 类型本来就推断不出来（`i64.toString` 是 NIR 层生成的内建）→ 误报
+	// 「参数 1 类型不匹配: 期望 'string', 得到 'i64'」（实测炸掉 fmt）。
+	if a.currentPkg != "" {
+		prefix := a.currentPkg + "."
+		for name, entry := range a.fnAsts {
+			if entry == nil || entry.stmt == nil || entry.stmt.Name == nil {
+				continue
+			}
+			if entry.pkg != a.currentPkg || entry.stmt.Receiver != nil ||
+				len(entry.stmt.TypeParams) > 0 || entry.stmt.IsIntrinsic {
+				continue
+			}
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+			short := name[len(prefix):]
+			// 方法键（`Type.method`）与文件私有内部名（`_f<hash>_name`）
+			// 都不以短名暴露。
+			if short == "" || strings.Contains(short, ".") || strings.HasPrefix(short, "_f") {
+				continue
+			}
+			if a.st.ResolveInCurrent(short) != nil {
+				continue
+			}
+			if sym := a.st.Resolve(name); sym != nil {
+				_ = a.st.Define(&Symbol{
+					Name:        short,
+					Kind:        sym.Kind,
+					Type:        sym.Type,
+					ExportLevel: sym.ExportLevel,
+					Pkg:         sym.Pkg,
+					File:        sym.File,
+				})
+			}
+		}
 	}
 	// 同时登记类型参数绑定（canonicalGenericArg / 泛型实例名依赖它把 T 解析为具体类型），
 	// 否则特化体内 `Box<T> { ... }` 会被当作未绑定占位而跳过实例化/类型校验。

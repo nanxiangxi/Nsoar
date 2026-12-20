@@ -1,0 +1,48 @@
+// 巨型静态块归还：每次「放大」一个**从未出现过的 size class** 的数组，
+// 释放后必须把整块 chunk 归还系统。
+//
+// 复刻 soar GUI 的场景（`Canvas.Resize`）：结构体字段里的像素数组放大到
+// 某个尺寸后被替换，旧数据段释放。这类数组在**静态 region** 里分配，
+// 数据段是独占 chunk。
+//
+// 旧语义：释放时只把数据段挂进静态 region 的 size-class 空闲链——而每个
+// 尺寸只出现一次（逐级放大），同 class 永远不会有请求 → 既不归还也不
+// 复用；整区销毁（staticReset）又因全局静态对象常驻（gStaticLive > 0）
+// 永不触发。实测 GUI 最大化后恢复原尺寸常驻 31MB（基线 4MB）。
+//
+// 探针：依次分配 512KB / 1MB / 2MB / 4MB 的数组（各自一个 size class，
+// 一次只活一个）。修复前 4 个 chunk 全部留在空闲链 → 峰值 ~4+7.7MB 触发
+// 8MB 上限；修复后逐块 mem.free 归还 → 峰值 ≈ 4MB + 4MB。
+package main
+impt "fmt"
+impt "soar"
+
+struct Buf
+{
+    px []u8
+}
+
+fn mk(n i64) : i64
+{
+    val mut b := Buf { px: [] }
+    b.px.reserve(n)
+    val mut i := 0
+    for (i < n)
+    {
+        b.px.push(u8(0))
+        i = i + 1
+    }
+    r> b.px.len()
+}
+
+fn main()
+{
+    val mut total := 0
+    total = total + mk(320000)
+    total = total + mk(640000)
+    total = total + mk(1300000)
+    total = total + mk(2600000)
+    fmt.Println(fmt.ToString(total))
+    soar.SleepMs(100)
+    fmt.Println("end")
+}

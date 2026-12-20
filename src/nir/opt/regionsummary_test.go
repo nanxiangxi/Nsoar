@@ -88,3 +88,48 @@ func TestRegionSummaryRecursiveUnknown(t *testing.T) {
 		t.Fatalf("recursive summary = %+v, want Unknown", s)
 	}
 }
+
+// 声明后被 `write` 定值的结果槽（try_scope / `!>` 结果槽）：ValDecl 初值是
+// 标量占位，真值来自 write。只看 ValDecl.Init 会判成 Static → 调用方唯一
+// 所有者证明失败 → S7 误报「区域继承值的字段有独立堆内容，但注入器跳过了
+// 释放」（conformance memory/34）。
+func TestRegionSummaryWriteDefinedSlot(t *testing.T) {
+	m := nir.NewModule("t")
+
+	// make(): slot := 0(占位); r2 := arr.new(region=1); write slot, r2;
+	//         a := slot; r> a      → Fresh
+	mk := nir.NewFunction("make", "[]i64")
+	b := mk.NewBlock("entry")
+	b.AddInst(&nir.ValDeclInst{Name: "slot", Typ: "[]i64", Init: &nir.ConstInt{Val: 0}})
+	r2 := &nir.VirtualRegister{ID: 2}
+	b.AddInst(&nir.ArrNewInst{Result: r2, ElemType: "i64", Size: &nir.ConstInt{Val: 2}, RegionID: 1})
+	b.AddInst(&nir.WriteInst{Name: "slot", Val: r2})
+	r3 := &nir.VirtualRegister{ID: 3}
+	b.AddInst(&nir.ValRefInst{Result: r3, Name: "slot", Typ: "[]i64"})
+	b.AddInst(&nir.ValDeclInst{Name: "a", Typ: "[]i64", Init: r3})
+	r4 := &nir.VirtualRegister{ID: 4}
+	b.AddInst(&nir.ValRefInst{Result: r4, Name: "a", Typ: "[]i64"})
+	b.SetTerminator(&nir.ReturnInst{Val: r4})
+	m.AddFunction(mk)
+
+	// make2(): 同样的槽，但写入值来自全局（Static）→ 必须仍是 Static，不能
+	// 因为「有 write」就盲判为新建。
+	mk2 := nir.NewFunction("make2", "[]i64")
+	b2 := mk2.NewBlock("entry")
+	b2.AddInst(&nir.ValDeclInst{Name: "slot", Typ: "[]i64", Init: &nir.ConstInt{Val: 0}})
+	g2 := &nir.VirtualRegister{ID: 12}
+	b2.AddInst(&nir.GlobalLoadInst{Result: g2, Name: "g", Typ: "[]i64"})
+	b2.AddInst(&nir.WriteInst{Name: "slot", Val: g2})
+	r13 := &nir.VirtualRegister{ID: 13}
+	b2.AddInst(&nir.ValRefInst{Result: r13, Name: "slot", Typ: "[]i64"})
+	b2.SetTerminator(&nir.ReturnInst{Val: r13})
+	m.AddFunction(mk2)
+
+	sums := computeRegionSummaries(m)
+	if s := sums["make"]; s == nil || s.Return != RegionSrcFresh {
+		t.Fatalf("make summary = %+v, want Fresh（write 定值的槽）", s)
+	}
+	if s := sums["make2"]; s == nil || s.Return != RegionSrcStatic {
+		t.Fatalf("make2 summary = %+v, want Static（写入值来自全局）", s)
+	}
+}

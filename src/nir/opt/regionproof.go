@@ -183,6 +183,13 @@ func summarizeRegionFunction(fn *nir.Function, callees map[string]*FuncRegionSum
 	defs := make(map[int]nir.Instruction)
 	valRef := make(map[int]string)
 	initOf := make(map[string]nir.Value)
+	// 声明后被 `write` 定值的槽（try_scope 结果槽 / `!>` 错误处理结果槽）：
+	// 这些槽的 ValDecl 初值是标量占位（`0` / `[]`），真正的值来自 write。
+	// 不看 write 会把它们的来源判成 Static 标量 → 返回值摘要断在第二层
+	// （实测 `fn make() : []i64 { val a := try_scope { ... y> x }; r> a }`
+	// 摘要成 static → 调用方 RegionSrcStatic → 唯一所有者证明失败 →
+	// S7 报「区域继承值的字段有独立堆内容，但注入器跳过了释放」）。
+	writes := make(map[string][]nir.Value)
 	for _, b := range fn.Blocks {
 		for _, inst := range b.Instrs {
 			for _, d := range inst.Defs() {
@@ -195,6 +202,9 @@ func summarizeRegionFunction(fn *nir.Function, callees map[string]*FuncRegionSum
 			}
 			if vd, ok := inst.(*nir.ValDeclInst); ok && vd.Name != "" {
 				initOf[vd.Name] = vd.Init
+			}
+			if w, ok := inst.(*nir.WriteInst); ok && w.Name != "" && w.Val != nil {
+				writes[w.Name] = append(writes[w.Name], w.Val)
 			}
 		}
 	}
@@ -216,8 +226,43 @@ func summarizeRegionFunction(fn *nir.Function, callees map[string]*FuncRegionSum
 			if i, ok := paramIndex[name]; ok {
 				return RegionSrcParam, i
 			}
+			// 声明后被 `write` 定值的槽：来源由**所有写入值**共同决定（与
+			// 初值一致时以写入为准）。任一路径不同/未知 → 整体未知。
+			fromWrites := func() (RegionSource, int, bool) {
+				ws := writes[name]
+				if len(ws) == 0 {
+					return RegionSrcUnknown, -1, false
+				}
+				var out RegionSource
+				idx := -1
+				for _, w := range ws {
+					src, i := sourceOf(w, depth+1)
+					if out == RegionSrcUnknown {
+						out, idx = src, i
+					} else if out != src || (src == RegionSrcParam && idx != i) {
+						return RegionSrcUnknown, -1, false
+					}
+				}
+				if out == RegionSrcUnknown {
+					return RegionSrcUnknown, -1, false
+				}
+				return out, idx, true
+			}
 			if init, ok := initOf[name]; ok {
+				// 占位初值（`val mut slot []T = []` / `val slot T = 0`）随后被
+				// `write` 定值：真正的来源是写入值。不看 write 会把 try_scope
+				// 结果槽 / `!>` 错误处理结果槽判成 Static 标量 → 返回值摘要
+				// 断在第二层 → 调用方唯一所有者证明失败 → S7 误报泄漏
+				// （memory/34_return_try_scope_container）。
+				if ownerPlaceholderValue(init) {
+					if src, idx, ok := fromWrites(); ok {
+						return src, idx
+					}
+				}
 				return sourceOf(init, depth+1)
+			}
+			if src, idx, ok := fromWrites(); ok {
+				return src, idx
 			}
 			return RegionSrcUnknown, -1
 		}

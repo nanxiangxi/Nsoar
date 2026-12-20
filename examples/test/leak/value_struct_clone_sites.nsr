@@ -1,0 +1,62 @@
+// 内联值结构体的三处「深克隆成堆本体但没人释放」路径（值结构体没有
+// drop，clone_desc 出来的本体永不回收）：
+//   1. `val csz := t.sizes[i]`：`[]Sz` 元素读取 → 借用视图克隆；
+//   2. `c = c.withA(9)`：赋值的右值是区域继承方法的 arena 返回；
+//   3. `s.fg = p.fg`：值结构体字段赋值。
+// 三处都应「按值复制到槽」（inlinecopy）而非 clone_desc。
+// 修复前 `c = c.withA(9)` 30 万轮 32MB 都撑不住；soar 的 StBuild/ResolveStyle0
+// 命中同一条（Frame 循环每帧 +1~4KB）。
+package main
+impt "fmt"
+
+struct C
+{
+    r i64
+    g i64
+    b i64
+    a i64
+}
+
+struct S
+{
+    fg C
+}
+
+impl C
+{
+    fn self withA(v i64) : C
+    {
+        r> C { r: self.r, g: self.g, b: self.b, a: v }
+    }
+}
+
+fn main()
+{
+    val mut i := 0
+    val mut acc := 0
+    val mut s := S { fg: C { r: 1, g: 2, b: 3, a: 4 } }
+    val mut arr []C = []
+    arr.push(C { r: 5, g: 6, b: 7, a: 8 })
+    for i < 300000
+    {
+        val mut c := C { r: 1, g: 2, b: 3, a: 4 }
+        c = c.withA(9)
+        if i % 2 == 0
+        {
+            c = c.withA(11)
+        }
+        // 2) 字段赋值（借用视图 → 值结构体字段）
+        s.fg = c
+        // 3) 值结构体数组元素读取
+        val mut k := 0
+        for k < arr.len()
+        {
+            val e := arr[k]
+            acc = acc + e.a
+            k = k + 1
+        }
+        acc = acc + c.a + s.fg.a
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(acc))
+}

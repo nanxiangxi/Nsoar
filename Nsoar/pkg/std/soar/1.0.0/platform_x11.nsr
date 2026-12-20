@@ -1,0 +1,1898 @@
+//build: linux
+package soar
+
+// ============================================================================
+// platform_x11.nsr —— soar 平台层：Linux / X11（**纯 Nsoar**）。
+//
+// 和 Win32（platform_win.nsr）同一思路：不用 C 运行时，改用 FFI 绑系统 API。
+// 差别：libX11 在运行期 dlopen（不装 libx11-dev 也能用、交叉编译只要 libc），
+// 所以这里是 `extern fn dlopen/dlsym` 拿函数地址 + `mem.call<Ret>(fnptr, ...)`。
+//
+// 本文件已写：**绑定 + 窗口创建 + 窗口操作 + present（帧提交）**（= 第二部分）。
+// 尚未写（后续部分）：事件泵 / 事件读取 / is_closed / sleep_ms、
+//   `platform_x11_bind.nsr`（linkname 挂 nsoar_soar_*）、
+//   platform.nsr 的 //build 标签切换、删除 rt_soar_x11.inc。
+//   在此之前 window.nsr 仍走 C 后端的 intrinsic（platform.nsr //build: !windows）。
+//
+// 事件编码 / flags / state 与 platform.nsr 顶部注释一致。
+// 结构体布局在 WSL 的 Xlib 头里用 offsetof 实测（64 位）：
+//   XVisualInfo size=64 visual@0 depth@20 class@24
+//   XSetWindowAttributes size=112 background_pixel@8 border_pixel@24
+//       event_mask@72 override_redirect@88 colormap@96
+//   XSizeHints size=80 flags@0 x@8 y@12 width@16 height@20
+//       min_width@24 min_height@28 max_width@32 max_height@36
+//   XEvent size=192；XKeyEvent x@64 y@68 state@80 keycode@84 window@32
+//   XButtonEvent x@64 y@68 button@84 window@32
+//   XConfigureEvent x@48 y@52 width@56 height@60 window@40
+//   XClientMessageEvent window@32 message_type@40 format@48 data@56
+// ============================================================================
+
+// ---- libc：动态加载 / 睡眠 -------------------------------------------------
+
+extern fn dlopen(name string, flags i32) : ptr
+extern fn dlsym(handle ptr, sym string) : ptr
+// nanosleep(req, rem)：tv_sec@0 / tv_nsec@8（各 8 字节，POSIX timespec）。
+// 返回 0 = 睡满；非 0（EINTR）= 被信号打断，剩余时间写回 rem → 调用方重试。
+extern fn nanosleep(req ptr, rem ptr) : i32
+// poll(fds, nfds, timeout_ms)：等一组 fd 就绪（-1 = 无限等，0 = 立即返回）。
+// 用于事件循环空闲时等 X 连接可读（见 x11WaitEvents）。
+extern fn poll(fds ptr, nfds i64, timeoutMs i32) : i32
+// 单调微秒时钟（运行时桩）：wait_events 用它算剩余等待。
+extern fn nsoar_time_us() : i64
+
+// ---- Xlib 函数指针（dlsym 得到；0 = 未取到）--------------------------------
+
+val mut gX11H ptr = mem.intToPtr(0)
+val mut gX11Loaded bool = false
+
+val mut pXOpenDisplay ptr = mem.intToPtr(0)
+val mut pXDefaultScreen ptr = mem.intToPtr(0)
+val mut pXRootWindow ptr = mem.intToPtr(0)
+val mut pXCreateSimpleWindow ptr = mem.intToPtr(0)
+val mut pXDestroyWindow ptr = mem.intToPtr(0)
+val mut pXMapWindow ptr = mem.intToPtr(0)
+val mut pXStoreName ptr = mem.intToPtr(0)
+val mut pXSelectInput ptr = mem.intToPtr(0)
+val mut pXFlush ptr = mem.intToPtr(0)
+val mut pXPending ptr = mem.intToPtr(0)
+val mut pXNextEvent ptr = mem.intToPtr(0)
+val mut pXCreateGC ptr = mem.intToPtr(0)
+val mut pXFreeGC ptr = mem.intToPtr(0)
+val mut pXCreateImage ptr = mem.intToPtr(0)
+val mut pXPutImage ptr = mem.intToPtr(0)
+val mut pXDestroyImage ptr = mem.intToPtr(0)
+val mut pXSetWMProtocols ptr = mem.intToPtr(0)
+val mut pXInternAtom ptr = mem.intToPtr(0)
+val mut pXDefaultDepth ptr = mem.intToPtr(0)
+val mut pXDefaultVisual ptr = mem.intToPtr(0)
+val mut pXLookupString ptr = mem.intToPtr(0)
+val mut pXMoveWindow ptr = mem.intToPtr(0)
+val mut pXResizeWindow ptr = mem.intToPtr(0)
+val mut pXMoveResizeWindow ptr = mem.intToPtr(0)
+val mut pXMapRaised ptr = mem.intToPtr(0)
+val mut pXUnmapWindow ptr = mem.intToPtr(0)
+val mut pXRaiseWindow ptr = mem.intToPtr(0)
+val mut pXIconifyWindow ptr = mem.intToPtr(0)
+val mut pXSetInputFocus ptr = mem.intToPtr(0)
+val mut pXGetGeometry ptr = mem.intToPtr(0)
+val mut pXChangeProperty ptr = mem.intToPtr(0)
+val mut pXSendEvent ptr = mem.intToPtr(0)
+val mut pXCreateColormap ptr = mem.intToPtr(0)
+val mut pXCreateWindow ptr = mem.intToPtr(0)
+val mut pXMatchVisualInfo ptr = mem.intToPtr(0)
+val mut pXFree ptr = mem.intToPtr(0)
+val mut pXQueryPointer ptr = mem.intToPtr(0)
+val mut pXSetWMNormalHints ptr = mem.intToPtr(0)
+val mut pXSync ptr = mem.intToPtr(0)
+val mut pXChangeWindowAttributes ptr = mem.intToPtr(0)
+// XConnectionNumber(Display*)：X 连接的 socket fd（x11WaitEvents 用来 poll）。
+val mut pXConnectionNumber ptr = mem.intToPtr(0)
+
+// ---- 全局状态 ---------------------------------------------------------------
+
+val mut gX11Dpy ptr = mem.intToPtr(0)
+val mut gX11AtomsReady bool = false
+val mut gX11AtomWmProtocols i64 = 0
+val mut gX11AtomWmDelete i64 = 0
+val mut gX11AtomMotifHints i64 = 0
+val mut gX11AtomNetWmState i64 = 0
+val mut gX11AtomNetWmStateMaxVert i64 = 0
+val mut gX11AtomNetWmStateMaxHorz i64 = 0
+val mut gX11AtomNetWmStateFullscreen i64 = 0
+val mut gX11AtomNetWmStateHidden i64 = 0
+val mut gX11AtomNetWmMoveresize i64 = 0
+
+val X11MaxWindows i64 = 16
+val X11Queue i64 = 256
+
+struct X11Slot
+{
+    win i64
+    width i64
+    height i64
+    x i64
+    y i64
+    state i64
+    active i64
+    visible i64
+    closed i64
+    transparent i64
+    framed i64
+    resizable i64
+    minw i64
+    minh i64
+    maxw i64
+    maxh i64
+    colormap i64
+    has_visual i64
+    visual ptr
+    evq []i64
+    qhead i64
+    qtail i64
+    last_code i64
+    last_x i64
+    last_y i64
+    last_button i64
+    last_key i64
+    last_w i64
+    last_h i64
+    ximage ptr
+    xbuf ptr
+    gc ptr
+    img_w i64
+    img_h i64
+}
+
+val mut gX11 []X11Slot = []
+val mut gX11Ready bool = false
+
+// x11FillQueue 建一条定容事件环（X11Queue 条 × 5 字段，扁平 []i64）。
+// **固定容量环**（与 C 版 q[256] 一致）：qhead/qtail 是事件下标（0..255），
+// 槽内位置 `idx * 5 + k`。不要改成「只 push 不回收」——那样 256 条之后
+// qhead 回绕会再读到最早那条（永久的假事件）。
+fn x11FillQueue(slot i64)
+{
+    val mut i := 0
+    for (i < X11Queue * 5)
+    {
+        gX11[slot].evq.push(0)
+        i = i + 1
+    }
+}
+
+fn x11Reset() : bool
+{
+    if gX11Ready
+    {
+        r> true
+    }
+    gX11 = []
+    val mut i := 0
+    for (i < X11MaxWindows)
+    {
+        gX11.push(X11Slot {
+            win: 0
+            width: 0
+            height: 0
+            x: 0
+            y: 0
+            state: 0
+            active: 0
+            visible: 0
+            closed: 0
+            transparent: 0
+            framed: 0
+            resizable: 0
+            minw: 0
+            minh: 0
+            maxw: 0
+            maxh: 0
+            colormap: 0
+            has_visual: 0
+            visual: mem.intToPtr(0)
+            evq: []
+            qhead: 0
+            qtail: 0
+            last_code: 0
+            last_x: 0
+            last_y: 0
+            last_button: 0
+            last_key: 0
+            last_w: 0
+            last_h: 0
+            ximage: mem.intToPtr(0)
+            xbuf: mem.intToPtr(0)
+            gc: mem.intToPtr(0)
+            img_w: 0
+            img_h: 0
+        })
+        x11FillQueue(i)
+        i = i + 1
+    }
+    gX11Ready = true
+    r> true
+}
+
+fn x11Get(id i64) : i64
+{
+    if id < 1 || id > X11MaxWindows
+    {
+        r> -1
+    }
+    r> id - 1
+}
+
+// x11ClearSlot 把槽恢复成「空」状态（等价 C 的 memset(win, 0, sizeof(*win))）。
+// evq 的数组体保留（定容环，qhead=qtail 即空）；销毁/复用都走这里。
+fn x11ClearSlot(slot i64)
+{
+    gX11[slot].win = 0
+    gX11[slot].width = 0
+    gX11[slot].height = 0
+    gX11[slot].x = 0
+    gX11[slot].y = 0
+    gX11[slot].state = 0
+    gX11[slot].active = 0
+    gX11[slot].visible = 0
+    gX11[slot].closed = 0
+    gX11[slot].transparent = 0
+    gX11[slot].framed = 0
+    gX11[slot].resizable = 0
+    gX11[slot].minw = 0
+    gX11[slot].minh = 0
+    gX11[slot].maxw = 0
+    gX11[slot].maxh = 0
+    gX11[slot].colormap = 0
+    gX11[slot].has_visual = 0
+    gX11[slot].visual = mem.intToPtr(0)
+    gX11[slot].qhead = 0
+    gX11[slot].qtail = 0
+    gX11[slot].last_code = 0
+    gX11[slot].last_x = 0
+    gX11[slot].last_y = 0
+    gX11[slot].last_button = 0
+    gX11[slot].last_key = 0
+    gX11[slot].last_w = 0
+    gX11[slot].last_h = 0
+    gX11[slot].ximage = mem.intToPtr(0)
+    gX11[slot].xbuf = mem.intToPtr(0)
+    gX11[slot].gc = mem.intToPtr(0)
+    gX11[slot].img_w = 0
+    gX11[slot].img_h = 0
+}
+
+fn x11Push(slot i64, code i64, x i64, y i64, button i64, key i64)
+{
+    if slot < 0 || slot >= gX11.len()
+    {
+        r>
+    }
+    if gX11[slot].win == 0
+    {
+        r>
+    }
+    val next := (gX11[slot].qtail + 1) % X11Queue
+    if next == gX11[slot].qhead
+    {
+        r>
+    }
+    val base := gX11[slot].qtail * 5
+    gX11[slot].evq[base] = code
+    gX11[slot].evq[base + 1] = x
+    gX11[slot].evq[base + 2] = y
+    gX11[slot].evq[base + 3] = button
+    gX11[slot].evq[base + 4] = key
+    gX11[slot].qtail = next
+}
+
+fn x11Put32(buf ptr, off i64, v i64)
+{
+    buf.offset(off).cast<u32>().store(u32(v))
+}
+
+fn x11Put64(buf ptr, off i64, v i64)
+{
+    buf.offset(off).cast<i64>().store(v)
+}
+
+fn x11Get32(buf ptr, off i64) : i64
+{
+    r> i64(buf.offset(off).cast<i32>().load())
+}
+
+fn x11Get64(buf ptr, off i64) : i64
+{
+    r> buf.offset(off).cast<i64>().load()
+}
+
+// ---- 加载 libX11 ------------------------------------------------------------
+
+fn x11Load() : bool
+{
+    if gX11Loaded
+    {
+        r> true
+    }
+    // RTLD_NOW(2)|RTLD_LOCAL(0)：libX11.so.6 不存在时再试 libX11.so（与 C 版一致）
+    val mut h := dlopen("libX11.so.6", 2)
+    if h.isNull()
+    {
+        h = dlopen("libX11.so", 2)
+    }
+    if h.isNull()
+    {
+        r> false
+    }
+    gX11H = h
+    pXOpenDisplay = dlsym(h, "XOpenDisplay")
+    pXDefaultScreen = dlsym(h, "XDefaultScreen")
+    pXRootWindow = dlsym(h, "XRootWindow")
+    pXCreateSimpleWindow = dlsym(h, "XCreateSimpleWindow")
+    pXDestroyWindow = dlsym(h, "XDestroyWindow")
+    pXMapWindow = dlsym(h, "XMapWindow")
+    pXStoreName = dlsym(h, "XStoreName")
+    pXSelectInput = dlsym(h, "XSelectInput")
+    pXFlush = dlsym(h, "XFlush")
+    pXPending = dlsym(h, "XPending")
+    pXNextEvent = dlsym(h, "XNextEvent")
+    pXCreateGC = dlsym(h, "XCreateGC")
+    pXFreeGC = dlsym(h, "XFreeGC")
+    pXCreateImage = dlsym(h, "XCreateImage")
+    pXPutImage = dlsym(h, "XPutImage")
+    pXDestroyImage = dlsym(h, "XDestroyImage")
+    pXSetWMProtocols = dlsym(h, "XSetWMProtocols")
+    pXInternAtom = dlsym(h, "XInternAtom")
+    pXDefaultDepth = dlsym(h, "XDefaultDepth")
+    pXDefaultVisual = dlsym(h, "XDefaultVisual")
+    pXLookupString = dlsym(h, "XLookupString")
+    pXMoveWindow = dlsym(h, "XMoveWindow")
+    pXResizeWindow = dlsym(h, "XResizeWindow")
+    pXMoveResizeWindow = dlsym(h, "XMoveResizeWindow")
+    pXMapRaised = dlsym(h, "XMapRaised")
+    pXUnmapWindow = dlsym(h, "XUnmapWindow")
+    pXRaiseWindow = dlsym(h, "XRaiseWindow")
+    pXIconifyWindow = dlsym(h, "XIconifyWindow")
+    pXSetInputFocus = dlsym(h, "XSetInputFocus")
+    pXGetGeometry = dlsym(h, "XGetGeometry")
+    pXChangeProperty = dlsym(h, "XChangeProperty")
+    pXSendEvent = dlsym(h, "XSendEvent")
+    pXCreateColormap = dlsym(h, "XCreateColormap")
+    pXCreateWindow = dlsym(h, "XCreateWindow")
+    pXMatchVisualInfo = dlsym(h, "XMatchVisualInfo")
+    pXFree = dlsym(h, "XFree")
+    pXQueryPointer = dlsym(h, "XQueryPointer")
+    pXSetWMNormalHints = dlsym(h, "XSetWMNormalHints")
+    pXSync = dlsym(h, "XSync")
+    pXChangeWindowAttributes = dlsym(h, "XChangeWindowAttributes")
+    pXConnectionNumber = dlsym(h, "XConnectionNumber")
+    if pXOpenDisplay.isNull() || pXDefaultScreen.isNull() || pXRootWindow.isNull() ||
+        pXCreateSimpleWindow.isNull() || pXMapWindow.isNull() || pXStoreName.isNull() ||
+        pXSelectInput.isNull() || pXFlush.isNull() || pXPending.isNull() ||
+        pXNextEvent.isNull() || pXCreateGC.isNull() || pXCreateImage.isNull() ||
+        pXPutImage.isNull() || pXDestroyImage.isNull() || pXDefaultDepth.isNull() ||
+        pXDefaultVisual.isNull()
+    {
+        r> false
+    }
+    gX11Loaded = true
+    r> true
+}
+
+// ---- Xlib 调用包装（mem.call：按 C ABI 平坦传参）----------------------------
+//
+// 每个包装把「dlsym 得到的指针」变成普通有名字的 Nsoar 函数。
+// 返回类型按 C 的真实类型写（int → i32，再 i64 扩展；Window/Atom → i64）。
+
+fn x11OpenDisplay() : ptr
+{
+    r> mem.call<ptr>(mem.ptrToInt(pXOpenDisplay), mem.intToPtr(0))
+}
+
+fn x11DefaultScreen(dpy ptr) : i64
+{
+    r> i64(mem.call<i32>(mem.ptrToInt(pXDefaultScreen), dpy))
+}
+
+fn x11RootWindow(dpy ptr, scr i64) : i64
+{
+    r> mem.call<i64>(mem.ptrToInt(pXRootWindow), dpy, scr)
+}
+
+fn x11CreateSimpleWindow(dpy ptr, parent i64, x i64, y i64, w i64, h i64) : i64
+{
+    r> mem.call<i64>(mem.ptrToInt(pXCreateSimpleWindow), dpy, parent, x, y, w, h, 0, 0, 0)
+}
+
+fn x11DestroyWindow(dpy ptr, w i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXDestroyWindow), dpy, w)
+}
+
+fn x11MapWindow(dpy ptr, w i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXMapWindow), dpy, w)
+}
+
+fn x11StoreName(dpy ptr, w i64, name string)
+{
+    mem.call<i32>(mem.ptrToInt(pXStoreName), dpy, w, mem.dataOf(name))
+}
+
+fn x11SelectInput(dpy ptr, w i64, mask i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXSelectInput), dpy, w, mask)
+}
+
+fn x11Flush(dpy ptr)
+{
+    mem.call<i32>(mem.ptrToInt(pXFlush), dpy)
+}
+
+fn x11Pending(dpy ptr) : i64
+{
+    r> i64(mem.call<i32>(mem.ptrToInt(pXPending), dpy))
+}
+
+// x11ConnFd 取 X 连接的 socket fd（XConnectionNumber）；取不到返回 -1。
+fn x11ConnFd(dpy ptr) : i64
+{
+    if pXConnectionNumber.isNull()
+    {
+        r> -1
+    }
+    r> i64(mem.call<i32>(mem.ptrToInt(pXConnectionNumber), dpy))
+}
+
+fn x11NextEvent(dpy ptr, evbuf ptr)
+{
+    mem.call<i32>(mem.ptrToInt(pXNextEvent), dpy, evbuf)
+}
+
+fn x11CreateGC(dpy ptr, w i64) : ptr
+{
+    r> mem.call<ptr>(mem.ptrToInt(pXCreateGC), dpy, w, 0, mem.intToPtr(0))
+}
+
+fn x11FreeGC(dpy ptr, gc ptr)
+{
+    mem.call<i32>(mem.ptrToInt(pXFreeGC), dpy, gc)
+}
+
+fn x11CreateImage(dpy ptr, visual ptr, depth i64, buf ptr, w i64, h i64) : ptr
+{
+    r> mem.call<ptr>(mem.ptrToInt(pXCreateImage), dpy, visual, depth, 2, 0, buf, w, h, 32, w * 4)
+}
+
+fn x11PutImage(dpy ptr, w i64, gc ptr, img ptr, ww i64, hh i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXPutImage), dpy, w, gc, img, 0, 0, 0, 0, ww, hh)
+}
+
+fn x11DestroyImage(img ptr)
+{
+    mem.call<i32>(mem.ptrToInt(pXDestroyImage), img)
+}
+
+fn x11InternAtom(dpy ptr, name string, onlyIfExists i64) : i64
+{
+    r> mem.call<i64>(mem.ptrToInt(pXInternAtom), dpy, mem.dataOf(name), onlyIfExists)
+}
+
+fn x11DefaultDepth(dpy ptr, scr i64) : i64
+{
+    r> i64(mem.call<i32>(mem.ptrToInt(pXDefaultDepth), dpy, scr))
+}
+
+fn x11DefaultVisual(dpy ptr, scr i64) : ptr
+{
+    r> mem.call<ptr>(mem.ptrToInt(pXDefaultVisual), dpy, scr)
+}
+
+fn x11MoveWindow(dpy ptr, w i64, x i64, y i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXMoveWindow), dpy, w, x, y)
+}
+
+fn x11ResizeWindow(dpy ptr, w i64, ww i64, hh i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXResizeWindow), dpy, w, ww, hh)
+}
+
+fn x11MapRaised(dpy ptr, w i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXMapRaised), dpy, w)
+}
+
+fn x11UnmapWindow(dpy ptr, w i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXUnmapWindow), dpy, w)
+}
+
+fn x11RaiseWindow(dpy ptr, w i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXRaiseWindow), dpy, w)
+}
+
+fn x11IconifyWindow(dpy ptr, w i64, scr i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXIconifyWindow), dpy, w, scr)
+}
+
+fn x11SetInputFocus(dpy ptr, w i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXSetInputFocus), dpy, w, 1, 0)
+}
+
+// x11GetGeometry 读窗口几何（返回值写入 out 缓冲，各字段按 8 字节间距：
+// root@0 x@8 y@16 w@24 h@32 bw@40 depth@48）。
+fn x11GetGeometry(dpy ptr, d i64, out ptr) : bool
+{
+    val r := mem.call<i32>(mem.ptrToInt(pXGetGeometry), dpy, d, out, out.offset(8), out.offset(16), out.offset(24), out.offset(32), out.offset(40), out.offset(48))
+    r> i64(r) != 0
+}
+
+fn x11SetWMNormalHints(dpy ptr, w i64, hints ptr)
+{
+    mem.call<void>(mem.ptrToInt(pXSetWMNormalHints), dpy, w, hints)
+}
+
+fn x11SetWMProtocols(dpy ptr, w i64, atoms ptr, n i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXSetWMProtocols), dpy, w, atoms, n)
+}
+
+fn x11ChangeProperty(dpy ptr, w i64, prop i64, typ i64, fmt i64, data ptr, n i64)
+{
+    mem.call<i32>(mem.ptrToInt(pXChangeProperty), dpy, w, prop, typ, fmt, 0, data, n)
+}
+
+fn x11SendEvent(dpy ptr, w i64, mask i64, ev ptr)
+{
+    mem.call<i32>(mem.ptrToInt(pXSendEvent), dpy, w, 0, mask, ev)
+}
+
+fn x11CreateColormap(dpy ptr, root i64, visual ptr) : i64
+{
+    r> mem.call<i64>(mem.ptrToInt(pXCreateColormap), dpy, root, visual, 0)
+}
+
+fn x11CreateWindow(dpy ptr, parent i64, x i64, y i64, ww i64, hh i64, depth i64, visual ptr, mask i64, attrs ptr) : i64
+{
+    r> mem.call<i64>(mem.ptrToInt(pXCreateWindow), dpy, parent, x, y, ww, hh, 0, depth, 1, visual, mask, attrs)
+}
+
+fn x11MatchVisualInfo(dpy ptr, scr i64, depth i64, cls i64, vi ptr) : bool
+{
+    r> i64(mem.call<i32>(mem.ptrToInt(pXMatchVisualInfo), dpy, scr, depth, cls, vi)) != 0
+}
+
+fn x11Free(p ptr)
+{
+    mem.call<void>(mem.ptrToInt(pXFree), p)
+}
+
+// x11QueryPointer 读指针的根坐标 / 窗口内坐标。
+// 实参：root@0 child@8 rootx@16 rooty@20 winx@24 winy@28 mask@32（各 8 字节间距；
+// 前两个是 Window(8B)，其余是 int(4B)）。
+fn x11QueryPointer(dpy ptr, w i64, out ptr) : bool
+{
+    val r := mem.call<i32>(mem.ptrToInt(pXQueryPointer), dpy, w, out, out.offset(8), out.offset(16), out.offset(20), out.offset(24), out.offset(28), out.offset(32))
+    r> i64(r) != 0
+}
+
+fn x11LookupString(evbuf ptr, kbuf ptr) : i64
+{
+    r> i64(mem.call<i32>(mem.ptrToInt(pXLookupString), evbuf, kbuf, 15, mem.intToPtr(0), mem.intToPtr(0)))
+}
+
+fn x11Sync(dpy ptr)
+{
+    mem.call<i32>(mem.ptrToInt(pXSync), dpy, 0)
+}
+
+// x11ChangeWindowAttributes：XChangeWindowAttributes(dpy, w, valuemask, attrs)。
+// 用来设 bit_gravity（size 变化时 X 自己保留窗口内容 → 拖边不闪黑）。
+fn x11ChangeWindowAttributes(dpy ptr, w i64, mask i64, attrs ptr)
+{
+    mem.call<i32>(mem.ptrToInt(pXChangeWindowAttributes), dpy, w, mask, attrs)
+}
+
+// ---- 常量（Xlib.h 在 WSL 实测）---------------------------------------------
+//
+// KeyPressMask=1 KeyReleaseMask=2 ButtonPressMask=4 ButtonReleaseMask=8
+// PointerMotionMask=64 ExposureMask=32768 StructureNotifyMask=131072
+// FocusChangeMask=2097152
+// CWBackPixel=2 CWBorderPixel=8 CWEventMask=2048 CWColormap=8192
+// PMinSize=16 PMaxSize=32
+// SubstructureRedirectMask=1048576 SubstructureNotifyMask=524288
+// InputOutput=1 ZPixmap=2 PropModeReplace=0 TrueColor=4
+// 事件类型：KeyPress=2 KeyRelease=3 ButtonPress=4 ButtonRelease=5
+// MotionNotify=6 FocusIn=9 FocusOut=10 ConfigureNotify=22 ClientMessage=33
+
+// 事件掩码：KeyPressMask|KeyReleaseMask|ButtonPressMask|ButtonReleaseMask|
+// PointerMotionMask|ExposureMask|StructureNotifyMask|FocusChangeMask
+// = 1|2|4|8|64|32768|131072|2097152
+val X11EventMask i64 = 2261071
+// 发给 root 的 ClientMessage 用的掩码：
+// SubstructureRedirectMask(1048576)|SubstructureNotifyMask(524288)
+val X11StructMask i64 = 1048576 | 524288
+// XCreateWindow 的 valuemask：CWColormap(8192)|CWBorderPixel(8)|CWBackPixel(2)|CWEventMask(2048)
+val X11CwMask i64 = 8192 | 8 | 2 | 2048
+
+// ---- 原子 / EWMH ------------------------------------------------------------
+
+fn x11Atoms()
+{
+    if gX11Dpy.isNull() || gX11AtomsReady
+    {
+        r>
+    }
+    gX11AtomWmProtocols = x11InternAtom(gX11Dpy, "WM_PROTOCOLS", 0)
+    gX11AtomWmDelete = x11InternAtom(gX11Dpy, "WM_DELETE_WINDOW", 0)
+    gX11AtomMotifHints = x11InternAtom(gX11Dpy, "_MOTIF_WM_HINTS", 0)
+    gX11AtomNetWmState = x11InternAtom(gX11Dpy, "_NET_WM_STATE", 0)
+    gX11AtomNetWmStateMaxVert = x11InternAtom(gX11Dpy, "_NET_WM_STATE_MAXIMIZED_VERT", 0)
+    gX11AtomNetWmStateMaxHorz = x11InternAtom(gX11Dpy, "_NET_WM_STATE_MAXIMIZED_HORZ", 0)
+    gX11AtomNetWmStateFullscreen = x11InternAtom(gX11Dpy, "_NET_WM_STATE_FULLSCREEN", 0)
+    gX11AtomNetWmStateHidden = x11InternAtom(gX11Dpy, "_NET_WM_STATE_HIDDEN", 0)
+    gX11AtomNetWmMoveresize = x11InternAtom(gX11Dpy, "_NET_WM_MOVERESIZE", 0)
+    gX11AtomsReady = true
+}
+
+// x11WmState 向窗管发一个 _NET_WM_STATE 请求（action: 0 remove / 1 add / 2 toggle）。
+// 最大化/全屏/恢复是**窗管的职责**：自己改几何会跟窗管的平铺/吸附打架。
+fn x11WmState(slot i64, a1 i64, a2 i64, action i64)
+{
+    if gX11Dpy.isNull() || gX11[slot].win == 0 || gX11AtomNetWmState == 0 || pXSendEvent.isNull()
+    {
+        r>
+    }
+    val scr := x11DefaultScreen(gX11Dpy)
+    val root := x11RootWindow(gX11Dpy, scr)
+    val ev := mem.zeroed(192)
+    x11Put32(ev, 0, 33)                  // type = ClientMessage
+    x11Put64(ev, 32, gX11[slot].win)     // window@32
+    x11Put64(ev, 40, gX11AtomNetWmState) // message_type@40
+    x11Put32(ev, 48, 32)                 // format@48
+    x11Put64(ev, 56, action)             // data[0]@56
+    x11Put64(ev, 64, a1)                 // data[1]
+    x11Put64(ev, 72, a2)                 // data[2]
+    x11Put64(ev, 80, 1)                  // data[3] = source indication: application
+    x11SendEvent(gX11Dpy, root, X11StructMask, ev)
+    x11Flush(gX11Dpy)
+    mem.free(ev)
+}
+
+// x11SetFrameless 无头（frameless）：用 Motif hints 让窗管不画装饰。
+// struct { unsigned long flags; long decorations; }（16 字节）；
+// flags=2 (MWM_HINTS_DECORATIONS)，decorations=0 去掉 / 1 保留。
+fn x11SetFrameless(slot i64, frameless i64)
+{
+    if gX11Dpy.isNull() || gX11[slot].win == 0 || pXChangeProperty.isNull() || gX11AtomMotifHints == 0
+    {
+        r>
+    }
+    val hints := mem.zeroed(16)
+    x11Put64(hints, 0, 2)
+    val mut dec := i64(1)
+    if frameless != 0
+    {
+        dec = 0
+    }
+    x11Put64(hints, 8, dec)
+    x11ChangeProperty(gX11Dpy, gX11[slot].win, gX11AtomMotifHints, gX11AtomMotifHints, 32, hints, 2)
+    x11Flush(gX11Dpy)
+    mem.free(hints)
+}
+
+// x11HintsFill 把 min/max 约束写进一块 XSizeHints（80 字节）并返回 flags。
+//
+// 布局（实测）：flags@0(long) x@8 y@12 width@16 height@20
+//   min_width@24 min_height@28 max_width@32 max_height@36
+fn x11HintsFill(sh ptr, minw i64, minh i64, maxw i64, maxh i64) : i64
+{
+    val mut fl := i64(0)
+    if minw > 0 && minh > 0
+    {
+        fl = fl | 16 // PMinSize
+        x11Put32(sh, 24, minw)
+        x11Put32(sh, 28, minh)
+    }
+    if maxw > 0 && maxh > 0
+    {
+        fl = fl | 32 // PMaxSize
+        x11Put32(sh, 32, maxw)
+        x11Put32(sh, 36, maxh)
+    }
+    x11Put64(sh, 0, fl)
+    r> fl
+}
+
+// x11FindSlot 找空槽（win==0）；没有返回 -1。
+fn x11FindSlot() : i64
+{
+    val mut i := 0
+    for (i < gX11.len())
+    {
+        if gX11[i].win == 0
+        {
+            r> i
+        }
+        i = i + 1
+    }
+    r> -1
+}
+
+// ---- 窗口创建 ---------------------------------------------------------------
+
+// x11CreateFull 创建窗口（对应 __soar_window_create_full）。
+//
+// flags：bit0 有头 | bit1 可缩放 | bit2 置顶 | bit3 初始隐藏 |
+//        bit4 初始最大化 | bit5 初始最小化 | bit6 居中 | bit7 透明
+fn x11CreateFull(title string, w i64, h i64, flags i64, x i64, y i64, minw i64, minh i64, maxw i64, maxh i64) : i64
+{
+    val _r := x11Reset()
+    if !x11Load()
+    {
+        r> 0
+    }
+    if gX11Dpy.isNull()
+    {
+        gX11Dpy = x11OpenDisplay()
+        if gX11Dpy.isNull()
+        {
+            r> 0
+        }
+    }
+    x11Atoms()
+    val slot := x11FindSlot()
+    if slot < 0
+    {
+        r> 0
+    }
+    x11ClearSlot(slot)
+    gX11[slot].width = w
+    gX11[slot].height = h
+    if x >= 0
+    {
+        gX11[slot].x = x
+    }
+    if y >= 0
+    {
+        gX11[slot].y = y
+    }
+    if (flags & 1) != 0
+    {
+        gX11[slot].framed = 1
+    }
+    if (flags & 2) != 0
+    {
+        gX11[slot].resizable = 1
+    }
+    gX11[slot].minw = minw
+    gX11[slot].minh = minh
+    gX11[slot].maxw = maxw
+    gX11[slot].maxh = maxh
+
+    val scr := x11DefaultScreen(gX11Dpy)
+    val root := x11RootWindow(gX11Dpy, scr)
+    val mask := X11EventMask
+
+    val mut xw := i64(0)
+    if (flags & 128) != 0
+    {
+        // 透明：找 32 位 TrueColor visual + 自建 colormap + XCreateWindow。
+        // 找不到（无 32 位 visual / 旧 Xlib）就退回普通窗口（xw 仍为 0）。
+        val vi := mem.zeroed(64)
+        val mut got := false
+        if !pXMatchVisualInfo.isNull()
+        {
+            got = x11MatchVisualInfo(gX11Dpy, scr, 32, 4, vi)
+        }
+        if got && !pXCreateColormap.isNull() && !pXCreateWindow.isNull()
+        {
+            val vis := mem.intToPtr(x11Get64(vi, 0))       // XVisualInfo.visual@0
+            val cmap := x11CreateColormap(gX11Dpy, root, vis)
+            val attrs := mem.zeroed(112)                   // XSetWindowAttributes
+            x11Put64(attrs, 96, cmap)                      // colormap@96
+            x11Put64(attrs, 24, 0)                         // border_pixel@24
+            x11Put64(attrs, 8, 0)                          // background_pixel@8
+            x11Put64(attrs, 72, mask)                      // event_mask@72
+            xw = x11CreateWindow(gX11Dpy, root, gX11[slot].x, gX11[slot].y, w, h, 32, vis, X11CwMask, attrs)
+            if xw != 0
+            {
+                gX11[slot].colormap = cmap
+                gX11[slot].has_visual = 1
+                gX11[slot].transparent = 1
+                gX11[slot].visual = vis
+            }
+            mem.free(attrs)
+        }
+        mem.free(vi)
+    }
+    if xw == 0
+    {
+        xw = x11CreateSimpleWindow(gX11Dpy, root, gX11[slot].x, gX11[slot].y, w, h)
+    }
+    if xw == 0
+    {
+        r> 0
+    }
+    gX11[slot].win = xw
+    x11StoreName(gX11Dpy, xw, title)
+    x11SelectInput(gX11Dpy, xw, mask)
+    // bit_gravity = NorthWestGravity(1)：窗口被拖大/Expose 时 X 自己保留原有
+    // 像素（往右下扩展），不会整块变黑等下一帧。CWBitGravity=16，
+    // XSetWindowAttributes.bit_gravity@32。
+    if !pXChangeWindowAttributes.isNull()
+    {
+        val gattr := mem.zeroed(112)
+        x11Put32(gattr, 32, 1)
+        x11ChangeWindowAttributes(gX11Dpy, xw, 16, gattr)
+        mem.free(gattr)
+    }
+    if gX11AtomWmDelete != 0 && !pXSetWMProtocols.isNull()
+    {
+        val pa := mem.zeroed(8)
+        x11Put64(pa, 0, gX11AtomWmDelete)
+        x11SetWMProtocols(gX11Dpy, xw, pa, 1)
+        mem.free(pa)
+    }
+    if (flags & 1) == 0
+    {
+        x11SetFrameless(slot, 1)
+    }
+    if (flags & 4) != 0
+    {
+        // 置顶：X11 没有可靠的「无窗管配合」置顶（_NET_WM_STATE_ABOVE 不在
+        // 我们的 atom 表里）→ 先 raise（弱），记录靠窗管
+        if !pXRaiseWindow.isNull()
+        {
+            x11RaiseWindow(gX11Dpy, xw)
+        }
+    }
+    if minw > 0 || maxw > 0
+    {
+        val sh := mem.zeroed(80)
+        val fl := x11HintsFill(sh, minw, minh, maxw, maxh)
+        if fl != 0 && !pXSetWMNormalHints.isNull()
+        {
+            x11SetWMNormalHints(gX11Dpy, xw, sh)
+        }
+        mem.free(sh)
+    }
+    gX11[slot].visible = 1
+    gX11[slot].gc = x11CreateGC(gX11Dpy, xw)
+    if (flags & 8) != 0
+    {
+        gX11[slot].visible = 0 // 初始隐藏：不 map
+    }
+    if gX11[slot].visible != 0
+    {
+        x11MapWindow(gX11Dpy, xw)
+    }
+    x11Flush(gX11Dpy)
+    if (flags & 64) != 0
+    {
+        // 居中：屏幕尺寸取 root 的几何
+        if !pXGetGeometry.isNull()
+        {
+            val g := mem.zeroed(64)
+            if x11GetGeometry(gX11Dpy, root, g)
+            {
+                val mut nx := (x11Get32(g, 24) - w) / 2
+                val mut ny := (x11Get32(g, 32) - h) / 2
+                if nx < 0
+                {
+                    nx = 0
+                }
+                if ny < 0
+                {
+                    ny = 0
+                }
+                x11SetPos(slot + 1, nx, ny)
+            }
+            mem.free(g)
+        }
+    }
+    if (flags & 16) != 0
+    {
+        gX11[slot].state = 2
+        x11WmState(slot, gX11AtomNetWmStateMaxVert, gX11AtomNetWmStateMaxHorz, 1)
+    }
+    else if (flags & 32) != 0
+    {
+        gX11[slot].state = 1
+        if !pXIconifyWindow.isNull()
+        {
+            x11IconifyWindow(gX11Dpy, xw, scr)
+        }
+        x11Flush(gX11Dpy)
+    }
+    r> slot + 1
+}
+
+// ---- 窗口操作 ---------------------------------------------------------------
+
+fn x11Destroy(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r>
+    }
+    if !gX11[slot].ximage.isNull() && !pXDestroyImage.isNull()
+    {
+        x11DestroyImage(gX11[slot].ximage)
+        gX11[slot].ximage = mem.intToPtr(0)
+        gX11[slot].xbuf = mem.intToPtr(0) // XDestroyImage 已释放 data
+    }
+    if !gX11[slot].xbuf.isNull()
+    {
+        mem.free(gX11[slot].xbuf)
+    }
+    if !gX11[slot].gc.isNull() && !pXFreeGC.isNull()
+    {
+        x11FreeGC(gX11Dpy, gX11[slot].gc)
+    }
+    if gX11[slot].win != 0 && !pXDestroyWindow.isNull()
+    {
+        x11DestroyWindow(gX11Dpy, gX11[slot].win)
+    }
+    if !gX11Dpy.isNull() && !pXFlush.isNull()
+    {
+        x11Flush(gX11Dpy)
+    }
+    x11ClearSlot(slot)
+}
+
+// x11Drag 自绘标题栏拖动：EWMH 的 _NET_WM_MOVERESIZE 把「拖动窗口」交给窗管
+//（自己改坐标会跟窗管的平铺/吸附打架）。方向 8 = move。
+fn x11Drag(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0 || gX11Dpy.isNull()
+    {
+        r>
+    }
+    if gX11AtomNetWmMoveresize == 0 || pXSendEvent.isNull()
+    {
+        r>
+    }
+    val scr := x11DefaultScreen(gX11Dpy)
+    val root := x11RootWindow(gX11Dpy, scr)
+    val mut rx := i64(0)
+    val mut ry := i64(0)
+    if !pXQueryPointer.isNull()
+    {
+        val qp := mem.zeroed(40)
+        val _ok := x11QueryPointer(gX11Dpy, gX11[slot].win, qp)
+        rx = x11Get32(qp, 16)
+        ry = x11Get32(qp, 20)
+        mem.free(qp)
+    }
+    val ev := mem.zeroed(192)
+    x11Put32(ev, 0, 33)                           // type = ClientMessage
+    x11Put64(ev, 32, gX11[slot].win)              // window@32
+    x11Put64(ev, 40, gX11AtomNetWmMoveresize)     // message_type@40
+    x11Put32(ev, 48, 32)                          // format@48
+    x11Put64(ev, 56, rx)                          // data[0] = root x
+    x11Put64(ev, 64, ry)                          // data[1] = root y
+    x11Put64(ev, 72, 8)                           // data[2] = _NET_WM_MOVERESIZE_MOVE
+    x11Put64(ev, 80, 1)                           // data[3] = 左键
+    x11Put64(ev, 88, 1)                           // data[4] = application
+    x11SendEvent(gX11Dpy, root, X11StructMask, ev)
+    x11Flush(gX11Dpy)
+    mem.free(ev)
+}
+
+fn x11SetTitle(id i64, title string)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    x11StoreName(gX11Dpy, gX11[slot].win, title)
+    x11Flush(gX11Dpy)
+}
+
+fn x11X(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r> 0
+    }
+    if !pXGetGeometry.isNull()
+    {
+        // 顺手刷新宽高（与 C 版一致）
+        val g := mem.zeroed(64)
+        if x11GetGeometry(gX11Dpy, gX11[slot].win, g)
+        {
+            gX11[slot].width = x11Get32(g, 24)
+            gX11[slot].height = x11Get32(g, 32)
+        }
+        mem.free(g)
+    }
+    r> gX11[slot].x
+}
+
+fn x11Y(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gX11[slot].y
+}
+
+fn x11State(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gX11[slot].state
+}
+
+fn x11Active(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gX11[slot].active
+}
+
+fn x11Visible(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gX11[slot].visible
+}
+
+fn x11SetPos(id i64, x i64, y i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    gX11[slot].x = x
+    gX11[slot].y = y
+    if !pXMoveWindow.isNull()
+    {
+        x11MoveWindow(gX11Dpy, gX11[slot].win, x, y)
+    }
+    if !pXFlush.isNull()
+    {
+        x11Flush(gX11Dpy)
+    }
+}
+
+fn x11SetSize(id i64, cw i64, ch i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0 || cw <= 0 || ch <= 0
+    {
+        r>
+    }
+    gX11[slot].width = cw
+    gX11[slot].height = ch
+    if !pXResizeWindow.isNull()
+    {
+        x11ResizeWindow(gX11Dpy, gX11[slot].win, cw, ch)
+    }
+    if !pXFlush.isNull()
+    {
+        x11Flush(gX11Dpy)
+    }
+}
+
+fn x11SetMinMax(id i64, minw i64, minh i64, maxw i64, maxh i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    gX11[slot].minw = minw
+    gX11[slot].minh = minh
+    gX11[slot].maxw = maxw
+    gX11[slot].maxh = maxh
+    val sh := mem.zeroed(80)
+    val fl := x11HintsFill(sh, minw, minh, maxw, maxh)
+    if fl != 0 && !pXSetWMNormalHints.isNull()
+    {
+        x11SetWMNormalHints(gX11Dpy, gX11[slot].win, sh)
+        if !pXFlush.isNull()
+        {
+            x11Flush(gX11Dpy)
+        }
+    }
+    mem.free(sh)
+}
+
+fn x11Show(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    if !pXMapWindow.isNull()
+    {
+        x11MapWindow(gX11Dpy, gX11[slot].win)
+    }
+    if !pXFlush.isNull()
+    {
+        x11Flush(gX11Dpy)
+    }
+    gX11[slot].visible = 1
+}
+
+fn x11Hide(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    if !pXUnmapWindow.isNull()
+    {
+        x11UnmapWindow(gX11Dpy, gX11[slot].win)
+    }
+    if !pXFlush.isNull()
+    {
+        x11Flush(gX11Dpy)
+    }
+    gX11[slot].visible = 0
+}
+
+fn x11Minimize(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    val scr := x11DefaultScreen(gX11Dpy)
+    if !pXIconifyWindow.isNull()
+    {
+        x11IconifyWindow(gX11Dpy, gX11[slot].win, scr)
+    }
+    if !pXFlush.isNull()
+    {
+        x11Flush(gX11Dpy)
+    }
+    gX11[slot].state = 1
+}
+
+fn x11Maximize(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    gX11[slot].state = 2
+    x11WmState(slot, gX11AtomNetWmStateMaxVert, gX11AtomNetWmStateMaxHorz, 1)
+}
+
+fn x11Restore(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    x11WmState(slot, gX11AtomNetWmStateMaxVert, gX11AtomNetWmStateMaxHorz, 0)
+    x11WmState(slot, gX11AtomNetWmStateHidden, 0, 0)
+    if !pXMapRaised.isNull()
+    {
+        x11MapRaised(gX11Dpy, gX11[slot].win)
+    }
+    if !pXFlush.isNull()
+    {
+        x11Flush(gX11Dpy)
+    }
+    gX11[slot].state = 0
+    gX11[slot].visible = 1
+}
+
+fn x11Focus(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    if !pXMapRaised.isNull()
+    {
+        x11MapRaised(gX11Dpy, gX11[slot].win)
+    }
+    if !pXSetInputFocus.isNull()
+    {
+        x11SetInputFocus(gX11Dpy, gX11[slot].win)
+    }
+    if !pXFlush.isNull()
+    {
+        x11Flush(gX11Dpy)
+    }
+}
+
+fn x11SetTopmost(id i64, on i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    if on != 0 && !pXRaiseWindow.isNull()
+    {
+        x11RaiseWindow(gX11Dpy, gX11[slot].win)
+    }
+    if !pXFlush.isNull()
+    {
+        x11Flush(gX11Dpy)
+    }
+}
+
+fn x11SetResizable(id i64, on i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    if on != 0
+    {
+        gX11[slot].resizable = 1
+    }
+    else
+    {
+        gX11[slot].resizable = 0
+    }
+    if on == 0 && !pXSetWMNormalHints.isNull()
+    {
+        // 不可缩放：把 min=max=当前尺寸（窗管据此禁掉拖边）
+        val sh := mem.zeroed(80)
+        x11Put64(sh, 0, 16 | 32) // PMinSize|PMaxSize
+        x11Put32(sh, 24, gX11[slot].width)
+        x11Put32(sh, 28, gX11[slot].height)
+        x11Put32(sh, 32, gX11[slot].width)
+        x11Put32(sh, 36, gX11[slot].height)
+        x11SetWMNormalHints(gX11Dpy, gX11[slot].win, sh)
+        if !pXFlush.isNull()
+        {
+            x11Flush(gX11Dpy)
+        }
+        mem.free(sh)
+    }
+    else if on != 0 && !pXSetWMNormalHints.isNull()
+    {
+        // 恢复可缩放：把 min/max 写回构造时声明的约束。**即使它们全是 0
+        // 也要写**（flags 只有 0 → 清掉上一轮 set_resizable(false) 留下的
+        // min=max=当前尺寸）——否则关掉再开就再也拖不动了。
+        val sh := mem.zeroed(80)
+        val _fl := x11HintsFill(sh, gX11[slot].minw, gX11[slot].minh, gX11[slot].maxw, gX11[slot].maxh)
+        x11SetWMNormalHints(gX11Dpy, gX11[slot].win, sh)
+        if !pXFlush.isNull()
+        {
+            x11Flush(gX11Dpy)
+        }
+        mem.free(sh)
+    }
+}
+
+fn x11SetTransparent(id i64, on i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    // X11 的透明度绑定在 visual 上（32 位 ARGB）→ 创建后无法切换。
+    // 已用 32 位 visual 建的窗口：true；否则只能记录状态（无合成器也无效）。
+    if on != 0
+    {
+        if gX11[slot].has_visual != 0
+        {
+            gX11[slot].transparent = 1
+        }
+        else
+        {
+            gX11[slot].transparent = 0
+        }
+    }
+    else
+    {
+        gX11[slot].transparent = 0
+    }
+}
+
+fn x11Fullscreen(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    gX11[slot].state = 4
+    x11WmState(slot, gX11AtomNetWmStateFullscreen, 0, 1)
+}
+
+fn x11Unfullscreen(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r>
+    }
+    gX11[slot].state = 0
+    x11WmState(slot, gX11AtomNetWmStateFullscreen, 0, 0)
+}
+
+fn x11Center(id i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0 || pXGetGeometry.isNull()
+    {
+        r>
+    }
+    val scr := x11DefaultScreen(gX11Dpy)
+    val root := x11RootWindow(gX11Dpy, scr)
+    val g := mem.zeroed(64)
+    if x11GetGeometry(gX11Dpy, root, g)
+    {
+        val mut nx := (x11Get32(g, 24) - gX11[slot].width) / 2
+        val mut ny := (x11Get32(g, 32) - gX11[slot].height) / 2
+        if nx < 0
+        {
+            nx = 0
+        }
+        if ny < 0
+        {
+            ny = 0
+        }
+        x11SetPos(id, nx, ny)
+    }
+    mem.free(g)
+}
+
+fn x11Width(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gX11[slot].width
+}
+
+fn x11Height(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gX11[slot].height
+}
+
+// ---- 帧提交（present）-------------------------------------------------------
+
+// x11Present 把 RGBA8888 画布提交到窗口：
+//   · 普通：RGBA→BGRA 写进 xbuf → XPutImage。
+//   · 透明（32 位 ARGB visual）：预乘 BGRA（合成器读的是预乘 alpha）。
+//
+// XImage 必须用**窗口自己的 visual** 建（透明窗口是 32 位）：用默认 24 位
+// visual 建图再 XPutImage 到 32 位窗口 → BadMatch（X 错误）或颜色/alpha 全错。
+// 尺寸/窗口变化时重建 XImage（旧图销毁 → data 也由 XDestroyImage 释放）。
+fn x11Present(id i64, pixels ptr, w i64, h i64)
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0 || pixels.isNull()
+    {
+        r>
+    }
+    if w <= 0 || h <= 0
+    {
+        r>
+    }
+    if gX11[slot].ximage.isNull() || gX11[slot].img_w != w || gX11[slot].img_h != h
+    {
+        if !gX11[slot].ximage.isNull()
+        {
+            x11DestroyImage(gX11[slot].ximage)
+            gX11[slot].ximage = mem.intToPtr(0)
+            gX11[slot].xbuf = mem.intToPtr(0)
+        }
+        if !gX11[slot].xbuf.isNull()
+        {
+            mem.free(gX11[slot].xbuf)
+            gX11[slot].xbuf = mem.intToPtr(0)
+        }
+        val buf := mem.zeroed(w * h * 4)
+        if buf.isNull()
+        {
+            r>
+        }
+        gX11[slot].xbuf = buf
+        val scr := x11DefaultScreen(gX11Dpy)
+        val mut vis := x11DefaultVisual(gX11Dpy, scr)
+        val mut depth := x11DefaultDepth(gX11Dpy, scr)
+        if gX11[slot].has_visual != 0 && !gX11[slot].visual.isNull()
+        {
+            vis = gX11[slot].visual
+            depth = 32
+        }
+        val img := x11CreateImage(gX11Dpy, vis, depth, buf, w, h)
+        if img.isNull()
+        {
+            r>
+        }
+        gX11[slot].ximage = img
+        gX11[slot].img_w = w
+        gX11[slot].img_h = h
+    }
+    val dst := gX11[slot].xbuf
+    val n := w * h
+    if gX11[slot].transparent != 0
+    {
+        // 32 位 ARGB：写预乘 BGRA
+        val mut i := i64(0)
+        for (i < n)
+        {
+            val a := i64(pixels.cast<u8>().offset(i * 4 + 3).load())
+            val rv := (i64(pixels.cast<u8>().offset(i * 4 + 0).load()) * a + 127) / 255
+            val gv := (i64(pixels.cast<u8>().offset(i * 4 + 1).load()) * a + 127) / 255
+            val bv := (i64(pixels.cast<u8>().offset(i * 4 + 2).load()) * a + 127) / 255
+            dst.cast<u8>().offset(i * 4 + 0).store(u8(bv))
+            dst.cast<u8>().offset(i * 4 + 1).store(u8(gv))
+            dst.cast<u8>().offset(i * 4 + 2).store(u8(rv))
+            dst.cast<u8>().offset(i * 4 + 3).store(u8(a))
+            i = i + 1
+        }
+    }
+    else
+    {
+        // 换 R/B（RGBA→BGRA），alpha 写满
+        val mut i := i64(0)
+        for (i < n)
+        {
+            dst.cast<u8>().offset(i * 4 + 0).store(pixels.cast<u8>().offset(i * 4 + 2).load())
+            dst.cast<u8>().offset(i * 4 + 1).store(pixels.cast<u8>().offset(i * 4 + 1).load())
+            dst.cast<u8>().offset(i * 4 + 2).store(pixels.cast<u8>().offset(i * 4 + 0).load())
+            dst.cast<u8>().offset(i * 4 + 3).store(u8(255))
+            i = i + 1
+        }
+    }
+    x11PutImage(gX11Dpy, gX11[slot].win, gX11[slot].gc, gX11[slot].ximage, w, h)
+    x11Flush(gX11Dpy)
+}
+
+// ---- 事件泵 -----------------------------------------------------------------
+
+// x11PollFd 等 fd 可读：ms<0 = 无限等，ms=0 = 立即返回。返回 1 = 可读。
+//
+// pollfd 布局（Linux x86_64）：int fd@0, short events@4, short revents@6（8 字节）。
+// flags：POLLIN=0x001。
+fn x11PollFd(fd i64, ms i64) : i64
+{
+    val mut timeout := i32(ms)
+    if ms < 0
+    {
+        timeout = i32(-1)
+    }
+    val fds := mem.zeroed(8)
+    x11Put32(fds, 0, fd)
+    // events 是 16 位（偏移 4）——用 i16 写，写 32 位会把 revents 的字节一起写掉
+    fds.offset(4).cast<i16>().store(i16(1)) // POLLIN
+    val _r := poll(fds, i64(1), timeout)
+    val rev := i64(fds.offset(6).cast<i16>().load())
+    mem.free(fds)
+    if rev != 0
+    {
+        r> 1
+    }
+    r> 0
+}
+
+// x11WaitEvents 阻塞等到本槽有事件或超时（ms<0 = 无限等），返回是否有事件。
+//
+// 等的是 X 连接 fd 可读（poll POLLIN）——X 有事件才唤醒，空闲时进程 0 CPU。
+// 泵出的事件若全被 WndProc 吞掉（没进本槽的队列），就继续等剩余时间，
+// 不在外面空转；ms=0 是纯探测。
+fn x11WaitEvents(id i64, ms i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r> 0
+    }
+    x11PumpAll()
+    if gX11[slot].qhead != gX11[slot].qtail
+    {
+        r> 1
+    }
+    if ms == 0
+    {
+        r> 0
+    }
+    val start := nsoar_time_us()
+    // Xlib 会把未处理的事件留在自己的内部缓冲里（XPending 才去读 socket），
+    // 所以每轮先 Flush 再等连接 fd 可读。
+    x11Flush(gX11Dpy)
+    val fd := x11ConnFd(gX11Dpy)
+    for true
+    {
+        val mut waitMs := ms
+        if ms > 0
+        {
+            val rem := ms - (nsoar_time_us() - start) / 1000
+            if rem <= 0
+            {
+                r> 0
+            }
+            waitMs = rem
+        }
+        if fd >= 0
+        {
+            val _rd := x11PollFd(fd, waitMs)
+        }
+        else
+        {
+            x11SleepMs(waitMs)
+        }
+        x11PumpAll()
+        if gX11[slot].qhead != gX11[slot].qtail
+        {
+            r> 1
+        }
+    }
+    r> 0
+}
+
+// x11PumpAll 把 X 连接里所有待处理事件翻译进各自窗口的队列（不取事件）。
+//
+// 事件按**窗口**分派：多个 soar 窗口共用一个 Display，XNextEvent 取到的是
+// 所有窗口的事件。不过滤会把别的窗口的鼠标/键盘记到本窗口名下（多窗口
+// 时全乱）。各事件的 window 字段偏移不同（WSL 实测 Xlib 布局）：
+//   绝大多数事件 window@32，但 ConfigureNotify 的 window@40（它 32 处是
+//   event 窗口）。目标窗口不是本槽时，把事件**放进那个窗口的队列**
+//   （它有各自的 poll 循环），而不是丢掉（否则那个窗口永远收不到）。
+fn x11PumpAll()
+{
+    for (x11Pending(gX11Dpy) > 0)
+    {
+        val evbuf := mem.zeroed(256)
+        x11NextEvent(gX11Dpy, evbuf)
+        val typ := x11Get32(evbuf, 0)
+        val mut evwin := x11Get64(evbuf, 32)
+        if typ == 22
+        {
+            evwin = x11Get64(evbuf, 40) // ConfigureNotify: window@40
+        }
+        val mut tgt := -1
+        val mut ti := 0
+        for (ti < gX11.len())
+        {
+            if evwin != 0 && gX11[ti].win == evwin
+            {
+                tgt = ti
+                ti = gX11.len()
+            }
+            else
+            {
+                ti = ti + 1
+            }
+        }
+        if tgt < 0
+        {
+            // 不认识的窗口（X 自建/已销毁）：丢
+            mem.free(evbuf)
+            continue
+        }
+        if typ == 6
+        {
+            // MotionNotify: x@64 y@68
+            x11Push(tgt, 1, x11Get32(evbuf, 64), x11Get32(evbuf, 68), 0, 0)
+        }
+        else if typ == 4 || typ == 5
+        {
+            // ButtonPress / ButtonRelease
+            val bx := x11Get32(evbuf, 64)
+            val by := x11Get32(evbuf, 68)
+            val b := i64(evbuf.offset(84).cast<u32>().load())
+            val mut mb := i64(1)
+            if b == 2
+            {
+                mb = 3
+            }
+            else if b == 3
+            {
+                mb = 2
+            }
+            else if b == 4
+            {
+                mb = 4
+            }
+            else if b == 5
+            {
+                mb = 5
+            }
+            if b == 4 || b == 5
+            {
+                // 滚轮：X11 把滚动编成 button 4（上）/5（下）按下
+                if typ == 4
+                {
+                    val mut dy := i64(1)
+                    if b == 5
+                    {
+                        dy = -1
+                    }
+                    x11Push(tgt, 4, 0, 0, 0, dy)
+                }
+            }
+            else
+            {
+                val mut c := 3
+                if typ == 4
+                {
+                    c = 2
+                }
+                x11Push(tgt, c, bx, by, mb, 0)
+            }
+        }
+        else if typ == 2 || typ == 3
+        {
+            // KeyPress / KeyRelease
+            val kc := i64(evbuf.offset(84).cast<u32>().load())
+            val mut c := 6
+            if typ == 2
+            {
+                c = 5
+            }
+            x11Push(tgt, c, 0, 0, 0, kc)
+            if typ == 2
+            {
+                // X11 keycode: 22 BackSpace, 36 Return, 9 Escape
+                if kc == 22
+                {
+                    x11Push(tgt, 10, 0, 0, 0, 0)
+                }
+                else if kc == 36
+                {
+                    x11Push(tgt, 11, 0, 0, 0, 0)
+                }
+                else if kc == 9
+                {
+                    x11Push(tgt, 12, 0, 0, 0, 0)
+                }
+            }
+            if typ == 2 && !pXLookupString.isNull()
+            {
+                val kbuf := mem.zeroed(16)
+                val kn := x11LookupString(evbuf, kbuf)
+                if kn > 0
+                {
+                    // 解码第一个 UTF-8 码点（不能只取 1 字节：非 ASCII 输入会乱码）
+                    val c0 := i64(kbuf.cast<u8>().load())
+                    val mut ln := i64(1)
+                    if (c0 & 0xE0) == 0xC0
+                    {
+                        ln = 2
+                    }
+                    else if (c0 & 0xF0) == 0xE0
+                    {
+                        ln = 3
+                    }
+                    else if (c0 & 0xF8) == 0xF0
+                    {
+                        ln = 4
+                    }
+                    if ln > kn
+                    {
+                        ln = kn
+                    }
+                    val b1 := i64(kbuf.offset(1).cast<u8>().load())
+                    val b2 := i64(kbuf.offset(2).cast<u8>().load())
+                    val b3 := i64(kbuf.offset(3).cast<u8>().load())
+                    val mut cp := c0
+                    if ln >= 4
+                    {
+                        cp = ((c0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+                    }
+                    else if ln == 3
+                    {
+                        cp = ((c0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+                    }
+                    else if ln == 2
+                    {
+                        cp = ((c0 & 0x1F) << 6) | (b1 & 0x3F)
+                    }
+                    if cp >= 32
+                    {
+                        x11Push(tgt, 9, 0, 0, 0, cp)
+                    }
+                }
+                mem.free(kbuf)
+            }
+        }
+        else if typ == 9
+        {
+            // FocusIn → activate
+            gX11[tgt].active = 1
+            x11Push(tgt, 13, 0, 0, 0, 0)
+        }
+        else if typ == 12
+        {
+            // Expose：窗口露出（拖边、遮挡后揭开）。成熟框架的做法：**立刻从
+            // 缓存的那一帧重画**（不等下一帧）——否则露出的区域是黑的。
+            // 有 ximage 就把它重 XPutImage 一次（已含裁剪，X 只认露出区）。
+            if !gX11[tgt].ximage.isNull() && gX11[tgt].img_w > 0 && gX11[tgt].img_h > 0
+            {
+                if !pXPutImage.isNull()
+                {
+                    x11PutImage(gX11Dpy, gX11[tgt].win, gX11[tgt].gc, gX11[tgt].ximage, gX11[tgt].img_w, gX11[tgt].img_h)
+                    x11Flush(gX11Dpy)
+                }
+            }
+        }
+        else if typ == 10
+        {
+            // FocusOut → deactivate
+            gX11[tgt].active = 0
+            x11Push(tgt, 14, 0, 0, 0, 0)
+        }
+        else if typ == 22
+        {
+            // ConfigureNotify: x@48 y@52 width@56 height@60
+            gX11[tgt].x = x11Get32(evbuf, 48)
+            gX11[tgt].y = x11Get32(evbuf, 52)
+            val ww := x11Get32(evbuf, 56)
+            val hh := x11Get32(evbuf, 60)
+            if ww > 0 && hh > 0
+            {
+                gX11[tgt].width = ww
+                gX11[tgt].height = hh
+            }
+            // 拖边/最大化时 X 会清出新区域：先用缓存帧补上（bit_gravity 保住了
+            // 原有部分，这里把左上那块再 XPutImage 一次，露出的地方就不会全黑）
+            // ——X 只把落在窗口内（且已映射）的部分画出来，多余的自动裁掉。
+            if !gX11[tgt].ximage.isNull() && gX11[tgt].img_w > 0 && gX11[tgt].img_h > 0
+            {
+                if !pXPutImage.isNull()
+                {
+                    x11PutImage(gX11Dpy, gX11[tgt].win, gX11[tgt].gc, gX11[tgt].ximage, gX11[tgt].img_w, gX11[tgt].img_h)
+                    x11Flush(gX11Dpy)
+                }
+            }
+            x11Push(tgt, 7, 0, 0, 0, 0)
+        }
+        else if typ == 33
+        {
+            // ClientMessage（WM_DELETE_WINDOW）
+            val mt := x11Get64(evbuf, 40)
+            val d0 := x11Get64(evbuf, 56)
+            if mt == gX11AtomWmProtocols && d0 == gX11AtomWmDelete
+            {
+                gX11[tgt].closed = 1
+                x11Push(tgt, 8, 0, 0, 0, 0)
+            }
+        }
+        mem.free(evbuf)
+    }
+}
+
+// x11PollEvent 泵一次 X11 事件并取一个事件（无事件返回 0）。
+// 有事件时把 code/参数记进槽并返回；参数用 x11EventX/Y/Button/Key 取。
+// 槽号无效/窗口没建好时返回 0（不泵事件、也不取事件）。
+fn x11PollEvent(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0 || gX11[slot].win == 0
+    {
+        r> 0
+    }
+    x11PumpAll()
+    if gX11[slot].qhead != gX11[slot].qtail
+    {
+        val base := gX11[slot].qhead * 5
+        gX11[slot].last_code = gX11[slot].evq[base]
+        gX11[slot].last_x = gX11[slot].evq[base + 1]
+        gX11[slot].last_y = gX11[slot].evq[base + 2]
+        gX11[slot].last_button = gX11[slot].evq[base + 3]
+        gX11[slot].last_key = gX11[slot].evq[base + 4]
+        gX11[slot].qhead = (gX11[slot].qhead + 1) % X11Queue
+        r> gX11[slot].last_code
+    }
+    r> 0
+}
+
+fn x11EventX(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gX11[slot].last_x
+}
+
+fn x11EventY(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gX11[slot].last_y
+}
+
+fn x11EventButton(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gX11[slot].last_button
+}
+
+fn x11EventKey(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 0
+    }
+    r> gX11[slot].last_key
+}
+
+fn x11IsClosed(id i64) : i64
+{
+    val slot := x11Get(id)
+    if slot < 0
+    {
+        r> 1
+    }
+    r> gX11[slot].closed
+}
+
+// ---- 休眠 -------------------------------------------------------------------
+
+// x11SleepMs 挂起当前线程 ms 毫秒（libc nanosleep，等价 C 版 nsoar_soar_sleep_ms）。
+// 被信号打断（nanosleep 返回非 0，剩余时间写回 rem）时按剩余时间重试。
+fn x11SleepMs(ms i64)
+{
+    if ms <= 0
+    {
+        r>
+    }
+    val ts := mem.zeroed(16)
+    x11Put64(ts, 0, ms / 1000)
+    x11Put64(ts, 8, (ms % 1000) * 1000000)
+    val mut tries := 0
+    for (tries < 16)
+    {
+        val r := nanosleep(ts, ts)
+        if r == 0
+        {
+            tries = 16
+        }
+        else
+        {
+            tries = tries + 1
+        }
+    }
+    mem.free(ts)
+}

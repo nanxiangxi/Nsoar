@@ -63,7 +63,7 @@ var memPrimitives = map[string]memPrimitive{
 	"atomicCas":   {args: 3, sig: "mem.atomicCas(p, old, new) : int"},
 	"atomicFence": {args: 0, sig: "mem.atomicFence()"},
 	// 裸代码地址调用（文档 19_unsafe.md §5.6）：args = -1 表示可变个数
-	// （0..6 个平坦参数），返回类型由显式类型实参 <R> 决定，见 analyzeMemCall。
+	// （0..16 个平坦参数），返回类型由显式类型实参 <R> 决定，见 analyzeMemCall。
 	"call": {args: -1, sig: "mem.call<R>(fnptr int, ...) : R"},
 }
 
@@ -191,7 +191,7 @@ func (a *Analyzer) checkUnsafeBlockAllowed(pos core.SourcePos) {
 
 // analyzeMemPrimitive 校验 mem.* 原语调用。返回 true 表示已处理。
 func (a *Analyzer) analyzeMemPrimitive(expr *parser.CallExpr, prim string) bool {
-	// mem.call 的参数个数可变（0..6 个平坦参数），且返回类型由显式类型
+	// mem.call 的参数个数可变（0..16 个平坦参数），且返回类型由显式类型
 	// 实参决定，形状与其余原语不同，单独处理。
 	if prim == "call" {
 		return a.analyzeMemCall(expr)
@@ -287,7 +287,7 @@ func (a *Analyzer) analyzeMemPrimitive(expr *parser.CallExpr, prim string) bool 
 
 // analyzeMemCall 校验 `mem.call<R>(fnptr, a1, ..., an)`（文档 §5.6）。
 //
-// 契约：fnptr 是裸代码地址（int），参数最多 6 个且必须是标量或指针，
+// 契约：fnptr 是裸代码地址（int），参数最多 16 个且必须是标量或指针，
 // 返回类型 R 由显式类型实参给出、必须是标量或 void。不做任何签名检查——
 // 地址与签名的匹配是使用者的责任（这正是 unsafe 的代价）。
 func (a *Analyzer) analyzeMemCall(expr *parser.CallExpr) bool {
@@ -317,9 +317,11 @@ func (a *Analyzer) analyzeMemCall(expr *parser.CallExpr) bool {
 		a.diags.Error(expr.GetPos(), "mem.call 至少需要 1 个参数（裸代码地址）")
 		return true
 	}
-	if len(expr.Args) > 7 {
+	// 参数上限 16（Xlib 最大 12 个：XCreateWindow）：原先是 6，不够用。
+	// 这不是安全边界（mem.call 本身已是特权源原语），只是防手滑的上限。
+	if len(expr.Args) > 17 {
 		a.diags.Error(expr.GetPos(),
-			"mem.call 最多 6 个调用参数，得到 %d 个", len(expr.Args)-1)
+			"mem.call 最多 16 个调用参数，得到 %d 个", len(expr.Args)-1)
 	}
 	for i, arg := range expr.Args {
 		a.analyzeExpr(arg)

@@ -243,6 +243,22 @@ impl Window
         r> Event.None
     }
 
+    // WaitEvents 阻塞等本窗口有新事件或超时，返回是否有待处理事件。
+    //
+    //   ms < 0  无限等（纯事件驱动：画面静止时进程 0 CPU）
+    //   ms = 0  非阻塞探测一次
+    //   ms > 0  最多等 ms 毫秒（有动画/定时重绘时用；等价于「带睡眠的轮询」）
+    //
+    // 事件驱动循环用它替代 SleepMs(16)：无事件时不重画。
+    fn self WaitEvents(ms i64) : bool
+    {
+        if self.handle == 0
+        {
+            r> false
+        }
+        r> __soar_window_wait_events(self.handle, ms) != 0
+    }
+
     // BeginDrag 在自绘标题栏按下时调用：交给系统进入窗口拖动（Win32）。
     fn self mut BeginDrag()
     {
@@ -273,7 +289,10 @@ impl Window
     }
 }
 
-// SleepMs 休眠（事件循环里控制帧率用）。
+// SleepMs 休眠 ms 毫秒（**纯睡，不泵事件**）。
+//
+// 空闲策略请用 `App.WaitEvents(ms)`（阻塞等事件，静止时 0 CPU）；本函数只用于
+// 「就是要睡一会儿」——它会固定耗掉 ms 毫秒，期间不画也不取事件。
 fn SleepMs(ms i64)
 {
     __soar_sleep_ms(ms)

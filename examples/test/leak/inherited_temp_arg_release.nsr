@@ -1,0 +1,74 @@
+// 区域继承调用的返回作为**内联临时实参**时，元素里的堆内容必须释放。
+//
+// 场景（soar GUI 每帧）：
+//   soar.Frame(app, m.view())          // m.view() 返回 View<Msg>（含动态文本）
+//
+// `m.view()` 是**区域继承函数**：返回的容器本体在调用方 arena 帧、随 region
+// 回滚，所以本体不能单独释放。但**元素是 ARC 字符串**（独立堆对象，不随回滚
+// 消失）——只读临时实参收集对「继承调用」一律跳过，内联临时实参（无变量承载、
+// 无 marker）就完全不发射任何释放：每帧泄漏全部元素字符串（实测 4 万帧漏
+// 4 万块 ≈ 47B/帧；idle 也会线性增长）。
+//
+// 写成 `val v := m.view()` 时由 marker 的 dropStack/release_desc 释放，所以
+// 只有**内联临时实参**这一种形态会漏。
+//
+// 修复前 40 万轮撞 8MB 上限（arena 分配失败 panic）；修复后 ≈ 5MB 平。
+package main
+impt "fmt"
+impt "soar"
+
+enum Msg { Inc }
+
+struct Node<M>
+{
+    tag string
+    text string
+    on_click M
+}
+
+struct View<M>
+{
+    nodes []Node<M>
+}
+
+struct Model
+{
+    count i64
+}
+
+impl Model
+{
+    fn self view() : soar.View<Msg>
+    {
+        val mut ns []soar.Node<Msg> = []
+        ns.push(soar.Node<Msg> { tag: "#text", text: "Count: " + fmt.ToString(self.count), on_click: Msg.Inc })
+        r> soar.View<Msg> { nodes: ns }
+    }
+}
+
+fn textlen<M>(v soar.View<M>) : i64
+{
+    val mut t := 0
+    val mut i := 0
+    for (i < v.nodes.len())
+    {
+        val n := v.nodes[i]
+        t = t + n.text.len()
+        i = i + 1
+    }
+    r> t
+}
+
+fn main()
+{
+    val mut m := Model { count: 0 }
+    val mut total := 0
+    val mut i := 0
+    for i < 400000
+    {
+        m.count = i
+        total = total + textlen<Msg>(m.view())
+        i = i + 1
+    }
+    fmt.Println(fmt.ToString(total))
+}

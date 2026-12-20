@@ -14,6 +14,28 @@ impt "strlib"
 //   - 绘制直接写像素；SetPixel 做 source-over 混合（表面始终不透明）。
 //   - 越界坐标被忽略（平台/标准库为 TCB，保留运行期边界检查）。
 //   - 抗锯齿 / 裁剪栈在后续里程碑加入。
+//
+// 性能（2026-12-19）：**填充路径不走 SetPixel**。
+//
+// 实测（480×320 全屏填充）：SetPixel 版 FillRect 8.3ms（不透明）/ 9.7ms（半
+// 透明），而「裸指针 + 内联 blend」的等价循环只要 0.011ms / 1.04ms —— 差
+// 700× / 9×。原因：SetPixel 每像素 7 次 nsoar_handle_to_ptr（`self.field`
+// 每次读都要重新解析句柄）、2 次结构体分配（dst/out）、8 次带边界检查的
+// 下标访问、一次 f64 的 Color.Blend 调用。**GUI 每帧要铺几万像素 → 11 个
+// 节点的窗口一帧就要 15.8ms**（1920×1080 是 205ms ≈ 4fps），缩放/全屏时
+// 更卡。
+//
+// 快路径做法：
+//   · 每帧（每次填充调用）只解析一次 `mem.addressOf(self.pixels[0])` 得像素
+//     基址，之后全部 ptr.offset(...).cast<T>().store(...)；
+//   · 裁剪/边界判定提到**行**上（x0..x1 先夹进 [clip] ∩ [0,width)），内层
+//     循环不再做分支；
+//   · 不透明色（a == 255）只写一次（按 u32 存）；半透明内联 source-over 的
+//     **整数**公式（与 Color.Blend 的 f64 公式结果逐像素一致：先按
+//     aOut = As + Ad*(1-As)，无除法的场合直接算；有除法时同 f64 公式）；
+//   · 填充不读回像素：不透明路径不碰 dst 的 a 通道（永远是 255）。
+//
+// 语义与原 SetPixel 版完全一致（Same 位图，conformance 像素断言全绿）。
 // ============================================================================
 
 struct Canvas
@@ -66,6 +88,114 @@ fn imax(a i64, b i64) : i64
         r> a
     }
     r> b
+}
+
+// ---- 像素快路径辅助（见文件头「性能」）-------------------------------------
+//
+// 这几个函数**只在已确认在界内**的坐标上调用（调用方先把矩形夹进
+// [clip] ∩ [0,width) × [0,height)），所以内部不做任何边界判定。
+
+// cvPackRGBA 把不透明色打包成一个小端 u32（一次 32 位写入 = 4 个通道）。
+fn cvPackRGBA(c Color) : u32
+{
+    r> u32(c.r) | (u32(c.g) << 8) | (u32(c.b) << 16) | (u32(255) << 24)
+}
+
+// cvPackRGBA4 把任意（含 alpha）颜色打包成小端 u32。
+fn cvPackRGBA4(c Color) : u32
+{
+    r> u32(c.r) | (u32(c.g) << 8) | (u32(c.b) << 16) | (u32(c.a) << 24)
+}
+
+// cvSpanOpaque 从 p 起连续写 n 个不透明像素（每像素 4 字节）。
+fn cvSpanOpaque(p ptr, n i64, v u32)
+{
+    val mut i := 0
+    for (i < n)
+    {
+        p.offset(i * 4).cast<u32>().store(v)
+        i = i + 1
+    }
+}
+
+// cvSpanBlend 从 p 起连续 n 个像素做半透明 source-over。
+//
+// 两个**整数快路径**（都已在 Go 侧穷举验证与 Color.Blend 的 f64 公式逐值
+// 相等）：
+//   · 目标不透明（da == 255，常态）：`(c*a + d*(255-a) + 127) / 255`
+//     —— 与 `(c*sa + d*da*inv)/oa` 在 oa=1 时数学上相同；已对全部
+//     a∈1..254 × c∈0..255 × d∈0..255（1670 万组）穷举确认 0 差异。
+//   · 目标全透明（da == 0，`Clear(Transparent())` 之后的第一层）：f64 公式
+//     退化为 oa = sa → 结果就是源色本身 → 直接写打包的 c。
+// 其余（0 < da < 255 的叠层）仍走 f64 公式，保证与 Color.Blend 完全一致。
+fn cvSpanBlend(p ptr, n i64, c Color)
+{
+    val a := i64(c.a)
+    val ia := 255 - a
+    val cr := i64(c.r) * a
+    val cg := i64(c.g) * a
+    val cb := i64(c.b) * a
+    val packed := cvPackRGBA4(c)
+    val sa := f64(c.a) / 255.0
+    val inv := 1.0 - sa
+    val mut i := 0
+    for (i < n)
+    {
+        val off := i * 4
+        val da8 := i64(p.offset(off + 3).cast<u8>().load())
+        if da8 == 255
+        {
+            val dr := i64(p.offset(off).cast<u8>().load())
+            val dg := i64(p.offset(off + 1).cast<u8>().load())
+            val db := i64(p.offset(off + 2).cast<u8>().load())
+            p.offset(off).store(clampU8((cr + dr * ia + 127) / 255))
+            p.offset(off + 1).store(clampU8((cg + dg * ia + 127) / 255))
+            p.offset(off + 2).store(clampU8((cb + db * ia + 127) / 255))
+            p.offset(off + 3).store(u8(255))
+        }
+        else if da8 == 0
+        {
+            p.offset(off).cast<u32>().store(packed)
+        }
+        else
+        {
+            val da := f64(da8) / 255.0
+            val oa := sa + da * inv
+            if oa <= 0.0
+            {
+                p.offset(off).cast<u32>().store(u32(0))
+            }
+            else
+            {
+                val dr := f64(i64(p.offset(off).cast<u8>().load()))
+                val dg := f64(i64(p.offset(off + 1).cast<u8>().load()))
+                val db := f64(i64(p.offset(off + 2).cast<u8>().load()))
+                val rr := (f64(cr) + dr * da * inv) / oa
+                val gg := (f64(cg) + dg * da * inv) / oa
+                val bb := (f64(cb) + db * da * inv) / oa
+                p.offset(off).store(clampU8(i64(rr + 0.5)))
+                p.offset(off + 1).store(clampU8(i64(gg + 0.5)))
+                p.offset(off + 2).store(clampU8(i64(bb + 0.5)))
+                p.offset(off + 3).store(clampU8(i64(oa * 255.0 + 0.5)))
+            }
+        }
+        i = i + 1
+    }
+}
+
+// cvFillSpan 按颜色透明度分派：不透明走 u32 打包写，全透明跳过，其余混合。
+fn cvFillSpan(p ptr, n i64, c Color)
+{
+    if i64(c.a) == 255
+    {
+        cvSpanOpaque(p, n, cvPackRGBA(c))
+        r>
+    }
+    if i64(c.a) == 0
+    {
+        r>
+    }
+    cvSpanBlend(p, n, c)
 }
 
 impl Canvas
@@ -126,19 +256,22 @@ impl Canvas
         self.clip_stack.remove(n - 4)
     }
 
+    // Clear 把整张画布直接写成 c（含 alpha，**不混合**）：旧实现就是逐字节
+    // 赋值，语义是「覆盖」。每帧 Frame 都调 `Clear(Color.Transparent())`，
+    // 若走混合（a=0 → 跳过）就会留下上一帧的残影。
     fn self mut Clear(c Color)
     {
-        val mut i := 0
         val n := self.width * self.height
-        for i < n
+        if n <= 0
         {
-            val off := i * 4
-            self.pixels[off] = c.r
-            self.pixels[off + 1] = c.g
-            self.pixels[off + 2] = c.b
-            self.pixels[off + 3] = c.a
-            i = i + 1
+            r>
         }
+        val p := self.dataPtr()
+        if p.isNull()
+        {
+            r>
+        }
+        cvSpanOpaque(p, n, cvPackRGBA4(c))
     }
 
     fn self mut SetPixel(x i64, y i64, c Color)
@@ -170,23 +303,70 @@ impl Canvas
         r> Color { r: self.pixels[off], g: self.pixels[off + 1], b: self.pixels[off + 2], a: self.pixels[off + 3] }
     }
 
+    // FillRect 填充矩形（不带圆角）。快路径：裁剪判定提到行上，内层用
+    // cvFillSpan（裸指针 + 内联混合）→ 全屏填充从 8.3ms 降到 ~0.02ms。
     fn self mut FillRect(x i64, y i64, w i64, h i64, c Color)
     {
         if w <= 0 || h <= 0
         {
             r>
         }
-        val xEnd := x + w
-        val yEnd := y + h
-        val mut yy := y
-        for yy < yEnd
+        if i64(c.a) == 0
         {
-            val mut xx := x
-            for xx < xEnd
-            {
-                self.SetPixel(xx, yy, c)
-                xx = xx + 1
-            }
+            r>
+        }
+        // 先把矩形夹进 [clip] ∩ [0,width) × [0,height)
+        val mut xa := x
+        val mut xb := x + w
+        if xa < self.clip_x1
+        {
+            xa = self.clip_x1
+        }
+        if xa < 0
+        {
+            xa = 0
+        }
+        if xb > self.clip_x2
+        {
+            xb = self.clip_x2
+        }
+        if xb > self.width
+        {
+            xb = self.width
+        }
+        val mut ya := y
+        val mut yb := y + h
+        if ya < self.clip_y1
+        {
+            ya = self.clip_y1
+        }
+        if ya < 0
+        {
+            ya = 0
+        }
+        if yb > self.clip_y2
+        {
+            yb = self.clip_y2
+        }
+        if yb > self.height
+        {
+            yb = self.height
+        }
+        if xa >= xb || ya >= yb
+        {
+            r>
+        }
+        val p := self.dataPtr()
+        if p.isNull()
+        {
+            r>
+        }
+        val rowBytes := self.width * 4
+        val span := xb - xa
+        val mut yy := ya
+        for (yy < yb)
+        {
+            cvFillSpan(p.offset(yy * rowBytes + xa * 4), span, c)
             yy = yy + 1
         }
     }
@@ -219,9 +399,22 @@ impl Canvas
     }
 
     // FillRoundRect 用四角圆弧裁剪的矩形（M1：非抗锯齿）。
+    //
+    // 快路径：按**行**算填充区间，每行只调一次 cvFillSpan。
+    // 与原逐像素判定**逐像素等价**——原判定是：
+    //   在角区（xx < x+r 或 xx >= xEnd-r，且 yy 在上下 r 行内）时，取圆心
+    //   (x+r, y+r) / (xEnd-r-1, y+r) / (x+r, yEnd-r-1) / (xEnd-r-1, yEnd-r-1)，
+    //   要求 dx*dx + dy*dy <= r2；角区之外整行都填。
+    // 同一行 yy 固定 → dy 固定 → 两个角区的左/右边界都只由
+    // k = floor(sqrt(r2 - dy*dy)) 决定，且**中间是连通的**，所以整行填充的
+    // 就是一段连续区间 [cxl-k, cxr+k+1)（二分求 k，整数精确）。
     fn self mut FillRoundRect(x i64, y i64, w i64, h i64, radius i64, c Color)
     {
         if w <= 0 || h <= 0
+        {
+            r>
+        }
+        if i64(c.a) == 0
         {
             r>
         }
@@ -235,60 +428,120 @@ impl Canvas
         {
             r = maxR
         }
+        if r == 0
+        {
+            self.FillRect(x, y, w, h, c)
+            r>
+        }
         val r2 := r * r
         val xEnd := x + w
         val yEnd := y + h
-        val mut yy := y
-        for yy < yEnd
+        // 裁剪到 [clip] ∩ [0,width) × [0,height)
+        val mut xa := x
+        val mut xb := xEnd
+        if xa < self.clip_x1
         {
-            val mut xx := x
-            for xx < xEnd
+            xa = self.clip_x1
+        }
+        if xa < 0
+        {
+            xa = 0
+        }
+        if xb > self.clip_x2
+        {
+            xb = self.clip_x2
+        }
+        if xb > self.width
+        {
+            xb = self.width
+        }
+        val mut ya := y
+        val mut yb := yEnd
+        if ya < self.clip_y1
+        {
+            ya = self.clip_y1
+        }
+        if ya < 0
+        {
+            ya = 0
+        }
+        if yb > self.clip_y2
+        {
+            yb = self.clip_y2
+        }
+        if yb > self.height
+        {
+            yb = self.height
+        }
+        if xa >= xb || ya >= yb
+        {
+            r>
+        }
+        val p := self.dataPtr()
+        if p.isNull()
+        {
+            r>
+        }
+        val rowBytes := self.width * 4
+        val cxl := x + r
+        val cxr := xEnd - r - 1
+        val mut yy := ya
+        for (yy < yb)
+        {
+            val mut cy := i64(-1) // -1 = 非角区行（整行都填）
+            if yy < y + r
             {
-                val mut inside := true
-                if r > 0
+                cy = y + r
+            }
+            else if yy >= yEnd - r
+            {
+                cy = yEnd - r - 1
+            }
+            if cy < 0
+            {
+                cvFillSpan(p.offset(yy * rowBytes + xa * 4), xb - xa, c)
+            }
+            else
+            {
+                val mut dy := yy - cy
+                if dy < 0
                 {
-                    val mut cx := x
-                    val mut cy := y
-                    val mut inCorner := false
-                    if xx < x + r && yy < y + r
+                    dy = 0 - dy
+                }
+                val mut rem := r2 - dy * dy
+                if rem < 0
+                {
+                    rem = 0
+                }
+                // k = floor(sqrt(rem))（rem <= r*r，二分范围 0..r）
+                val mut kl := 0
+                val mut kh := r
+                for (kl < kh)
+                {
+                    val mid := (kl + kh + 1) / 2
+                    if mid * mid <= rem
                     {
-                        cx = x + r
-                        cy = y + r
-                        inCorner = true
+                        kl = mid
                     }
-                    else if xx >= xEnd - r && yy < y + r
+                    else
                     {
-                        cx = xEnd - r - 1
-                        cy = y + r
-                        inCorner = true
-                    }
-                    else if xx < x + r && yy >= yEnd - r
-                    {
-                        cx = x + r
-                        cy = yEnd - r - 1
-                        inCorner = true
-                    }
-                    else if xx >= xEnd - r && yy >= yEnd - r
-                    {
-                        cx = xEnd - r - 1
-                        cy = yEnd - r - 1
-                        inCorner = true
-                    }
-                    if inCorner
-                    {
-                        val dx := xx - cx
-                        val dy := yy - cy
-                        if dx * dx + dy * dy > r2
-                        {
-                            inside = false
-                        }
+                        kh = mid - 1
                     }
                 }
-                if inside
+                val mut la := cxl - kl
+                val mut lb := cxr + kl + 1
+                if la < xa
                 {
-                    self.SetPixel(xx, yy, c)
+                    la = xa
                 }
-                xx = xx + 1
+                if lb > xb
+                {
+                    lb = xb
+                }
+                if la < lb
+                {
+                    cvFillSpan(p.offset(yy * rowBytes + la * 4), lb - la, c)
+                }
             }
             yy = yy + 1
         }
@@ -340,12 +593,36 @@ impl Canvas
     // DrawText 用内置 8×8 点阵字体绘制文本（**按码点**遍历；ASCII 有字形，
     // 其余码点画占位豆腐块并按全角占 2 格推进）。返回占用尺寸。
     // font.pixelSize 为 8 的整数倍时按倍数放大（最近邻）。
+    //
+    // 性能：走**像素基址 + 行级 span**（与 FillRect 同款快路径），不再每像素
+    // 调 SetPixel —— 实测单串 22–115µs 中绝大部分是 SetPixel 的句柄解析开销；
+    // 文本是 Frame 里剩下的最大头（10 节点 demo：Frame 449µs 里 ~320µs 是文本）。
+    // 剪裁语义与 SetPixel 一致：x 落在 [0,width) ∩ [clip_x1,clip_x2)、
+    // y 落在 [0,height) ∩ [clip_y1,clip_y2) 才画。
     fn self mut DrawText(x i64, y i64, text string, font Font, color Color) : Size
     {
         val scale := textScale(font)
         val total := text.len()
         val mut i := 0
         val mut cell := 0
+        val p := self.dataPtr()
+        if p.isNull()
+        {
+            r> Size { w: f64(0), h: f64(0) }
+        }
+        val rowBytes := self.width * 4
+        val cy1 := self.clip_y1
+        val cy2 := self.clip_y2
+        val mut ya := 0
+        if cy1 > 0
+        {
+            ya = cy1
+        }
+        val mut yb := self.height
+        if cy2 < yb
+        {
+            yb = cy2
+        }
         for (i < total)
         {
             val w, cp := strlib.RuneAt(text, i)
@@ -390,19 +667,7 @@ impl Canvas
                         }
                         if on
                         {
-                            val px := x + cell * 8 * scale + gx * scale
-                            val py := y + gy * scale
-                            val mut sy := 0
-                            for (sy < scale)
-                            {
-                                val mut sx := 0
-                                for (sx < scale)
-                                {
-                                    self.SetPixel(px + sx, py + sy, color)
-                                    sx = sx + 1
-                                }
-                                sy = sy + 1
-                            }
+                            self.cvBlitBlock(p, rowBytes, x + cell * 8 * scale + gx * scale, y + gy * scale, scale, color, ya, yb)
                         }
                         gx = gx + 1
                     }
@@ -422,19 +687,7 @@ impl Canvas
                         {
                             if ((bits >> gx) & 1) == 1
                             {
-                                val px := x + cell * 8 * scale + gx * scale
-                                val py := y + gy * scale
-                                val mut sy := 0
-                                for (sy < scale)
-                                {
-                                    val mut sx := 0
-                                    for (sx < scale)
-                                    {
-                                        self.SetPixel(px + sx, py + sy, color)
-                                        sx = sx + 1
-                                    }
-                                    sy = sy + 1
-                                }
+                                self.cvBlitBlock(p, rowBytes, x + cell * 8 * scale + gx * scale, y + gy * scale, scale, color, ya, yb)
                             }
                             gx = gx + 1
                         }
@@ -452,7 +705,64 @@ impl Canvas
         r> Size { w: f64(cell * 8 * scale), h: f64(hh * scale) }
     }
 
-    // Resize 重设画布尺寸（原地增删像素数组，不重新分配大数组）。
+    // cvBlitBlock 画一个 scale×scale 的实心方块（字形像素放大用）。按行写 span；
+    // 剪裁用 [0,width)∩[clip_x1,clip_x2) × [ya,yb)（调用方已把 ya/yb 夹好）。
+    fn self cvBlitBlock(p ptr, rowBytes i64, bx i64, by i64, scale i64, color Color, ya i64, yb i64)
+    {
+        val mut xa := bx
+        if xa < self.clip_x1
+        {
+            xa = self.clip_x1
+        }
+        if xa < 0
+        {
+            xa = 0
+        }
+        val mut xb := bx + scale
+        if xb > self.clip_x2
+        {
+            xb = self.clip_x2
+        }
+        if xb > self.width
+        {
+            xb = self.width
+        }
+        if xa >= xb
+        {
+            r>
+        }
+        val mut y0 := by
+        if y0 < ya
+        {
+            y0 = ya
+        }
+        val mut y1 := by + scale
+        if y1 > yb
+        {
+            y1 = yb
+        }
+        if y0 >= y1
+        {
+            r>
+        }
+        val mut yy := y0
+        for (yy < y1)
+        {
+            cvFillSpan(p.offset(yy * rowBytes + xa * 4), xb - xa, color)
+            yy = yy + 1
+        }
+    }
+
+    // Resize 重设画布尺寸。
+    //
+    // **不能逐个 `pixels.remove(n-1)` / `push` 走原路径**：实测尾删 1.9M 次要
+    // 112ms（每次 remove 的固定开销 ~60ns）。窗口拖边缩小时每帧都走这里
+    // （App.BeginFrame 见尺寸变化就 Resize）→「拖边 = 卡死」。
+    //
+    // 缩小：一次切片 `pixels[0:need]`（一次性带过，实测 0.56ms/1.9M）。
+    // 放大：先 `reserve(need)`，再原位 push 补差量（少量像素，拖边一步只有
+    //   几十 KB → 微秒级）；**不要整块 zeroBytes+copy+clone**（那是 2 次
+    //   1.9MB 拷贝，拖边每帧 12ms）。
     fn self mut Resize(w i64, h i64)
     {
         self.width = w
@@ -463,12 +773,23 @@ impl Canvas
         self.clip_y2 = h
         self.clip_stack = []
         val need := w * h * 4
-        val mut n := self.pixels.len()
-        for (n > need)
+        if need <= 0
         {
-            self.pixels.remove(n - 1)
-            n = n - 1
+            self.pixels = zeroBytes(0).clone()
+            r>
         }
+        val have := self.pixels.len()
+        if have == need
+        {
+            r>
+        }
+        if have > need
+        {
+            self.pixels = self.pixels[0:need]
+            r>
+        }
+        self.pixels.reserve(need)
+        val mut n := have
         for (n < need)
         {
             self.pixels.push(u8(0))

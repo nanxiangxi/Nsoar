@@ -55,6 +55,7 @@ enum WindowState
 | `SetTransparent(on)` | 透明窗口开关（Win32 分层窗口 / X11 需 32 位 visual） | 全部 |
 | `BeginDrag()` | 自绘标题栏按下 → 系统拖动（X11 走 `_NET_WM_MOVERESIZE`） | 全部 |
 | `PollEvent() : Event` | 取一个事件（非阻塞） | 全部 |
+| `WaitEvents(ms) : bool` | 阻塞等事件（`-1` 无限 / `0` 探测 / `n` 超时） | 全部 |
 | `Present(cv Canvas)` | 提交像素到窗口 | 全部 |
 | `Close()` | 销毁窗口（幂等） | 全部 |
 

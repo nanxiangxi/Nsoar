@@ -1917,11 +1917,31 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 		// 第一份直接变死值（S7-R4 实测 double clone）。
 		promotedArg := false
 		if !readonlyArg && !mutArg && !argCopied {
+			// srcVal 保留晋升前的 arena 源（释放字段用它，不能用克隆后的值）。
+			srcVal := argVal
 			if promoted, did := t.promoteArenaArg(fn, block, arg, argVal, nir.PromoteCallArg); did {
 				if promoted != argVal {
 					promotedArg = true
 				}
 				argVal = promoted
+				// 拥有型实参位置上的**区域继承变量**（`val root := make(...)`
+				// 传给消费型形参）：promoteArenaArg 已把它深克隆到堆交给
+				// 被调方（克隆的字段由被调方释放），但**源 arena 节点的字段
+				// 资源**（字符串/容器）不会随 arena 帧回滚释放 —— 而变量此刻
+				// 已被语义层标成 moved，注入器不再在作用域结束补 `structrel`。
+				// → 每轮泄漏一整套字段（实测递归 `consume(root)` 2000 轮漏
+				// 255872B = 3 个 concat + 1 个 intToStr）。
+				//
+				// 在克隆之后立刻只释放**字段**（`nsoar_release_desc`：不 free
+				// 本体，本体由 arena 回滚回收），与 `.clone()` 分支的
+				// disposeInheritedCloneSource 同一思路。
+				if promotedArg {
+					if id, isID := arg.(*parser.Identifier); isID {
+						if d, ok := t.arenaDescs[id.Value]; ok && d.Type != nil && !descIsLazy(d.Type) && !d.Type.Inline {
+							t.emitReleaseDesc(block, srcVal, "", d.Type)
+						}
+					}
+				}
 			}
 		}
 		// mut 参数（D309）按引用传递：调用点必须交出**实参自身的槽地址**。
@@ -2148,10 +2168,26 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 				typ := t.inferTypeFromExprWithContext(arg)
 				if typ != "" {
 					record := false
+					releaseOnly := false
 					switch ex := arg.(type) {
 					case *parser.CallExpr:
 						// 字符串由 freshStringArgs 统一释放（这里再释放会双重释放）。
 						record = typ != "string" && t.isPlainOrPkgCall(ex) && !t.calleeInherited(ex)
+						// **区域继承调用的返回**（本体在调用方 arena 帧、随 region
+						// 回滚）：本体不能单独释放，但元素里的**堆内容**（ARC 字符串
+						// / 子容器）不随回滚消失 → 必须 release_desc 只释放字段。
+						// 漏掉时，把返回当内联临时实参传走（`frame(mk(i))` /
+						// `Frame(app, m.view())`）每轮泄漏全部元素字符串（实测
+						// 4 万轮漏 4 万块）；写成 `val v := mk(i)` 时由 marker 的
+						// dropStack/release_desc 释放，所以只有内联临时实参这种
+						// 形态才漏。方法调用同样适用（`m.view()` 返回 View<M>
+						// 字面量 → IsFuncInherited 为真）——region 继承已保证本体
+						// 不是字段借用视图，只释放字段不会碰到别人的内存。
+						if !record && typ != "string" && t.calleeInherited(ex) {
+							if dt := t.tempDisposeDesc(argBlock, argVal, typ); !descIsLazy(dt) {
+								releaseOnly = true
+							}
+						}
 					case *parser.InfixExpr:
 						record = t.isFreshStructExpr(ex) && strings.HasPrefix(typ, "Option_")
 					}
@@ -2159,6 +2195,11 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 						if dt := t.tempDisposeDesc(argBlock, argVal, typ); !descIsLazy(dt) {
 							freshReadonlyTemps = append(freshReadonlyTemps,
 								readonlyTemp{val: argVal, typ: typ, dt: dt})
+						}
+					} else if releaseOnly {
+						if dt := t.tempDisposeDesc(argBlock, argVal, typ); !descIsLazy(dt) {
+							freshReadonlyTemps = append(freshReadonlyTemps,
+								readonlyTemp{val: argVal, typ: typ, dt: dt, release: true})
 						}
 					}
 				}
@@ -2480,10 +2521,8 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 
 	// SADA 判定源 3：继承函数调用的返回值本体落在调用方 arena 帧
 	// （Ownership=OwnInCalleeRegion）→ 当前作用域含 arena 分量，必须发射 push/pop 隔离
-	if t.isFuncInherited != nil {
-		if t.isFuncInherited(funcName) {
-			t.markTopScopeArena()
-		}
+	if t.fnIsInherited(funcName) {
+		t.markTopScopeArena()
 	}
 
 	// 多返回值函数：隐式首参 __retptr；无解包上下文（语句/丢弃）时分配临时缓冲
@@ -2539,8 +2578,12 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 	// 放在调用之后：被调方读取期间必须存活；同步返回后即可回收。
 	for _, tmp := range freshReadonlyTemps {
 		if tmp.release {
-			// 栈本体：只释放字段（本体随帧消失，不能 free）。
-			t.emitReleaseDesc(block, tmp.val, "", t.cloneTypeFor(tmp.typ))
+			// 只释放字段（本体在栈上/arena 帧里，不能 free）。
+			if tmp.dt != nil {
+				t.emitReleaseDesc(block, tmp.val, "", tmp.dt)
+			} else {
+				t.emitReleaseDesc(block, tmp.val, "", t.cloneTypeFor(tmp.typ))
+			}
 			continue
 		}
 		t.emitDropDesc(block, tmp.val, "", tmp.dt)

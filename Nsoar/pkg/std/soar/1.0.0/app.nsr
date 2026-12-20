@@ -171,6 +171,31 @@ impl App
         r> self.winName
     }
 
+    // WaitEvents 阻塞等到有新事件（或超时）后返回 true。
+    //
+    // **事件驱动循环的阻塞点**：放在 Present 之后。画面静止时进程不占
+    // CPU（没有它只能 `SleepMs(16)` 死循环轮询、静止也每帧重画一整帧）。
+    //
+    //   ms < 0  无限等（纯事件驱动）   ms = 0 立刻返回   ms > 0 最多等 ms 毫秒
+    //
+    // 用法：
+    //   for app.IsOpen()
+    //   {
+    //       app.BeginFrame()
+    //       val msgs := soar.Frame(app, m.view())
+    //       for msg in msgs { m.update(msg) }
+    //       app.Present()
+    //       app.WaitEvents(-1)        // 空闲阻塞：有事件才画下一帧
+    //   }
+    fn self WaitEvents(ms i64) : bool
+    {
+        if self.closed || !self.opened
+        {
+            r> false
+        }
+        r> self.win.WaitEvents(ms)
+    }
+
     // Window 低层窗口对象（可做 SetPos/SetSize/Minimize/... 等窗口操作）。
     fn self GetWindow() : Window
     {
@@ -366,6 +391,131 @@ fn AppendStr(a []string, s string) : []string
     r> out
 }
 
+// ---- 单趟样式/尺寸预计算（性能）------------------------------------------
+//
+// 成熟 GUI 框架（Flutter / Qt / Slint）都不会在「测量 → 放置」两趟里各自
+// 重算样式和子树尺寸。这里也一样：布局只做一遍**后序测量**，把每个节点的
+// 计算样式（Style）与子树外框（Sz）存进先序编号的扁平数组；放置阶段只读
+// 不解析。
+//
+// 改前实测（200 项列表）：ResolveStyle0 每帧被调 **1804 次 ≈ 9×节点数**
+// （同一子节点在父的过滤/测量/放置各解析一次，外加 MeasureNodeS 递归再解析
+// → 深树 O(depth²)）；改成单趟后只剩 **1×节点数**。
+//
+// 编号：节点按先序（父先于子）编号；`cids` 是每个节点的**可见**子节点编号
+// 列表（display:none / hidden 不参与排版 → 不领取编号之外的宽度，直接不进
+// cids）。`styles[i]`/`sizes[i]` 与编号一一对应。
+
+struct StyleTree
+{
+    styles []Style
+    sizes []Sz
+    cstart []i64
+    cnum []i64
+    cids []i64
+}
+
+fn NewStyleTree() : StyleTree
+{
+    r> StyleTree { styles: [], sizes: [], cstart: [], cnum: [], cids: [] }
+}
+
+// StBuild 先序构建：返回本节点编号。st 是本节点**已解析**的样式（父节点在
+// 遍历孩子时解析并传入，保证每个节点恰好 ResolveStyle 一次）。中途回填
+// styles/sizes（子先完成 → 后序得到外框）。anc 为祖先描述串链（根→父）。
+//
+// 每个孩子的编号都按 `n.children` 原顺序登记进 cids（含 display:none 的；
+// 调用方看 styles[cid].display_none 跳过）。display:none 的子树不再往下走。
+fn StBuild<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, mut t StyleTree) : i64
+{
+    val idx := t.styles.len()
+    t.styles.push(st.clone())
+    t.sizes.push(Sz { w: 0, h: 0 })
+    t.cstart.push(0)
+    t.cnum.push(0)
+    if st.display_none
+    {
+        r> idx
+    }
+    val mut cw := 0
+    val mut ch := 0
+    if n.tag == "#text" || (n.children.len() == 0 && n.text != "")
+    {
+        cw = TextW(n.text, st.font_size)
+        ch = TextHH(n.text, st.font_size)
+    }
+    else if n.children.len() > 0
+    {
+        val anc2 := AppendStr(anc, CssDesc(n.tag, n.id, n.cls))
+        // 先把每个孩子的编号收进临时数组，等**全部子树递归完**再一次性追加到
+        // cids —— 否则递归时后代编号会插进兄弟之间，破坏
+        // cids[cstart .. cstart+cnum) 的「连续区间」约定。
+        val mut mycids []i64 = []
+        val mut sumW := 0
+        val mut sumH := 0
+        val mut maxW := 0
+        val mut maxH := 0
+        val mut cnt := 0
+        val mut ci := 0
+        for (ci < n.children.len())
+        {
+            val c := n.children[ci]
+            val cst := ResolveStyle(c, sheet, st, anc2)
+            val cid := StBuild<M>(c, sheet, cst, anc2, t)
+            mycids.push(cid)
+            if !cst.display_none
+            {
+                val csz := t.sizes[cid]
+                sumW = sumW + csz.w
+                sumH = sumH + csz.h
+                if csz.w > maxW
+                {
+                    maxW = csz.w
+                }
+                if csz.h > maxH
+                {
+                    maxH = csz.h
+                }
+                cnt = cnt + 1
+            }
+            ci = ci + 1
+        }
+        // 子树递归后 cids 的长度才是本节点孩子区间的起点。
+        val cs0 := t.cids.len()
+        val mut cj := 0
+        for (cj < mycids.len())
+        {
+            t.cids.push(mycids[cj])
+            cj = cj + 1
+        }
+        t.cstart[idx] = cs0
+        t.cnum[idx] = n.children.len()
+        val gapAll := st.gap * (cnt - 1)
+        if st.flex_row
+        {
+            cw = sumW + gapAll
+            ch = maxH
+        }
+        else
+        {
+            cw = maxW
+            ch = sumH + gapAll
+        }
+    }
+    val mut w := cw + st.pad_l + st.pad_r
+    val mut h := ch + st.pad_t + st.pad_b
+    if st.width > 0
+    {
+        w = st.width
+    }
+    if st.height > 0
+    {
+        h = st.height
+    }
+    t.sizes[idx] = Sz { w: w, h: h }
+    r> idx
+}
+
 // ---- 文本输入（on_input）----------------------------------------------------
 //
 // 视图树每帧重建，所以编辑态（谁聚焦、缓冲内容）挂在 App.ed 上（跨帧保留）：
@@ -419,84 +569,18 @@ fn EditApply(buf string, inp Input) : string
     r> out
 }
 
-// MeasureNodeS 计算子树外框尺寸；st 为已解析好的本节点样式（避免重复 ResolveStyle）。
-fn MeasureNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string) : Sz
-{
-    if st.display_none
-    {
-        r> Sz { w: 0, h: 0 }
-    }
-    val mut cw := 0
-    val mut ch := 0
-    if n.tag == "#text" || (n.children.len() == 0 && n.text != "")
-    {
-        cw = TextW(n.text, st.font_size)
-        ch = TextHH(n.text, st.font_size)
-    }
-    else if n.children.len() > 0
-    {
-        val anc2 := AppendStr(anc, CssDesc(n.tag, n.id, n.cls))
-        val mut sumW := 0
-        val mut sumH := 0
-        val mut maxW := 0
-        val mut maxH := 0
-        val mut cnt := 0
-        for c in n.children
-        {
-            val cst := ResolveStyle(c, sheet, st, anc2)
-            if cst.display_none
-            {
-                // display:none / hidden 的子节点不参与测量：不算 gap，也不占位
-                //（此前照常 cnt++ → 白吃一个 gap，排版错位）。
-                continue
-            }
-            val cs := MeasureNodeS(c, sheet, cst, anc2)
-            sumW = sumW + cs.w
-            sumH = sumH + cs.h
-            if cs.w > maxW
-            {
-                maxW = cs.w
-            }
-            if cs.h > maxH
-            {
-                maxH = cs.h
-            }
-            cnt = cnt + 1
-        }
-        val gapAll := st.gap * (cnt - 1)
-        if st.flex_row
-        {
-            cw = sumW + gapAll
-            ch = maxH
-        }
-        else
-        {
-            cw = maxW
-            ch = sumH + gapAll
-        }
-    }
-    val mut w := cw + st.pad_l + st.pad_r
-    val mut h := ch + st.pad_t + st.pad_b
-    if st.width > 0
-    {
-        w = st.width
-    }
-    if st.height > 0
-    {
-        h = st.height
-    }
-    r> Sz { w: w, h: h }
-}
 
-// PlaceNodeS 布局+绘制（st 为已解析样式）；返回 true 表示点击已被本子树消费。
-// ed 是 App 的编辑态（跨帧保留，mut 借用：聚焦的输入框、缓冲、本帧序号）。
-fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y i64, w i64, h i64, mut cv Canvas, inp Input, mut msgs []M, mut ed EditState) : bool
+// PlaceNodeS 放置+绘制（st 来自 StyleTree 预计算，不再解析样式）；返回 true
+// 表示点击已被本子树消费。ed 是 App 的编辑态（跨帧保留，mut 借用）。
+//
+// idx 是本节点在 StyleTree 中的先序编号；孩子用 t.cids[t.cstart[idx]+k] 查。
+fn PlaceNodeS<M>(n Node<M>, mut t StyleTree, idx i64, x i64, y i64, w i64, h i64, mut cv Canvas, inp Input, mut msgs []M, mut ed EditState) : bool
 {
+    val st := t.styles[idx]
     if st.display_none
     {
         r> false
     }
-    val anc2 := AppendStr(anc, CssDesc(n.tag, n.id, n.cls))
     if st.has_bg
     {
         cv.FillRoundRect(x, y, w, h, st.radius, st.bg)
@@ -597,20 +681,30 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y
         r> consumed
     }
     // display:none / hidden 的子节点不参与排版（不算 gap、不占位、不进 flex-grow
-    // 分母）→ 先过滤出一份可见子节点列表，后续全部按它算。
-    val mut kids []Node<M> = []
+    // 分母）。本节点在 StyleTree 里的子编号从 t.cids[cstart..cstart+cnum)，
+    // 与本节点 children 一一对应（同序）；这里过滤掉 display:none 的。
+    //
+    // 每孩子的 Style 与 Sz 都是 StBuild 预计算好的（本帧只解析一次），
+    // 放置阶段**不再**调用 ResolveStyle / MeasureNodeS；也不克隆 Node/Style
+    // （`kids`/`kcs` 两个克隆数组是本轮先前的临时方案，逐节点 clone 的
+    // Node<M> 会把整棵子树深拷贝 → 每帧 O(N²)，已去掉）。
+    val mut kci []i64 = []   // 可见孩子的 children 下标
+    val mut kcid []i64 = []  // 可见孩子在 StyleTree 里的编号
     val mut ki := 0
-    for (ki < n.children.len())
+    val kcs0 := t.cstart[idx]
+    val kcn := t.cnum[idx]
+    for (ki < kcn)
     {
-        val kc := n.children[ki]
-        val kst := ResolveStyle(kc, sheet, st, anc2)
-        if !kst.display_none
+        val cid := t.cids[kcs0 + ki]
+        val cst := t.styles[cid]
+        if !cst.display_none
         {
-            kids.push(kc)
+            kci.push(ki)
+            kcid.push(cid)
         }
         ki = ki + 1
     }
-    val cnt := kids.len()
+    val cnt := kci.len()
     if cnt > 0
     {
         val mut cws []i64 = []
@@ -619,11 +713,11 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y
         val mut i := 0
         for (i < cnt)
         {
-            val c := kids[i]
-            val cst := ResolveStyle(c, sheet, st, anc2)
-            val cs := MeasureNodeS(c, sheet, cst, anc2)
-            cws.push(cs.w)
-            chs.push(cs.h)
+            val cid := kcid[i]
+            val cst := t.styles[cid]
+            val s := t.sizes[cid]
+            cws.push(s.w)
+            chs.push(s.h)
             grows.push(cst.flex_grow)
             i = i + 1
         }
@@ -748,9 +842,8 @@ fn PlaceNodeS<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, x i64, y
                 }
                 cur = cur + chs[i] + st.gap + extra
             }
-            val c := kids[i]
-            val cst2 := ResolveStyle(c, sheet, st, anc2)
-            val ccons := PlaceNodeS<M>(c, sheet, cst2, anc2, cx, cy, cws[i], chs[i], cv, inp, msgs, ed)
+            val c := n.children[kci[i]]
+            val ccons := PlaceNodeS<M>(c, t, kcid[i], cx, cy, cws[i], chs[i], cv, inp, msgs, ed)
             if ccons
             {
                 consumed = true
@@ -852,12 +945,23 @@ fn Frame<M>(mut app App, v View<M>) : []M
     // 编辑态：每帧重置遍历序号/命中标记；本帧没有 input 被点中 = 失焦。
     app.ed.seq = 0
     app.ed.hit = false
+    // 单趟预计算：样式 + 子树尺寸一次算完（每个节点恰好 ResolveStyle 一次），
+    // 之后的 PlaceNodeS 只读不解析。
+    val mut stt := NewStyleTree()
+    val mut roots []i64 = []
     val mut i := 0
     for (i < v.nodes.len())
     {
         val n := v.nodes[i]
-        val st := ResolveStyle(n, app.sheet, DefaultStyle(), [])
-        val cons := PlaceNodeS<M>(n, app.sheet, st, [], 0, barH, w, h - barH, app.cv, app.inp, msgs, app.ed)
+        val st0 := ResolveStyle(n, app.sheet, DefaultStyle(), [])
+        roots.push(StBuild<M>(n, app.sheet, st0, [], stt))
+        i = i + 1
+    }
+    i = 0
+    for (i < v.nodes.len())
+    {
+        val n := v.nodes[i]
+        val cons := PlaceNodeS<M>(n, stt, roots[i], 0, barH, w, h - barH, app.cv, app.inp, msgs, app.ed)
         i = i + 1
     }
     // 失焦：有聚焦框且本帧点在了别处（inp.clicked 且没有任何 input 命中）。

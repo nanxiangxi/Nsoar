@@ -938,6 +938,16 @@ func (a *Analyzer) summaryCall(st *returnSummaryState, call *parser.CallExpr) re
 	if !ok {
 		return staticOrigin() // 外部/内建：不持有词法 region
 	}
+	// 被调方函数体内存在**本地 region 变量**时其返回字面量回退堆（见 §2.4）：
+	// `IsFuncInherited` / `ReturnOriginOf` 都把这种函数降为 Static。沿调用链
+	// 传播摘要时必须在**任何** Fresh 快捷通道之前应用同一规则，否则包装函数
+	// （`fn ResolveStyle<M>(...) : Style { r> ResolveStyle0(...) }`）继续拿到
+	// Fresh → 被判为区域继承 → 调用方按 OwnInCalleeRegion 不释放，而被调方
+	// 实际返回的是堆克隆 → 每帧每节点泄漏一份本体（soar 的 ResolveStyle
+	// 实测每帧 +248B/节点）。
+	if o.kind == ReturnFresh && a.fnHasRegionVarsFinal(name) {
+		return staticOrigin()
+	}
 	// 字符串返回摘要：新构造（拼接/Join/深拷贝）→ Fresh 继续向上传播，
 	// 让「方法 → Build → Join」这条链在调用方也判定为免 retain。
 	if a.retStringFresh != nil && a.retStringFresh[name] && os.Getenv("NSOAR_STR_FRESH") != "0" {

@@ -866,7 +866,14 @@ func (w *effectWalker) walkCall(x *parser.CallExpr) {
 				w.walkExpr(infix.Left)
 				return
 			case "move", "share":
-				if isIdent(infix.Left, w.param) {
+				// 消费接收者 → 逃逸。**接收者可以是形参的字段/元素**
+				// （`c.name.move()` / `arr[i].move()`）：字段级部分移动同样
+				// 把所有权从形参里抽走，调用方的实参已不再完整。
+				// 之前只判 `isIdent(infix.Left, w.param)`（裸标识符）→
+				// `c.name.move()` 落进 `walkExpr(infix.Left)` 只当「读」，
+				// 形参被判只读 → 调用点照常 drop 实参，同时被调方也释放了
+				// 被 move 走的字段 → **双重释放**（实测循环里 SEGV）。
+				if exprRefs(infix.Left, w.param) {
 					w.escape()
 					return
 				}
