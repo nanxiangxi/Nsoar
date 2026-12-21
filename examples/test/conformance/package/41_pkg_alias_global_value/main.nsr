@@ -1,0 +1,22 @@
+// 设计来源: docs/语言文档/07_包与模块/README.md §3.2（别名导入）
+// 设计要求: 用**别名**导入一个包后，包内函数（以及跨包访问）仍能正确解析
+//           该包的**包级全局值**（类型 / 元素类型 / 链接名）。
+// 判定点: `impt g "pkgag/glib"` 别名导入后调 `g.Sum()`（内部读全局数组
+//         `data`：`for x in data` 与 `data[i]` 两条路径）→ 3+2+1=6；
+//         `g.Label` 也能读。
+// 回归点: 语义层按**可见名**（别名）登记全局值的 Qualified（`g.data`），
+//         而 NIR 翻译器用**规范包名**查（`glib.data`）→ 落空 →
+//         元素类型丢失：「无法确定数组元素类型」/ 退化成裸 val_ref →
+//         非法 IR `use of undefined value '%data'`。
+//         （把 stdlib 的 font 升为顶层包时由 `impt cfont "font"` 实测暴露。）
+package main
+
+impt "fmt"
+impt g "pkgag/glib"
+
+fn main()
+{
+    fmt.Println(fmt.ToString(g.Sum()))
+    fmt.Println(fmt.ToString(g.At(1)))
+    fmt.Println(g.Label)
+}

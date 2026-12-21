@@ -3,7 +3,7 @@ title: 下载与安装
 layout: page
 ---
 
-<p class="dl-lead">v0.0.1 · 2026-12-16 · 编译器 + 标准库 + 运行时</p>
+<p class="dl-lead">v0.1.0 · 2026-12-20 · 编译器 + 标准库 + 运行时</p>
 
 ## 一键安装
 
@@ -64,12 +64,12 @@ nsoar toolchain bundle --from <LLVM 根目录>   # 复制到 <安装根>/llvm/
 
 | 平台 | 架构 | 下载 |
 |---|---|---|
-| Windows | x64 | [nsoar-v0.0.1-windows-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-windows-amd64.zip) |
-| Windows | ARM64 | [nsoar-v0.0.1-windows-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-windows-arm64.zip) |
-| macOS | Apple Silicon | [nsoar-v0.0.1-macos-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-macos-arm64.zip) |
-| macOS | Intel | [nsoar-v0.0.1-macos-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-macos-amd64.zip) |
-| Linux | x64 | [nsoar-v0.0.1-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip) |
-| Linux | ARM64 | [nsoar-v0.0.1-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-arm64.zip) |
+| Windows | x64 | [nsoar-v0.1.0-windows-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-windows-amd64.zip) |
+| Windows | ARM64 | [nsoar-v0.1.0-windows-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-windows-arm64.zip) |
+| macOS | Apple Silicon | [nsoar-v0.1.0-macos-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-macos-arm64.zip) |
+| macOS | Intel | [nsoar-v0.1.0-macos-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-macos-amd64.zip) |
+| Linux | x64 | [nsoar-v0.1.0-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-linux-amd64.zip) |
+| Linux | ARM64 | [nsoar-v0.1.0-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-linux-arm64.zip) |
 
 每个压缩包的布局：编译器（`bin/`）、标准库源码（`pkg/std/`）、预编译运行时（`lib/runtime/<triple>/`，含 `runtime.o` / `plat.a` / `nsr-runtime.o` / `manifest.txt`）。构建用户程序时直接链接这份预编译运行时，首次构建也是秒级；交叉编译、调试、ASan 或 clang 主版本不匹配时回退到内嵌源码按需编译。解压后把 `bin/` 加入 PATH 即可；LLVM 工具链需另行提供（见上一节）。
 

@@ -1,0 +1,40 @@
+// 设计来源: docs/语言文档/06_标准库/README.md（标准库分层）
+// 设计要求: 独立的常用模块是**标准库顶层包**（与 fmt/math 同级），
+//           不藏在 GUI 包 soar 里：几何 `geom`、字体 `font`、位图 `image`
+//           （color 已是顶层，见 stdlib/106）。
+// 判定点: 四个顶层包可各自 `impt` 直接用（不必引入 soar）；
+//         geom.Rect 的实例方法（Right/Contains）、font.TextCells 的度量、
+//         image.Image.New/Fill/Get、color 组合都能用；
+//         同时 `impt "soar"` 仍能通过 soar.Rect / soar.Font / soar.Image
+//         用到同一实现（总库对它们的别名重导出）。
+// 回归点: 此前 geom/font/image 都是 soar 的子包（`soar/geom` 等）——
+//         做几何/字体/图像计算也要拖进整个 GUI 库；
+//         并且把 font 升顶层后暴露「别名导入下包级全局值类型丢失」缺陷
+//         （`fontData[idx]` → 「无法确定数组元素类型」/`use of undefined value`）。
+package main
+
+impt "fmt"
+impt "geom"
+impt "font"
+impt "image"
+impt "color"
+
+fn main()
+{
+    // geom：顶层几何
+    val r := geom.Rect { x: 0.0, y: 0.0, w: 10.0, h: 5.0 }
+    fmt.Println(fmt.ToString(i64(r.Right())) + " " + fmt.ToString(i64(r.Bottom())))
+    val inter := geom.Intersect(r, geom.Rect { x: 5.0, y: 2.0, w: 10.0, h: 10.0 })
+    fmt.Println(fmt.ToString(i64(inter.w)) + "x" + fmt.ToString(i64(inter.h)))
+    // font：顶层字体度量
+    fmt.Println(fmt.ToString(font.TextCells("abc")) + " " + fmt.ToString(font.TextCells("中")))
+    fmt.Println(fmt.ToString(font.GlyphRow(65, 0)))
+    val f := font.BuiltinFont()
+    fmt.Println(fmt.ToString(f.LineHeight()))
+    // image + color：顶层位图
+    val mut img := image.Image.New(2, 2)
+    img.Fill(color.Color.RGB(255, 0, 0))
+    img.Set(0, 0, color.Color.RGB(0, 255, 0))
+    fmt.Println(img.Get(0, 0).ToHex() + " " + img.Get(1, 1).ToHex())
+    fmt.Println(fmt.ToString(img.width) + "x" + fmt.ToString(img.height))
+}

@@ -3,7 +3,7 @@ title: Download
 layout: page
 ---
 
-<p class="dl-lead">v0.0.1 · 2026-12-16 · compiler + standard library + runtime</p>
+<p class="dl-lead">v0.1.0 · 2026-12-20 · compiler + standard library + runtime</p>
 
 ## Quick install
 
@@ -64,12 +64,12 @@ Toolchain lookup order: `NSOAR_TOOLCHAIN` → bundled dir (`<install root>/llvm/
 
 | Platform | Arch | Download |
 |---|---|---|
-| Windows | x64 | [nsoar-v0.0.1-windows-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-windows-amd64.zip) |
-| Windows | ARM64 | [nsoar-v0.0.1-windows-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-windows-arm64.zip) |
-| macOS | Apple Silicon | [nsoar-v0.0.1-macos-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-macos-arm64.zip) |
-| macOS | Intel | [nsoar-v0.0.1-macos-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-macos-amd64.zip) |
-| Linux | x64 | [nsoar-v0.0.1-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip) |
-| Linux | ARM64 | [nsoar-v0.0.1-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-arm64.zip) |
+| Windows | x64 | [nsoar-v0.1.0-windows-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-windows-amd64.zip) |
+| Windows | ARM64 | [nsoar-v0.1.0-windows-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-windows-arm64.zip) |
+| macOS | Apple Silicon | [nsoar-v0.1.0-macos-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-macos-arm64.zip) |
+| macOS | Intel | [nsoar-v0.1.0-macos-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-macos-amd64.zip) |
+| Linux | x64 | [nsoar-v0.1.0-linux-amd64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-linux-amd64.zip) |
+| Linux | ARM64 | [nsoar-v0.1.0-linux-arm64.zip](https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-linux-arm64.zip) |
 
 Each archive contains the compiler (`bin/`), standard library sources (`pkg/std/`) and a prebuilt runtime (`lib/runtime/<triple>/`: `runtime.o`, `plat.a`, `nsr-runtime.o`, `manifest.txt`). Builds link that prebuilt runtime directly, so even the first build takes seconds; cross builds, debug, ASan or a different clang major version fall back to compiling the embedded sources. Add `bin/` to PATH after extracting; the LLVM toolchain must be provided separately (see above).
 

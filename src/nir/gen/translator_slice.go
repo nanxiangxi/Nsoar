@@ -66,7 +66,7 @@ func (t *Translator) translateIndexExpr(fn *nir.Function, block *nir.BasicBlock,
 	// 必须明确报错，不能静默按 i8* 处理。
 	elemType := arrayElemNIRType(baseType)
 	if elemType == "" {
-		t.addError("无法确定数组元素类型：下标访问的接收者类型未知（" +
+		t.addError(expr.GetPos().String() + "：无法确定数组元素类型：下标访问的接收者类型未知（" +
 			describeTypeOrUnknown(baseType) + "）")
 		elemType = "i64" // 报错后给个占位，避免后续 nil 崩溃
 	}

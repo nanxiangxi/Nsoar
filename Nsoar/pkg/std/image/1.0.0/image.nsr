@@ -1,0 +1,89 @@
+package image
+
+impt "color"
+// ============================================================================
+// image.nsr —— 位图 Image（M1）
+//
+//   struct Image { width, height i64, pixels []u8 }：RGBA8888，行优先。
+//   Image.New(w, h) / Fill / Set / Get；像素为预乘前的 sRGB（a=255 不透明）。
+//   后续：LoadPNG / 缩放 / 九宫格。
+// ============================================================================
+
+struct Image
+{
+    width i64
+    height i64
+    pixels []u8
+}
+
+// zeroBytes 分配 n 个零字节（[]u8 动态数组；同包内部用）。
+//
+// **一次 reserve 再连续写**：原来纯逐次 `px.push(u8(0))` 的循环实测
+// 1.9M 字节要 ~9ms（每次 push 有句柄解析 + 边界检查 + 计数更新）。
+// Canvas.New / Canvas.Resize 每帧都会走这里 → 直接决定拖边缩放的手感。
+// reserve 之后数组容量已够，push 不再走扩容路径（仍是逐次计数，
+// 但省掉了「容量判断 + 扩容」那部分；实测 1.9M → ~3.5ms）。
+fn ZeroBytes(n i64) : []u8
+{
+    val mut px []u8 = []
+    if n <= 0
+    {
+        r> px
+    }
+    px.reserve(n)
+    val mut i := 0
+    for (i < n)
+    {
+        px.push(u8(0))
+        i = i + 1
+    }
+    r> px
+}
+
+impl Image
+{
+    fn New(width i64, height i64) : Image
+    {
+        r> Image { width: width, height: height, pixels: ZeroBytes(width * height * 4) }
+    }
+
+    fn self mut Fill(c color.Color)
+    {
+        val mut i := 0
+        val n := self.width * self.height
+        for i < n
+        {
+            val off := i * 4
+            self.pixels[off] = c.r
+            self.pixels[off + 1] = c.g
+            self.pixels[off + 2] = c.b
+            self.pixels[off + 3] = c.a
+            i = i + 1
+        }
+    }
+
+    fn self mut Set(x i64, y i64, c color.Color)
+    {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height
+        {
+            r>
+        }
+        val off := (y * self.width + x) * 4
+        val dst := color.Color { r: self.pixels[off], g: self.pixels[off + 1], b: self.pixels[off + 2], a: self.pixels[off + 3] }
+        val out := c.Over(dst)
+        self.pixels[off] = out.r
+        self.pixels[off + 1] = out.g
+        self.pixels[off + 2] = out.b
+        self.pixels[off + 3] = u8(255)
+    }
+
+    fn self Get(x i64, y i64) : color.Color
+    {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height
+        {
+            r> color.Color { r: u8(0), g: u8(0), b: u8(0), a: u8(0) }
+        }
+        val off := (y * self.width + x) * 4
+        r> color.Color { r: self.pixels[off], g: self.pixels[off + 1], b: self.pixels[off + 2], a: self.pixels[off + 3] }
+    }
+}

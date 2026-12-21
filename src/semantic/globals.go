@@ -52,11 +52,34 @@ type GlobalEnv struct {
 }
 
 // GlobalEnv 返回全局值环境。
+//
+// **别名导入的包**：包级全局值在语义层是按**可见名**（导入别名）登记的
+// （`impt cfont "font"` → `gi.Pkg = "cfont"` / `gi.Qualified = "cfont.data"`），
+// 而 NIR 翻译器常常用**规范包名**（`font`）去查（`t.currentPkg` 在包体翻译
+// 时是规范名）→ 落空 → 全局值的类型丢失（下标访问报「无法确定数组元素类型」，
+// 或退化成裸变量引用 → 非法 IR `use of undefined value '%data'`）。
+//
+// 这里在索引时为「别名包」的全局值**同时**登记一份规范包名的键
+// （`font.data` / `font\x00file`），翻译器两种口径都能查到同一个 GlobalInfo。
 func (a *Analyzer) GlobalEnv() *GlobalEnv {
 	env := &GlobalEnv{
 		ByKey:       make(map[string]*GlobalInfo),
 		ByQualified: make(map[string]*GlobalInfo),
 		ByPkgFile:   make(map[string]map[string]*GlobalInfo),
+	}
+	// 别名 → 规范名（`cfont` → `font`）
+	canonOf := func(pkg string) string {
+		if a.pkgAliasCanon == nil {
+			return ""
+		}
+		return a.pkgAliasCanon[pkg]
+	}
+	addPkgFile := func(pkg, file string, gi *GlobalInfo) {
+		pf := pkg + "\x00" + file
+		if env.ByPkgFile[pf] == nil {
+			env.ByPkgFile[pf] = make(map[string]*GlobalInfo)
+		}
+		env.ByPkgFile[pf][gi.Name] = gi
 	}
 	for _, gi := range a.globalList {
 		env.ByKey[gi.Key] = gi
@@ -65,11 +88,21 @@ func (a *Analyzer) GlobalEnv() *GlobalEnv {
 		}
 		// 路径分隔符统一：语义层与翻译器可能分别拿到 `\` 与 `/` 形式，
 		// 私有全局值按文件查找时必须使用同一键。
-		pf := gi.Pkg + "\x00" + filepath.ToSlash(filepath.Clean(gi.File))
-		if env.ByPkgFile[pf] == nil {
-			env.ByPkgFile[pf] = make(map[string]*GlobalInfo)
+		file := filepath.ToSlash(filepath.Clean(gi.File))
+		addPkgFile(gi.Pkg, file, gi)
+		// 别名包：补一份规范包名的键（翻译器用规范名查）。
+		if canon := canonOf(gi.Pkg); canon != "" && canon != gi.Pkg {
+			addPkgFile(canon, file, gi)
+			if gi.Qualified != "" {
+				// `cfont.data` → 也登记 `font.data`
+				suffix := strings.TrimPrefix(gi.Qualified, gi.Pkg+".")
+				if suffix != gi.Qualified {
+					if _, exists := env.ByQualified[canon+"."+suffix]; !exists {
+						env.ByQualified[canon+"."+suffix] = gi
+					}
+				}
+			}
 		}
-		env.ByPkgFile[pf][gi.Name] = gi
 		env.List = append(env.List, gi)
 	}
 	env.PackageOrder = append(env.PackageOrder, a.pkgOrder...)

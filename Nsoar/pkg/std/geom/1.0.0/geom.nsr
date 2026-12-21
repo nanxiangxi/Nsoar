@@ -1,7 +1,7 @@
 package geom
 
 // ============================================================================
-// geometry.nsr —— 几何类型（M1）
+// geom.nsr —— 几何类型（标准库顶层包 `geom`：Point/Size/Rect/Insets）
 //
 //   Point / Size / Rect / Insets
 //   Rect：Right / Bottom / CenterX / CenterY / Contains / Offset / Inset

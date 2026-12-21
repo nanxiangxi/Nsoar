@@ -278,6 +278,33 @@ func DiagnoseProjectFacts(startDir string, opts Options) ([]core.Diagnostic, map
 	return res.Diagnostics, res.ExprTypes, res.DeclFacts, err
 }
 
+// modValidationError 把 nsoar.mod 的诊断（module.ModDiagnostic）渲染成构建错误。
+//
+// 致命（非 warning）→ 返回带列表的错误；只有 warning → 打印后返回 nil。
+// **项目模式与单文件模式共用**（此前单文件模式完全没有校验清单）。
+func modValidationError(diags []module.ModDiagnostic) error {
+	if len(diags) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	fatal := false
+	for _, d := range diags {
+		if d.IsWarning() {
+			progressf("  %s\n", d.String())
+			continue
+		}
+		if !fatal {
+			b.WriteString("nsoar.mod 校验失败:")
+			fatal = true
+		}
+		b.WriteString("\n  - " + d.String())
+	}
+	if fatal {
+		return fmt.Errorf("%s", b.String())
+	}
+	return nil
+}
+
 func CompileProject(startDir string, opts Options) (*CompileResult, error) {
 	cfg := opts.config()
 	// CompileSourcePackage 的语义就是「多文件合并成一个包编译单元」，
@@ -291,23 +318,8 @@ func CompileProject(startDir string, opts Options) (*CompileResult, error) {
 	if proj == nil {
 		return nil, fmt.Errorf("未找到项目（nsoar.mod）")
 	}
-	if len(proj.Diags) > 0 {
-		var b strings.Builder
-		fatal := false
-		for _, d := range proj.Diags {
-			if d.IsWarning() {
-				progressf("  %s\n", d.String())
-				continue
-			}
-			if !fatal {
-				b.WriteString("nsoar.mod 校验失败:")
-				fatal = true
-			}
-			b.WriteString("\n  - " + d.String())
-		}
-		if fatal {
-			return nil, fmt.Errorf("%s", b.String())
-		}
+	if err := modValidationError(proj.Diags); err != nil {
+		return nil, err
 	}
 
 	progressf("模块: %s (版本 %s)\n", proj.Mod.Name, proj.Mod.Version)
@@ -849,6 +861,17 @@ func CompileWith(filePath string, opts Options) (*CompileResult, error) {
 		loader = module.NewStandaloneLoader(filePath, module.LoaderOptions{
 			Target: targetFromPlatform(opts.TargetPlatform),
 		})
+	}
+	// nsoar.mod 清单校验：**与项目模式同一口径**。
+	//
+	// 之前只有 `nsoar build`（项目目录模式）会校验清单，`nsoar build x.nsr` /
+	// `nsoar run x.nsr`（单文件模式）完全跳过 → `nsoar = "9.9"` 这种非法
+	// 版本声明照常编译通过（用户实测）。清单在单文件模式下同样被加载
+	// （内部包/依赖/排除影响编译），诊断必须一起生效。
+	if loader.Project != nil {
+		if err := modValidationError(loader.Project.Diags); err != nil {
+			return nil, err
+		}
 	}
 
 	// 解析日志配置

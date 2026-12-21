@@ -145,11 +145,37 @@ func (t *Translator) lookupGlobal(name string) *semantic.GlobalInfo {
 }
 
 // lookupQualifiedGlobal 查找 pkg.Name。
+//
+// **别名导入**：`impt g "mod/lib"` 时，包级全局值在语义层的 Qualified 是
+// 按**可见名**登记的（`g.data`），而翻译器里的包名常常是**规范名**
+// （`lib.data`）→ 直接查落空 → 全局值的类型丢失 → 下标访问报「无法确定
+// 数组元素类型」（实测：把 `font` 升为顶层包后 soar 用 `impt cfont "font"`
+// 别名导入，`fontData[idx]` 的 elemType 变空）。
+//
+// 查不到时按 `pkgAliasTargets`（可见名 → 规范名）映射一次再试。
 func (t *Translator) lookupQualifiedGlobal(pkg, name string) *semantic.GlobalInfo {
 	if t.globals == nil {
 		return nil
 	}
-	return t.globals.ByQualified[pkg+"."+name]
+	if gi := t.globals.ByQualified[pkg+"."+name]; gi != nil {
+		return gi
+	}
+	// 别名 → 规范名
+	if canonical, ok := t.pkgAliasTargets[pkg]; ok && canonical != "" && canonical != pkg {
+		if gi := t.globals.ByQualified[canonical+"."+name]; gi != nil {
+			return gi
+		}
+	}
+	// 规范名 → 别名（语义层按可见名登记时：`ccss.data`）
+	for visible, canonical := range t.pkgAliasTargets {
+		if canonical != pkg {
+			continue
+		}
+		if gi := t.globals.ByQualified[visible+"."+name]; gi != nil {
+			return gi
+		}
+	}
+	return nil
 }
 
 // materializeConst 把一个常量值物化为 NIR 值（复合值每次新建副本）。

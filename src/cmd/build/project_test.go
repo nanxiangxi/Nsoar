@@ -190,3 +190,32 @@ func TestPackageClauseOf(t *testing.T) {
 		t.Errorf("packageClauseOf = %q", got)
 	}
 }
+
+// nsoar.mod 的 nsoar 版本声明校验：**单文件模式也必须生效**。
+//
+// 此前只有项目模式（`nsoar build` 无参 / 目录）走 CompileProject 才校验清单，
+// `nsoar build x.nsr` / `nsoar run x.nsr`（单文件模式）完全跳过 →
+// `nsoar = "9.9"` 这种非法版本声明照常编译通过（用户实测）。
+func TestModValidationInSingleFileMode(t *testing.T) {
+	// 非法的 nsoar 语言线 → 单文件模式必须报错
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "nsoar.mod"),
+		"name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"9.9\"\n")
+	src := filepath.Join(root, "main.nsr")
+	writeFile(t, src, "package main\nfn main()\n{\n}\n")
+
+	_, err := CompileWith(src, Options{DiagnoseOnly: true})
+	if err == nil {
+		t.Fatal("单文件模式必须校验 nsoar.mod：nsoar = \"9.9\" 应编译失败")
+	}
+	if !strings.Contains(err.Error(), "nsoar.mod 校验失败") {
+		t.Fatalf("错误信息应指出 nsoar.mod 校验失败，实际: %v", err)
+	}
+
+	// 合法的 nsoar 语言线（"0.1"）→ 不报错
+	writeFile(t, filepath.Join(root, "nsoar.mod"),
+		"name = \"demo\"\nversion = \"0.1.0\"\nnsoar = \"0.1\"\n")
+	if _, err := CompileWith(src, Options{DiagnoseOnly: true}); err != nil {
+		t.Fatalf("nsoar = \"0.1\" 应通过（当前编译器就是 0.1 语言线）：%v", err)
+	}
+}

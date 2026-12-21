@@ -6,7 +6,7 @@ title: 性能基准
 
 报告时间：2026-12-16 19:39:47
 
-- 环境：windows/amd64，32 个逻辑 CPU；Nsoar v0.0.1 (x86_64-w64-windows-gnu, clang 23.1.4)；Go go version go1.24.5 windows/amd64；Rust rustc 1.99.1 (58cf8f9c3 2026-10-13)
+- 环境：windows/amd64，32 个逻辑 CPU；Nsoar v0.1.0 (x86_64-w64-windows-gnu, clang 23.1.4)；Go go version go1.24.5 windows/amd64；Rust rustc 1.99.1 (58cf8f9c3 2026-10-13)
 - 方法：17 个用例 × 7 轮，三语言交错运行；时间优先程序自报（无自报用墙钟，标 †）；内存为进程峰值工作集中位数；每例须校验和一致。
 - 保护：单次运行上限 1024 MB、超时 300s；超限/超时会终止进程树并记为失败。
 - 复现：在仓库根目录执行 `go run examples/bench/run_bench.go`（可选 `-rounds N`、`-only 用例`、`-no-rs`）。

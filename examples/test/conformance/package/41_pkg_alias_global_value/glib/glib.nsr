@@ -1,0 +1,32 @@
+package glib
+
+// 包级全局数组（私有名字）：别名导入时它的**元素类型**必须能推断出来。
+val data []u8 = [
+    1
+    2
+    3
+]
+
+val Label string = "glib"
+
+fn Sum() : i64
+{
+    val mut s := 0
+    for x in data
+    {
+        s = s + i64(x)
+    }
+    r> s
+}
+
+fn At(i i64) : i64
+{
+    if i >= 0
+    {
+        if i < data.len()
+        {
+            r> i64(data[i])
+        }
+    }
+    r> 0
+}

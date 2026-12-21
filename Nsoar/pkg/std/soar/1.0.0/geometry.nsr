@@ -1,24 +1,25 @@
 package soar
 
-impt cgeo "soar/geom"
+impt cgeo "geom"
 
-// geometry.nsr —— 几何类型（**实现已拆到子包 `soar/geom`**）
+// geometry.nsr —— 几何类型（**实现已升为标准库顶层包 `geom`**）
 //
-// 子包 `soar/geom` 是独立可用的几何库（`impt "soar/geom"`）；这里把它
-// 重新导出给 `impt "soar"` 的总库用户：类型别名 + 同名函数转发。
+// `geom` 是标准库顶层包（`impt "geom"`，与 `fmt`/`math`/`color` 同级）——它
+// 不依赖 GUI，任何做坐标/矩形计算（碰撞、命中测试、图像处理）的程序都能直接用。
+// 这里把它重新导出给 `impt "soar"` 的总库用户：类型别名 + 同名函数转发。
 // 别名可互换（静态方法 / 实例方法 / 字段访问都走同一个类型）。
 type Point cgeo.Point
 type Size cgeo.Size
 type Rect cgeo.Rect
 type Insets cgeo.Insets
 
-// RectOf 构造矩形（转发子包）。
+// RectOf 构造矩形（转发）。
 fn RectOf(x f64, y f64, w f64, h f64) : Rect
 {
     r> cgeo.RectOf(x, y, w, h)
 }
 
-// Intersect 返回两矩形的交集（转发子包）。
+// Intersect 返回两矩形的交集（转发）。
 fn Intersect(a Rect, b Rect) : Rect
 {
     r> cgeo.Intersect(a, b)

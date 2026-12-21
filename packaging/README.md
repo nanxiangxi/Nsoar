@@ -14,18 +14,18 @@
 ## 打包
 
 ```bash
-bash packaging/package.sh 0.0.1 dist/release
+bash packaging/package.sh 0.1.0 dist/release
 ```
 
 产物（`dist/release/`）：
 
 ```
-nsoar-v0.0.1-windows-amd64.zip
-nsoar-v0.0.1-windows-arm64.zip
-nsoar-v0.0.1-macos-amd64.zip
-nsoar-v0.0.1-macos-arm64.zip
-nsoar-v0.0.1-linux-amd64.zip
-nsoar-v0.0.1-linux-arm64.zip
+nsoar-v0.1.0-windows-amd64.zip
+nsoar-v0.1.0-windows-arm64.zip
+nsoar-v0.1.0-macos-amd64.zip
+nsoar-v0.1.0-macos-arm64.zip
+nsoar-v0.1.0-linux-amd64.zip
+nsoar-v0.1.0-linux-arm64.zip
 ```
 
 每个 zip 的布局（解压到安装目录即用，例如 `~/.nsoar`）：
@@ -50,8 +50,8 @@ lib/runtime/<triple>/  预编译运行时（Rust 风格 sysroot：runtime.o / pl
 一次发布要上传：六个 zip + `install.sh` + `install.ps1`。
 
 ```bash
-gh release create v0.0.1 dist/release/*.zip packaging/install.sh packaging/install.ps1 \
-  --title "v0.0.1" --notes-file website/content/zh/changelog.md
+gh release create v0.1.0 dist/release/*.zip packaging/install.sh packaging/install.ps1 \
+  --title "v0.1.0" --notes-file website/content/zh/changelog.md
 ```
 
 注意：
@@ -66,7 +66,7 @@ gh release create v0.0.1 dist/release/*.zip packaging/install.sh packaging/insta
 ```bash
 curl -fsSIL https://github.com/nanxiangxi/Nsoar/releases/latest/download/install.sh | head -n 1
 curl -fsSIL https://github.com/nanxiangxi/Nsoar/releases/latest/download/install.ps1 | head -n 1
-curl -fsSIL https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.0.1-linux-amd64.zip | head -n 1
+curl -fsSIL https://github.com/nanxiangxi/Nsoar/releases/latest/download/nsoar-v0.1.0-linux-amd64.zip | head -n 1
 ```
 
   三条都应返回 `HTTP/1.1 200 OK`（或 302 跟随后 200）。
