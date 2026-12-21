@@ -1,0 +1,68 @@
+// 设计来源: docs/开发流程/GUI/02-GUI语法与样式设计.md §1.3（交互伪类）
+// 设计要求: CSS 选择器支持交互伪类 `:hover/:active/:focus/:checked/:disabled`；
+//           伪类由框架维护的状态（NodeState）判定，与 class 同权（优先级）；
+//           状态变化只影响选择器命中（同一张样式表能给出不同外观）
+// 判定点: `button:hover` 只在 hover=true 时命中；`button` 与 `button:hover`
+//         同时命中时后者赢（spec 11 > 1）；`:checked` 只对 checked 节点命中；
+//         `:focus` 依赖 focus 标志；两个伪类并存需同时成立（`:hover:active`）；
+//         CssStateStr 输出的状态串与选择器要求一致
+// 回归点: 此前 CssSpec 里 `:xxx` 分支只跳过名字不加权 → `button:hover` 与
+//         `button` 同权（同权按源码顺序）；CssMatchPart 完全不认识 `:` →
+//         伪类选择器永不匹配（也不报错，静默失效）
+package main
+
+impt "fmt"
+impt "soar"
+
+fn bgOf(st soar.Style) : string
+{
+    r> fmt.ToString(i64(st.bg.r)) + "," + fmt.ToString(i64(st.bg.g)) + "," + fmt.ToString(i64(st.bg.b))
+}
+
+fn main()
+{
+    val css := ".b { background-color: #112233; } .b:hover { background-color: #445566; } .b:active { background-color: #778899; } .b:disabled { background-color: #ff0000; } .b:hover:active { background-color: #abcdef; }"
+    val sh := soar.ParseCss(css)
+    val mut sheet := sh
+    val base := soar.DefaultStyle()
+
+    // 1) 无状态：只有 .b 命中
+    fmt.Println(bgOf(soar.ResolveStyleS("div", "", "b", "", soar.NewNodeState(), sheet, base, [])))
+
+    // 2) hover=true：.b:hover（spec 20）赢过 .b（spec 10）
+    val mut h := soar.NewNodeState()
+    h.hover = true
+    fmt.Println(bgOf(soar.ResolveStyleS("div", "", "b", "", h, sheet, base, [])))
+
+    // 3) hover + active：.b:hover:active（spec 30）赢过 .b:hover（20）
+    val mut ha := soar.NewNodeState()
+    ha.hover = true
+    ha.active = true
+    fmt.Println(bgOf(soar.ResolveStyleS("div", "", "b", "", ha, sheet, base, [])))
+
+    // 4) 只要 active（hover=false）：`.b:hover:active` 不匹配（两个伪类都要成立），
+    //    只剩 .b:active
+    val mut a := soar.NewNodeState()
+    a.active = true
+    fmt.Println(bgOf(soar.ResolveStyleS("div", "", "b", "", a, sheet, base, [])))
+
+    // 5) checked / [disabled] 状态：`.b:disabled` 命中
+    val mut d := soar.NewNodeState()
+    d.disabled = true
+    fmt.Println(bgOf(soar.ResolveStyleS("div", "", "b", "", d, sheet, base, [])))
+
+    // 6) CssStateStr 拼出的伪类串
+    val mut st6 := soar.NewNodeState()
+    st6.hover = true
+    st6.focus = true
+    fmt.Println("[" + soar.CssStateStr(st6) + "]")
+
+    // 7) 优先级：button:hover(11) 必须赢 button(1)，与源码顺序无关
+    val css2 := "button:hover { background-color: #010101; } button { background-color: #020202; }"
+    val sh2 := soar.ParseCss(css2)
+    val mut sheet2 := sh2
+    val mut h2 := soar.NewNodeState()
+    h2.hover = true
+    fmt.Println(bgOf(soar.ResolveStyleS("button", "", "", "", h2, sheet2, base, [])))
+    fmt.Println(bgOf(soar.ResolveStyleS("button", "", "", "", soar.NewNodeState(), sheet2, base, [])))
+}

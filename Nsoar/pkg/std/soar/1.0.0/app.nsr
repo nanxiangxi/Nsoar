@@ -72,6 +72,11 @@ struct App
     opened bool
     closed bool
     winName string
+    // ---- 交互状态（伪类判据，跨帧保留）----
+    // boxes：上一帧每个节点（先序编号）的屏幕命中盒。`:hover` / `:active`
+    // 在样式解析（StBuild，早于本帧布局）时判定，只能拿**上一帧**的几何——
+    // 与浏览器一样：鼠标进入某元素后下一帧才亮起来。
+    boxes []Rect
 }
 
 fn NewApp(opts AppOptions) : App
@@ -105,6 +110,7 @@ fn NewApp(opts AppOptions) : App
         opened: false
         closed: false
         winName: ""
+        boxes: []
     }
 }
 
@@ -413,26 +419,81 @@ struct StyleTree
     cstart []i64
     cnum []i64
     cids []i64
+    // boxes 本帧每个节点（先序编号）的命中盒；PlaceNodeS 在放置时回填，
+    // Frame 末尾交给 App.boxes 供下一帧判 :hover / :active。
+    boxes []Rect
 }
 
 fn NewStyleTree() : StyleTree
 {
-    r> StyleTree { styles: [], sizes: [], cstart: [], cnum: [], cids: [] }
+    r> StyleTree { styles: [], sizes: [], cstart: [], cnum: [], cids: [], boxes: [] }
 }
 
-// StBuild 先序构建：返回本节点编号。st 是本节点**已解析**的样式（父节点在
-// 遍历孩子时解析并传入，保证每个节点恰好 ResolveStyle 一次）。中途回填
-// styles/sizes（子先完成 → 后序得到外框）。anc 为祖先描述串链（根→父）。
+// FsCtx 样式解析上下文：伪类判据的来源（一帧一份）。
+//
+//   mouseX/mouseY/mouseDown 来自 Input（本帧输入）
+//   focusKey                当前聚焦的输入框键（App.ed.focus）
+//   seq                     input 节点的遍历序号
+//
+// 上一帧的命中盒**不放进结构体**：它是 App.boxes 的借用视图（所有权在 App），
+// 存进 FsCtx 字段会被 S8 严格持久化拒绝（`app.boxes = 新数组` 会 drop 旧数组
+// → 别名悬垂；见 persistelide 的 persistSrcIsSlotBorrow），改成只读形参传。
+struct FsCtx
+{
+    mouseX i64
+    mouseY i64
+    mouseDown bool
+    focusKey string
+    seq i64
+}
+
+// BoxAt 上一帧命中盒 idx 是否包含 (mx, my)。空盒/越界 → false。
+fn BoxAt(boxes []Rect, idx i64, mx i64, my i64) : bool
+{
+    if idx < 0 || idx >= boxes.len()
+    {
+        r> false
+    }
+    val b := boxes[idx]
+    if b.w <= 0.0 || b.h <= 0.0
+    {
+        r> false
+    }
+    r> b.Contains(f64(mx), f64(my))
+}
+
+// StBuild 先序构建：返回本节点编号。**样式在内部解析**（每个节点恰好 1 次）：
+// 只有在这里才知道本节点的交互状态（上一帧命中盒 prev → :hover/:active，
+// focusKey → :focus，n.checked/n.disabled → :checked/:disabled）。
+// 中途回填 styles/sizes（子先完成 → 后序得到外框）。anc 为祖先描述串链（根→父）。
 //
 // 每个孩子的编号都按 `n.children` 原顺序登记进 cids（含 display:none 的；
 // 调用方看 styles[cid].display_none 跳过）。display:none 的子树不再往下走。
-fn StBuild<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, mut t StyleTree) : i64
+fn StBuild<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string, mut t StyleTree, mut fc FsCtx, prev []Rect) : i64
 {
     val idx := t.styles.len()
+    // ---- 交互状态（伪类）----
+    val mut ns := NewNodeState()
+    ns.hover = BoxAt(prev, idx, fc.mouseX, fc.mouseY)
+    ns.active = ns.hover && fc.mouseDown
+    ns.disabled = n.disabled
+    ns.hidden = n.hidden
+    ns.checked = n.checked
+    if n.tag == "input"
+    {
+        fc.seq = fc.seq + 1
+        // 与 PlaceNodeS 同源：EditKey 用**先序编号 idx**（两处算出的 key 一致）
+        if fc.focusKey != "" && EditKey(n, idx) == fc.focusKey
+        {
+            ns.focus = true
+        }
+    }
+    val st := ResolveStyleS(n.tag, n.id, n.cls, n.style, ns, sheet, parent, anc)
     t.styles.push(st.clone())
     t.sizes.push(Sz { w: 0, h: 0 })
     t.cstart.push(0)
     t.cnum.push(0)
+    t.boxes.push(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
     if st.display_none
     {
         r> idx
@@ -446,7 +507,7 @@ fn StBuild<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, mut t Style
     }
     else if n.children.len() > 0
     {
-        val anc2 := AppendStr(anc, CssDesc(n.tag, n.id, n.cls))
+        val anc2 := AppendStr(anc, CssDesc(n.tag, n.id, n.cls, ""))
         // 先把每个孩子的编号收进临时数组，等**全部子树递归完**再一次性追加到
         // cids —— 否则递归时后代编号会插进兄弟之间，破坏
         // cids[cstart .. cstart+cnum) 的「连续区间」约定。
@@ -460,9 +521,9 @@ fn StBuild<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, mut t Style
         for (ci < n.children.len())
         {
             val c := n.children[ci]
-            val cst := ResolveStyle(c, sheet, st, anc2)
-            val cid := StBuild<M>(c, sheet, cst, anc2, t)
+            val cid := StBuild<M>(c, sheet, st, anc2, t, fc, prev)
             mycids.push(cid)
+            val cst := t.styles[cid]
             if !cst.display_none
             {
                 val csz := t.sizes[cid]
@@ -523,14 +584,32 @@ fn StBuild<M>(n Node<M>, mut sheet CssSheet, st Style, anc []string, mut t Style
 //   · 聚焦期间 buffer 是权威值（覆盖 node.value），输入后调 on_input(新文本) 产生 Msg
 //   · 点击别处（本帧没有任何 input 被点中）→ 失焦
 
-// EditKey 输入框的稳定 key：显式 id 优先，否则用本帧遍历序号（隐含 key）。
-fn EditKey<M>(n Node<M>, seq i64) : string
+// EditKey 输入框的稳定 key：显式 id 优先，否则用**样式树先序编号**
+// （StBuild 与 PlaceNodeS 拿到的是同一个 idx → 两处算出的 key 必然一致；
+// 早先的「本帧遍历序号」在 display:none 兄弟存在时两边计数会错位）。
+fn EditKey<M>(n Node<M>, idx i64) : string
 {
     if n.id != ""
     {
         r> n.id
     }
-    r> "@" + fmt.ToString(seq)
+    r> "@" + fmt.ToString(idx)
+}
+
+// CtrlLabel 表单控件（checkbox/radio/switch）的标签文本：
+//   子节点里的第一个 #text（`<checkbox>接受</checkbox>` 解析成 #text 子节点），
+//   或直接写在 n.text 上。
+fn CtrlLabel<M>(n Node<M>) : string
+{
+    if n.text != ""
+    {
+        r> n.text
+    }
+    if n.children.len() > 0 && n.children[0].tag == "#text"
+    {
+        r> n.children[0].text
+    }
+    r> ""
 }
 
 // DropLastRune 去掉字符串最后一个 UTF-8 码点（退格按字符删，不按字节）。
@@ -581,6 +660,8 @@ fn PlaceNodeS<M>(n Node<M>, mut t StyleTree, idx i64, x i64, y i64, w i64, h i64
     {
         r> false
     }
+    // 命中盒回填（给下一帧的 :hover / :active 用）
+    t.boxes[idx] = Rect { x: f64(x), y: f64(y), w: f64(w), h: f64(h) }
     if st.has_bg
     {
         cv.FillRoundRect(x, y, w, h, st.radius, st.bg)
@@ -598,12 +679,162 @@ fn PlaceNodeS<M>(n Node<M>, mut t StyleTree, idx i64, x i64, y i64, w i64, h i64
     val iw := w - st.pad_l - st.pad_r - 2 * st.border_w
     val ih := h - st.pad_t - st.pad_b - 2 * st.border_w
     val mut consumed := false
+    // ---- 表单控件（checkbox / switch / radio / slider / progress）----
+    // 全部自绘、外观走 CSS（背景/边框/圆角/文字色用本节点算好的 st）；
+    // 状态（勾/滑）由 view 数据（checked / num）决定 —— 视图是纯函数，
+    // 变化通过 on_change 的 Msg 交回 update。
+    if n.tag == "checkbox" || n.tag == "switch"
+    {
+        val box := st.font_size + 2
+        val label := CtrlLabel(n)
+        val th := TextHH(label, st.font_size)
+        val cy := iy + (ih - box) / 2
+        if n.tag == "checkbox"
+        {
+            cv.FillRoundRect(ix, cy, box, box, 4, st.border_color)
+            if n.checked
+            {
+                cv.FillRoundRect(ix + 3, cy + 3, box - 6, box - 6, 2, st.fg)
+            }
+            if label != ""
+            {
+                cv.DrawText(ix + box + 8, iy + (ih - th) / 2, label, FontOf(st.font_size), st.fg)
+            }
+        }
+        else
+        {
+            // switch：轨道 + 滑块
+            val tw := box * 2
+            cv.FillRoundRect(ix, cy, tw, box, box / 2, st.border_color)
+            val mut knob := ix + 2
+            if n.checked
+            {
+                knob = ix + tw - box + 2
+            }
+            cv.FillCircle(knob + box / 2 - 2, cy + box / 2, box / 2 - 2, st.fg)
+            if label != ""
+            {
+                cv.DrawText(ix + tw + 8, iy + (ih - th) / 2, label, FontOf(st.font_size), st.fg)
+            }
+        }
+        if !n.disabled && inp.ClickedIn(x, y, w, h) && n.has_change
+        {
+            msgs.push(n.on_toggle(!n.checked))
+            consumed = true
+        }
+        r> consumed
+    }
+    if n.tag == "radio"
+    {
+        val d := st.font_size + 2
+        val ry := iy + (ih - d) / 2
+        val label := CtrlLabel(n)
+        val th := TextHH(label, st.font_size)
+        cv.FillCircle(ix + d / 2, ry + d / 2, d / 2, st.border_color)
+        if n.checked
+        {
+            cv.FillCircle(ix + d / 2, ry + d / 2, d / 2 - 4, st.fg)
+        }
+        if label != ""
+        {
+            cv.DrawText(ix + d + 8, iy + (ih - th) / 2, label, FontOf(st.font_size), st.fg)
+        }
+        if !n.disabled && inp.ClickedIn(x, y, w, h) && n.has_change && !n.checked
+        {
+            msgs.push(n.on_radio(n.value))
+            consumed = true
+        }
+        r> consumed
+    }
+    if n.tag == "slider"
+    {
+        val lo := n.min
+        val mut hi := n.max
+        if hi <= lo
+        {
+            hi = lo + 100
+        }
+        val mut v := n.num
+        if v < lo
+        {
+            v = lo
+        }
+        if v > hi
+        {
+            v = hi
+        }
+        val bar := 6
+        val cy := iy + ih / 2
+        cv.FillRoundRect(ix, cy - bar / 2, iw, bar, bar / 2, st.border_color)
+        val frac := (v - lo) * 1000 / (hi - lo)
+        val fw := iw * frac / 1000
+        if fw > 0
+        {
+            cv.FillRoundRect(ix, cy - bar / 2, fw, bar, bar / 2, st.fg)
+        }
+        cv.FillCircle(ix + fw, cy, 6, st.fg)
+        // 拖动 + 点击跳转：按住本控件内即按鼠标 x 重算数值（步进按 step 量化）
+        if !n.disabled && inp.mouse_down && inp.MouseIn(x, y, w, h) && n.has_change
+        {
+            val mut t2 := (inp.mouse_x - ix) * 1000 / iw
+            if t2 < 0
+            {
+                t2 = 0
+            }
+            if t2 > 1000
+            {
+                t2 = 1000
+            }
+            val mut nv := lo + (hi - lo) * t2 / 1000
+            if n.step > 0
+            {
+                nv = lo + ((nv - lo) / n.step) * n.step
+            }
+            if nv != n.num
+            {
+                msgs.push(n.on_value(nv))
+                consumed = true
+            }
+        }
+        r> consumed
+    }
+    if n.tag == "progress"
+    {
+        val lo := n.min
+        val mut hi := n.max
+        if hi <= lo
+        {
+            hi = lo + 100
+        }
+        val mut v := n.num
+        if v < lo
+        {
+            v = lo
+        }
+        if v > hi
+        {
+            v = hi
+        }
+        val mut bh := st.font_size / 2
+        if bh < 6
+        {
+            bh = 6
+        }
+        val by2 := iy + (ih - bh) / 2
+        cv.FillRoundRect(ix, by2, iw, bh, bh / 2, st.border_color)
+        val fw2 := iw * (v - lo) / (hi - lo)
+        if fw2 > 2
+        {
+            cv.FillRoundRect(ix, by2, fw2, bh, bh / 2, st.fg)
+        }
+        r> consumed
+    }
     // input 节点：自绘文本输入框（文本 / 占位符 / 光标）+ 聚焦 + on_input 消息。
     // 编辑态挂在 App 上（ed）：点击聚焦 → 本帧输入进缓冲 → 调 on_input(新文本)。
     if n.tag == "input"
     {
         ed.seq = ed.seq + 1
-        val key := EditKey(n, ed.seq)
+        val key := EditKey(n, idx)
         val mut text := n.value
         if ed.focus == key
         {
@@ -945,16 +1176,23 @@ fn Frame<M>(mut app App, v View<M>) : []M
     // 编辑态：每帧重置遍历序号/命中标记；本帧没有 input 被点中 = 失焦。
     app.ed.seq = 0
     app.ed.hit = false
-    // 单趟预计算：样式 + 子树尺寸一次算完（每个节点恰好 ResolveStyle 一次），
-    // 之后的 PlaceNodeS 只读不解析。
+    // 单趟预计算：样式 + 子树尺寸一次算完（每个节点恰好解析一次），
+    // 之后的 PlaceNodeS 只读不解析。伪类判据（hover/active/focus）走 FsCtx：
+    // hover/active 用**上一帧**命中盒（app.boxes）。
+    val mut fc := FsCtx {
+        mouseX: app.inp.mouse_x
+        mouseY: app.inp.mouse_y
+        mouseDown: app.inp.mouse_down
+        focusKey: app.ed.focus
+        seq: 0
+    }
     val mut stt := NewStyleTree()
     val mut roots []i64 = []
     val mut i := 0
     for (i < v.nodes.len())
     {
         val n := v.nodes[i]
-        val st0 := ResolveStyle(n, app.sheet, DefaultStyle(), [])
-        roots.push(StBuild<M>(n, app.sheet, st0, [], stt))
+        roots.push(StBuild<M>(n, app.sheet, DefaultStyle(), [], stt, fc, app.boxes))
         i = i + 1
     }
     i = 0
@@ -964,6 +1202,8 @@ fn Frame<M>(mut app App, v View<M>) : []M
         val cons := PlaceNodeS<M>(n, stt, roots[i], 0, barH, w, h - barH, app.cv, app.inp, msgs, app.ed)
         i = i + 1
     }
+    // 本帧命中盒留给下一帧判 :hover / :active。
+    app.boxes = stt.boxes.clone()
     // 失焦：有聚焦框且本帧点在了别处（inp.clicked 且没有任何 input 命中）。
     if app.inp.clicked && !app.ed.hit && app.ed.focus != ""
     {

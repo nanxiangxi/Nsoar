@@ -18,10 +18,36 @@ title: view! 与 CSS
 | `<Window …>`（首字母大写） | 组件：`Component<M>(ComponentProps{…}, children)` |
 | `on_click={Msg.Inc}` | 点击 → 产生 `Msg`（`Frame` 返回数组） |
 | `on_input={Msg.SetName}` | 输入变化 → `Msg.SetName(text)`（等价闭包 `fn(s string) : M { r> Msg.SetName(s) }`） |
+| `on_change={Msg.Set}` | 表单控件的值变化（载荷类型见下表） |
 
 通用属性：`id`、`class`、`style`、`title`、`name`、`value`、`placeholder`、
-`width`、`height`、`checked`、`disabled`、`hidden`、`on_click`、`on_input`。
+`width`、`height`、`checked`、`disabled`、`hidden`、`on_click`、`on_input`、`on_change`。
 `<window>` 额外窗口属性见 [窗口选项](01_窗口/01-窗口选项.md)。
+
+## 表单控件（内置标签，自绘 + CSS 可定制）
+
+| 标签 | 专属属性 | `on_change` 载荷 |
+|---|---|---|
+| `checkbox` / `switch` | `checked` | `bool`（新的 checked） |
+| `radio` | `checked`、`value` | `string`（该选项的 `value`） |
+| `slider` | `value`（数值）、`min`、`max`、`step` | `i64`（量化后的新数值；按住拖动） |
+| `progress` | `value`（数值）、`max` | —（只显示） |
+
+```nsr
+<checkbox checked={self.agree} on_change={Msg.Toggle}>agree</checkbox>
+<switch checked={self.on} on_change={Msg.Toggle}>enable</switch>
+<radio value="r" checked={self.color == "r"} on_change={Msg.Pick}>red</radio>
+<slider value={self.volume} min={0} max={100} step={10} on_change={Msg.Set} />
+<progress value={self.volume} max={100} />
+```
+
+- `on_change={Msg.Set}` 是**构造器简写**：按标签种类自动展开成
+  `fn(v bool|string|i64) : M { r> Msg.Set(v) }`；也可直接写闭包。
+- 控件是**受控**的：视图是纯函数，`checked`/`value` 由 state 决定；
+  要改值就发 `on_change` 的 `Msg` → `update` 改 state → 下一帧视图跟上。
+- 标签名里的关键字：`switch` 是 Nsoar 语句关键字，但 `view!` 内标签名是独立
+  命名空间（`<switch>` 可正常写，不需要转义）。
+
 
 ### 控制流：`{ if }` / `{ for }`
 
@@ -78,8 +104,9 @@ window {
 }
 ```
 
-- 选择器：`tag`、`.class`、`#id`、复合（`tag.class#id`）、后代 `A B`、`*`
-- 优先级：id(100) > class(10) > tag(1)，同优先级按源码顺序；内联 `style` 最高
+- 选择器：`tag`、`.class`、`#id`、复合（`tag.class#id`）、后代 `A B`、`*`；
+  **交互伪类**（只在选择器末段）：`:hover` `:active` `:focus` `:checked` `:disabled`
+- 优先级：id(100) > class(10) = 伪类(10) > tag(1)，同优先级按源码顺序；内联 `style` 最高
 - 变量：`:root { --name: value }` + `var(--name[, fallback])`
 - 属性：`background-color` / `background`、`color`、`font-size`、`padding`（1–4 值）、
   `gap`、`flex-direction`（`row` / 默认 column）、`justify-content`（`start/center/end/space-between`）、
@@ -88,6 +115,24 @@ window {
 - 继承：`color`、`font-size`
 - 布局：简化 flex（不换行、无 margin；`gap`、`flex-grow`、`justify`/`align` 可用）
 - 解析器是 Nsoar 自己写的（`soar/css.nsr`），不是浏览器
+
+### 交互伪类（框架维护的状态）
+
+```css
+button { background-color: #334155; }
+button:hover { background-color: #3b82f6; }      /* 鼠标在本节点内 */
+button:active { background-color: #1d4ed8; }     /* 且左键按下 */
+input:focus { border-color: #60a5fa; }           /* 正在编辑的那个 input */
+checkbox:checked { background-color: #3b82f6; }  /* 节点的 checked 属性为真 */
+button:disabled { ... }                          /* 节点 disabled（另有固定视觉降权） */
+```
+
+- 状态来源：`hover`/`active` 来自**上一帧**的命中盒（`App.boxes`）+ 本帧鼠标位置；
+  `focus` 来自当前聚焦的输入框；`checked`/`disabled` 来自节点属性。
+  与浏览器一致：鼠标移进来**下一帧**才亮（样式解析早于本帧布局）。
+- 多个伪类可叠加（全部必须成立）：`button:hover:active { … }`。
+- 伪类与 class 同权：`button:hover`（11）赢过 `button`（1），不用靠源码顺序。
+- 限制：伪类只对选择器**末段**的节点生效；`A:hover B` 这种「祖先状态」不参与匹配。
 
 ## 在 UI 里调用 Nsoar 函数
 
@@ -163,5 +208,10 @@ view! {
 
 ## 当前限制
 
-文本换行、margin、`%`/`fr`、`:hover`/`:focus` 等伪类、`@media`、`{ if }` / `{ for }`
-控制流、文本输入编辑尚未实现（后续文档在此继续补充）。
+已支持：`{ if }` / `{ for }` 视图控制流、文本输入编辑（点击聚焦 + 光标 + 退格 +
+`on_input`）、交互伪类（`:hover/:active/:focus/:checked/:disabled`）、表单控件
+（`checkbox` / `switch` / `radio` / `slider` / `progress`）。
+
+尚未实现：文本换行、margin、`%` / `fr` 尺寸、`@media`、滚动容器与滚轮、
+键盘焦点遍历（Tab）、多窗口（`<window>` 目前只取第一个根）、`select` /
+`textarea` / `tabs` / `table` 等高级控件、伪类的祖先匹配（`A:hover B`）。

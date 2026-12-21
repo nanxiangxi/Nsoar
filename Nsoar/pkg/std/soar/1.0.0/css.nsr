@@ -7,13 +7,15 @@ impt "strlib"
 //
 // 支持（MVP）：
 //   - 选择器：tag、.class、#id、复合（tag.class#id）、后代（A B）、*；
+//     **交互伪类**（只在选择器末段）：`:hover` `:active` `:focus`
+//     `:checked` `:disabled`（框架维护的状态，见 NodeState）；
 //     `:root` 变量 `--name: value;` + `var(--name[, fallback])`；
 //     `@media` 等 at-rule 先跳过（不支持）。
 //   - 属性：background-color/background、color、font-size、padding(-*)、gap、
 //     flex-direction、justify-content、align-items、width、height、
 //     border-radius、border/border-width/border-color、flex-grow、display、
 //     text-align。
-//   - 优先级：id(100) > class(10) > tag(1)；同优先级按源码顺序；
+//   - 优先级：id(100) > class(10) > 伪类(10) > tag(1)；同优先级按源码顺序；
 //     内联 style 属性最后应用（最高优先级）。
 //   - 继承：color、font-size。
 // ============================================================================
@@ -38,7 +40,81 @@ struct CssSheet
     kexact []bool
     kcls []string
     kid []string
+    // kstate 末段要求的伪类（空格分隔，全部必须成立；空串 = 无伪类）。
+    kstate []string
 }
+
+// ---- 节点交互状态（伪类判据）----
+//
+// 由框架维护：hover/active 来自「上一帧几何 + 本帧鼠标位置」的命中测试，
+// focus 来自 App 的焦点键，checked/disabled 来自节点属性（view 数据）。
+struct NodeState
+{
+    hover bool
+    active bool
+    focus bool
+    checked bool
+    disabled bool
+    hidden bool
+}
+
+fn NewNodeState() : NodeState
+{
+    r> NodeState {
+        hover: false
+        active: false
+        focus: false
+        checked: false
+        disabled: false
+        hidden: false
+    }
+}
+
+// CssStateStr 把节点状态拼成「空格分隔的伪类名串」（给 CssHasClass 判成员）。
+fn CssStateStr(s NodeState) : string
+{
+    val mut out := ""
+    if s.hover
+    {
+        out = out + "hover "
+    }
+    if s.active
+    {
+        out = out + "active "
+    }
+    if s.focus
+    {
+        out = out + "focus "
+    }
+    if s.checked
+    {
+        out = out + "checked "
+    }
+    if s.disabled
+    {
+        out = out + "disabled "
+    }
+    r> out
+}
+
+// CssAllStates have 里是否**全部**含 need 里的伪类（need 空格分隔）。
+fn CssAllStates(have string, need string) : bool
+{
+    if need == ""
+    {
+        r> true
+    }
+    val parts := strlib.Fields(need)
+    for p in parts
+    {
+        if !CssHasClass(have, p)
+        {
+            r> false
+        }
+    }
+    r> true
+}
+
 
 // ---- 字符/字符串小工具 ----
 
@@ -437,6 +513,7 @@ fn ParseCss(src string) : CssSheet
     val mut kexact []bool = []
     val mut kcls []string = []
     val mut kid []string = []
+    val mut kstate []string = []
     val n := src.len()
     val mut i := 0
     val mut order := 0
@@ -520,11 +597,12 @@ fn ParseCss(src string) : CssSheet
             orders.push(order)
             dstart.push(ds)
             dend.push(de)
-            val kt, kc, ki, kx := CssSelKey(sel)
+            val kt, kc, ki, kx, ks := CssSelKey(sel)
             ktag.push(kt)
             kcls.push(kc)
             kid.push(ki)
             kexact.push(kx)
+            kstate.push(ks)
             order = order + 1
         }
     }
@@ -542,20 +620,22 @@ fn ParseCss(src string) : CssSheet
         kcls: kcls
         kid: kid
         kexact: kexact
+        kstate: kstate
     }
 }
 
 // CssSelKey 取选择器**末段**（最右复合选择器）的 tag / 首个 class / id，
-// 外加 exact（= 只凭这三项就能判定匹配，即：整条选择器只有一段，
+// 外加 exact（= 只凭这三项（加伪类串）就能判定匹配，即：整条选择器只有一段，
 // 且该段最多一个 tag、一个 class、一个 id —— 复杂选择器或后代组合仍需
 // 走完整的 CssMatchSel）。
 // 全集皆空表示「任意」（例如 `*` → tag 空）。
-fn CssSelKey(sel string) : (string, string, string, bool)
+// state 是末段的伪类名串（空格分隔，全部必须成立；空串 = 无伪类）。
+fn CssSelKey(sel string) : (string, string, string, bool, string)
 {
     val parts := strlib.Fields(sel)
     if parts.len() == 0
     {
-        r> "", "", "", false
+        r> "", "", "", false, ""
     }
     val p := parts[parts.len() - 1]
     val n := p.len()
@@ -563,6 +643,7 @@ fn CssSelKey(sel string) : (string, string, string, bool)
     val mut tag := ""
     val mut cls := ""
     val mut id := ""
+    val mut state := ""
     val mut first := true
     val mut ncls := 0
     val mut nid := 0
@@ -573,7 +654,7 @@ fn CssSelKey(sel string) : (string, string, string, bool)
         if c == 35
         {
             val mut j := i + 1
-            for (j < n && strlib.ByteAt(p, j) != 46 && strlib.ByteAt(p, j) != 35)
+            for (j < n && strlib.ByteAt(p, j) != 46 && strlib.ByteAt(p, j) != 35 && strlib.ByteAt(p, j) != 58)
             {
                 j = j + 1
             }
@@ -588,7 +669,7 @@ fn CssSelKey(sel string) : (string, string, string, bool)
         else if c == 46
         {
             val mut j := i + 1
-            for (j < n && strlib.ByteAt(p, j) != 46 && strlib.ByteAt(p, j) != 35)
+            for (j < n && strlib.ByteAt(p, j) != 46 && strlib.ByteAt(p, j) != 35 && strlib.ByteAt(p, j) != 58)
             {
                 j = j + 1
             }
@@ -600,10 +681,29 @@ fn CssSelKey(sel string) : (string, string, string, bool)
             first = false
             i = j
         }
+        else if c == 58
+        {
+            // 伪类 `:hover` 等：名字收到 state 串（空格分隔）
+            val mut j := i + 1
+            for (j < n && strlib.ByteAt(p, j) != 46 && strlib.ByteAt(p, j) != 35 && strlib.ByteAt(p, j) != 58)
+            {
+                j = j + 1
+            }
+            if j > i + 1
+            {
+                if state != ""
+                {
+                    state = state + " "
+                }
+                state = state + strlib.SubStr(p, i + 1, j - i - 1)
+            }
+            first = false
+            i = j
+        }
         else
         {
             val mut j := i
-            for (j < n && strlib.ByteAt(p, j) != 46 && strlib.ByteAt(p, j) != 35)
+            for (j < n && strlib.ByteAt(p, j) != 46 && strlib.ByteAt(p, j) != 35 && strlib.ByteAt(p, j) != 58)
             {
                 j = j + 1
             }
@@ -620,9 +720,10 @@ fn CssSelKey(sel string) : (string, string, string, bool)
             i = j
         }
     }
-    // 单段 + 每种 token 至多一个 → prefilter 的 3 条比较即等价于完整匹配。
+    // 单段 + 每种 token 至多一个 → prefilter 即等效完整匹配
+    // （伪类另由 kstate 用 CssAllStates 判）。
     val exact := parts.len() == 1 && ncls <= 1 && nid <= 1 && ntag <= 1
-    r> tag, cls, id, exact
+    r> tag, cls, id, exact, state
 }
 
 // ---- 选择器 ----
@@ -681,13 +782,17 @@ fn CssHasClass(cls string, name string) : bool
     r> false
 }
 
-// CssDesc 节点的匹配描述串：tag \x1e id \x1e cls
-fn CssDesc(tag string, id string, cls string) : string
+// CssDesc 节点的匹配描述串：tag \x1e id \x1e cls \x1e state
+//
+// state 是「空格分隔的伪类名串」（见 CssStateStr）：`:hover` 等写在选择器
+// 末段时，CssMatchPart 会要求它出现在这一栏里。伪类只对**本节点**生效
+// （祖先描述串的 state 人为置空 → `A:hover B` 目前不匹配；文档已注明）。
+fn CssDesc(tag string, id string, cls string, state string) : string
 {
-    r> tag + "\x1e" + id + "\x1e" + cls
+    r> tag + "\x1e" + id + "\x1e" + cls + "\x1e" + state
 }
 
-// CssMatchPart 单个复合选择器（如 div.card#main）是否匹配节点描述。
+// CssMatchPart 单个复合选择器（如 div.card#main:hover）是否匹配节点描述。
 fn CssMatchPart(part string, desc string) : bool
 {
     val d := strlib.Split(desc, "\x1e")
@@ -698,6 +803,11 @@ fn CssMatchPart(part string, desc string) : bool
     val tag := d[0]
     val id := d[1]
     val cls := d[2]
+    val mut state := ""
+    if d.len() >= 4
+    {
+        state = d[3]
+    }
     val n := part.len()
     val mut i := 0
     val mut any := false
@@ -707,7 +817,7 @@ fn CssMatchPart(part string, desc string) : bool
         if c == 35
         {
             val mut j := i + 1
-            for (j < n && strlib.ByteAt(part, j) != 46 && strlib.ByteAt(part, j) != 35)
+            for (j < n && strlib.ByteAt(part, j) != 46 && strlib.ByteAt(part, j) != 35 && strlib.ByteAt(part, j) != 58)
             {
                 j = j + 1
             }
@@ -722,7 +832,7 @@ fn CssMatchPart(part string, desc string) : bool
         else if c == 46
         {
             val mut j := i + 1
-            for (j < n && strlib.ByteAt(part, j) != 46 && strlib.ByteAt(part, j) != 35)
+            for (j < n && strlib.ByteAt(part, j) != 46 && strlib.ByteAt(part, j) != 35 && strlib.ByteAt(part, j) != 58)
             {
                 j = j + 1
             }
@@ -734,10 +844,30 @@ fn CssMatchPart(part string, desc string) : bool
             any = true
             i = j
         }
+        else if c == 58
+        {
+            // 交互伪类 `:hover` / `:active` / `:focus` / `:checked` / `:disabled`
+            val mut j := i + 1
+            for (j < n && strlib.ByteAt(part, j) != 46 && strlib.ByteAt(part, j) != 35 && strlib.ByteAt(part, j) != 58)
+            {
+                j = j + 1
+            }
+            val namev := strlib.SubStr(part, i + 1, j - i - 1)
+            if namev == ""
+            {
+                r> false
+            }
+            if !CssHasClass(state, namev)
+            {
+                r> false
+            }
+            any = true
+            i = j
+        }
         else
         {
             val mut j := i
-            for (j < n && strlib.ByteAt(part, j) != 46 && strlib.ByteAt(part, j) != 35)
+            for (j < n && strlib.ByteAt(part, j) != 46 && strlib.ByteAt(part, j) != 35 && strlib.ByteAt(part, j) != 58)
             {
                 j = j + 1
             }
@@ -782,7 +912,8 @@ fn CssMatchSel(sel string, desc string, anc []string) : bool
     r> pi < 0
 }
 
-// CssSpec 选择器优先级（id*100 + class*10 + tag）。
+// CssSpec 选择器优先级（id*100 + (class + 伪类)*10 + tag）。
+// 伪类与 class 同权（CSS 规范），这样 `button:hover` 会赢过 `button`。
 fn CssSpec(sel string) : i64
 {
     val parts := strlib.Fields(sel)
@@ -811,8 +942,11 @@ fn CssSpec(sel string) : i64
             }
             else if c == 58
             {
+                // 伪类按 class 计权，并跳过伪类名
+                cls = cls + 1
                 first = false
-                for (i < n && strlib.ByteAt(p, i) != 46 && strlib.ByteAt(p, i) != 35)
+                i = i + 1
+                for (i < n && strlib.ByteAt(p, i) != 46 && strlib.ByteAt(p, i) != 35 && strlib.ByteAt(p, i) != 58)
                 {
                     i = i + 1
                 }
@@ -1090,8 +1224,9 @@ fn CssApplyDeclBlock(mut st Style, block string, mut sheet CssSheet)
     }
 }
 
-// ResolveStyle0 计算节点样式：继承 → 匹配规则级联（按优先级/顺序）→ 内联 style。
-fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bool, hidden bool, mut sheet CssSheet, parent Style, anc []string) : Style
+// ResolveStyleS 计算节点样式（带交互状态）：继承 → 匹配规则级联（按优先级/
+// 顺序）→ 内联 style。
+fn ResolveStyleS(tag string, id string, cls string, inlStyle string, ns NodeState, mut sheet CssSheet, parent Style, anc []string) : Style
 {
     val mut st Style = DefaultStyle()
     st.fg = parent.fg
@@ -1101,13 +1236,14 @@ fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bo
     // 的样式挂在 div 上、绘制发生在子 #text 上）→ 不继承就完全无效。
     st.text_align = parent.text_align
 
-    val desc := CssDesc(tag, id, cls)
+    val stateStr := CssStateStr(ns)
+    val desc := CssDesc(tag, id, cls, stateStr)
     val mut idx []i64 = []
     val mut i := 0
     for (i < sheet.sels.len())
     {
-        // 廉价预筛（CssSelKey 预计算的末段 tag/class/id）：不匹配就跳过
-        // CssMatchSel（它要 Fields/Split 分配 + 分支扫描）。三条空串比较即可
+        // 廉价预筛（CssSelKey 预计算的末段 tag/class/id/伪类）：不匹配就跳过
+        // CssMatchSel（它要 Fields/Split 分配 + 分支扫描）。几条空串比较即可
         // 淘汰绝大多数选择器。
         val mut cand := true
         val kt := sheet.ktag[i]
@@ -1127,6 +1263,14 @@ fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bo
         {
             val ki := sheet.kid[i]
             if ki != "" && ki != id
+            {
+                cand = false
+            }
+        }
+        if cand
+        {
+            val ks := sheet.kstate[i]
+            if ks != "" && !CssAllStates(stateStr, ks)
             {
                 cand = false
             }
@@ -1192,7 +1336,7 @@ fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bo
     {
         CssApplyDeclBlock(st, inlStyle, sheet)
     }
-    if disabled
+    if ns.disabled
     {
         if st.has_bg
         {
@@ -1203,17 +1347,31 @@ fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bo
         CssSetColor(st.fg, cdis2)
     }
     // hidden 属性 = display:none（设计文档 §1.3）。
-    if hidden
+    if ns.hidden
     {
         st.display_none = true
     }
     r> st
 }
 
-// ResolveStyle 泛型包装：把 Node<M> 的字段交给非泛型的 ResolveStyle0。
+// ResolveStyle0 旧签名（无交互状态）：等价于状态全 false 的 ResolveStyleS。
+// 保留给已有调用方/用例（`:hover` 之类不会命中）。
+fn ResolveStyle0(tag string, id string, cls string, inlStyle string, disabled bool, hidden bool, mut sheet CssSheet, parent Style, anc []string) : Style
+{
+    val mut ns := NewNodeState()
+    ns.disabled = disabled
+    ns.hidden = hidden
+    r> ResolveStyleS(tag, id, cls, inlStyle, ns, sheet, parent, anc)
+}
+
+// ResolveStyle 泛型包装：把 Node<M> 的字段交给非泛型的 ResolveStyleS。
 // `hidden` 按设计文档 §1.3 = display:none（此前只对 <window> 生效，普通元素
 // 的 hidden 没人读 → 写 hidden 的元素照常显示/命中）。
 fn ResolveStyle<M>(n Node<M>, mut sheet CssSheet, parent Style, anc []string) : Style
 {
-    r> ResolveStyle0(n.tag, n.id, n.cls, n.style, n.disabled, n.hidden, sheet, parent, anc)
+    val mut ns := NewNodeState()
+    ns.disabled = n.disabled
+    ns.hidden = n.hidden
+    ns.checked = n.checked
+    r> ResolveStyleS(n.tag, n.id, n.cls, n.style, ns, sheet, parent, anc)
 }

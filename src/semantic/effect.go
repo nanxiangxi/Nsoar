@@ -529,6 +529,12 @@ func (w *effectWalker) resolveCallee(name string) (string, bool) {
 	if name == "" {
 		return "", false
 	}
+	// 泛型调用名（`total<M>` / `pkg.F<T>`）按**定义名**查表：paramEffects
+	// 以声明处的裸名/限定名登记，带类型实参的名字查不到 → 只读形参被保守
+	// 判成逃逸（调用点 move 掉实参，语义层还会报「循环内转移」）。
+	if base, _, has := splitGenericTypeName(name); has {
+		name = base
+	}
 	if _, ok := w.a.fnAsts[name]; ok {
 		return name, true
 	}

@@ -1,0 +1,44 @@
+// 设计来源: docs/开发流程/内存管理/架构设计-内存抽象层MAL.md §9.2（区间包含证明）
+// 设计要求: 区间包含证明只保证「region 活得比宿主久」，**不保证对象本身不被
+//           单独释放**。字段读取是借用（所有权在宿主），宿主字段被覆写会
+//           drop 旧对象 → 该借用不能零拷贝持久化，必须深拷贝。
+// 判定点: `val c := Ctx { xs: h.xs }`（字段读 → 存进另一个结构体字段）后
+//         `h.xs = nx` 覆盖源字段；c.xs 必须仍是覆盖前的旧数组（长度 3），
+//         而不是悬垂句柄（读到垃圾/崩溃）。
+// 回归点: persistelide 曾把 StructGetInst 来源的 AutoPromote 克隆当作可省略
+//         （elided=32），省略后 c.xs 悬垂 → soar 的 match 走到 `_` 分支
+//         （test 102 少输出一行「Back=a」）。修法：源是槽位读/变量读时
+//         保留克隆（persistSrcIsSlotBorrow）。
+package main
+
+impt "fmt"
+
+struct Holder
+{
+    xs []i64
+}
+
+struct Ctx
+{
+    xs []i64
+}
+
+fn main()
+{
+    val mut h := Holder { xs: []i64{} }
+    h.xs.push(1)
+    h.xs.push(2)
+    h.xs.push(3)
+    // 字段读出的借用存进另一个结构体字段：必须深拷贝
+    val mut c := Ctx { xs: h.xs }
+    // 覆盖源字段 → 旧数组被 drop
+    val mut nx := []i64{}
+    nx.push(9)
+    h.xs = nx
+    fmt.Println("h=" + fmt.ToString(h.xs.len()))
+    fmt.Println("c=" + fmt.ToString(c.xs.len()))
+    for v in c.xs
+    {
+        fmt.Println(fmt.ToString(v))
+    }
+}

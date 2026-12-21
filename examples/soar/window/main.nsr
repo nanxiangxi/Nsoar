@@ -22,11 +22,17 @@ enum Msg
     Inc
     Dec
     Quit
+    Toggle(b bool)
+    Pick(s string)
+    SetVolume(n i64)
 }
 
 struct Model
 {
     count i64
+    agree bool
+    color string
+    volume i64
     quit bool
 }
 
@@ -36,7 +42,7 @@ impl Model
     {
         r> view! {
             <window class="window"
-              title="中文测试" width={480} height={320} x={120} y={80}
+              title="中文测试" width={480} height={520} x={120} y={80}
               name="测试窗口1"
               frameless={false}
               resizable={true}
@@ -54,6 +60,18 @@ impl Model
                             <button on_click={Msg.Quit}>关闭</button>
                         </row>
                     </div>
+                    <div class="card">
+                        <label class="count">表单控件（checkbox / switch / radio / slider / progress）</label>
+                        <row class="buttons">
+                            <checkbox checked={self.agree} on_change={Msg.Toggle}>同意</checkbox>
+                            <switch checked={self.agree} on_change={Msg.Toggle}>开关</switch>
+                            <radio value="red" checked={self.color == "red"} on_change={Msg.Pick}>红</radio>
+                            <radio value="blue" checked={self.color == "blue"} on_change={Msg.Pick}>蓝</radio>
+                        </row>
+                        <slider value={self.volume} min={0} max={100} step={10} on_change={Msg.SetVolume} />
+                        <progress value={self.volume} max={100} />
+                        <label class="subtitle">agree={fmt.ToString(self.agree)} color={self.color} volume={fmt.ToString(self.volume)}</label>
+                    </div>
                 </div>
             </window>
         }
@@ -66,13 +84,16 @@ impl Model
             Msg.Inc => { self.count = self.count + 1 }
             Msg.Dec => { self.count = self.count - 1 }
             Msg.Quit => { self.quit = true }
+            Msg.Toggle(b) => { self.agree = b }
+            Msg.Pick(s) => { self.color = s }
+            Msg.SetVolume(n) => { self.volume = n }
         }
     }
 }
 
 fn main()
 {
-    val mut m := Model { count: 0, quit: false }
+    val mut m := Model { count: 0, agree: false, color: "red", volume: 40, quit: false }
     val mut app := soar.NewApp(soar.AppOptions { style: appCss })
     if !app.IsOpen()
     {

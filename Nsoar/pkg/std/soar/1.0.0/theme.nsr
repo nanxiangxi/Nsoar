@@ -77,6 +77,12 @@ fn DefaultCSS() : string
     s = s + "button { background-color: #334155; color: #e2e8f0; padding: 8px 16px; border-radius: 8px; font-size: 16px; }\n"
     s = s + "button.primary { background-color: #3b82f6; color: white; }\n"
     s = s + "input { background-color: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 8px 12px; font-size: 16px; }\n"
+    // 表单控件 UA 样式（checkbox/switch/radio/slider/progress）：默认 20px 高够点，
+    // 外框色用 border 色（PlaceNodeS 用 st.border_color 画框/轨道）。
+    s = s + "checkbox, switch, radio { height: 20px; border-color: #94a3b8; color: #e2e8f0; }\n"
+    s = s + "checkbox:checked, switch:checked, radio:checked { border-color: #3b82f6; }\n"
+    s = s + "slider, progress { height: 20px; border-color: #334155; color: #3b82f6; }\n"
+    s = s + "checkbox:disabled, switch:disabled, radio:disabled, slider:disabled { border-color: #475569; }\n"
     s = s + ".muted { color: #94a3b8; }\n"
     s = s + ".text-sm { font-size: 8px; } .text-md { font-size: 16px; } .text-lg { font-size: 24px; }\n"
     s = s + ".items-center { align-items: center; } .justify-center { justify-content: center; }\n"

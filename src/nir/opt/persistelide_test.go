@@ -78,3 +78,65 @@ func TestKeepPromotionWhenNotDirectStore(t *testing.T) {
 		t.Fatalf("elided %d, want 0 (static host)", n)
 	}
 }
+
+// 源是「既有槽位的借用读取」（字段/元素/变量）→ 即使区间包含成立也**保留克隆**：
+// 包含证明只保证 region 活得久，不保证对象不会被单独释放（字段覆写 drop 旧值）。
+// 省略后句柄悬垂（实测 soar 的 `Ctx{boxes: app.boxes}` + `app.boxes = …` →
+// match 走了 `_` 分支、test 102 少一行输出）。
+func TestKeepPromotionWhenSrcIsSlotBorrow(t *testing.T) {
+	newCase := func(defInst func(fn *nir.Function) nir.Value) (*nir.Module, *nir.StructSetInst, *nir.CallInst) {
+		m := nir.NewModule("t")
+		fn := nir.NewFunction("f", "void")
+		b := fn.NewBlock("entry")
+		clone := &nir.VirtualRegister{ID: 2}
+		obj := &nir.VirtualRegister{ID: 3}
+		arg := defInst(fn)
+		call := &nir.CallInst{
+			Result: clone, Func: "nsoar_clone_desc",
+			Args:             []nir.Value{arg, &nir.ConstDesc{Type: &core.DropType{Kind: core.DescString, FragID: -1}}, &nir.ConstCString{Val: ""}},
+			RetType:          "i8*",
+			AutoPromote:      true,
+			PromoteKind:      nir.PromoteStore,
+			PromoteSrcRegion: 1,
+		}
+		b.AddInst(call)
+		b.AddInst(&nir.StructNewInst{Result: obj, Name: "P", RegionID: 2})
+		set := &nir.StructSetInst{Obj: obj, Field: "p", Val: clone, FieldType: "Node"}
+		b.AddInst(set)
+		b.SetTerminator(&nir.ReturnInst{})
+		fn.RegionPlan = []nir.RegionInfo{
+			{ID: 1, Parent: 0, Born: 1, Dies: 8},
+			{ID: 2, Parent: 1, Born: 2, Dies: 3},
+		}
+		m.AddFunction(fn)
+		return m, set, call
+	}
+
+	// a) 字段读：%v1 = struct.get %h, xs
+	mField, setField, callField := newCase(func(fn *nir.Function) nir.Value {
+		b := fn.Blocks[0]
+		h := &nir.VirtualRegister{ID: 10}
+		b.Instrs = append(b.Instrs, &nir.StructNewInst{Result: h, Name: "H", RegionID: 1})
+		b.Instrs = append(b.Instrs, &nir.StructGetInst{Result: &nir.VirtualRegister{ID: 1}, Obj: h, Field: "xs", FieldType: "[]i64"})
+		return &nir.VirtualRegister{ID: 1}
+	})
+	if n := ElideContainedPromotions(mField); n != 0 {
+		t.Fatalf("field-read src: elided %d, want 0", n)
+	}
+	if setField.Val != nir.Value(callField.Result) {
+		t.Fatal("field-read src must keep clone result")
+	}
+
+	// b) 变量读：%v1 = val_ref %x
+	mVar, setVar, callVar := newCase(func(fn *nir.Function) nir.Value {
+		b := fn.Blocks[0]
+		b.Instrs = append(b.Instrs, &nir.ValRefInst{Result: &nir.VirtualRegister{ID: 1}, Name: "x", Typ: "Node"})
+		return &nir.VirtualRegister{ID: 1}
+	})
+	if n := ElideContainedPromotions(mVar); n != 0 {
+		t.Fatalf("val_ref src: elided %d, want 0", n)
+	}
+	if setVar.Val != nir.Value(callVar.Result) {
+		t.Fatal("val_ref src must keep clone result")
+	}
+}

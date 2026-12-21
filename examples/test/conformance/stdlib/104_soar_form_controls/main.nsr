@@ -1,0 +1,100 @@
+// 设计来源: docs/开发流程/GUI/02-GUI语法与样式设计.md §1.2/§1.3（表单控件）
+// 设计要求: view! 支持 checkbox / switch / radio / slider / progress 标签，
+//           属性 checked / value（数值）/ min / max / step 与 on_change 回调
+//           （载荷按控件种类：checkbox/switch→bool，radio→string，slider→i64）
+// 判定点: 标签字段落到 Node 上（tag/checked/num/min/max/step）；
+//         on_change={Msg.X} 的构造器简写展开为对应载荷类型的闭包；
+//         点击 checkbox → 产生 Msg.Toggle(true)（原 checked=false）；
+//         点击 radio（value="b"）→ 产生 Msg.Pick("b")；
+//         slider 按住拖动 → 产生 Msg.Set(数值)（按 step 量化）。
+// 回归点: 此前只有 input 一个表单标签（PlaceNodeS 只认 "input"），
+//         view! 解析器只映射 on_click/on_input，value 恒为字符串。
+package main
+
+impt "fmt"
+impt "soar"
+
+enum Msg
+{
+    Toggle(b bool)
+    Pick(s string)
+    Set(n i64)
+}
+
+struct Model
+{
+    agree bool
+    color string
+    volume i64
+}
+
+impl Model
+{
+    fn self view() : soar.View<Msg>
+    {
+        r> view! {
+            <div class="root">
+                <checkbox checked={self.agree} on_change={Msg.Toggle}>agree</checkbox>
+                <switch checked={self.agree} on_change={Msg.Toggle}>on</switch>
+                <radio value="r" checked={self.color == "r"} on_change={Msg.Pick}>red</radio>
+                <radio value="b" checked={self.color == "b"} on_change={Msg.Pick}>blue</radio>
+                <slider value={self.volume} min={0} max={100} step={10} on_change={Msg.Set} />
+                <progress value={self.volume} max={100} />
+            </div>
+        }
+    }
+}
+
+fn dump(msgs []Msg) : string
+{
+    val mut out := ""
+    for m in msgs
+    {
+        match m
+        {
+            Msg.Toggle(b) => { out = out + "T" }
+            Msg.Pick(s) => { out = out + "P:" + s }
+            Msg.Set(n) => { out = out + "S:" + fmt.ToString(n) }
+        }
+    }
+    r> out
+}
+
+fn main()
+{
+    val mut app := soar.NewApp(soar.AppOptions { style: ".root { gap: 8px; } checkbox { height: 24px; } switch { height: 24px; } radio { height: 24px; } slider { width: 200px; height: 24px; } progress { width: 200px; height: 24px; }" })
+    app.cv.Resize(300, 300)
+    app.opened = true
+    app.win = soar.Window { handle: 1, width: 300, height: 300 }
+    val mut m := Model { agree: false, color: "r", volume: 30 }
+
+    // 第一帧（先让命中盒落位）：不点击
+    val m0 := soar.Frame<Msg>(app, m.view())
+    fmt.Println("f0 n=" + fmt.ToString(m0.len()))
+
+    // 第二帧：点 checkbox（第一个控件，y≈10）
+    app.inp.clicked = true
+    app.inp.click_x = 20
+    app.inp.click_y = 10
+    app.inp.mouse_x = 20
+    app.inp.mouse_y = 10
+    val m1 := soar.Frame<Msg>(app, m.view())
+    fmt.Println("cb=" + dump(m1))
+
+    // 第三帧：点第二个 radio（blue 选项，y=96..120）
+    app.inp.clicked = true
+    app.inp.click_x = 20
+    app.inp.click_y = 104
+    app.inp.mouse_x = 20
+    app.inp.mouse_y = 104
+    val m2 := soar.Frame<Msg>(app, m.view())
+    fmt.Println("radio=" + dump(m2))
+
+    // 第四帧：按住 slider 拖到中间（slider 的 y=128..152）
+    app.inp.clicked = false
+    app.inp.mouse_down = true
+    app.inp.mouse_x = 150
+    app.inp.mouse_y = 140
+    val m3 := soar.Frame<Msg>(app, m.view())
+    fmt.Println("slider=" + dump(m3))
+}

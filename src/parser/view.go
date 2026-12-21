@@ -353,11 +353,25 @@ func (p *Parser) parseViewTextRun() string {
 }
 
 // parseViewElem 解析一个元素：<tag attr=...>children</tag> 或 <tag .../>
+// viewNameToken view! 里的「名字」可以是标识符、类型关键字或**任何关键字**：
+// 标签名与属性名在 view! 内自成一格（`<switch>` / `<match>` / `<select>`
+// 这类 HTML 标签名与 Nsoar 关键字必然撞名 —— `switch` 是 switch 语句关键字）。
+// 语法上无歧义：`<` 之后只能接标签名、标签之后只能接属性名，所以关键字在
+// 这两个位置按「名字」读（Literal 就是原词）。**只在 view! 内部**放宽，
+// 别的语法位置（表达式/类型/语句）关键字仍是关键字。
+func (p *Parser) viewNameToken() bool {
+	t := p.curToken.Type
+	if t == lexer.IDENT || t.IsTypeKeyword() {
+		return true
+	}
+	return t >= lexer.PACKAGE && t <= lexer.KW_FALSE
+}
+
 func (p *Parser) parseViewElem() *viewElem {
 	openPos := p.curToken.Pos
 	p.nextToken() // 跳过 '<'
 	name := ""
-	if p.curIs(lexer.IDENT) || p.curToken.Type.IsTypeKeyword() {
+	if p.viewNameToken() {
 		name = p.curToken.Literal
 		p.nextToken()
 	} else {
@@ -374,7 +388,7 @@ func (p *Parser) parseViewElem() *viewElem {
 	// 限定名（组件 <soar.Button>）
 	for p.curIs(lexer.DOT) {
 		p.nextToken()
-		if p.curIs(lexer.IDENT) {
+		if p.viewNameToken() {
 			name += "." + p.curToken.Literal
 			p.nextToken()
 		}
@@ -389,7 +403,7 @@ func (p *Parser) parseViewElem() *viewElem {
 		if p.curIs(lexer.RBRACE) {
 			break
 		}
-		if !(p.curIs(lexer.IDENT) || p.curToken.Type.IsTypeKeyword()) {
+		if !p.viewNameToken() {
 			p.diags.Error(p.curToken.Pos, "view! 属性名期望标识符，得到 %s", tokenTypeName(p.curToken.Type))
 			p.nextToken()
 			continue
@@ -446,12 +460,12 @@ func (p *Parser) parseViewElem() *viewElem {
 		p.nextToken() // '<'
 		p.nextToken() // '/'
 		closeName := ""
-		if p.curIs(lexer.IDENT) || p.curToken.Type.IsTypeKeyword() {
+		if p.viewNameToken() {
 			closeName = p.curToken.Literal
 			p.nextToken()
 			for p.curIs(lexer.DOT) {
 				p.nextToken()
-				if p.curIs(lexer.IDENT) {
+				if p.viewNameToken() {
 					closeName += "." + p.curToken.Literal
 					p.nextToken()
 				}
@@ -727,7 +741,19 @@ func (p *Parser) buildViewElem(e *viewElem, msg string) Expr {
 		case "name":
 			fields["name"] = p.viewStrAttr(a)
 		case "value":
-			fields["value"] = p.viewStrAttr(a)
+			// slider / progress 的 value 是数值（Node<M>.num i64）；其它标签
+			// （input / button 的文本值）仍是字符串（Node<M>.value string）。
+			if e.name == "slider" || e.name == "progress" {
+				fields["num"] = p.viewIntAttr(a)
+			} else {
+				fields["value"] = p.viewStrAttr(a)
+			}
+		case "min":
+			fields["min"] = p.viewIntAttr(a)
+		case "max":
+			fields["max"] = p.viewIntAttr(a)
+		case "step":
+			fields["step"] = p.viewIntAttr(a)
 		case "placeholder":
 			fields["placeholder"] = p.viewStrAttr(a)
 		case "width":
@@ -775,6 +801,22 @@ func (p *Parser) buildViewElem(e *viewElem, msg string) Expr {
 		case "on_input":
 			fields["has_input"] = p.viewBoolLit(a.pos, true)
 			fields["on_input"] = p.viewInputHandler(a, msg)
+		case "on_change":
+			// 值变化回调的载荷类型按控件种类定（设计文档 §1.3）：
+			//   checkbox / switch → bool（新 checked）
+			//   radio             → string（选中项的 value）
+			//   slider            → i64（新数值）
+			fields["has_change"] = p.viewBoolLit(a.pos, true)
+			switch e.name {
+			case "checkbox", "switch":
+				fields["on_toggle"] = p.viewHandlerClosure(a, msg, "bool")
+			case "radio":
+				fields["on_radio"] = p.viewHandlerClosure(a, msg, "string")
+			case "slider":
+				fields["on_value"] = p.viewHandlerClosure(a, msg, "i64")
+			default:
+				fields["on_toggle"] = p.viewHandlerClosure(a, msg, "bool")
+			}
 		default:
 			// 其它属性（key/role/aria-* 等）先忽略：v3 文档标为后续或可访问性
 		}
@@ -821,10 +863,15 @@ func (p *Parser) buildViewComponentCall(e *viewElem, msg string) Expr {
 // viewInputHandler on_input 的值：`on_input={Msg.SetName}`（枚举构造器简写）
 // 展开为闭包 `fn(__v string) : M { r> Msg.SetName(__v) }`；已经是函数值则直接用。
 func (p *Parser) viewInputHandler(a viewAttr, msg string) Expr {
+	return p.viewHandlerClosure(a, msg, "string")
+}
+
+// viewHandlerClosure 把「载荷构造器简写」展开成单参闭包。
+// typeName 是载荷类型：`string`（on_input / on_change(radio)）、
+// `bool`（on_change(checkbox/switch)）、`i64`（on_change(slider)）。
+func (p *Parser) viewHandlerClosure(a viewAttr, msg string, typeName string) Expr {
 	v := p.viewExprAttr(a)
 	if isMsgCtorPath(v) {
-		vName := p.viewStrLit(a.pos, "__v")
-		_ = vName
 		id := func(name string) *Identifier {
 			return &Identifier{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: a.pos}, Value: name}
 		}
@@ -845,7 +892,7 @@ func (p *Parser) viewInputHandler(a viewAttr, msg string) Expr {
 			nodeBase: nodeBase{ID: p.idGen.Next(), Pos: a.pos},
 			Params: []Param{{
 				Name: id("__v"),
-				Type: id("string"),
+				Type: id(typeName),
 			}},
 			ReturnTypes: []*Identifier{{nodeBase: nodeBase{ID: p.idGen.Next(), Pos: a.pos}, Value: msg}},
 			Body:        body,

@@ -8,9 +8,13 @@ nsoar run                        # 在 examples/soar/window 目录下
 nsoar run examples/soar/window/main.nsr
 ```
 
-- 一个 480×320 的窗口（`frameless: false` → 有系统边框；框架不画任何装饰）；
+- 一个 480×520 的窗口（`frameless: false` → 有系统边框；框架不画任何装饰）；
 - 视图里三个按钮：`+1` / `-1` / `关闭`（`on_click={Msg.…}` → `Frame` 返回 `[]Msg`）；
-- 外观完全由 `app.css` 决定（CSS 子集：类选择器、变量、圆角、边框、字号、gap）；
+- 第二张卡片演示**表单控件**（`checked` / `value` + `on_change`）：
+  `checkbox`（同意）、`switch`（开关）、一对 `radio`（红/蓝单选）、
+  `slider`（0..100 步进 10）、`progress`（跟随 slider），下方一行实时状态文字；
+- 外观完全由 `app.css` 决定（CSS 子集：类选择器、变量、圆角、边框、字号、gap，
+  以及交互伪类 `:hover` / `:active` / `:checked` / `:disabled`）；
 - 关掉：点「关闭」按钮（置 `m.quit` → 主循环 `break`）；
 - **事件驱动循环**：`app.Present()` 之后 `app.WaitEvents(-1)`——阻塞等到有新事件
   才画下一帧（画面静止时进程 0 CPU、不重画）。要 60FPS 动画就用 `WaitEvents(16)`。

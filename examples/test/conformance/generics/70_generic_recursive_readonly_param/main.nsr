@@ -1,0 +1,41 @@
+// 设计来源: docs/语言文档/01_语法/15_generics.md §3（泛型调用）+ §4（类型实参）
+// 设计要求: 泛型函数里的**递归自调用**参数效果与普通函数一致：只读形参
+//           不转移所有权（`walk<M>(i, xs, m)` 里 xs 是只读形参）。
+// 判定点: 泛型函数在循环里递归自调用并传同名形参 → 必须能编译（不得报
+//         「不能在循环内转移循环外声明的变量 'xs'」），且运行输出正确。
+// 回归点: effectWalker.resolveCallee 用带类型实参的调用名（`walk<M>`）查
+//         paramEffects（键是裸名 `walk`）→ 查不到 → 保守判成逃逸 → 实参
+//         被当成 move → 循环内重复传参触发「循环内转移」编译错误
+//         （非泛型函数同写法正常，只有泛型特化体里失败）。
+package main
+
+impt "fmt"
+
+struct Req
+{
+    x i64
+}
+
+fn walk<M>(n i64, reqs []Req, m M) : i64
+{
+    if n <= 0
+    {
+        r> 0
+    }
+    val mut s := 0
+    val mut i := 0
+    for (i < n)
+    {
+        s = s + walk<M>(i, reqs, m)
+        i = i + 1
+    }
+    r> s + reqs.len()
+}
+
+fn main()
+{
+    val mut reqs := []Req{}
+    reqs.push(Req { x: 1 })
+    reqs.push(Req { x: 2 })
+    fmt.Println(fmt.ToString(walk<i64>(2, reqs, 1)))
+}

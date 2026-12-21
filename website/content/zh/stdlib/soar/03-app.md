@@ -62,8 +62,13 @@ CPU）。需要 60FPS 动画时用 `WaitEvents(16)`（带睡眠，直到 16ms �
 ## Frame<M>(app, view) : []M
 
 1. 首帧：读 view 根 `<window>` 的声明 → `WindowSpec` → 创建窗口/画布（`frameless` 只决定有无系统边框；框架不画标题栏）
-2. 清屏 → 每节点 `ResolveStyle`（CSS 级联）→ 布局/绘制 → 收集命中 `on_click` 的 `Msg`
+2. 清屏 → 每节点解析样式（CSS 级联 + 交互伪类）→ 布局/绘制 → 收集命中事件属性的 `Msg`
 3. 返回本帧 `[]Msg`（由调用方 `update`）
 
-低层类型：`soar.Node<M>`（`tag/text/id/cls/style/value/placeholder/width/height/checked/disabled/hidden/…/children`）、
+伪类状态跨帧：本帧的命中盒存进 `app.boxes`，下一帧样式解析时用于判 `:hover`
+/`:active`（与浏览器一致，鼠标进入后**下一帧**才亮）；`:focus` 来自
+`app.ed.focus`，`:checked`/`:disabled` 来自节点属性。
+
+低层类型：`soar.Node<M>`（`tag/text/id/cls/style/value/placeholder/width/height/checked/disabled/hidden/…/children`；
+表单控件另有 `num/min/max/step` 与 `on_change` 的三种闭包）、
 `soar.View<M> { nodes []Node<M> }`、`soar.Input`、`soar.Canvas`、`soar.Theme`。

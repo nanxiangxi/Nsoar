@@ -110,3 +110,31 @@ fn outer(r Res)
 		t.Errorf("outer 的形参移交给 inner 的拥有型形参 → 必须非只读")
 	}
 }
+
+// 泛型函数**递归自调用**（`walk<M>(i, xs, m)`）的只读形参不得被判为逃逸：
+// effectWalker.resolveCallee 先前用带类型实参的名字（`walk<M>`）查 fnAsts
+// （键是裸名 `walk`）→ 查不到 → 保守判逃逸 → 调用点 move 掉实参 →
+// 循环内第二次传同一个形参报「不能在循环内转移循环外声明的变量」。
+func TestGenericRecursiveCallReadOnlyParam(t *testing.T) {
+	src := `package test
+
+fn walk<M>(n i64, xs []i64, m M) : i64
+{
+    val mut s := 0
+    val mut i := 0
+    for i < n
+    {
+        s = s + walk<M>(i, xs, m)
+        i = i + 1
+    }
+    r> s
+}
+`
+	tokens := lexer.Tokenize(src, "t.nsr")
+	program, _ := parser.Parse(tokens, "t.nsr")
+	a := NewAnalyzer("t.nsr")
+	a.Analyze(program)
+	if !a.IsReadOnlyParam("walk", 1) {
+		t.Fatalf("泛型递归自调用的形参 xs 只被读 → 应判只读（当前被判为拥有型）")
+	}
+}

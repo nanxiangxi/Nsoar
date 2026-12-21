@@ -28,10 +28,25 @@ struct Node<M>
     checked bool
     disabled bool
     hidden bool
+    // ---- 表单控件（checkbox / radio / switch / slider / progress）----
+    // num：slider / progress 的当前数值（view! 里写 value={i64} 映射到这里；
+    //      input 的 value 仍是字符串）。min/max/step：范围与步进。
+    num i64
+    min i64
+    max i64
+    step i64
     has_click bool
     on_click M
     has_input bool
     on_input fn(string) : M
+    // 值变化回调（on_change）：按控件种类取不同载荷类型——
+    //   checkbox / switch → bool（新 checked）
+    //   radio             → string（该选项的 value）
+    //   slider            → i64（新数值）
+    has_change bool
+    on_toggle fn(bool) : M
+    on_radio fn(string) : M
+    on_value fn(i64) : M
     frameless bool
     resizable bool
     // has_resizable 区分「没写 resizable」与「写了 resizable={false}」：
