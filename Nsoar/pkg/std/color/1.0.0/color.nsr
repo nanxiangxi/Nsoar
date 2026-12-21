@@ -1,0 +1,948 @@
+package color
+
+impt "math"
+impt "strlib"
+
+// ============================================================================
+// color.nsr —— 颜色（标准库顶层包 `color`）
+//
+// 独立的颜色库：不依赖 GUI（soar 只是它的一个使用者）。**sRGB，非预乘**
+// （u8 分量 0–255），另有 HSL / HSV 两种模型（转换时保留 alpha）。
+//
+//   Color { r g b a u8 }
+//
+//   构造：Color.RGB / RGBA / Red / Green / Blue / White / Black / Transparent
+//         Color.Hex("#rrggbb") / HexAlpha("#rrggbbaa") / Parse("rgb(1 2 3 / 50%)")
+//         Color.FromHSL(h, s, l) / FromHSV(h, s, v) / FromU32(0xRRGGBB)
+//         Color.Gray(v)（灰度）
+//   查询：.R() / .G() / .B() / .A()          （i64 分量，便于运算/打印）
+//         .IsOpaque() / .IsTransparent()
+//         .ToHex() / .ToRGBAHex()           （"#rrggbb" / "#rrggbbaa"）
+//         .ToU32()                          （0xRRGGBBAA，与 Canvas 打包一致）
+//         .ToHSL() / .ToHSV()               （(h, s, l) / (h, s, v)，h 0–360，s/l/v 0–1）
+//         .Luminance()                      （相对亮度，WCAG）
+//         .Contrast(other)                  （对比度 1:1–21:1）
+//         .Equals(other)                    （含 alpha 的相等）
+//         .Distance(other)                  （RGB 平方距离，最近色/调色板用）
+//   运算：.WithAlpha(a)  .WithR/G/B(v)
+//         .Blend(dst)  （source-over，带 alpha 的目标，返回带 alpha）
+//         .Over(dst)   （source-over 到不透明目标，返回不透明）
+//         .Mix(other, t)  （线性插值 t 0–1，含 alpha）
+//         .Lighten(amount) / .Darken(amount)  （HSL 的 l ± amount，夹在 0–1）
+//         .Saturate(amount) / .Desaturate(amount) / .Rotate(deg)
+//   混合模式：.Screen / .Multiply / .Overlay（对不透明目标）
+//   解析：ParseColor(s) 解析 "#rgb" / "#rrggbb" / "#rrggbbaa" / "rgb(r g b / a)"
+//         / "rgba(r,g,b,a)" / 命名色（white/black/transparent/red/...）
+//
+// 命名色：Red/Green/Blue/Yellow/Cyan/Magenta/Orange/Purple/Gray/Grey 等 20+ 个。
+// 一切纯值（4 个 u8，无堆资源）。
+// ============================================================================
+
+struct Color
+{
+    r u8
+    g u8
+    b u8
+    a u8
+}
+
+// ClampU8 把 i64 饱和到 0–255 再转 u8。
+fn ClampU8(v i64) : u8
+{
+    if v < 0
+    {
+        r> u8(0)
+    }
+    if v > 255
+    {
+        r> u8(255)
+    }
+    r> u8(v)
+}
+
+// Clamp01 把 f64 夹到 0.0–1.0。
+fn Clamp01(v f64) : f64
+{
+    if v < 0.0
+    {
+        r> 0.0
+    }
+    if v > 1.0
+    {
+        r> 1.0
+    }
+    r> v
+}
+
+impl Color
+{
+    // ---- 构造 ----------------------------------------------------------
+
+    fn RGB(r i64, g i64, b i64) : Color
+    {
+        r> Color { r: ClampU8(r), g: ClampU8(g), b: ClampU8(b), a: u8(255) }
+    }
+
+    fn RGBA(r i64, g i64, b i64, a i64) : Color
+    {
+        r> Color { r: ClampU8(r), g: ClampU8(g), b: ClampU8(b), a: ClampU8(a) }
+    }
+
+    fn White() : Color
+    {
+        r> Color { r: u8(255), g: u8(255), b: u8(255), a: u8(255) }
+    }
+
+    fn Black() : Color
+    {
+        r> Color { r: u8(0), g: u8(0), b: u8(0), a: u8(255) }
+    }
+
+    fn Transparent() : Color
+    {
+        r> Color { r: u8(0), g: u8(0), b: u8(0), a: u8(0) }
+    }
+
+    // Gray 灰度色（v 0–255）。
+    fn Gray(v i64) : Color
+    {
+        r> Color { r: ClampU8(v), g: ClampU8(v), b: ClampU8(v), a: u8(255) }
+    }
+
+    // FromU32 从 0xRRGGBB 整数构造（不透明）。
+    fn FromU32(v i64) : Color
+    {
+        r> Color { r: u8((v >> 16) & 255), g: u8((v >> 8) & 255), b: u8(v & 255), a: u8(255) }
+    }
+
+    // ---- 命名色 --------------------------------------------------------
+
+    fn Red() : Color
+    {
+        r> Color.RGB(255, 0, 0)
+    }
+
+    fn Green() : Color
+    {
+        r> Color.RGB(0, 128, 0)
+    }
+
+    fn Blue() : Color
+    {
+        r> Color.RGB(0, 0, 255)
+    }
+
+    fn Yellow() : Color
+    {
+        r> Color.RGB(255, 255, 0)
+    }
+
+    fn Cyan() : Color
+    {
+        r> Color.RGB(0, 255, 255)
+    }
+
+    fn Magenta() : Color
+    {
+        r> Color.RGB(255, 0, 255)
+    }
+
+    fn Orange() : Color
+    {
+        r> Color.RGB(255, 165, 0)
+    }
+
+    fn Purple() : Color
+    {
+        r> Color.RGB(128, 0, 128)
+    }
+
+    fn Pink() : Color
+    {
+        r> Color.RGB(255, 192, 203)
+    }
+
+    fn Lime() : Color
+    {
+        r> Color.RGB(0, 255, 0)
+    }
+
+    fn Teal() : Color
+    {
+        r> Color.RGB(0, 128, 128)
+    }
+
+    fn Navy() : Color
+    {
+        r> Color.RGB(0, 0, 128)
+    }
+
+    fn Olive() : Color
+    {
+        r> Color.RGB(128, 128, 0)
+    }
+
+    fn Maroon() : Color
+    {
+        r> Color.RGB(128, 0, 0)
+    }
+
+    fn Silver() : Color
+    {
+        r> Color.RGB(192, 192, 192)
+    }
+
+    fn Gold() : Color
+    {
+        r> Color.RGB(255, 215, 0)
+    }
+
+    // ---- 分量查询 ------------------------------------------------------
+
+    fn self R() : i64
+    {
+        r> i64(self.r)
+    }
+
+    fn self G() : i64
+    {
+        r> i64(self.g)
+    }
+
+    fn self B() : i64
+    {
+        r> i64(self.b)
+    }
+
+    fn self A() : i64
+    {
+        r> i64(self.a)
+    }
+
+    fn self IsOpaque() : bool
+    {
+        r> self.a == u8(255)
+    }
+
+    fn self IsTransparent() : bool
+    {
+        r> self.a == u8(0)
+    }
+
+    // Equals 含 alpha 的相等。
+    fn self Equals(other Color) : bool
+    {
+        r> self.r == other.r && self.g == other.g && self.b == other.b && self.a == other.a
+    }
+
+    // Distance 两色在 RGB 空间的平方距离（最近色匹配/调色板查找用）。
+    fn self Distance(other Color) : i64
+    {
+        val dr := i64(self.r) - i64(other.r)
+        val dg := i64(self.g) - i64(other.g)
+        val db := i64(self.b) - i64(other.b)
+        r> dr * dr + dg * dg + db * db
+    }
+
+    // ---- 分量修改 ------------------------------------------------------
+
+    fn self WithAlpha(a i64) : Color
+    {
+        r> Color { r: self.r, g: self.g, b: self.b, a: ClampU8(a) }
+    }
+
+    fn self WithR(v i64) : Color
+    {
+        r> Color { r: ClampU8(v), g: self.g, b: self.b, a: self.a }
+    }
+
+    fn self WithG(v i64) : Color
+    {
+        r> Color { r: self.r, g: ClampU8(v), b: self.b, a: self.a }
+    }
+
+    fn self WithB(v i64) : Color
+    {
+        r> Color { r: self.r, g: self.g, b: ClampU8(v), a: self.a }
+    }
+
+    // ---- 混合 ----------------------------------------------------------
+
+    // Blend 把 self 以 source-over 混合到（可能带 alpha 的）目标 dst 上，返回带 alpha 的结果。
+    //   aOut = As + Ad*(1-As)
+    //   cOut = (Cs*As + Cd*Ad*(1-As)) / aOut
+    fn self Blend(dst Color) : Color
+    {
+        if self.a == u8(255)
+        {
+            r> Color { r: self.r, g: self.g, b: self.b, a: u8(255) }
+        }
+        if self.a == u8(0)
+        {
+            r> dst
+        }
+        val sa := f64(self.a) / 255.0
+        val da := f64(dst.a) / 255.0
+        val inv := 1.0 - sa
+        val oa := sa + da * inv
+        if oa <= 0.0
+        {
+            r> Color { r: u8(0), g: u8(0), b: u8(0), a: u8(0) }
+        }
+        val rr := (f64(self.r) * sa + f64(dst.r) * da * inv) / oa
+        val gg := (f64(self.g) * sa + f64(dst.g) * da * inv) / oa
+        val bb := (f64(self.b) * sa + f64(dst.b) * da * inv) / oa
+        r> Color { r: ClampU8(i64(rr + 0.5)), g: ClampU8(i64(gg + 0.5)), b: ClampU8(i64(bb + 0.5)), a: ClampU8(i64(oa * 255.0 + 0.5)) }
+    }
+
+    // Over 把 self 以 source-over 混合到不透明目标 dst 上，返回不透明结果。
+    fn self Over(dst Color) : Color
+    {
+        if self.a == u8(255)
+        {
+            r> Color { r: self.r, g: self.g, b: self.b, a: u8(255) }
+        }
+        if self.a == u8(0)
+        {
+            r> Color { r: dst.r, g: dst.g, b: dst.b, a: u8(255) }
+        }
+        val sa := f64(self.a) / 255.0
+        val inv := 1.0 - sa
+        val rr := i64(f64(self.r) * sa + f64(dst.r) * inv + 0.5)
+        val gg := i64(f64(self.g) * sa + f64(dst.g) * inv + 0.5)
+        val bb := i64(f64(self.b) * sa + f64(dst.b) * inv + 0.5)
+        r> Color { r: ClampU8(rr), g: ClampU8(gg), b: ClampU8(bb), a: u8(255) }
+    }
+
+    // Mix 线性插值：t=0 → self，t=1 → other（含 alpha）。
+    fn self Mix(other Color, t f64) : Color
+    {
+        val k := Clamp01(t)
+        val rr := f64(self.r) + (f64(other.r) - f64(self.r)) * k
+        val gg := f64(self.g) + (f64(other.g) - f64(self.g)) * k
+        val bb := f64(self.b) + (f64(other.b) - f64(self.b)) * k
+        val aa := f64(self.a) + (f64(other.a) - f64(self.a)) * k
+        r> Color {
+            r: ClampU8(i64(rr + 0.5))
+            g: ClampU8(i64(gg + 0.5))
+            b: ClampU8(i64(bb + 0.5))
+            a: ClampU8(i64(aa + 0.5))
+        }
+    }
+
+    // Screen 滤色（对不透明目标）：1-(1-a)(1-b)。
+    fn self Screen(dst Color) : Color
+    {
+        val rr := 255 - (255 - i64(self.r)) * (255 - i64(dst.r)) / 255
+        val gg := 255 - (255 - i64(self.g)) * (255 - i64(dst.g)) / 255
+        val bb := 255 - (255 - i64(self.b)) * (255 - i64(dst.b)) / 255
+        r> Color { r: ClampU8(rr), g: ClampU8(gg), b: ClampU8(bb), a: u8(255) }
+    }
+
+    // Multiply 正片叠底：a*b/255。
+    fn self Multiply(dst Color) : Color
+    {
+        r> Color {
+            r: ClampU8(i64(self.r) * i64(dst.r) / 255)
+            g: ClampU8(i64(self.g) * i64(dst.g) / 255)
+            b: ClampU8(i64(self.b) * i64(dst.b) / 255)
+            a: u8(255)
+        }
+    }
+
+    // Overlay 叠加：以 dst 为底，按底色的明暗决定 multiply / screen。
+    fn self Overlay(dst Color) : Color
+    {
+        r> Color {
+            r: ClampU8(overlayChan(i64(self.r), i64(dst.r)))
+            g: ClampU8(overlayChan(i64(self.g), i64(dst.g)))
+            b: ClampU8(overlayChan(i64(self.b), i64(dst.b)))
+            a: u8(255)
+        }
+    }
+
+    // ---- HSL / HSV -----------------------------------------------------
+
+    // FromHSL 由 HSL 构造：h 0–360，s/l 0–1（alpha = 255）。
+    fn FromHSL(h f64, s f64, l f64) : Color
+    {
+        r> Color.FromHSLA(h, s, l, 255)
+    }
+
+    // FromHSLA 由 HSL + alpha 构造（alpha 0–255）。
+    fn FromHSLA(h f64, s f64, l f64, a i64) : Color
+    {
+        val hh := normHue(h) / 360.0
+        val ss := Clamp01(s)
+        val ll := Clamp01(l)
+        if ss == 0.0
+        {
+            val v := ClampU8(i64(ll * 255.0 + 0.5))
+            r> Color { r: v, g: v, b: v, a: ClampU8(a) }
+        }
+        val mut q := ll * (1.0 + ss)
+        if ll < 0.5
+        {
+            q = ll * (1.0 + ss)
+        }
+        else
+        {
+            q = ll + ss - ll * ss
+        }
+        val pp := 2.0 * ll - q
+        r> Color {
+            r: ClampU8(i64(hueToChan(pp, q, hh + 1.0 / 3.0) * 255.0 + 0.5))
+            g: ClampU8(i64(hueToChan(pp, q, hh) * 255.0 + 0.5))
+            b: ClampU8(i64(hueToChan(pp, q, hh - 1.0 / 3.0) * 255.0 + 0.5))
+            a: ClampU8(a)
+        }
+    }
+
+    // ToHSL 返回 (h 0–360, s 0–1, l 0–1)。s==0 时 h = 0。
+    fn self ToHSL() : (f64, f64, f64)
+    {
+        val rf := f64(self.r) / 255.0
+        val gf := f64(self.g) / 255.0
+        val bf := f64(self.b) / 255.0
+        val mx := maxF(maxF(rf, gf), bf)
+        val mn := minF(minF(rf, gf), bf)
+        val ll := (mx + mn) * 0.5
+        if mx == mn
+        {
+            r> 0.0, 0.0, ll
+        }
+        val d := mx - mn
+        val mut ss := 0.0
+        if ll > 0.5
+        {
+            ss = d / (2.0 - mx - mn)
+        }
+        else
+        {
+            ss = d / (mx + mn)
+        }
+        val mut hh := 0.0
+        if mx == rf
+        {
+            hh = (gf - bf) / d
+            if gf < bf
+            {
+                hh = hh + 6.0
+            }
+        }
+        else if mx == gf
+        {
+            hh = (bf - rf) / d + 2.0
+        }
+        else
+        {
+            hh = (rf - gf) / d + 4.0
+        }
+        r> hh * 60.0, ss, ll
+    }
+
+    // FromHSV 由 HSV 构造：h 0–360，s/v 0–1。
+    fn FromHSV(h f64, s f64, v f64) : Color
+    {
+        r> Color.FromHSVA(h, s, v, 255)
+    }
+
+    fn FromHSVA(h f64, s f64, v f64, a i64) : Color
+    {
+        val hh := normHue(h) / 60.0
+        val ss := Clamp01(s)
+        val vv := Clamp01(v)
+        val spine := i64(hh) % 6
+        val ff := hh - f64(i64(hh))
+        val pp := vv * (1.0 - ss)
+        val qq := vv * (1.0 - ss * ff)
+        val tt := vv * (1.0 - ss * (1.0 - ff))
+        val mut rr := vv
+        val mut gg := vv
+        val mut bb := vv
+        if spine == 0
+        {
+            rr = vv
+            gg = tt
+            bb = pp
+        }
+        else if spine == 1
+        {
+            rr = qq
+            gg = vv
+            bb = pp
+        }
+        else if spine == 2
+        {
+            rr = pp
+            gg = vv
+            bb = tt
+        }
+        else if spine == 3
+        {
+            rr = pp
+            gg = qq
+            bb = vv
+        }
+        else if spine == 4
+        {
+            rr = tt
+            gg = pp
+            bb = vv
+        }
+        else
+        {
+            rr = vv
+            gg = pp
+            bb = qq
+        }
+        r> Color {
+            r: ClampU8(i64(rr * 255.0 + 0.5))
+            g: ClampU8(i64(gg * 255.0 + 0.5))
+            b: ClampU8(i64(bb * 255.0 + 0.5))
+            a: ClampU8(a)
+        }
+    }
+
+    // ToHSV 返回 (h 0–360, s 0–1, v 0–1)。
+    fn self ToHSV() : (f64, f64, f64)
+    {
+        val rf := f64(self.r) / 255.0
+        val gf := f64(self.g) / 255.0
+        val bf := f64(self.b) / 255.0
+        val mx := maxF(maxF(rf, gf), bf)
+        val mn := minF(minF(rf, gf), bf)
+        val d := mx - mn
+        val mut ss := 0.0
+        if mx > 0.0
+        {
+            ss = d / mx
+        }
+        val mut hh := 0.0
+        if d == 0.0
+        {
+            hh = 0.0
+        }
+        else if mx == rf
+        {
+            hh = (gf - bf) / d
+            if gf < bf
+            {
+                hh = hh + 6.0
+            }
+        }
+        else if mx == gf
+        {
+            hh = (bf - rf) / d + 2.0
+        }
+        else
+        {
+            hh = (rf - gf) / d + 4.0
+        }
+        r> hh * 60.0, ss, mx
+    }
+
+    // ---- HSL 调节（动画/主题变体常用）----------------------------------
+
+    // Lighten 亮度 +amount（0–1 夹紧）。
+    fn self Lighten(amount f64) : Color
+    {
+        val h, s, l := self.ToHSL()
+        r> Color.FromHSLA(h, s, Clamp01(l + amount), i64(self.a))
+    }
+
+    // Darken 亮度 -amount。
+    fn self Darken(amount f64) : Color
+    {
+        val h, s, l := self.ToHSL()
+        r> Color.FromHSLA(h, s, Clamp01(l - amount), i64(self.a))
+    }
+
+    // Saturate 饱和度 +amount。
+    fn self Saturate(amount f64) : Color
+    {
+        val h, s, l := self.ToHSL()
+        r> Color.FromHSLA(h, Clamp01(s + amount), l, i64(self.a))
+    }
+
+    // Desaturate 饱和度 -amount。
+    fn self Desaturate(amount f64) : Color
+    {
+        val h, s, l := self.ToHSL()
+        r> Color.FromHSLA(h, Clamp01(s - amount), l, i64(self.a))
+    }
+
+    // Rotate 色相旋转 deg 度（负值反向，绕回 0–360）。
+    fn self Rotate(deg f64) : Color
+    {
+        val h, s, l := self.ToHSL()
+        r> Color.FromHSLA(h + deg, s, l, i64(self.a))
+    }
+
+    // ---- 亮度 / 对比度（WCAG 2.x）--------------------------------------
+
+    // Luminance 相对亮度 0.0–1.0（sRGB → 线性 → 0.2126R+0.7152G+0.0722B）。
+    fn self Luminance() : f64
+    {
+        r> 0.2126 * srgbLinear(i64(self.r)) + 0.7152 * srgbLinear(i64(self.g)) + 0.0722 * srgbLinear(i64(self.b))
+    }
+
+    // Contrast 与 other 的 WCAG 对比度（1.0–21.0）。
+    fn self Contrast(other Color) : f64
+    {
+        val a := self.Luminance()
+        val b := other.Luminance()
+        val mut hi := a
+        val mut lo := b
+        if b > a
+        {
+            hi = b
+            lo = a
+        }
+        r> (hi + 0.05) / (lo + 0.05)
+    }
+
+    // ---- 编码 ----------------------------------------------------------
+
+    // ToHex "#rrggbb"（小写）。
+    fn self ToHex() : string
+    {
+        r> "#" + hex2(i64(self.r)) + hex2(i64(self.g)) + hex2(i64(self.b))
+    }
+
+    // ToRGBAHex "#rrggbbaa"（小写）。
+    fn self ToRGBAHex() : string
+    {
+        r> "#" + hex2(i64(self.r)) + hex2(i64(self.g)) + hex2(i64(self.b)) + hex2(i64(self.a))
+    }
+
+    // ToU32 0xRRGGBBAA（与 Canvas 的 RGBA8888 打包一致）。
+    fn self ToU32() : i64
+    {
+        r> (i64(self.r) << 24) | (i64(self.g) << 16) | (i64(self.b) << 8) | i64(self.a)
+    }
+}
+
+// ---- 内部小工具（包内私有） ------------------------------------------------
+
+// hexDigits 十六进制数字表（小写）。
+fn hexDigits() : string
+{
+    r> "0123456789abcdef"
+}
+
+// hex2 一个字节 → 两位小写十六进制。
+fn hex2(v i64) : string
+{
+    val mut x := v
+    if x < 0
+    {
+        x = 0
+    }
+    if x > 255
+    {
+        x = 255
+    }
+    r> strlib.SubStr(hexDigits(), x / 16, 1) + strlib.SubStr(hexDigits(), x % 16, 1)
+}
+
+// normHue 把任意角度归一化到 [0, 360)。
+fn normHue(h f64) : f64
+{
+    val mut x := h
+    for (x < 0.0)
+    {
+        x = x + 360.0
+    }
+    for (x >= 360.0)
+    {
+        x = x - 360.0
+    }
+    r> x
+}
+
+fn maxF(a f64, b f64) : f64
+{
+    if a > b
+    {
+        r> a
+    }
+    r> b
+}
+
+fn minF(a f64, b f64) : f64
+{
+    if a < b
+    {
+        r> a
+    }
+    r> b
+}
+
+// hueToChan HSL → RGB 的单通道插值（p/q 为亮度参数，t 为归一化色相）。
+fn hueToChan(p f64, q f64, t f64) : f64
+{
+    val mut tt := t
+    for (tt < 0.0)
+    {
+        tt = tt + 1.0
+    }
+    for (tt > 1.0)
+    {
+        tt = tt - 1.0
+    }
+    if tt < 1.0 / 6.0
+    {
+        r> p + (q - p) * 6.0 * tt
+    }
+    if tt < 0.5
+    {
+        r> q
+    }
+    if tt < 2.0 / 3.0
+    {
+        r> p + (q - p) * (2.0 / 3.0 - tt) * 6.0
+    }
+    r> p
+}
+
+// overlayChan Overlay 混合的单通道：底 < 128 → 2ab/255，否则 255-2(255-a)(255-b)/255。
+fn overlayChan(src i64, dst i64) : i64
+{
+    if dst < 128
+    {
+        r> 2 * src * dst / 255
+    }
+    r> 255 - 2 * (255 - src) * (255 - dst) / 255
+}
+
+// srgbLinear sRGB 分量（0–255）→ 线性光（0.0–1.0），WCAG 用的分段公式。
+fn srgbLinear(v i64) : f64
+{
+    val c := f64(v) / 255.0
+    if c <= 0.03928
+    {
+        r> c / 12.92
+    }
+    r> math.Pow((c + 0.055) / 1.055, 2.4)
+}
+
+// ---- 解析 ----------------------------------------------------------------
+
+// ParseColor 解析颜色字符串（与 CSS 颜色子集一致的语法）：
+//   "#rgb" / "#rrggbb" / "#rrggbbaa"
+//   "rgb(r g b)" / "rgb(r g b / a)" / "rgb(r, g, b)" / "rgba(r, g, b, a)"
+//   命名色（white / black / transparent / red / green / blue / yellow / cyan /
+//   magenta / orange / purple / gray / grey / pink / lime / teal / navy）
+// alpha 支持小数（0.5）与百分比（50%）。无法解析 → 黑色。
+fn ParseColor(s string) : Color
+{
+    val t := strlib.TrimSpace(strlib.ToLower(s))
+    if t.len() == 0
+    {
+        r> Color.Transparent()
+    }
+    if strlib.StartsWith(t, "#")
+    {
+        if t.len() == 4
+        {
+            r> Color.RGB(hexVal(strlib.ByteAt(t, 1)) * 17, hexVal(strlib.ByteAt(t, 2)) * 17, hexVal(strlib.ByteAt(t, 3)) * 17)
+        }
+        if t.len() == 7
+        {
+            r> Color.RGB(hexPair(t, 1), hexPair(t, 3), hexPair(t, 5))
+        }
+        if t.len() == 9
+        {
+            r> Color.RGBA(hexPair(t, 1), hexPair(t, 3), hexPair(t, 5), hexPair(t, 7))
+        }
+        r> Color.Black()
+    }
+    if t == "white"
+    {
+        r> Color.White()
+    }
+    if t == "black"
+    {
+        r> Color.Black()
+    }
+    if t == "transparent"
+    {
+        r> Color.Transparent()
+    }
+    if t == "red"
+    {
+        r> Color.Red()
+    }
+    if t == "green"
+    {
+        r> Color.Green()
+    }
+    if t == "blue"
+    {
+        r> Color.Blue()
+    }
+    if t == "yellow"
+    {
+        r> Color.Yellow()
+    }
+    if t == "cyan"
+    {
+        r> Color.Cyan()
+    }
+    if t == "magenta"
+    {
+        r> Color.Magenta()
+    }
+    if t == "orange"
+    {
+        r> Color.Orange()
+    }
+    if t == "purple"
+    {
+        r> Color.Purple()
+    }
+    if t == "gray" || t == "grey"
+    {
+        r> Color.Gray(128)
+    }
+    if t == "silver"
+    {
+        r> Color.Silver()
+    }
+    if t == "gold"
+    {
+        r> Color.Gold()
+    }
+    if t == "pink"
+    {
+        r> Color.Pink()
+    }
+    if t == "lime"
+    {
+        r> Color.Lime()
+    }
+    if t == "teal"
+    {
+        r> Color.Teal()
+    }
+    if t == "navy"
+    {
+        r> Color.Navy()
+    }
+    if t == "olive"
+    {
+        r> Color.Olive()
+    }
+    if t == "maroon"
+    {
+        r> Color.Maroon()
+    }
+    if strlib.StartsWith(t, "rgb(") || strlib.StartsWith(t, "rgba(")
+    {
+        val lp := strlib.IndexByte(t, 40)
+        val rp := strlib.LastIndexByte(t, 41)
+        if lp >= 0 && rp > lp
+        {
+            val inner := strlib.SubStr(t, lp + 1, rp - lp - 1)
+            // CSS Color 4 语法：rgb(255 255 255 / 0) / rgb(0 0 0 / 50%)
+            val slash := strlib.IndexByte(inner, 47)
+            val mut colorPart := inner
+            val mut alphaPart := ""
+            if slash >= 0
+            {
+                colorPart = strlib.SubStr(inner, 0, slash)
+                alphaPart = strlib.TrimSpace(strlib.SubStr(inner, slash + 1, inner.len() - slash - 1))
+            }
+            val mut parts := strlib.Split(colorPart, ",")
+            if parts.len() == 1
+            {
+                parts = strlib.Fields(colorPart)
+            }
+            if parts.len() >= 3
+            {
+                val rr := strlib.ToInt(strlib.TrimSpace(parts[0]))
+                val gg := strlib.ToInt(strlib.TrimSpace(parts[1]))
+                val bb := strlib.ToInt(strlib.TrimSpace(parts[2]))
+                val mut aa := -1
+                if alphaPart.len() > 0
+                {
+                    aa = parseAlpha(alphaPart)
+                }
+                else if parts.len() >= 4
+                {
+                    aa = parseAlpha(parts[3])
+                }
+                if aa >= 0
+                {
+                    r> Color.RGBA(rr, gg, bb, aa)
+                }
+                r> Color.RGB(rr, gg, bb)
+            }
+        }
+    }
+    r> Color.Black()
+}
+
+// hexVal 十六进制字符 → 0–15（非法 → -1）。
+fn hexVal(c i64) : i64
+{
+    if c >= 48 && c <= 57
+    {
+        r> c - 48
+    }
+    if c >= 97 && c <= 102
+    {
+        r> c - 87
+    }
+    if c >= 65 && c <= 70
+    {
+        r> c - 55
+    }
+    r> -1
+}
+
+// hexPair 两位十六进制 → 一个字节值。
+fn hexPair(s string, pos i64) : i64
+{
+    r> hexVal(strlib.ByteAt(s, pos)) * 16 + hexVal(strlib.ByteAt(s, pos + 1))
+}
+
+// parseAlpha alpha 分量：0..1 小数、百分比（50%）或 0..255 整数。失败 → -1。
+fn parseAlpha(s string) : i64
+{
+    val t := strlib.TrimSpace(s)
+    if t.len() == 0
+    {
+        r> -1
+    }
+    if strlib.EndsWith(t, "%")
+    {
+        val v := strlib.ToFloat(strlib.SubStr(t, 0, t.len() - 1))
+        val mut p := i64(v * 255.0 / 100.0 + 0.5)
+        if p < 0
+        {
+            p = 0
+        }
+        if p > 255
+        {
+            p = 255
+        }
+        r> p
+    }
+    if strlib.Index(t, ".") >= 0
+    {
+        val v := strlib.ToFloat(t)
+        val mut p := i64(v * 255.0 + 0.5)
+        if p < 0
+        {
+            p = 0
+        }
+        if p > 255
+        {
+            p = 255
+        }
+        r> p
+    }
+    r> strlib.ToInt(t)
+}

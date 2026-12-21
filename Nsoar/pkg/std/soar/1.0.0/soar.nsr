@@ -14,8 +14,8 @@ package soar
 //
 // 文件划分（同包多文件；标准库预编译把同目录全部 .nsr 合并为包 soar）：
 //   platform.nsr    平台 intrinsic 声明（私有：窗口/事件/剪贴板/像素提交）
-//   geometry.nsr    Point / Size / Rect / Insets / Alignment
-//   color.nsr       Color / Paint
+//   geometry.nsr    re-export：类型别名 → 子包 `soar/geom`
+//   color.nsr       re-export：类型别名 → 标准库顶层包 `color`（Color 实现已升顶层）
 //   image.nsr       Image 位图与像素操作
 //   font.nsr        内置位图字体、字形度量（TTF 后续）
 //   canvas.nsr      Canvas 2D 光栅化（矩形/圆角/圆/线/多边形/路径/文本/图像/裁剪）

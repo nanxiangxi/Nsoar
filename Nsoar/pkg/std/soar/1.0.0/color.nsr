@@ -1,15 +1,16 @@
 package soar
 
-impt ccol "soar/color"
+impt ccol "color"
 
-// color.nsr —— 颜色类型（**实现已拆到子包 `soar/color`**）
+// color.nsr —— 颜色类型（**实现已拆到标准库顶层包 `color`**）
 //
-// 子包 `soar/color` 是独立可用的颜色库（`impt "soar/color"`）；这里把它
-// 重新导出给 `impt "soar"` 的总库用户：类型别名 + 同名函数转发。
+// `color` 是标准库顶层包（`impt "color"`，与 `fmt`/`math` 同级）——它不依赖
+// GUI，任何程序都能直接用（颜色/HSL/HSV/hex/对比度等，见 `color` 包）。
+// 这里把它重新导出给 `impt "soar"` 的总库用户：类型别名 + 同名转发。
 // 别名可互换（静态方法 / 实例方法 / 字段访问都走同一个类型）。
 type Color ccol.Color
 
-// ClampU8 转发子包的 v → u8 饱和转换（下划线私有名跨包不可见 → 导出后转发）。
+// ClampU8 转发（下划线私有名跨包不可见 → 导出后转发）。
 fn ClampU8(v i64) : u8
 {
     r> ccol.ClampU8(v)

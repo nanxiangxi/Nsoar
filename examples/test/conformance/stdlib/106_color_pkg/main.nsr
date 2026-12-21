@@ -1,0 +1,63 @@
+// 设计来源: docs/语言文档/06_标准库/README.md（颜色库）+ 03_能力矩阵（颜色）
+// 设计要求: 颜色是**标准库顶层包** `color`（不依赖 GUI，与 fmt/math 同级）——
+//           Color 是 sRGB 非预乘 u8 四元组，除 RGB/RGBA 之外还提供
+//           HSL/HSV、hex/字符串解析、亮度/对比度、插值与混合模式。
+// 判定点: RGB/RGBA 构造与分量；Hex/ParseColor 解析；ToHSL/FromHSL 往返一致；
+//         Lighten/Darken/Rotate 在 HSL 空间；Mix 线性插值；ToHex/ToRGBAHex；
+//         ToU32/FromU32 往返；Luminance/Contrast（WCAG）；Screen/Multiply；
+//         Distance；命名色（Red/Green/Blue/White/Black/Gray…）
+// 回归点: 此前 Color 只在 soar 子包里、只有 RGB/RGBA/White/Black/Transparent/
+//         WithAlpha/Blend/Over —— 没有 HSL、没有 hex、没有亮度对比度，且必须
+//         `impt "soar"` 才能拿到（做纯数据的颜色计算也要拖进整个 GUI 库）。
+package main
+
+impt "fmt"
+impt "color"
+
+fn b2s(b bool) : string
+{
+    if b
+    {
+        r> "1"
+    }
+    r> "0"
+}
+
+fn main()
+{
+    // 1) 构造与分量
+    val c := color.Color.RGB(255, 128, 0)
+    fmt.Println(fmt.ToString(c.R()) + "," + fmt.ToString(c.G()) + "," + fmt.ToString(c.B()) + "," + fmt.ToString(c.A()))
+    fmt.Println(b2s(c.IsOpaque()) + b2s(color.Color.Transparent().IsTransparent()))
+    // 2) hex 编码 / 解析
+    fmt.Println(c.ToHex())
+    fmt.Println(c.WithAlpha(128).ToRGBAHex())
+    fmt.Println(color.ParseColor("#112233").ToHex())
+    fmt.Println(color.ParseColor("#f00").ToHex())
+    fmt.Println(color.ParseColor("rgb(255 0 0 / 50%)").ToRGBAHex())
+    fmt.Println(color.ParseColor("white").ToHex() + " " + color.ParseColor("black").ToHex())
+    // 3) HSL / HSV 往返
+    val h, s, l := c.ToHSL()
+    fmt.Println(fmt.ToString(i64(h + 0.5)) + " " + fmt.ToString(i64(s * 100.0 + 0.5)) + " " + fmt.ToString(i64(l * 100.0 + 0.5)))
+    fmt.Println(color.Color.FromHSL(h, s, l).ToHex())
+    val vh, vs, vv := c.ToHSV()
+    fmt.Println(fmt.ToString(i64(vh + 0.5)) + " " + fmt.ToString(i64(vs * 100.0 + 0.5)) + " " + fmt.ToString(i64(vv * 100.0 + 0.5)))
+    fmt.Println(color.Color.FromHSV(vh, vs, vv).ToHex())
+    // 4) HSL 调节
+    fmt.Println(c.Lighten(0.2).ToHex())
+    fmt.Println(c.Darken(0.2).ToHex())
+    fmt.Println(c.Rotate(180.0).ToHex())
+    // 5) 插值与混合模式
+    fmt.Println(c.Mix(color.Color.Blue(), 0.5).ToHex())
+    fmt.Println(c.Screen(color.Color.Gray(64)).ToHex())
+    fmt.Println(c.Multiply(color.Color.White()).ToHex())
+    // 6) 亮度 / 对比度（WCAG）
+    fmt.Println(fmt.ToString(i64(c.Luminance() * 1000.0 + 0.5)))
+    fmt.Println(fmt.ToString(i64(c.Contrast(color.Color.White()) * 100.0 + 0.5)))
+    // 7) 整数打包往返
+    fmt.Println(b2s(c.ToU32() == 0xff8000ff))
+    fmt.Println(b2s(color.Color.FromU32(0xff8000).Equals(c)))
+    // 8) 距离 / 命名色
+    fmt.Println(fmt.ToString(color.Color.Red().Distance(color.Color.Red())))
+    fmt.Println(color.Color.Gray(128).ToHex() + " " + color.Color.Red().ToHex())
+}

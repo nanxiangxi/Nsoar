@@ -2,7 +2,7 @@
 title: 标准库
 ---
 
-Nsoar 标准库随编译器分发，共 29 个包，用 `impt` 导入：
+Nsoar 标准库随编译器分发，共 32 个包（含 `soar/css`、`soar/geom` 两个子包），用 `impt` 导入：
 
 ```nsr
 impt "fmt"
@@ -27,6 +27,7 @@ impt "json"
 | [net](net.html) | TCP / UDP |
 | [http](http.html) | HTTP 客户端与服务端 |
 | [sync](sync.html) | 并发同步：`Mutex` / `Atomic` / `WaitGroup` / `Semaphore` |
+| [color](color.html) | 颜色：RGB/RGBA、HSL/HSV、hex 解析、亮度对比度、混合 |
 
 ## 其他包
 

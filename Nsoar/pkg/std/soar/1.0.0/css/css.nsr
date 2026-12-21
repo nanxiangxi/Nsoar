@@ -1,7 +1,7 @@
 package css
 
 impt "strlib"
-impt "soar/color"
+impt "color"
 
 // ============================================================================
 // css.nsr —— CSS 子集样式表：解析 / 选择器匹配 / 级联（soar GUI v3）
