@@ -23,7 +23,9 @@ import (
 //   - 重绑覆盖仍存活的令牌 → 泄漏（L1）；
 //   - 消费后被再次借用/消费 → 悬垂（L2）；
 //   - 借用值被作为拥有型实参交出 → 悬垂（L3）；
-//   - 拥有型形参未消费（L4）、返回所有权不一致（L5）按出口检查。
+//   - 拥有型形参未消费（L4）、返回所有权不一致（L5）按出口检查；
+//   - 调用点 ArgOwned 与被调方 Param.Owned 契约不一致/缺失（L6）：把
+//     「翻译器没抄所有权契约 → callSinks 整段跳过（fail-open）」变成编译错误。
 // 字段搬出协议（`r> s.f` = StructGet + 槽置零）把宿主字段的令牌复活到
 // 提取值上，退回/再存都进入同一 live 集合。
 // ============================================================================
@@ -32,7 +34,7 @@ import (
 type LeakViolation struct {
 	Func   string
 	File   string
-	Kind   string // L1 / L4 / L5
+	Kind   string // L1 / L2 / L3 / L4 / L5 / L6
 	Var    string
 	Reason string
 }
@@ -62,6 +64,10 @@ func VerifyLeakClosure(m *nir.Module, markers *semantic.MemoryMarkers,
 		calleeVars := calleeVarSet(mks)
 		out = append(out, verifyFnLeakClosure(m, fn, calleeVars, inherited)...)
 	}
+	// L6：调用点的 `ArgOwned` 必须与被调方 `Param.Owned` 契约**一致**。
+	// 见 verifyCallOwnershipContract。放在按函数遍历之后，因为它需要
+	// 全模块的签名（被调方可能尚未/已翻译）。
+	out = append(out, verifyCallOwnershipContract(m)...)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Func != out[j].Func {
 			return out[i].Func < out[j].Func
@@ -70,6 +76,95 @@ func VerifyLeakClosure(m *nir.Module, markers *semantic.MemoryMarkers,
 	})
 	return out
 }
+
+// verifyCallOwnershipContract L6：调用点 ArgOwned 与被调方 Param.Owned 交叉核对。
+//
+// 为什么要有它：`ArgOwned` 是翻译器从被调方的 `Param.Owned` **抄来的**
+// （translator_call.go：`ownedArgs[j] = callee.Params[j].Owned`）。两侧
+// 同源 → 一致是**构造保证**，看起来是一道冗余检查——但它防的是**另一件事**：
+//
+//   - 翻译器若因某种原因**没抄**（被调方还没进 module / 泛型特化名不匹配 /
+//     跨包别名查不到），`ArgOwned` 就是 nil 或长度不符 → `callSinks` 里的
+//     `len(x.ArgOwned) == len(x.Args)` 守卫**直接失败 → 整个实参循环被跳过**
+//     （fail-open：实参令牌既没被转移也没被消费）。
+//   - 或者抄错（被调方 Owned 与调用方认为的借用/转移不一致）→ 调用方把
+//     借用当拥有型交出（L3 方向）或把拥有型当借用（泄漏方向）。
+//
+// 数据流证明看不见第一类：`ArgOwned` 为 nil 时它只是「没消费」，若该值
+// 恰好另有归宿（例如绑在变量上，出口 drop）就完全不报——那是一个
+// **静默的所有权契约分叉**。这条 L6 把它变成编译错误。
+//
+// 检查两条：
+//   1. 被调方**有拥有型形参**时，`ArgOwned` 长度必须等于 `Args` 长度
+//      （「翻译器漏抄」—— 这才是 fail-open 有后果的形态）；
+//   2. 逐实参：`ArgOwned[i]` 必须等于被调方第 i 物理形参的 `Owned`。
+//
+// 例外（无法对齐的调用形态，不检查）：
+//   - 被调方不在 module（内部原语/预编译/无法解析）：无法核对；
+//   - 物理实参比形参多/少（多返回值 sret 前置 `__retptr`：这种调用的
+//     `Args` 已被翻译器在前面插了 retPtr，`ArgOwned` 同长 → 仍可对齐；
+//     长度不等就跳过）；
+//   - 被调方**没有任何 Owned 形参**（全标量/只读）：`ArgOwned` 缺失无后果
+//     （`callSinks` 的实参转移循环对「全 false」与「nil」等价），不报。
+//     ——编译器合成调用（`error_to_string(i16)`）就属此类。
+func verifyCallOwnershipContract(m *nir.Module) []LeakViolation {
+	var out []LeakViolation
+	for _, fn := range m.Functions {
+		if fn == nil || len(fn.Blocks) == 0 {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, inst := range b.Instrs {
+				call, ok := inst.(*nir.CallInst)
+				if !ok || call == nil {
+					continue
+				}
+				callee := m.GetFunction(call.Func)
+				if callee == nil || len(callee.Params) == 0 {
+					continue
+				}
+				if len(call.Args) != len(callee.Params) {
+					continue // 形态对不上（sret/变参/未对齐），不在此核对
+				}
+				calleeOwnsAny := false
+				for _, p := range callee.Params {
+					if p.Owned {
+						calleeOwnsAny = true
+						break
+					}
+				}
+				if len(call.ArgOwned) != len(call.Args) {
+					if !calleeOwnsAny {
+						continue // 被调方没有拥有型形参 → nil 与全 false 等价，无 fail-open
+					}
+					// 翻译器没抄所有权契约（fail-open 隐患）
+					out = append(out, LeakViolation{
+						Func: fn.Name, File: fn.File, Kind: "L6",
+						Var: call.Func,
+						Reason: fmt.Sprintf("调用 %s 的实参所有权契约缺失（ArgOwned len=%d ≠ Args len=%d）"+
+							"：翻译器没有从被调方 Param.Owned 抄过来 → 实参转移判定会被整段跳过（fail-open）",
+							call.Func, len(call.ArgOwned), len(call.Args)),
+					})
+					continue
+				}
+				for i, owned := range call.ArgOwned {
+					want := callee.Params[i].Owned
+					if owned != want {
+						out = append(out, LeakViolation{
+							Func: fn.Name, File: fn.File, Kind: "L6",
+							Var: call.Func,
+							Reason: fmt.Sprintf("调用 %s 第 %d 个实参所有权契约分叉（ArgOwned=%v，被调方 Param.Owned=%v）"+
+								"：两侧效果判定不一致 → 调用方按借用传、被调方当拥有型释放（悬垂方向）或反之（泄漏方向）",
+								call.Func, i, owned, want),
+						})
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
 
 // markerIndex 按函数名分组语义 marker（主表 + 泛型特化附加表）。
 func markerIndex(markers *semantic.MemoryMarkers, extra []*semantic.MemoryMarkers) map[string][]*semantic.NodeMarker {

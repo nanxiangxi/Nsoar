@@ -1,0 +1,20 @@
+// 设计来源: docs/语言文档/07_包与模块/README.md §3.2（别名导入）
+// 设计要求: 用**别名**导入一个包（`impt cl "pkgwrap/lib"`）后再次转发它的
+//           函数，被调方的 `mut []T` 形参依然得到正确的实参 ABI。
+// 判定点: lib.ParseCss 内的 Fill(props) 把 mut []string 传给同包函数；
+//         调用链 wrap.ParseCss → lib.ParseCss 跨包转发后仍正常（不崩）；
+//         输出 "2"（props = ["v", "abc"]）。
+// 回归点: ①`mutParamFlags` 缺「规范包名 → 别名」反查 → mut 形参被当普通
+//         形参传值，而被调方签名多了 `__cell` 伴生形参 → ABI 不匹配 → 段错误；
+//         ②`cellEnabledFor` 只在被调方翻译时登记，跨包时表为空 → 调用点漏发
+//         `__cell` 实参（同为 ABI 不匹配）。
+package main
+
+impt "fmt"
+impt "pkgwrap/wrap"
+
+fn main()
+{
+    val sh := wrap.ParseCss("abc")
+    fmt.Println(fmt.ToString(sh.props.len()))
+}

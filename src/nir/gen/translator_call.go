@@ -104,8 +104,11 @@ func (t *Translator) cloneCrossBoundary(block *nir.BasicBlock, recvType string, 
 	// 带用户析构的类型（sync.* 句柄包装）：用户 fn clone 复制独立所有权。
 	if cloner := t.userCloneFn(recvType); cloner != "" {
 		vr := &nir.VirtualRegister{ID: t.builder.NewVR()}
+		// S8-A：合成调用也要抄所有权契约（否则 L6 报「契约缺失」，
+		// 且 callSinks 会跳过实参转移判定）。
 		block.AddInst(&nir.CallInst{Result: vr, Func: cloner,
-			Args: []nir.Value{val}, RetType: "i8*"})
+			Args: []nir.Value{val}, RetType: "i8*",
+			ArgOwned: t.ownedArgsFor(cloner, 1)})
 		return vr
 	}
 	if strings.HasPrefix(recvType, "shared_") {
@@ -1590,13 +1593,23 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 		} else if isType {
 			// 静态方法调用：Point.new()；包内结构体常写短名 → 解析包限定注册名。
 			// 泛型类型：`lib.Box<int>.New` / `Pair<int,string>.new` → 特化后按 NIR 后缀命名。
-			if baseName, typeArgs := parseGenericName(leftName); len(typeArgs) > 0 {
+			//
+			// **类型别名**：`type Color nested.Color` 后写 `pk.Color.RGB(...)`：
+			// 方法实际登记在**目标类型**上（`nested.Color.RGB`，typeNames 里
+			// `pk.Color → nested.Color` 有映射）。直接拿 `pk.Color.RGB` 查
+			// 函数会落空 → 返回类型退化成 void（`alloca void` 非法 IR）。
+			// 先把别名归一到目标类型再拼方法名。
+			staticType := leftName
+			if mapped, ok := t.typeNames[leftName]; ok && mapped != "" && mapped != leftName {
+				staticType = mapped
+			}
+			if baseName, typeArgs := parseGenericName(staticType); len(typeArgs) > 0 {
 				baseName = t.resolveGenericBase(baseName)
 				t.specializeStruct(baseName, typeArgs)
 				t.specializeGenericImplMethod(baseName, typeArgs, rightName)
 				funcName = baseName + "_" + t.genericInstanceSuffix(typeArgs) + "." + rightName
 			} else {
-				funcName = t.resolveQualifiedFunc(leftName + "." + rightName)
+				funcName = t.resolveQualifiedFunc(staticType + "." + rightName)
 			}
 		} else {
 			// 检查是否是泛型类型的静态方法调用
@@ -2556,17 +2569,7 @@ func (t *Translator) translateCall(fn *nir.Function, block *nir.BasicBlock, expr
 	// S8-A：把被调方的形参所有权契约抄到调用点（物理实参口径）。
 	// 验证器据此判断哪些实参是转移、哪些是借用——不靠标记、不靠调用方
 	// 自己再推一遍效果表。
-	callee := multiTarget
-	if callee == nil {
-		callee = t.module.GetFunction(funcName)
-	}
-	if callee != nil && len(callee.Params) == len(args) {
-		ownedArgs := make([]bool, len(args))
-		for j := range args {
-			ownedArgs[j] = callee.Params[j].Owned
-		}
-		call.ArgOwned = ownedArgs
-	}
+	call.ArgOwned = t.ownedArgsFor(call.Func, len(args))
 	block.AddInst(call)
 	t.stampLastCall(block)
 
@@ -2652,26 +2655,72 @@ type readonlyTemp struct {
 	release bool
 }
 
+// ownedArgsFor 从被调方签名抄「实参所有权契约」（S8-A `CallInst.ArgOwned`）。
+//
+// 所有**调用点**（含编译器合成的用户 clone/drop 调用）都必须走这里，
+// 否则 `callSinks` 里 `len(ArgOwned) == len(Args)` 的守卫会让实参所有权
+// 循环整段跳过（fail-open）→ S8 的 L6 交叉核对会报「契约缺失」。
+//
+// 返回 nil = 被调方不可解析（内部原语/预编译）或形态不对齐（sret/变参）：
+// 此时 L6 不做核对（无法对齐）。
+func (t *Translator) ownedArgsFor(funcName string, nargs int) []bool {
+	fn := t.module.GetFunction(funcName)
+	if fn == nil || len(fn.Params) != nargs || nargs == 0 {
+		return nil
+	}
+	owned := make([]bool, nargs)
+	for j := range owned {
+		owned[j] = fn.Params[j].Owned
+	}
+	return owned
+}
+
 // cellEnabledFor 被调方的第 i 个源码形参是否带「身份单元伴生参数」。
 //
 // 与 directArrByFunc 的查找同构：先按特化后函数名精确查，查不到再按
 // `名字__` 前缀找特化实例（实参循环早于 specializaFunction 的遗留路径）。
 func (t *Translator) cellEnabledFor(funcName string, i int) bool {
-	if t.cellByFunc == nil {
-		return false
-	}
-	if ca := t.cellByFunc[funcName]; ca != nil {
-		_, ok := ca[i]
-		return ok
-	}
-	prefix := funcName + "__"
-	for k, v := range t.cellByFunc {
-		if strings.HasPrefix(k, prefix) {
-			_, ok := v[i]
+	if t.cellByFunc != nil {
+		if ca := t.cellByFunc[funcName]; ca != nil {
+			_, ok := ca[i]
 			return ok
+		}
+		prefix := funcName + "__"
+		for k, v := range t.cellByFunc {
+			if strings.HasPrefix(k, prefix) {
+				_, ok := v[i]
+				return ok
+			}
+		}
+	}
+	// **跨包回退**：`cellByFunc` 只在**被调方翻译时**（translateFunction）登记，
+	// 而 `loadPackage` 是「注册签名 → 翻译包体」两步，主程序翻译可能先于
+	// 被调方包体的翻译执行 → 此时表里还没有该函数 → 调用点漏发 `__cell`
+	// 实参，而被调方签名多一个 i8* 形参 → ABI 不匹配 → 段错误（实测
+	// `lib.Fill(mut props []string)` 被 `lib.ParseCss` 内部调用、再被另一个
+	// 包的 wrapper 间接调用时崩溃）。
+	//
+	// 回退查 module 里**已注册的签名**：`mut []T` 形参后面紧跟它的伴生参数
+	// （`Param.CellFor == 形参名`）。签名在注册阶段就定了，与函数体翻译无关。
+	if fn := t.module.GetFunction(funcName); fn != nil {
+		idx := i + selfParamCount(fn) // 源码形参 i → 物理形参下标
+		if idx >= 0 && idx+1 < len(fn.Params) &&
+			fn.Params[idx+1].CellFor == fn.Params[idx].Name {
+			return true
 		}
 	}
 	return false
+}
+
+// selfParamCount 该函数签名前面是否有接收者形参（0 或 1）。
+func selfParamCount(fn *nir.Function) int {
+	if fn == nil || len(fn.Params) == 0 {
+		return 0
+	}
+	if fn.Params[0].Name == "self" {
+		return 1
+	}
+	return 0
 }
 
 // emitMutCellArg 为 `mut []T` 形参生成身份单元实参（MAL §3.2 + §3.7.4）。

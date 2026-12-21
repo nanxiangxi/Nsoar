@@ -248,6 +248,26 @@ func (a *Analyzer) isReadOnlyParam(funcName string, index int) bool {
 		return eff
 	}
 	effects, ok := a.paramEffects[funcName]
+	if !ok {
+		// 导入别名落空时的反向归一：`paramEffects` 的键是**可见名**（`impt ccss
+		// "soar/css"` → `ccss.CssMatchSel`），而 NIR 翻译器在调用点用**规范包名**
+		// （`css.CssMatchSel`）查 → 落空 → 只读形参被当成拥有型（S8-A 报
+		// L4/L2/L3，真实悬垂风险方向）。
+		//
+		// 只在原键查不到时做（正常包名直接命中，不受影响）。
+		if i := strings.IndexByte(funcName, '.'); i > 0 {
+			prefix := funcName[:i]
+			for alias, canon := range a.pkgAliasCanon {
+				if canon != prefix {
+					continue
+				}
+				if effs, has := a.paramEffects[alias+funcName[i:]]; has {
+					effects, ok = effs, true
+					break
+				}
+			}
+		}
+	}
 	if !ok && a.currentPkg != "" {
 		// 包内以未限定名调用同包函数（`NextId(xs)`）：效果表以限定名
 		// （`store.NextId`）登记，这里补一次前限定名查找，否则同包调用会被
@@ -340,6 +360,22 @@ func (a *Analyzer) mutParamFlags(funcName string) ([]bool, bool) {
 	}
 	if flags, ok := lookupQualified(a.mutParams, funcName); ok {
 		return flags, true
+	}
+	// 导入别名反向归一（与 isReadOnlyParam 同因）：`mutParams` 的键用**可见名**
+	// （`impt cl "sottest/lib"` → `cl.Fill`），而 NIR 调用点传规范包名
+	// （`lib.Fill`）→ 落空 → `mut` 形参被当普通形参（按值传）→ 被调方签名
+	// 多一个 `__cell` 伴生参数 → ABI 不匹配 → 段错误（实测 mut []string 形参
+	// 被跨包 wrapper 间接调用时崩溃）。
+	if i := strings.IndexByte(funcName, '.'); i > 0 {
+		prefix := funcName[:i]
+		for alias, canon := range a.pkgAliasCanon {
+			if canon != prefix {
+				continue
+			}
+			if f, ok := a.mutParams[alias+funcName[i:]]; ok {
+				return f, true
+			}
+		}
 	}
 	return nil, false
 }

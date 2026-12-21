@@ -28,7 +28,8 @@ func (t *Translator) emitCaptureSlotDrop(entry *nir.BasicBlock, objVR nir.Value,
 	// 带用户析构的捕获（sync.* 句柄包装，已晋升为堆本体）：
 	// 调用户析构释放句柄，再释放本体（析构不 free 本体）
 	if dropper := t.userDropperOf(typ); dropper != "" {
-		entry.AddInst(&nir.CallInst{Func: dropper, Args: []nir.Value{slot}, RetType: "void"})
+		entry.AddInst(&nir.CallInst{Func: dropper, Args: []nir.Value{slot}, RetType: "void",
+			ArgOwned: t.ownedArgsFor(dropper, 1)})
 		entry.AddInst(&nir.CallInst{Func: "nsoar_free_body", Args: []nir.Value{slot}, RetType: "void"})
 		return
 	}

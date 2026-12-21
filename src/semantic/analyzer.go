@@ -102,6 +102,14 @@ type Analyzer struct {
 	// 参数效果分析（只读参数不转移所有权）
 	fnAsts       map[string]*fnEntry      // 函数限定名 → AST
 	paramEffects map[string][]ParamEffect // 函数限定名 → 每个参数的效果
+	// pkgAliasCanon 导入别名（可见名）→ 规范包名（如 `impt ccss "soar/css"`
+	// 时 ccss → css）。
+	//
+	// fnAsts / paramEffects 的键用**可见名**（`ccss.CssMatchSel`），而 NIR
+	// 翻译器在调用点用**规范包名**（`css.CssMatchSel`）查效果表 → 落空 →
+	// 只读形参被当拥有型（S8-A 报 L4/L2/L3，真实悬垂风险方向）。这里记下
+	// 映射，isReadOnlyParam / resolveCallee 查表前先把前缀归一成规范名。
+	pkgAliasCanon map[string]string
 	// 泛型特化代价：特化函数体分析时参数/返回类型的具体化不改变参数效果，
 	// 效果表只按泛型定义名（源码名）登记。此字段在特化分析期间指向源码名，
 	// 使只读/逃逸判定与调用点保持一致（否则特化名查不到效果表 → 一律按

@@ -1,0 +1,8 @@
+package wrap
+
+impt cl "pkgwrap/lib"
+
+fn ParseCss(s string) : cl.Sheet
+{
+    r> cl.ParseCss(s)
+}

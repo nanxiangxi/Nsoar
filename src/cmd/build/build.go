@@ -1646,6 +1646,50 @@ func compileProgram(program *parser.Program, parseErrCount int, filePath, output
 	nir3 := niropt.Optimize(nir2)
 	progressf("  NIR3: %d 个函数\n", len(nir3.Functions))
 
+	// S8-A′：**优化后**再证一次泄漏闭合（交付给降级/代码生成的就是 nir3）。
+	//
+	// 上面的 VerifyLeakClosure 跑在 nir2（注入后、**优化前**）。Optimize 会
+	// 内联（inlineCalls）、循环合并（mergeFillLoops/mergeAppendLoops）、
+	// 删指令（DCE）、CSE val_ref、尾调用标记……其中任何一步都可能让
+	// 「nir2 上闭合的令牌」在 nir3 上不再闭合（例如内联把被调方的 drop 搬进
+	// 调用方、DCE 删掉一个 Def 无人用的 drop 指令、合并把 push 循环换成一次
+	// runtime 调用）。
+	//
+	// 只在 nir2 上证明 = 证明的是「不是交付的那份程序」。这里对 nir3 再跑
+	// 同一套必须性活性检查：两种可能的产出都是错——真泄漏（必须报错）
+	// 或误报（说明 Optimize 不保所有权语义，必须修 Optimize）。
+	//
+	// 模式**跟随 NSOAR_LEAK_PROOF**（strict/report/0），与 nir2 同口径；
+	// NSOAR_LEAK_PROOF_NIR3 可单独覆盖（=0 关闭）。
+	if env := os.Getenv("NSOAR_LEAK_PROOF_NIR3"); env != "0" {
+		mode := env
+		if mode == "" {
+			mode = os.Getenv("NSOAR_LEAK_PROOF")
+			if mode == "" {
+				mode = "strict"
+			}
+		}
+		if mode != "0" && mode != "off" {
+			inheritedFn3 := func(name string) bool { return analyzer != nil && analyzer.IsFuncInherited(name) }
+			if vs := niropt.VerifyLeakClosure(nir3, markers, specMarkers, inheritedFn3); len(vs) > 0 {
+				if mode == "strict" {
+					var sb strings.Builder
+					sb.WriteString("编译期泄漏闭合证明失败（S8-A′：优化后 NIR3 上证不出归宿）：")
+					for _, v := range vs {
+						sb.WriteString("\n  " + v.String())
+					}
+					return nil, fmt.Errorf("%s", sb.String())
+				}
+				fmt.Fprintf(os.Stderr, "[leak-proof-nir3] %d 项拥有型令牌未闭合\n", len(vs))
+				if os.Getenv("NSOAR_LEAK_PROOF_DETAIL") != "" {
+					for _, v := range vs {
+						fmt.Fprintf(os.Stderr, "  %s\n", v.String())
+					}
+				}
+			}
+		}
+	}
+
 	// MAL §9.5：尾段移交 / 无洞证明（纯静态，零运行时代码）。
 	// 默认强制；NSOAR_TAIL_VERIFY=report 只报告，=0 关闭（调试回滚）。
 	if env := os.Getenv("NSOAR_TAIL_VERIFY"); env != "0" {

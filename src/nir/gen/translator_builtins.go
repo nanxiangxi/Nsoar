@@ -386,7 +386,8 @@ func (t *Translator) inferCallReturnType(expr *parser.CallExpr) string {
 		}
 	} else if infix, ok := expr.Func.(*parser.InfixExpr); ok && infix.Operator == "." {
 		// 解析完整的点分隔名称
-		fullName := resolveInfixName(infix)
+		// 注意：完整的点分隔名（resolveInfixName）不再直接使用——静态方法分支要先把
+		// 类型别名的左侧归一化（别名 → 目标类型）再拼方法名，见下方。
 		rightName := ""
 		if right, ok := infix.Right.(*parser.Identifier); ok {
 			rightName = right.Value
@@ -620,7 +621,16 @@ func (t *Translator) inferCallReturnType(expr *parser.CallExpr) string {
 			}
 		} else {
 			// 检查是否是泛型类型的静态方法调用
-			baseName, typeArgs := parseGenericName(leftName)
+			//
+			// 类型别名：`type Color nested.Color` 后 `pk.Color.RGB(...)`
+			// 的方法登记在**目标类型**上（`nested.Color.RGB`）。用别名拼
+			// `pk.Color.RGB` 查不到 → 返回类型退化成 void（非法 IR）。
+			// 与 translateCall 的静态方法分支同源：先归一别名。
+			staticType := leftName
+			if mapped, ok := t.typeNames[leftName]; ok && mapped != "" && mapped != leftName {
+				staticType = mapped
+			}
+			baseName, typeArgs := parseGenericName(staticType)
 			if len(typeArgs) > 0 {
 				specializedName := baseName + "_" + t.genericInstanceSuffix(typeArgs)
 				funcName = specializedName + "." + rightName
@@ -630,7 +640,7 @@ func (t *Translator) inferCallReturnType(expr *parser.CallExpr) string {
 					t.specializeGenericImplMethod(baseName, typeArgs, rightName)
 				}
 			} else {
-				funcName = t.resolveQualifiedFunc(fullName)
+				funcName = t.resolveQualifiedFunc(staticType + "." + rightName)
 			}
 		}
 	}

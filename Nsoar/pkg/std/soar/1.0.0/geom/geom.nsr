@@ -1,0 +1,112 @@
+package geom
+
+// ============================================================================
+// geometry.nsr —— 几何类型（M1）
+//
+//   Point / Size / Rect / Insets
+//   Rect：Right / Bottom / CenterX / CenterY / Contains / Offset / Inset
+//   包级：Intersect（矩形求交）、RectOf（构造便利）
+// 坐标单位为逻辑像素（f64）。
+// ============================================================================
+
+struct Point
+{
+    x f64
+    y f64
+}
+
+struct Size
+{
+    w f64
+    h f64
+}
+
+struct Rect
+{
+    x f64
+    y f64
+    w f64
+    h f64
+}
+
+struct Insets
+{
+    left f64
+    top f64
+    right f64
+    bottom f64
+}
+
+// RectOf 构造矩形（f64 坐标）。
+fn RectOf(x f64, y f64, w f64, h f64) : Rect
+{
+    r> Rect { x: x, y: y, w: w, h: h }
+}
+
+impl Rect
+{
+    fn self Right() : f64
+    {
+        r> self.x + self.w
+    }
+
+    fn self Bottom() : f64
+    {
+        r> self.y + self.h
+    }
+
+    fn self CenterX() : f64
+    {
+        r> self.x + self.w * 0.5
+    }
+
+    fn self CenterY() : f64
+    {
+        r> self.y + self.h * 0.5
+    }
+
+    fn self Contains(px f64, py f64) : bool
+    {
+        r> px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+    }
+
+    fn self Offset(dx f64, dy f64) : Rect
+    {
+        r> Rect { x: self.x + dx, y: self.y + dy, w: self.w, h: self.h }
+    }
+
+    fn self Inset(ins Insets) : Rect
+    {
+        r> Rect { x: self.x + ins.left, y: self.y + ins.top, w: self.w - ins.left - ins.right, h: self.h - ins.top - ins.bottom }
+    }
+}
+
+// Intersect 返回两矩形的交集；无交集时宽高为 0。
+fn Intersect(a Rect, b Rect) : Rect
+{
+    val mut x := a.x
+    if b.x > x
+    {
+        x = b.x
+    }
+    val mut y := a.y
+    if b.y > y
+    {
+        y = b.y
+    }
+    val mut rx := a.x + a.w
+    if b.x + b.w < rx
+    {
+        rx = b.x + b.w
+    }
+    val mut by := a.y + a.h
+    if b.y + b.h < by
+    {
+        by = b.y + b.h
+    }
+    if rx <= x || by <= y
+    {
+        r> Rect { x: x, y: y, w: 0.0, h: 0.0 }
+    }
+    r> Rect { x: x, y: y, w: rx - x, h: by - y }
+}

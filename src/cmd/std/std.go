@@ -227,6 +227,11 @@ func findStdlibDir() string {
 }
 
 // collectPackages 收集标准库包目录（每个子目录一个包）。
+//
+// 同时收集**标准库子包**：`pkg/std/<包>/<版本>/<子路径>/` 这类带 .nsr 的
+// 子目录也是一个包（导入写作 `impt "soar/css"`，包名 = 子路径末段）。
+// 这样标准库可以按功能拆成可独立引入的子库，用户既能用总库也能只拉子库。
+// 子包的产物路径是 lib/<包>/<子路径>/lib<子包名>.a，与顶层包不冲突。
 func collectPackages(stdlibDir string) []string {
 	entries, err := os.ReadDir(stdlibDir)
 	if err != nil {
@@ -234,11 +239,63 @@ func collectPackages(stdlibDir string) []string {
 	}
 	var packages []string
 	for _, e := range entries {
-		if e.IsDir() && e.Name() != "cache" {
-			packages = append(packages, filepath.Join(stdlibDir, e.Name()))
+		if !e.IsDir() || e.Name() == "cache" {
+			continue
 		}
+		root := filepath.Join(stdlibDir, e.Name())
+		packages = append(packages, root)
+		// 子包：在包的内容目录（有版本子目录就进版本目录）下找子目录。
+		content := root
+		if subs, err := os.ReadDir(root); err == nil {
+			for _, se := range subs {
+				if se.IsDir() && isVersionDirName(se.Name()) {
+					content = filepath.Join(root, se.Name())
+					break
+				}
+			}
+		}
+		packages = append(packages, collectSubPackages(content, "")...)
 	}
 	return packages
+}
+
+// collectSubPackages 递归收集内容目录下的子包（含 .nsr 的子目录）。
+func collectSubPackages(dir, rel string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		sub := filepath.Join(dir, e.Name())
+		subRel := e.Name()
+		if rel != "" {
+			subRel = rel + "/" + e.Name()
+		}
+		if hasNsrDirect(sub) {
+			out = append(out, sub)
+			continue
+		}
+		out = append(out, collectSubPackages(sub, subRel)...)
+	}
+	return out
+}
+
+// hasNsrDirect 目录自身（不递归）是否有 .nsr 文件。
+func hasNsrDirect(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".nsr") {
+			return true
+		}
+	}
+	return false
 }
 
 // collectNsrFiles 收集目录中的 .nsr 文件。

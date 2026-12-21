@@ -1,0 +1,19 @@
+package lib
+
+struct Sheet
+{
+    props []string
+}
+
+fn Fill(mut props []string)
+{
+    props.push("v")
+}
+
+fn ParseCss(s string) : Sheet
+{
+    val mut props []string = []
+    Fill(props)
+    props.push(s)
+    r> Sheet { props: props }
+}

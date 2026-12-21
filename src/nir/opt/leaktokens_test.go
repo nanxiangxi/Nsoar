@@ -772,3 +772,59 @@ func TestLeakFlowStringConcatIntoArrayInLoop(t *testing.T) {
 		}
 	}
 }
+
+// L6：ArgOwned 与被调方 Param.Owned 交叉核对。
+// 翻译器「漏抄」ArgOwned（nil / 长度不符）或抄错（借用 ↔ 拥有型分叉）
+// 都要报 L6——`callSinks` 里 `len(ArgOwned) == len(Args)` 的守卫会让整个
+// 实参所有权循环被跳过（fail-open：令牌既没转移也没消费）。
+func TestLeakClosureArgOwnedContract(t *testing.T) {
+	mk := func(argOwned []bool) (*nir.Module, *nir.Function) {
+		callee := nir.NewFunction("g", "void")
+		callee.AddParam("ys", "[]i64")
+		callee.Params[0].Owned = true
+		b0 := callee.NewBlock("entry")
+		// 被调方自己消费拥有型形参（否则会有 L4 干扰）
+		pv := &nir.VirtualRegister{ID: 1}
+		b0.AddInst(&nir.ValRefInst{Result: pv, Name: "ys", Typ: "[]i64"})
+		b0.AddInst(&nir.DropInst{Val: &nir.VarRef{Name: "ys"}, VarName: "ys", Kind: "array"})
+		b0.SetTerminator(&nir.ReturnInst{})
+
+		fn := nir.NewFunction("f", "void")
+		b := fn.NewBlock("entry")
+		vr := &nir.VirtualRegister{ID: 2}
+		b.AddInst(&nir.ArrNewInst{Result: vr, ElemType: "i64", Size: &nir.ConstInt{Val: 2}})
+		b.AddInst(&nir.CallInst{Func: "g", Args: []nir.Value{vr}, RetType: "void", ArgOwned: argOwned})
+		b.SetTerminator(&nir.ReturnInst{})
+
+		m := newLeakTestModule(fn)
+		m.AddFunction(callee)
+		return m, fn
+	}
+
+	// 契约一致（ArgOwned=[true] 且被调方 Owned=true）→ 无 L6
+	if vs := VerifyLeakClosure(func() *nir.Module { m, _ := mk([]bool{true}); return m }(), nil, nil, nil); len(vs) != 0 {
+		t.Fatalf("契约一致不应报错：%v", vs)
+	}
+	// 漏抄（nil）→ L6
+	m, _ := mk(nil)
+	found := false
+	for _, v := range VerifyLeakClosure(m, nil, nil, nil) {
+		if v.Kind == "L6" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("ArgOwned 缺失应报 L6（fail-open：实参所有权循环被整段跳过）")
+	}
+	// 抄错（false，但被调方 Owned=true）→ L6
+	m2, _ := mk([]bool{false})
+	found = false
+	for _, v := range VerifyLeakClosure(m2, nil, nil, nil) {
+		if v.Kind == "L6" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("ArgOwned 与 Param.Owned 分叉应报 L6")
+	}
+}

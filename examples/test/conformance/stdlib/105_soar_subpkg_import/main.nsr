@@ -1,0 +1,21 @@
+// 设计来源: docs/语言文档/07_包与模块/README.md §3.3（路径解析）+ §6 标准库
+// 设计要求: 标准库可以按功能拆**子包**：`impt "soar/css"` 只拉 CSS 引擎，
+//           不必整包引入 soar；子包名 = 路径末段（css）。
+// 判定点: 单独 `impt "soar/css"` 可编译运行；`css.ParseCss` / `css.ResolveStyleS`
+//         可用；等价地 `impt "soar"` 仍能通过总库 `soar.ParseCss` 用到同一实现
+//         （总库是对子包的 alias 重导出）。
+// 回归点: 此前带斜杠的导入一律走「外部包」→ 报「外部包未在 [dependencies]
+//         声明」；标准库没有子包机制（`soar/*` 全部不可导入）。
+package main
+
+impt "fmt"
+impt "soar/css"
+
+fn main()
+{
+    val sh := css.ParseCss(".b { background-color: #112233; }")
+    val mut sheet := sh
+    fmt.Println(fmt.ToString(sheet.sels.len()))
+    val st := css.ResolveStyleS("div", "", "b", "", css.NewNodeState(), sheet, css.DefaultStyle(), [])
+    fmt.Println(fmt.ToString(i64(st.bg.r)) + "," + fmt.ToString(i64(st.bg.g)) + "," + fmt.ToString(i64(st.bg.b)))
+}

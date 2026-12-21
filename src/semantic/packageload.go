@@ -52,6 +52,15 @@ func (a *Analyzer) loadPackageSymbols(importPath, pkgName string, pos core.Sourc
 	a.inStdlib = resolved.Type == module.PkgStdlib
 	defer func() { a.inStdlib = savedInStdlib }()
 
+	// 导入别名 → 规范包名（`impt ccss "soar/css"` 时 ccss → css）：
+	// fnAsts/paramEffects 的键用可见名，而 NIR 调用点用规范名查效果表。
+	if pkgName != "" && resolved.Name != "" && pkgName != resolved.Name {
+		if a.pkgAliasCanon == nil {
+			a.pkgAliasCanon = make(map[string]string)
+		}
+		a.pkgAliasCanon[pkgName] = resolved.Name
+	}
+
 	// import 环检测必须先于 loaded 检查：加载中的包早已标记 loaded
 	// （A→B→A 时若先查 loaded 会把环静默截断）。按解析后的规范目录判定，
 	// 同一包用不同路径/别名导入也能识别。
@@ -223,6 +232,32 @@ func (a *Analyzer) registerPackageTypeShells(pkgName, canonicalPkg string, files
 	a.st.EnterScope("__pkg_types_" + pkgName)
 	defer a.st.ExitScope()
 
+	// **别名占位**：类型别名的名字必须在结构体字段解析之前就可见。
+	// 否则包内 `type Color color.Color` 之后写 `struct Theme { bg Color }`
+	// 时，字段类型解析（第二轮 collectStructDecl）看不到别名 → 落到导入
+	// 包的短名/报「必须使用包限定名」。主程序是「先 collectTypeAliases
+	// 再注册结构体壳」，包加载路径此前顺序相反（先 shells 后 aliases）。
+	// 这里先登记一个占位符号（Type 稍后由 registerPackageTypeAliases 回填）。
+	for _, f := range files {
+		a.currentPkg, a.currentFile = pkgName, f.path
+		for _, stmt := range f.program.Stmts {
+			ta, ok := stmt.(*parser.TypeAliasStmt)
+			if !ok || ta.Name == nil || ta.Name.Value == "" {
+				continue
+			}
+			if a.st.ResolveInCurrent(ta.Name.Value) != nil {
+				continue
+			}
+			a.st.Define(&Symbol{
+				Name:        ta.Name.Value,
+				Kind:        SymStruct, // 与主程序一致：别名按结构体符号处理
+				ExportLevel: getExportLevel(ta.Name.Value),
+				Pkg:         pkgName,
+				File:        f.path,
+			})
+		}
+	}
+
 	for _, f := range files {
 		a.currentPkg, a.currentFile = pkgName, f.path
 		for _, stmt := range f.program.Stmts {
@@ -277,6 +312,13 @@ func (a *Analyzer) registerPackageTypeShells(pkgName, canonicalPkg string, files
 	}
 
 	// 第二轮：回填字段（此时包内全部类型名已就绪，支持前向引用）
+	//
+	// **别名目标必须在回填字段之前解析**：`type Color color.Color` 的占位
+	// 符号此时 Type 还是 nil，若直接回填字段，`struct Theme { bg Color }`
+	// 会把字段类型解析成 i64（ResolveTypeName 对 Type==nil 的符号返回 nil
+	// → 兜底 I64Type）。主程序是「先 collectTypeAliases 再 collectStmt」，
+	// 包路径必须同样先别名后字段。
+	a.resolvePackageTypeAliasTargets(pkgName, files)
 	for _, f := range files {
 		a.currentPkg, a.currentFile = pkgName, f.path
 		for _, stmt := range f.program.Stmts {
@@ -287,6 +329,52 @@ func (a *Analyzer) registerPackageTypeShells(pkgName, canonicalPkg string, files
 	}
 
 	a.publishPackageTypes(pkgName, canonicalPkg, files)
+}
+
+// resolvePackageTypeAliasTargets 在**当前作用域**（registerPackageTypeShells
+// 的 `__pkg_types_<pkg>` 作用域）里解析包内类型别名的目标类型，回填到
+// 预登记的占位符号上。
+//
+// 占位符号在 registerPackageTypeShells 开头登记（Name+Kind+Pkg+File，
+// Type 为 nil）；这里按「多轮收敛」（别名可引用别名）把 Type 填上。
+// 目标解析失败（未定义/非导出/循环）→ 诊断，占位符号保持 Type==nil
+// （字段回填会把它当 i64 并另报类型错误，与主程序旧行为一致）。
+func (a *Analyzer) resolvePackageTypeAliasTargets(pkgName string, files []packageSourceFile) {
+	type pendingAlias struct {
+		file string
+		stmt *parser.TypeAliasStmt
+	}
+	var pending []pendingAlias
+	for _, f := range files {
+		for _, stmt := range f.program.Stmts {
+			if ta, ok := stmt.(*parser.TypeAliasStmt); ok && ta.Name != nil && ta.Target != nil {
+				pending = append(pending, pendingAlias{file: f.path, stmt: ta})
+			}
+		}
+	}
+	for progress := true; progress && len(pending) > 0; {
+		progress = false
+		var next []pendingAlias
+		for _, p := range pending {
+			a.currentPkg, a.currentFile = pkgName, p.file
+			a.checkPackageDeclName(p.stmt.Name, "类型别名")
+			a.checkTypeAccess(p.stmt.Target.Value, p.stmt.Target.GetPos())
+			target := ResolveTypeName(p.stmt.Target.Value, a.st)
+			if target == nil {
+				next = append(next, p)
+				continue
+			}
+			if sym := a.st.ResolveInCurrent(p.stmt.Name.Value); sym != nil && sym.Type == nil {
+				sym.Type = target
+			}
+			progress = true
+		}
+		pending = next
+	}
+	for _, p := range pending {
+		a.diags.Error(p.stmt.Name.GetPos(), "类型别名 '%s' 的目标类型 '%s' 未定义",
+			p.stmt.Name.Value, p.stmt.Target.Value)
+	}
 }
 
 // declTypeName 返回结构体/枚举声明的类型名（其他声明返回空串）。
@@ -436,9 +524,14 @@ func (a *Analyzer) registerPackageTypeAliases(pkgName string, files []packageSou
 			// 同文件重复类型名报错；同包跨文件的私有同名别名各自解析，
 			// 共享/导出重名由重复声明扫描统一诊断。
 			if prev := a.st.ResolveInCurrent(name); prev != nil {
-				if isTypeSymbolKind(prev.Kind) && prev.File == p.file {
+				if isTypeSymbolKind(prev.Kind) && prev.File == p.file && prev.Type != nil {
+					// 已有**已定型**的同包类型（结构体/枚举壳、另一个别名）→ 重名
 					a.diags.Error(p.stmt.Name.GetPos(),
 						"类型别名名 '%s' 与已定义的类型重名", name)
+				} else if prev.Type == nil && prev.Pkg == pkgName && prev.File == p.file {
+					// 本轮在 registerPackageTypeShells 里立的**占位符号**
+					// （Type 为空）：回填目标类型即可，不算重名。
+					prev.Type = target
 				}
 			} else {
 				a.declareTypeSymbol(&Symbol{

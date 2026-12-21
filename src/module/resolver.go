@@ -122,6 +122,17 @@ func (r *Resolver) resolveDepth(importPath, importerFile string, depth int) (*Re
 	parts := strings.SplitN(canonical, "/", 2)
 	firstSegment := parts[0]
 
+	// 标准库**子包**：`impt "soar/css"` → pkg/std/soar/<version>/css/
+	// （第一个斜杠前是标准库包名）。标准库可以按功能拆子包，用户既能
+	// `impt "soar"` 用总库，也能只拉 `impt "soar/css"` 用独立子库。
+	// 判定放在「内部包」之前：标准库包名不会与项目模块名撞（模块名禁止
+	// 与标准库同名，见 mod 校验）。
+	if pkg, err := r.resolveStdlibSub(canonical, forceVersion); err == nil {
+		pkg.Import = importPath
+		pkg.Canonical = canonical
+		return pkg, nil
+	}
+
 	// 模块名前缀 → 项目内部包
 	if r.Mod != nil && r.Mod.Name != "" && firstSegment == r.Mod.Name {
 		if forceVersion != "" {
@@ -144,6 +155,86 @@ func (r *Resolver) resolveDepth(importPath, importerFile string, depth int) (*Re
 	pkg.Import = importPath
 	pkg.Canonical = canonical
 	return pkg, nil
+}
+
+// resolveStdlibSub 解析标准库**子包**导入（`soar/css`、`soar/canvas` 等）。
+//
+// 布局：pkg/std/<包>/<版本>/<子路径>/
+//   - 首段必须是标准库包名（pkg/std/<首段> 存在）；
+//   - 子路径（可多层）必须在版本目录下存在同名子目录，且该目录有 .nsr；
+//   - 子包名（导入路径末段）= 目录末段（既有包名一致性规则照旧）。
+//
+// 找不到就返回 error，由调用方继续走「内部包 / 外部包」分支——这样
+// 「标准库包名恰好和项目模块名相同」的极端情形仍能回退到内部包解析。
+func (r *Resolver) resolveStdlibSub(importPath, forceVersion string) (*ResolvedPackage, error) {
+	if r.StdlibDir == "" {
+		return nil, fmt.Errorf("未找到标准库目录")
+	}
+	slash := strings.IndexByte(importPath, '/')
+	if slash <= 0 {
+		return nil, fmt.Errorf("不是标准库子包路径")
+	}
+	rootName := importPath[:slash]
+	sub := importPath[slash+1:]
+	pkgBaseDir := filepath.Join(r.StdlibDir, rootName)
+	if !isDir(pkgBaseDir) {
+		return nil, fmt.Errorf("标准库包 '%s' 不存在", rootName)
+	}
+	constraint := Constraint{Kind: ConstraintLatest, Raw: "latest"}
+	if forceVersion != "" {
+		c, err := ParseConstraint(forceVersion)
+		if err != nil {
+			return nil, fmt.Errorf("标准库包 '%s': %v", rootName, err)
+		}
+		constraint = c
+	} else if r.Mod != nil {
+		if c, ok := r.Mod.Dependencies[rootName]; ok {
+			parsed, err := ParseConstraint(c)
+			if err != nil {
+				return nil, fmt.Errorf("标准库包 '%s' 的版本约束非法: %v", rootName, err)
+			}
+			constraint = parsed
+		}
+	}
+	ver, dir, found, err := SelectVersionDir(pkgBaseDir, constraint)
+	if err != nil {
+		return nil, fmt.Errorf("标准库包 '%s': %v", rootName, err)
+	}
+	root := pkgBaseDir
+	versionStr := ""
+	if found {
+		root = dir
+		versionStr = ver.String()
+	}
+	subDir := filepath.Join(root, filepath.FromSlash(sub))
+	if !isDir(subDir) {
+		return nil, fmt.Errorf("标准库子包 '%s' 不存在（查找路径: %s）", importPath, subDir)
+	}
+	if !hasNsrFiles(subDir) {
+		return nil, fmt.Errorf("标准库子包 '%s' 的目录没有 .nsr 文件（%s）", importPath, subDir)
+	}
+	return &ResolvedPackage{
+		Type:    PkgStdlib,
+		Dir:     subDir,
+		BaseDir: pkgBaseDir,
+		Name:    pathBase(sub),
+		Version: versionStr,
+		Source:  LockSourceStdlib,
+	}, nil
+}
+
+// hasNsrFiles 目录下是否有 .nsr 文件（不递归）。
+func hasNsrFiles(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".nsr") {
+			return true
+		}
+	}
+	return false
 }
 
 // resolveStdlib 解析标准库路径。

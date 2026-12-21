@@ -148,9 +148,9 @@ fn cvSpanBlend(p ptr, n i64, c Color)
             val dr := i64(p.offset(off).cast<u8>().load())
             val dg := i64(p.offset(off + 1).cast<u8>().load())
             val db := i64(p.offset(off + 2).cast<u8>().load())
-            p.offset(off).store(clampU8((cr + dr * ia + 127) / 255))
-            p.offset(off + 1).store(clampU8((cg + dg * ia + 127) / 255))
-            p.offset(off + 2).store(clampU8((cb + db * ia + 127) / 255))
+            p.offset(off).store(ClampU8((cr + dr * ia + 127) / 255))
+            p.offset(off + 1).store(ClampU8((cg + dg * ia + 127) / 255))
+            p.offset(off + 2).store(ClampU8((cb + db * ia + 127) / 255))
             p.offset(off + 3).store(u8(255))
         }
         else if da8 == 0
@@ -173,10 +173,10 @@ fn cvSpanBlend(p ptr, n i64, c Color)
                 val rr := (f64(cr) + dr * da * inv) / oa
                 val gg := (f64(cg) + dg * da * inv) / oa
                 val bb := (f64(cb) + db * da * inv) / oa
-                p.offset(off).store(clampU8(i64(rr + 0.5)))
-                p.offset(off + 1).store(clampU8(i64(gg + 0.5)))
-                p.offset(off + 2).store(clampU8(i64(bb + 0.5)))
-                p.offset(off + 3).store(clampU8(i64(oa * 255.0 + 0.5)))
+                p.offset(off).store(ClampU8(i64(rr + 0.5)))
+                p.offset(off + 1).store(ClampU8(i64(gg + 0.5)))
+                p.offset(off + 2).store(ClampU8(i64(bb + 0.5)))
+                p.offset(off + 3).store(ClampU8(i64(oa * 255.0 + 0.5)))
             }
         }
         i = i + 1
